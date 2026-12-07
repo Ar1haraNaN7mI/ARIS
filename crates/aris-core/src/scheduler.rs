@@ -427,6 +427,25 @@ impl TaskScheduler {
                 return;
             }
         };
+        // A recovery/requeue can race the durable handoff between its disk
+        // commit and run finalization. The stored goal is not an operator reply.
+        if session
+            .read()
+            .pending_mcp
+            .as_ref()
+            .is_some_and(|c| c.task_id == task.id && c.waiting())
+        {
+            if let Err(err) = self
+                .tasks
+                .transition_task(&task.id, TaskState::WaitingEvent)
+            {
+                tracing::warn!(error = %err, task_id = %task.id, "could not restore input wait");
+            }
+            self.update_state(|state| {
+                state.active.remove(&task.id);
+            });
+            return;
+        }
         if session.read().goal_paused {
             let _ = self.tasks.transition_task(&task.id, TaskState::Paused);
             self.update_state(|state| {

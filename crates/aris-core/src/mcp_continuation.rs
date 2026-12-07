@@ -55,6 +55,14 @@ struct InputRequest {
     pending: Vec<RequestedOperation>,
     #[serde(default)]
     completed_tools: Vec<String>,
+    #[serde(default)]
+    deferred_outputs: Vec<DeferredOutput>,
+}
+
+#[derive(Deserialize)]
+struct DeferredOutput {
+    path: String,
+    pending_tool: String,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +224,7 @@ impl ToolHandler for RequestInput {
                             "required":["field","operator","value"],"additionalProperties":false}},
                         "required":["target","evidence","rule","check"],"additionalProperties":false}},
                     "required":["tool","arguments","missing","basis"],"additionalProperties":false}},
+                "deferred_outputs":{"type":"array","description":"Only final artifacts whose contents require the result of a pending operation. Keep requested progress reports in the local workspace before waiting. Omit or use an empty list otherwise.","items":{"type":"object","properties":{"path":{"type":"string","description":"Declared workspace-relative output path"},"pending_tool":{"type":"string","description":"Pending native MCP operation whose result is needed"}},"required":["path","pending_tool"],"additionalProperties":false}},
                 "completed_tools":{"type":"array","description":"Only canonical mcp.server.operation names of successful changes whose receipts must be preserved. Omit read-only queries, arguments and explanatory text.","items":{"type":"string"}}},
                 "required":["question","pending","completed_tools"],"additionalProperties":false}))
             .with_metadata(ToolMetadata::read_only())
@@ -240,8 +249,8 @@ impl ToolHandler for RequestInput {
         let request: InputRequest =
             serde_json::from_value(args).context("Invalid MCP input request")?;
         let task = rt.tasks.task(&task_id).context("Active task not found")?;
-        let result = {
-            let mut s = session.write();
+        let checkpoint = {
+            let s = session.read();
             let checkpoint = prepare(
                 &rt.tools,
                 &s,
@@ -253,11 +262,10 @@ impl ToolHandler for RequestInput {
             if !checkpoint.waiting() {
                 return Ok(json!({"state":"no_matching_targets","detail":"The cited records do not meet the supplied rules. Finish these branches without asking for parameters."}).to_string());
             }
-            let result = json!({"state":"waiting_for_input","pending":checkpoint.pending,"question":checkpoint.question});
-            s.pending_mcp = Some(checkpoint);
-            result
+            checkpoint
         };
-        rt.sessions.persist_now_result(&session)?;
+        let result = json!({"state":"waiting_for_input","pending":checkpoint.pending,"question":checkpoint.question_for_user()});
+        rt.sessions.save_mcp_checkpoint(&session, checkpoint)?;
         Ok(result.to_string())
     }
 }
@@ -381,7 +389,60 @@ fn prepare(
         );
     }
     checkpoint.question = request.question;
+    for output in request.deferred_outputs {
+        ensure!(
+            checkpoint
+                .pending
+                .iter()
+                .any(|op| op.tool == output.pending_tool),
+            "Deferred output {} requires a matching pending service operation",
+            output.path
+        );
+    }
+    if checkpoint.waiting() {
+        ensure_prior_requests_accounted(&session.events[start..], &checkpoint)?;
+    }
     Ok(checkpoint)
+}
+
+// A positive save ends this turn. Account for every previously rejected action
+// before publishing it, including actions resolved by a later service receipt.
+fn ensure_prior_requests_accounted(turn: &[SessionEvent], checkpoint: &Continuation) -> Result<()> {
+    if !turn
+        .iter()
+        .any(|event| matches!(event, SessionEvent::ToolResult{name,ok:false,..} if name == REQUEST))
+    {
+        return Ok(());
+    }
+    let mut calls = std::collections::HashMap::new();
+    let mut rejected = RejectedWait::default();
+    for event in turn {
+        match event {
+            SessionEvent::ToolCall {
+                call_id, arguments, ..
+            } => {
+                calls.insert(call_id, arguments);
+            }
+            SessionEvent::ToolResult {
+                call_id,
+                name,
+                ok,
+                content,
+                ..
+            } => {
+                if let Some(args) = calls.remove(call_id) {
+                    rejected.observe(name, args, *ok, content);
+                }
+            }
+            _ => {}
+        }
+    }
+    let proposed = json!({"state":"waiting_for_input","pending":checkpoint.pending});
+    rejected.observe(REQUEST, &proposed, true, &proposed.to_string());
+    if let Some(reason) = rejected.error() {
+        bail!("{reason}");
+    }
+    Ok(())
 }
 
 fn observed(value: &Value, evidence: &str) -> bool {
@@ -686,6 +747,41 @@ mod tests {
         );
         assert!(rejected.error().is_none());
     }
+    #[test]
+    fn failed_disk_commit_keeps_previous_wait_in_memory_and_on_disk() {
+        let dir = std::env::temp_dir().join(format!("aris-checkpoint-{}", uuid::Uuid::new_v4()));
+        let storage = dir.join("sessions");
+        let store = crate::SessionStore::with_dir(storage.clone());
+        let session = store.create();
+        let mut wait = Continuation {
+            task_id: "task".into(),
+            question: "Which item?".into(),
+            pending: vec![PendingOperation {
+                tool: "mcp.items.move".into(),
+                arguments: Map::new(),
+                missing: vec!["id".into()],
+            }],
+            completed: vec![],
+            created_at: Utc::now(),
+            in_flight: None,
+        };
+        store.save_mcp_checkpoint(&session, wait.clone()).unwrap();
+        let held = dir.join("held");
+        std::fs::rename(&storage, &held).unwrap();
+        std::fs::write(&storage, "fixture: unwritable session directory").unwrap();
+        wait.question = "Which other item?".into();
+        assert!(store.save_mcp_checkpoint(&session, wait).is_err());
+        assert_eq!(
+            session.read().pending_mcp.as_ref().unwrap().question,
+            "Which item?"
+        );
+        std::fs::remove_file(&storage).unwrap();
+        std::fs::rename(&held, &storage).unwrap();
+        let saved = store.durable_snapshot(&session.read().id).unwrap().unwrap();
+        assert_eq!(saved.pending_mcp.unwrap().question, "Which item?");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn checkpoint_stays_with_original_task_across_forks_and_stale_resumes() {
         use crate::{AgentEvent, AgentLoop, GoalSpec, TaskRecord, TaskState};

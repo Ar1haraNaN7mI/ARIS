@@ -365,6 +365,7 @@ impl AgentLoop {
         event_tx: mpsc::Sender<AgentEvent>,
         task_override: Option<String>,
     ) -> anyhow::Result<AgentHandle> {
+        session.read().task_resume_prompt(Some(&user_text), "")?;
         // Freeze the client and prompt before spawning. Updating another agent's
         // settings cannot alter this turn, including subsequent tool-loop steps.
         let base_config = self.runtime.llm.config();
@@ -765,6 +766,7 @@ async fn run_turn_inner(
         .min(10_000);
     let deadline = task_goal.as_ref().and_then(|goal| goal.deadline);
     let mut completed_response = false;
+    let mut saved_wait_question = None;
     // Cache tool schemas across steps until registry generation changes.
     let mut tool_gen = u64::MAX;
     let mut tool_specs: Arc<[ToolSpec]> = Arc::from([]);
@@ -915,7 +917,7 @@ async fn run_turn_inner(
         }
         if let Some(checkpoint) = &session.read().pending_mcp {
             messages.push(aris_llm::ChatMessage::user(format!(
-                "Saved MCP workflow for this task. Use new supplied values or real lookup results to finish the pending operations with their saved arguments. Each completed entry is an actual receipt. If fields are still missing, finish the partial local deliverables and ask only for those fields.\n{}",
+                "You are resuming a saved MCP workflow after an operator reply. Apply supplied values directly to the matching pending operations with their recorded arguments. Reuse completed receipts and prior lookups. Query again only when the reply leaves a field unresolved and there is new information to look up.\n{}",
                 serde_json::to_string(checkpoint)?
             )));
         }
@@ -1430,62 +1432,47 @@ async fn run_turn_inner(
             };
             let perm = *runtime.permissions.read();
             let approval = runtime.settings.read().approval;
-            let tool_result = match runtime.tools.preflight(&call) {
-                Err(err) => aris_tools::ToolResult::error(err.to_string()),
-                Ok(definition) => {
-                    let metadata_aware = !definition.metadata.capabilities.is_empty();
-                    let allowed = if metadata_aware {
-                        perm.allows_metadata(&definition.metadata)
-                    } else {
-                        perm.allows_tool(&name)
-                    };
-                    let needs_approval = if metadata_aware {
-                        approval.requires_metadata(&definition.metadata)
-                    } else {
-                        approval.requires_approval(&name)
-                    };
-                    if !allowed {
-                        let reason = perm.deny_reason(&name);
-                        runtime
-                            .approvals
-                            .record_denial(crate::approvals::DeniedAction {
-                                call_id: call_id.clone(),
-                                name: name.clone(),
-                                arguments: args.clone(),
-                                reason: reason.clone(),
-                            });
-                        aris_tools::ToolResult::error(reason)
-                    } else if needs_approval {
-                        transition_durable_state(
-                            &runtime,
-                            &task_id,
-                            &run_id,
-                            TaskState::WaitingApproval,
-                            RunState::WaitingApproval,
-                        );
-                        let summary: String = args.to_string().chars().take(240).collect();
-                        let allowed = runtime
-                            .request_tool_approval_scoped(
-                                &event_tx,
-                                &call_id,
-                                &name,
-                                &summary,
-                                ApprovalScope::new(Some(&task_id), Some(&run_id)),
-                                &mut cancel_rx,
-                            )
-                            .await;
-                        transition_durable_state(
-                            &runtime,
-                            &task_id,
-                            &run_id,
-                            TaskState::Running,
-                            RunState::Running,
-                        );
+            // Required partial files must already exist and validate when we accept
+            // a handoff. The model can repair these locally using the receipts it has.
+            let outstanding_outputs = if name == crate::mcp_continuation::REQUEST {
+                local_outputs
+                    .paths()
+                    .filter(|path| {
+                        !args["deferred_outputs"].as_array().is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|item| item["path"].as_str() == Some(path.as_str()))
+                        })
+                    })
+                    .map(|path| local_outputs.check(&runtime.workspace_root, path))
+                    .filter(|check| !check.passed)
+                    .map(|check| format!("{} — {}", check.criterion, check.detail))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let tool_result = if !outstanding_outputs.is_empty() {
+                aris_tools::ToolResult::error(format!(
+                    "Write or repair these partial local deliverables with the existing service receipts, then submit the outstanding work together. No service lookup needs repeating.\n{}",
+                    outstanding_outputs.join("\n")
+                ))
+            } else {
+                match runtime.tools.preflight(&call) {
+                    Err(err) => aris_tools::ToolResult::error(err.to_string()),
+                    Ok(definition) => {
+                        let metadata_aware = !definition.metadata.capabilities.is_empty();
+                        let allowed = if metadata_aware {
+                            perm.allows_metadata(&definition.metadata)
+                        } else {
+                            perm.allows_tool(&name)
+                        };
+                        let needs_approval = if metadata_aware {
+                            approval.requires_metadata(&definition.metadata)
+                        } else {
+                            approval.requires_approval(&name)
+                        };
                         if !allowed {
-                            let reason = format!(
-                                "tool `{name}` denied by user (approval policy {})",
-                                approval.label()
-                            );
+                            let reason = perm.deny_reason(&name);
                             runtime
                                 .approvals
                                 .record_denial(crate::approvals::DeniedAction {
@@ -1495,6 +1482,55 @@ async fn run_turn_inner(
                                     reason: reason.clone(),
                                 });
                             aris_tools::ToolResult::error(reason)
+                        } else if needs_approval {
+                            transition_durable_state(
+                                &runtime,
+                                &task_id,
+                                &run_id,
+                                TaskState::WaitingApproval,
+                                RunState::WaitingApproval,
+                            );
+                            let summary: String = args.to_string().chars().take(240).collect();
+                            let allowed = runtime
+                                .request_tool_approval_scoped(
+                                    &event_tx,
+                                    &call_id,
+                                    &name,
+                                    &summary,
+                                    ApprovalScope::new(Some(&task_id), Some(&run_id)),
+                                    &mut cancel_rx,
+                                )
+                                .await;
+                            transition_durable_state(
+                                &runtime,
+                                &task_id,
+                                &run_id,
+                                TaskState::Running,
+                                RunState::Running,
+                            );
+                            if !allowed {
+                                let reason = format!(
+                                    "tool `{name}` denied by user (approval policy {})",
+                                    approval.label()
+                                );
+                                runtime
+                                    .approvals
+                                    .record_denial(crate::approvals::DeniedAction {
+                                        call_id: call_id.clone(),
+                                        name: name.clone(),
+                                        arguments: args.clone(),
+                                        reason: reason.clone(),
+                                    });
+                                aris_tools::ToolResult::error(reason)
+                            } else {
+                                execute_tool_with_timeout(
+                                    &runtime,
+                                    &call,
+                                    &tool_ctx,
+                                    definition.metadata.timeout_secs,
+                                )
+                                .await
+                            }
                         } else {
                             execute_tool_with_timeout(
                                 &runtime,
@@ -1504,14 +1540,6 @@ async fn run_turn_inner(
                             )
                             .await
                         }
-                    } else {
-                        execute_tool_with_timeout(
-                            &runtime,
-                            &call,
-                            &tool_ctx,
-                            definition.metadata.timeout_secs,
-                        )
-                        .await
                     }
                 }
             };
@@ -1610,6 +1638,17 @@ async fn run_turn_inner(
                 runtime.ctm.observe_tool(&name, tool_result.ok);
             }
 
+            if tool_result.ok && name == crate::mcp_continuation::REQUEST {
+                let response: serde_json::Value = serde_json::from_str(&content)?;
+                if response["state"] == "waiting_for_input" {
+                    saved_wait_question = Some(
+                        response["question"]
+                            .as_str()
+                            .context("Saved MCP checkpoint has no question")?
+                            .to_owned(),
+                    );
+                }
+            }
             let preview: String = content.chars().take(160).collect();
             let _ = event_tx
                 .send(AgentEvent::ToolFinished {
@@ -1619,6 +1658,10 @@ async fn run_turn_inner(
                     preview,
                 })
                 .await;
+            if saved_wait_question.is_some() {
+                // Remaining proposals in this model batch have not run.
+                break;
+            }
         }
         if !found_this_step.is_empty() && found_this_step != discovered_mcp_tools {
             discovered_mcp_tools = found_this_step;
@@ -1644,6 +1687,30 @@ async fn run_turn_inner(
         runtime.sessions.flush_dirty();
         runtime.learn.flush_dirty();
         save_step_checkpoint(&runtime, &session, &task_id, &run_id, _step);
+        if let Some(question) = &saved_wait_question {
+            // Publish the durable question immediately. The next model request
+            // belongs to the operator's next turn.
+            session.write().append(SessionEvent::AssistantMessage {
+                provider_items: None,
+                replay_route: None,
+                id: Uuid::new_v4().to_string(),
+                text: question.clone(),
+                reasoning: None,
+                at: Utc::now(),
+            });
+            record_event(
+                &runtime,
+                EventEnvelope::new("assistant.message", json!({"text":question}))
+                    .with_source(EventSource::Core)
+                    .with_turn(turn_id.clone())
+                    .with_step(step_id.clone()),
+                Some(&task_id),
+                Some(&run_id),
+            );
+            let _ = event_tx.send(AgentEvent::TextDelta(question.clone())).await;
+            completed_response = true;
+            break;
+        }
     }
 
     if !completed_response && !*cancel_rx.borrow() && !*pause_rx.borrow() {
@@ -1703,37 +1770,45 @@ async fn run_turn_inner(
             }
             goal
         });
-        let report = goal.as_ref().map(|goal| {
-            if goal.has_verification() {
-                record_event(
-                    &runtime,
-                    EventEnvelope::new(
-                        "verification.started",
-                        json!({"criteria": goal.verification}),
-                    )
-                    .with_source(EventSource::Core)
-                    .with_turn(turn_id.clone()),
-                    Some(&task_id),
-                    Some(&run_id),
-                );
-                verify_goal_with_outputs(
-                    &runtime.workspace_root,
-                    goal,
-                    &session.read(),
-                    &local_outputs,
-                )
-            } else {
-                record_event(
-                    &runtime,
-                    EventEnvelope::new("verification.skipped", json!({"reason": "no_criteria"}))
+        // Final criteria may depend on the missing values. Local partial
+        // artifacts were checked before this turn's wait was accepted.
+        let report = goal
+            .as_ref()
+            .filter(|_| saved_wait_question.is_none())
+            .map(|goal| {
+                if goal.has_verification() {
+                    record_event(
+                        &runtime,
+                        EventEnvelope::new(
+                            "verification.started",
+                            json!({"criteria": goal.verification}),
+                        )
                         .with_source(EventSource::Core)
                         .with_turn(turn_id.clone()),
-                    Some(&task_id),
-                    Some(&run_id),
-                );
-                crate::verification::VerificationReport::skipped()
-            }
-        });
+                        Some(&task_id),
+                        Some(&run_id),
+                    );
+                    verify_goal_with_outputs(
+                        &runtime.workspace_root,
+                        goal,
+                        &session.read(),
+                        &local_outputs,
+                    )
+                } else {
+                    record_event(
+                        &runtime,
+                        EventEnvelope::new(
+                            "verification.skipped",
+                            json!({"reason": "no_criteria"}),
+                        )
+                        .with_source(EventSource::Core)
+                        .with_turn(turn_id.clone()),
+                        Some(&task_id),
+                        Some(&run_id),
+                    );
+                    crate::verification::VerificationReport::skipped()
+                }
+            });
         let verification_passed = report.as_ref().is_none_or(|report| report.passed);
         if let Some(report) = report.as_ref().filter(|report| !report.checks.is_empty()) {
             let event_type = if report.passed {

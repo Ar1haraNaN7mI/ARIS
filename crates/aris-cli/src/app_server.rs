@@ -633,11 +633,14 @@ async fn handle_request(
                 session.write().goal_paused = false;
                 runtime.sessions.persist_now(&session);
             }
-            let prompt = params
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or(&task.goal.outcome)
-                .to_string();
+            let prompt = session
+                .read()
+                .task_resume_prompt(
+                    params.get("prompt").and_then(Value::as_str),
+                    &task.goal.outcome,
+                )
+                .map_err(|err| RpcFailure::invalid_params(err.to_string()))?
+                .to_owned();
             let task_id = task.id;
             if wait {
                 run_agent(

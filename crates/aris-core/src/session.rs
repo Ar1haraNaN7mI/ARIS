@@ -184,6 +184,21 @@ impl Session {
         )
     }
 
+    /// A saved MCP handoff takes its next input from the operator. Other
+    /// resumable tasks can still default to their original goal.
+    pub fn task_resume_prompt<'a>(
+        &self,
+        supplied: Option<&'a str>,
+        goal: &'a str,
+    ) -> anyhow::Result<&'a str> {
+        if supplied.is_none_or(|s| s.trim().is_empty()) {
+            if let Some(checkpoint) = self.pending_mcp.as_ref().filter(|c| c.waiting()) {
+                anyhow::bail!("Waiting for input: {}", checkpoint.question_for_user());
+            }
+        }
+        Ok(supplied.unwrap_or(goal))
+    }
+
     pub fn new() -> Self {
         Self {
             schema_version: SESSION_SCHEMA_VERSION,
@@ -727,10 +742,34 @@ impl SessionStore {
 
     pub fn persist_now_result(&self, session: &Arc<RwLock<Session>>) -> anyhow::Result<()> {
         let _io = self.io_lock.lock();
+        let snap = session.read().clone();
+        self.persist_snapshot(session, &snap)
+    }
+
+    /// A failed disk write leaves the previously published handoff in memory.
+    pub(crate) fn save_mcp_checkpoint(
+        &self,
+        session: &Arc<RwLock<Session>>,
+        checkpoint: crate::mcp_continuation::Continuation,
+    ) -> anyhow::Result<()> {
+        let _io = self.io_lock.lock();
+        let mut current = session.write();
+        let previous = current.pending_mcp.replace(checkpoint);
+        if let Err(error) = self.persist_snapshot(session, &current) {
+            current.pending_mcp = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn persist_snapshot(
+        &self,
+        session: &Arc<RwLock<Session>>,
+        snap: &Session,
+    ) -> anyhow::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
-        let snap = session.read().clone();
         if !self
             .sessions
             .read()

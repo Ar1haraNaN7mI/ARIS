@@ -140,6 +140,28 @@ def connect(aris, service, store):
          "--serve", service, "--ledger", str(store)).check_returncode()
 
 
+def verify_wait_boundary(first_session):
+    """Use the initial CLI process's session, before any operator reply exists."""
+    events = first_session["events"]
+    saves = [i for i, e in enumerate(events)
+             if e["type"] == "tool_result" and e["name"] == "mcp_request_input" and e["ok"]
+             and json.loads(e["content"]).get("state") == "waiting_for_input"]
+    assert len(saves) == 1, f"Expected one saved checkpoint before the reply, got {len(saves)}"
+    later = events[saves[0] + 1:]
+    assert not any(e["type"] == "step_start" for e in later), "Model loop restarted after saving"
+    assert not any(e["type"] == "tool_call" for e in later), "Dispatched another tool after saving"
+
+
+def ledger_turns(before_reply, after_resume):
+    """Split each service's append-only log at the operator reply, including failed calls."""
+    resumed = {}
+    for name, first_calls in before_reply.items():
+        all_calls = after_resume[name]
+        assert all_calls[:len(first_calls)] == first_calls, f"{name} ledger lost its initial calls"
+        resumed[name] = all_calls[len(first_calls):]
+    return {"before_operator_reply": before_reply, "after_operator_reply": resumed}
+
+
 def exercise(binary, case, *, use_brief=False):
     home, workspace, aris = setup(binary, case)
     repository = "operations/service-" + secrets.token_hex(5)
@@ -159,8 +181,10 @@ def exercise(binary, case, *, use_brief=False):
     first = aris("exec", "--require-file", "status.json", prompt)
     (case / "first.stderr").write_bytes(first.stderr)
     session_path, = (home / "sessions").glob("*.json")
-    checkpoint = read(session_path).get("pending_mcp")
+    initial_session = read(session_path)
+    checkpoint = initial_session.get("pending_mcp")
     state = read(chat)
+    first_calls = {"chat": state["calls"], "issues": read(issues)["calls"]}
     assert first.returncode != 0 and checkpoint, "First process did not persist a request for input"
     assert len(state["messages"]) == 1 and not state["pins"] and not read(issues)["issues"], "Incorrect first-stage actions"
     partial = read(workspace / "status.json")
@@ -177,6 +201,7 @@ def exercise(binary, case, *, use_brief=False):
     assert len(tracker["issues"]) == 1 and tracker["issues"][0]["repository"] == repository
     assert final and final != partial, "The workspace report did not reflect the resumed turn"
     assert all(state["calls"].count(name) == 1 for name in ["post", "pin"]) and tracker["calls"].count("create") == 1
+    verify_wait_boundary(initial_session)
     events = [json.loads(line) for line in (home / "events/events.jsonl").read_text(encoding="utf-8").splitlines()]
     task_ids = [e["task_id"] for e in events if e["event_type"] == "turn.started" and e["payload"].get("session_id") == session["id"]]
     assert task_ids == [checkpoint["task_id"], checkpoint["task_id"]], "Both turns must belong to the original task"
@@ -186,6 +211,7 @@ def exercise(binary, case, *, use_brief=False):
             "initial_exit": first.returncode, "resumed_exit": second.returncode, "model_receipts": len(usage),
             "checkpoint_question": checkpoint["question"], "repository": repository, "message_id": message_id,
             "chat_calls": state["calls"], "issue_calls": tracker["calls"], "original_task_id": checkpoint["task_id"],
+            "service_calls_by_turn": ledger_turns(first_calls, {"chat": state["calls"], "issues": tracker["calls"]}),
             "partial_report": partial, "final_report": final, "outcome": "one post, one issue and one pin after process restart"}
 
 
@@ -216,9 +242,11 @@ def exercise_inventory(binary, case, needs_authorization, use_rule_table=False):
     session = read(session_path)
     initial_exit = result.returncode
     partial = None
+    call_phases = {}
     waiting = session.get("pending_mcp")
     if needs_authorization:
         assert result.returncode != 0 and waiting and not read(ledger)["withdrawn"]
+        first_calls = {"inventory": read(ledger)["calls"]}
         assert len(waiting["pending"]) == 1 and waiting["pending"][0]["tool"] == "mcp.inventory.withdraw"
         assert waiting["pending"][0]["missing"] == ["authorization"]
         assert waiting["pending"][0]["arguments"]["asset_id"] == assets[-1]["id"]
@@ -241,9 +269,11 @@ def exercise_inventory(binary, case, needs_authorization, use_rule_table=False):
     if use_rule_table:
         outcome = "three labels and one withdrawal, with no additional label on the withdrawn asset"
     if needs_authorization:
+        verify_wait_boundary(session)
+        call_phases = {"service_calls_by_turn": ledger_turns(first_calls, {"inventory": service["calls"]})}
         turn_tasks = [e["task_id"] for e in events if e["event_type"] == "turn.started"]
         assert turn_tasks == [waiting["task_id"], waiting["task_id"]]
-    return {"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "model": MODEL,
+    return {**call_phases, "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "model": MODEL,
             "model_receipts": len(models), "initial_exit": initial_exit, "exit": result.returncode, "input_assets": assets,
             "service_calls": service["calls"], "updates": service["updates"],
             "pending_at_first_exit": waiting["pending"] if waiting else [], "withdrawn": service["withdrawn"],

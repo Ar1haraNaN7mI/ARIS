@@ -51,7 +51,7 @@ impl LocalOutputs {
         self.paths().map(|path| self.check(root, path)).collect()
     }
 
-    fn check(&self, root: &Path, path: &str) -> VerificationCheck {
+    pub(crate) fn check(&self, root: &Path, path: &str) -> VerificationCheck {
         let observed = local_version(root, path, true).and_then(|version| {
             anyhow::ensure!(
                 self.before.get(path).and_then(Option::as_ref) != Some(&version),

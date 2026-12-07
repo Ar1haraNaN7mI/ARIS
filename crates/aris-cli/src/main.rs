@@ -1835,6 +1835,10 @@ async fn run(cli: Cli) -> Result<()> {
                         .ok_or_else(|| anyhow::anyhow!("task {} has no session", task.id))?;
                     let runtime = boot.runtime;
                     let session = runtime.sessions.get_or_load(&session_id)?;
+                    let prompt = session
+                        .read()
+                        .task_resume_prompt(prompt.as_deref(), &task.goal.outcome)?
+                        .to_owned();
                     if session.read().goal_paused {
                         session.write().goal_paused = false;
                         runtime.sessions.persist_now(&session);
@@ -1842,7 +1846,7 @@ async fn run(cli: Cli) -> Result<()> {
                     require_api_key(&runtime)?;
                     run_headless(
                         runtime,
-                        prompt.unwrap_or(task.goal.outcome),
+                        prompt,
                         Some(session_id),
                         json,
                         last_message_file,

@@ -498,7 +498,7 @@ for line in sys.stdin:
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let gateway = tokio::spawn(async move {
-        for step in 0..13 {
+        for step in 0..14 {
             let (socket, _) = listener.accept().await.unwrap();
             let mut io = BufReader::new(socket);
             let req = read_request(&mut io).await;
@@ -525,26 +525,36 @@ for line in sys.stdin:
             };
             let call = match step {
                 0 | 6 => Some((native("send"), json!({"body":"Notice"}))),
-                1 => Some(write("missing_id")),
-                2 | 4 => Some((
+                2 => Some(write("missing_id")),
+                1 | 3 | 5 | 9 => Some((
                     "mcp_request_input",
                     json!({"question":"Which message ID?","pending":[{"tool":"mcp.channel.pin","arguments":{},"missing":["id"],
-                        "basis":{"target":"notice","evidence":if step==2 {"Pin our notice in the other channel."} else {"Send a notice, pin it, write the outcome."},"rule":null,"check":null}}],"completed_tools":["mcp.channel.send"]}),
+                        "basis":{"target":"notice","evidence":if step==3 {"Pin our notice in the other channel."} else {"Send a notice, pin it, write the outcome."},"rule":null,"check":null}}],"completed_tools":["mcp.channel.send"],
+                        "deferred_outputs":[{"path":"pinned-id.txt","pending_tool":"mcp.channel.pin"}]}),
                 )),
                 7 => Some((native("pin"), json!({"id":"guessed"}))),
                 8 => Some(write("still_missing_id")),
                 10 => Some((native("pin"), json!({"id":"m-427"}))),
                 11 => Some(write("pinned")),
+                12 => Some((
+                    "write_file",
+                    json!({"path":"pinned-id.txt","content":"m-427"}),
+                )),
                 _ => None,
             };
             let reason = if call.is_some() { "tool_calls" } else { "stop" };
             let msg = match call {
                 Some((name, args)) => {
-                    json!({"role":"assistant","tool_calls":[{"id":format!("call-{step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
+                    let mut calls = vec![
+                        json!({"id":format!("call-{step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}),
+                    ];
+                    if step == 5 {
+                        // A proposal after the handoff must never reach the service.
+                        calls.push(json!({"id":"after-wait","type":"function","function":{"name":native("send"),"arguments":json!({"body":"Duplicate"}).to_string()}}));
+                    }
+                    json!({"role":"assistant","tool_calls":calls})
                 }
-                None => {
-                    json!({"role":"assistant","content":match step {3=>"Done.",12=>"Pinned.",_=>"Which message ID?"}})
-                }
+                None => json!({"role":"assistant","content":if step==4 {"Done."} else {"Pinned."}}),
             };
             let body =
                 json!({"choices":[{"index":0,"message":msg,"finish_reason":reason}]}).to_string();
@@ -561,6 +571,8 @@ for line in sys.stdin:
             "exec",
             "--require-file",
             "status.json",
+            "--require-file",
+            "pinned-id.txt",
             "Send a notice, pin it, write the outcome.",
         ],
     )
@@ -588,6 +600,35 @@ for line in sys.stdin:
     let id = first["id"].as_str().unwrap();
     let task_id = first["pending_mcp"]["task_id"].as_str().unwrap();
     assert_eq!(status(), "missing_id");
+    assert!(!workspace.join("pinned-id.txt").exists());
+    let events = first["events"].as_array().unwrap();
+    let waits: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result" && e["name"] == "mcp_request_input")
+        .collect();
+    assert_eq!(waits.len(), 3);
+    assert_eq!(waits[0]["ok"], false);
+    assert!(waits[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("status.json"));
+    assert_eq!(waits[1]["ok"], false);
+    assert_eq!(waits[2]["ok"], true);
+    assert_eq!(
+        events.iter().rfind(|e| e["type"] == "tool_call").unwrap()["call_id"],
+        "call-5"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .rfind(|e| e["type"] == "assistant_message")
+            .unwrap()["text"],
+        "Which message ID?"
+    );
+    let empty_resume = cli(&workspace, &endpoint, &["task", "resume", task_id]).await;
+    assert!(!empty_resume.status.success());
+    assert!(String::from_utf8_lossy(&empty_resume.stderr).contains("Which message ID?"));
+    assert_eq!(snapshot()["events"], first["events"]);
     assert_eq!(first["pending_mcp"]["completed"][0]["call_id"], "call-0");
     assert_eq!(first["pending_mcp"]["pending"][0]["missing"][0], "id");
     let out = cli(
@@ -627,6 +668,10 @@ for line in sys.stdin:
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(status(), "pinned");
+    assert_eq!(
+        fs::read_to_string(workspace.join("pinned-id.txt")).unwrap(),
+        "m-427"
+    );
     assert!(snapshot()["pending_mcp"].is_null());
     let records: Vec<Value> = fs::read_to_string(home.join("service-calls"))
         .unwrap()
