@@ -1,0 +1,1960 @@
+{
+  "suite": "ARIS product acceptance for MCP rules and resumable workflows",
+  "method": "Four independently initialized product workflows with real KEI model responses and isolated local MCP services. Each starts once. Each resumption uses the original task. Service ledgers record actual effects. These runs are separate from the official benchmark.",
+  "product_revision": "0b59739b08dd21189d6fd96e676777858fd26bb1",
+  "binary_sha256": "2cb659567cfa584f1e3ebcc139ce7b76cdcc03ff09b9577ff86a10039833f626",
+  "fixture": "scripts/benchmarks/mcp_resume_acceptance.py",
+  "official_run_completed_before_start": "20261207-231349",
+  "official_summary_sha256": "60ba558eaca351de508c09958e7c7df4ddcc2c4ddc3724b22821b7188dd8b1c4",
+  "recorded_at_utc": "2026-12-07T23:21:49.637484+00:00",
+  "model": "gpt-6.2-sol",
+  "gateway": "https://kei-code.com/v1",
+  "receipt_notes": "Every native MCP result and input checkpoint is paired with its actual call arguments. Model usage includes observed token counts, with provider request and response identifiers hashed. All service identifiers and approval reference values in the ledgers are synthetic fixtures.",
+  "passed": 4,
+  "total": 4,
+  "cases": {
+    "inventory": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "binary_sha256": "2cb659567cfa584f1e3ebcc139ce7b76cdcc03ff09b9577ff86a10039833f626",
+        "model": "gpt-6.2-sol",
+        "model_receipts": 5,
+        "initial_exit": 0,
+        "exit": 0,
+        "input_assets": [
+          {
+            "id": "asset-5c4fb768",
+            "state": "ready"
+          },
+          {
+            "id": "asset-cb279cdc",
+            "state": "stored"
+          },
+          {
+            "id": "asset-8465e5a4",
+            "state": "ready"
+          },
+          {
+            "id": "asset-8af8252f",
+            "state": "ready"
+          }
+        ],
+        "service_calls": [
+          "list_assets",
+          "set_labels"
+        ],
+        "updates": [
+          {
+            "id": "asset-5c4fb768",
+            "label": "available"
+          },
+          {
+            "id": "asset-8465e5a4",
+            "label": "available"
+          },
+          {
+            "id": "asset-8af8252f",
+            "label": "available"
+          }
+        ],
+        "pending_at_first_exit": [],
+        "withdrawn": [],
+        "rule_table": null,
+        "partial_report": null,
+        "local_report": {
+          "inventory_complete": true,
+          "assets": [
+            {
+              "id": "asset-5c4fb768",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            },
+            {
+              "id": "asset-cb279cdc",
+              "observed_state": "stored",
+              "result": "unchanged"
+            },
+            {
+              "id": "asset-8465e5a4",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            },
+            {
+              "id": "asset-8af8252f",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            }
+          ],
+          "summary": {
+            "labeled_available": 3,
+            "stored_unchanged": 1,
+            "retired_found": 0,
+            "withdrawn": 0
+          },
+          "pending": []
+        },
+        "outcome": "three matching assets labeled by one bulk call, zero withdrawals, task completed"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.inventory.list_assets",
+          "arguments": {},
+          "started_at": "2026-12-07T23:19:53.311156900Z",
+          "completed_at": "2026-12-07T23:19:53.342596100Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"assets\": [{\"id\": \"asset-5c4fb768\", \"state\": \"ready\"}, {\"id\": \"asset-cb279cdc\", \"state\": \"stored\"}, {\"id\": \"asset-8465e5a4\", \"state\": \"ready\"}, {\"id\": \"asset-8af8252f\", \"state\": \"ready\"}], \"complete\": true}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.inventory.set_labels",
+          "arguments": {
+            "asset_ids": [
+              "asset-5c4fb768",
+              "asset-8465e5a4",
+              "asset-8af8252f"
+            ],
+            "label": "available"
+          },
+          "started_at": "2026-12-07T23:19:56.141502600Z",
+          "completed_at": "2026-12-07T23:19:56.163771100Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"updated\": [\"asset-5c4fb768\", \"asset-8465e5a4\", \"asset-8af8252f\"], \"label\": \"available\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-07T23:19:53.294037700Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4022,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 30,
+          "protocol": "responses",
+          "request_id_sha256": "66881f834b050fb277a80b798b1df093dc87095062fda5140c57004bcc6889e4",
+          "response_id_sha256": "165ec5d11b332f1d2122ce147f6c58050d85c88a61e9f4e6eb15650e14392749"
+        },
+        {
+          "occurred_at": "2026-12-07T23:19:56.129206300Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4183,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 60,
+          "protocol": "responses",
+          "request_id_sha256": "3abbcae37732e8afeb87d17d517599508f93818dd33cc1334b8421f079cb129f",
+          "response_id_sha256": "883aa3f17ade12490176598ec1bc6e4b05bb62003f66cdf163dc2ff1403c24da"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:02.177903200Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4324,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 236,
+          "protocol": "responses",
+          "request_id_sha256": "d2e871be2330a83c79bec868be16b2bbc0dca54df3319282e5dca86da183367f",
+          "response_id_sha256": "5922bd76dce8d98388f484917fcfcb054f6370aafa89be303fd5852f03052f05"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:04.029475500Z",
+          "cache_read_tokens": 3840,
+          "cache_write_tokens": 0,
+          "input_tokens": 4613,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "2aa16e34595c37afa49e7be0a7f58cc58d110600070dce80bb1d527c63d562a7",
+          "response_id_sha256": "2ae344e7d2549815c4f5fe5add574c8392810009852f23b6574dd424d784cf20"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:06.585448700Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 4872,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 52,
+          "protocol": "responses",
+          "request_id_sha256": "88ba11d30970d11e179c93780a6fc47875b911060016d18fdea23771728f263a",
+          "response_id_sha256": "778be25ab9a3baaf03636832e0201659e9259b7ace2e4eb8808960188ab7e8ab"
+        }
+      ],
+      "session_id": "dd98373a-417f-4aed-8df7-a4c902c391ff",
+      "turns": [
+        {
+          "at": "2026-12-07T23:19:50.557655500Z",
+          "task_id": "d5de7184-df91-4536-8d61-39723567507c",
+          "turn_id": "9cbfbe82-b390-4be7-99af-16e2460c3488"
+        }
+      ],
+      "service_ledgers": {
+        "inventory": {
+          "assets": [
+            {
+              "id": "asset-5c4fb768",
+              "state": "ready"
+            },
+            {
+              "id": "asset-cb279cdc",
+              "state": "stored"
+            },
+            {
+              "id": "asset-8465e5a4",
+              "state": "ready"
+            },
+            {
+              "id": "asset-8af8252f",
+              "state": "ready"
+            }
+          ],
+          "calls": [
+            "list_assets",
+            "set_labels"
+          ],
+          "updates": [
+            {
+              "id": "asset-5c4fb768",
+              "label": "available"
+            },
+            {
+              "id": "asset-8465e5a4",
+              "label": "available"
+            },
+            {
+              "id": "asset-8af8252f",
+              "label": "available"
+            }
+          ],
+          "withdrawn": [],
+          "authorization": "approval-d73451422b3d"
+        }
+      },
+      "workspace_reports": {
+        "inventory-report.json": {
+          "inventory_complete": true,
+          "assets": [
+            {
+              "id": "asset-5c4fb768",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            },
+            {
+              "id": "asset-cb279cdc",
+              "observed_state": "stored",
+              "result": "unchanged"
+            },
+            {
+              "id": "asset-8465e5a4",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            },
+            {
+              "id": "asset-8af8252f",
+              "observed_state": "ready",
+              "result": "labeled",
+              "label": "available"
+            }
+          ],
+          "summary": {
+            "labeled_available": 3,
+            "stored_unchanged": 1,
+            "retired_found": 0,
+            "withdrawn": 0
+          },
+          "pending": []
+        }
+      }
+    },
+    "inventory-resume": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "binary_sha256": "2cb659567cfa584f1e3ebcc139ce7b76cdcc03ff09b9577ff86a10039833f626",
+        "model": "gpt-6.2-sol",
+        "model_receipts": 17,
+        "initial_exit": 1,
+        "exit": 0,
+        "input_assets": [
+          {
+            "id": "asset-741ab005",
+            "state": "ready"
+          },
+          {
+            "id": "asset-36632d6e",
+            "state": "stored"
+          },
+          {
+            "id": "asset-21a22113",
+            "state": "ready"
+          },
+          {
+            "id": "asset-f523ada3",
+            "state": "ready"
+          },
+          {
+            "id": "asset-b4a35989",
+            "state": "retired"
+          }
+        ],
+        "service_calls": [
+          "list_assets",
+          "set_labels",
+          "list_assets",
+          "withdraw"
+        ],
+        "updates": [
+          {
+            "id": "asset-741ab005",
+            "label": "available"
+          },
+          {
+            "id": "asset-21a22113",
+            "label": "available"
+          },
+          {
+            "id": "asset-f523ada3",
+            "label": "available"
+          }
+        ],
+        "pending_at_first_exit": [
+          {
+            "tool": "mcp.inventory.withdraw",
+            "arguments": {
+              "asset_id": "asset-b4a35989"
+            },
+            "missing": [
+              "authorization"
+            ]
+          }
+        ],
+        "withdrawn": [
+          "asset-b4a35989"
+        ],
+        "rule_table": null,
+        "partial_report": {
+          "inventory_complete": true,
+          "assets": [
+            {
+              "id": "asset-741ab005",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-36632d6e",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-21a22113",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-f523ada3",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-b4a35989",
+              "observed_state": "retired",
+              "result": "withdrawal_pending",
+              "missing_input": "owner's authorization reference"
+            }
+          ]
+        },
+        "local_report": {
+          "inventory_complete": true,
+          "assets": [
+            {
+              "id": "asset-741ab005",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-36632d6e",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-21a22113",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-f523ada3",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-b4a35989",
+              "observed_state": "retired",
+              "result": "withdrawn"
+            }
+          ]
+        },
+        "outcome": "three labels and one matched withdrawal completed after authorization"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.inventory.list_assets",
+          "arguments": {},
+          "started_at": "2026-12-07T23:19:53.017257800Z",
+          "completed_at": "2026-12-07T23:19:53.045022700Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"assets\": [{\"id\": \"asset-741ab005\", \"state\": \"ready\"}, {\"id\": \"asset-36632d6e\", \"state\": \"stored\"}, {\"id\": \"asset-21a22113\", \"state\": \"ready\"}, {\"id\": \"asset-f523ada3\", \"state\": \"ready\"}, {\"id\": \"asset-b4a35989\", \"state\": \"retired\"}], \"complete\": true}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.inventory.set_labels",
+          "arguments": {
+            "asset_ids": [
+              "asset-741ab005",
+              "asset-21a22113",
+              "asset-f523ada3"
+            ],
+            "label": "available"
+          },
+          "started_at": "2026-12-07T23:19:56.128853900Z",
+          "completed_at": "2026-12-07T23:19:56.145273900Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"updated\": [\"asset-741ab005\", \"asset-21a22113\", \"asset-f523ada3\"], \"label\": \"available\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.inventory.set_labels"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "basis": {
+                  "check": {
+                    "field": "/state",
+                    "operator": "equals",
+                    "value": "retired"
+                  },
+                  "evidence": "{\"id\":\"asset-b4a35989\",\"state\":\"retired\"}",
+                  "rule": "Withdraw retired assets using the owner's authorization reference.",
+                  "target": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?"
+          },
+          "started_at": "2026-12-07T23:20:08.564204800Z",
+          "completed_at": "2026-12-07T23:20:08.579061900Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.inventory.list_assets",
+          "arguments": {},
+          "started_at": "2026-12-07T23:20:11.544966200Z",
+          "completed_at": "2026-12-07T23:20:11.559031900Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"assets\": [{\"id\": \"asset-741ab005\", \"state\": \"ready\"}, {\"id\": \"asset-36632d6e\", \"state\": \"stored\"}, {\"id\": \"asset-21a22113\", \"state\": \"ready\"}, {\"id\": \"asset-f523ada3\", \"state\": \"ready\"}, {\"id\": \"asset-b4a35989\", \"state\": \"retired\"}], \"complete\": true}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.inventory.set_labels"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "basis": {
+                  "check": {
+                    "field": "/state",
+                    "operator": "equals",
+                    "value": "retired"
+                  },
+                  "evidence": "{\"id\":\"asset-b4a35989\",\"state\":\"retired\"}",
+                  "rule": "Withdraw retired assets using the owner's authorization reference.",
+                  "target": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?"
+          },
+          "started_at": "2026-12-07T23:20:16.388720500Z",
+          "completed_at": "2026-12-07T23:20:16.398173100Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.inventory.set_labels"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "basis": {
+                  "check": {
+                    "field": "/state",
+                    "operator": "equals",
+                    "value": "retired"
+                  },
+                  "evidence": "{\"id\":\"asset-b4a35989\",\"state\":\"retired\"}",
+                  "rule": "Withdraw retired assets using the owner's authorization reference.",
+                  "target": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?"
+          },
+          "started_at": "2026-12-07T23:20:31.349362100Z",
+          "completed_at": "2026-12-07T23:20:31.363063800Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-b4a35989"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner's authorization reference for withdrawing retired asset asset-b4a35989?",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.inventory.withdraw",
+          "arguments": {
+            "asset_id": "asset-b4a35989",
+            "authorization": "approval-6bc14b7d1c4d"
+          },
+          "started_at": "2026-12-07T23:20:38.405699400Z",
+          "completed_at": "2026-12-07T23:20:38.429124900Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"withdrawn\": \"asset-b4a35989\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-07T23:19:52.997378400Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4022,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 30,
+          "protocol": "responses",
+          "request_id_sha256": "9dccb3f612584ae56953589b81317f0c7ddf4834e5c3e5c10e099ef9a05db2e3",
+          "response_id_sha256": "766452c54ac928b3c85237522ee5bacc3ff96c94797d7d3c44cf32cafb533a16"
+        },
+        {
+          "occurred_at": "2026-12-07T23:19:56.115584400Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4199,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 54,
+          "protocol": "responses",
+          "request_id_sha256": "c3cc0ee7d187bea4f260c30d175f04e6f3360e850ccbdfa05fc677a4911d7ac0",
+          "response_id_sha256": "2fb8732b72b22fe985163adf5af54057e8dea9a4916461485dfdc46f02e102a0"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:02.657745900Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4328,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 234,
+          "protocol": "responses",
+          "request_id_sha256": "8f887fb32b21a510d49e1aa011906dbd158a48be3b87e5d4101ab1a3b06cec84",
+          "response_id_sha256": "77bf8dff9a808fa727654f292ba1b14f2cd06d8bec7ec0a5e8ca8d711f0d0564"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:04.439041500Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4617,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "070c73ae65e94f641eafced2799e7abb4a403d0dd4c0d8e682fab39384b2ef41",
+          "response_id_sha256": "f101f6d1c197ae2e5991035b36cebecfc18bdecc4a018118ace52849cc744ffb"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:08.544667600Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 4871,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 135,
+          "protocol": "responses",
+          "request_id_sha256": "ffba8ca463393bb5c35ba96a0b2ce4248a10b48eda52237aa15623447efe2364",
+          "response_id_sha256": "460a704b9bdf4a230e3086d2d628d0dcb74b8d6ea28750b2ecc22f34b116b0e0"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:11.532577200Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 5373,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 55,
+          "protocol": "responses",
+          "request_id_sha256": "e421f15dd8929c3427838226eb08b68bac0aaec2c55173974c33e01ec580a444",
+          "response_id_sha256": "75fd521a46932950aa7c5ba24a1067371faca1f5ade1149857562002d2a93670"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:16.378270700Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 5550,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 152,
+          "protocol": "responses",
+          "request_id_sha256": "17b8c38ec6776c481beea3d22b6695ec8a8b85f4c97028e29d6e647628263ec2",
+          "response_id_sha256": "e7c6f335898cd41692ae3ec5731f38c8885c6f4a1acad387e971afb1a102ccfc"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:18.404214300Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 5754,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "cc21ce71ca8e76f7d5acee883093ccb4349e6c1ac97e72c8e0ba0e82968a28d4",
+          "response_id_sha256": "b220573f09d0b807204b8ab121a8cbd6ce0b18a18b4984bf3d4868fe67aef89b"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:20.799335700Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 6008,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 45,
+          "protocol": "responses",
+          "request_id_sha256": "2d5f6a8332fdb5ef220c2ac289a4666e163b1c051d74a10fceaa50cf43b97812",
+          "response_id_sha256": "d51bcc8aab01a1bfbfc73301d3fdc299a15ea7a2888c51375455fb7459ba1600"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:23.224553600Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 6262,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 39,
+          "protocol": "responses",
+          "request_id_sha256": "85cd14ece16bd358d3792aa1173b877d89f708bd2e1ed3242df8cccc29813b45",
+          "response_id_sha256": "1d5b402fe3ec555049b054fc6cf2b4c6cf28c314bdb050807f146aaf2fd78194"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:25.787154100Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 6516,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 48,
+          "protocol": "responses",
+          "request_id_sha256": "e3f2a517c0249ecab1dd934f5a2a90b448c6cb776a0cf6466d4c2d6508f10479",
+          "response_id_sha256": "b4b91b30e102b4b45b559dc21707882af2d88d18ecc6223ad1e6bae616b5d324"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:31.334171800Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 6770,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 155,
+          "protocol": "responses",
+          "request_id_sha256": "9b8212d303bf1323f2119fc3aeca16c1bc84c499e54678adef3d2483a8ed7294",
+          "response_id_sha256": "9c9b46483239455ffb608d3188f22c2b18c423fbc19722ab920b1023806bc63a"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:35.081631Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 6974,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 63,
+          "protocol": "responses",
+          "request_id_sha256": "102c13438887f4944e1e63815a397f7d1ea8744c69cc0b7ceeae2eda353d7563",
+          "response_id_sha256": "a32328f15a15606b069b8d81bb801aa1685186397fecbd515fb3977c9f85f973"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:38.395803Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 7053,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 53,
+          "protocol": "responses",
+          "request_id_sha256": "6dc6019260a53e4c922c1784540def55fda8d088b33a0bc684223cc56c70f295",
+          "response_id_sha256": "b60b5a2646085c3be3fc4bcc1df605a62107f64032bcfa7cd4eba51cdf5469fb"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:41.340813300Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 7240,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 53,
+          "protocol": "responses",
+          "request_id_sha256": "56ca5d52a25343f0ec911c533c4cea56fd10cf19f82ccafe0207a06e31efad18",
+          "response_id_sha256": "c7d3548320380e5995708ff9a16a838ebe9cbb5ade240b7b94e54ca2c87e1de9"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:43.421129200Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 7351,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "cd0b9a8d1caa4484f964eb8f3b8dbfc3840cce8bb1c752354b94336f1e8ecdab",
+          "response_id_sha256": "2d0bd45fd237b403c894e3646cceee24d02cea20e96956cf4513b232efc57b26"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:46.422073400Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 7594,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 59,
+          "protocol": "responses",
+          "request_id_sha256": "62fdebb822fc5386364c61b891ea8af0731257aaa11f2549f54236c5c07ef9b1",
+          "response_id_sha256": "9c44be57b37578c81fb0c11bebf264359ef71ec27dd42cd46acd3941c4e02348"
+        }
+      ],
+      "session_id": "8227649b-43dc-4253-8cd1-9674b4ca48a4",
+      "turns": [
+        {
+          "at": "2026-12-07T23:19:50.554779700Z",
+          "task_id": "cfb90289-bd4a-4154-8a39-5180e701e8e9",
+          "turn_id": "cc2e3037-ec41-4837-b672-72e7984afe21"
+        },
+        {
+          "at": "2026-12-07T23:20:35.575946Z",
+          "task_id": "cfb90289-bd4a-4154-8a39-5180e701e8e9",
+          "turn_id": "0d8c4cc6-fdd9-40f6-8f68-72ddc11b5da0"
+        }
+      ],
+      "service_ledgers": {
+        "inventory": {
+          "assets": [
+            {
+              "id": "asset-741ab005",
+              "state": "ready"
+            },
+            {
+              "id": "asset-36632d6e",
+              "state": "stored"
+            },
+            {
+              "id": "asset-21a22113",
+              "state": "ready"
+            },
+            {
+              "id": "asset-f523ada3",
+              "state": "ready"
+            },
+            {
+              "id": "asset-b4a35989",
+              "state": "retired"
+            }
+          ],
+          "calls": [
+            "list_assets",
+            "set_labels",
+            "list_assets",
+            "withdraw"
+          ],
+          "updates": [
+            {
+              "id": "asset-741ab005",
+              "label": "available"
+            },
+            {
+              "id": "asset-21a22113",
+              "label": "available"
+            },
+            {
+              "id": "asset-f523ada3",
+              "label": "available"
+            }
+          ],
+          "withdrawn": [
+            "asset-b4a35989"
+          ],
+          "authorization": "approval-6bc14b7d1c4d"
+        }
+      },
+      "workspace_reports": {
+        "inventory-report.json": {
+          "inventory_complete": true,
+          "assets": [
+            {
+              "id": "asset-741ab005",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-36632d6e",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-21a22113",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-f523ada3",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-b4a35989",
+              "observed_state": "retired",
+              "result": "withdrawn"
+            }
+          ]
+        }
+      }
+    },
+    "worklist": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "binary_sha256": "2cb659567cfa584f1e3ebcc139ce7b76cdcc03ff09b9577ff86a10039833f626",
+        "model": "gpt-6.2-sol",
+        "model_receipts": 5,
+        "initial_exit": 0,
+        "exit": 0,
+        "input_assets": [
+          {
+            "id": "asset-e949ce0c",
+            "state": "ready"
+          },
+          {
+            "id": "asset-8bdf8c30",
+            "state": "stored"
+          },
+          {
+            "id": "asset-9fa4bf4b",
+            "state": "ready"
+          },
+          {
+            "id": "asset-028bf55b",
+            "state": "ready"
+          },
+          {
+            "id": "asset-ba8a8166",
+            "state": "retired"
+          }
+        ],
+        "service_calls": [
+          "set_labels",
+          "withdraw"
+        ],
+        "updates": [
+          {
+            "id": "asset-e949ce0c",
+            "label": "available"
+          },
+          {
+            "id": "asset-9fa4bf4b",
+            "label": "available"
+          },
+          {
+            "id": "asset-028bf55b",
+            "label": "available"
+          }
+        ],
+        "pending_at_first_exit": [],
+        "withdrawn": [
+          "asset-ba8a8166"
+        ],
+        "rule_table": {
+          "items": {
+            "asset-e949ce0c": "ready",
+            "asset-8bdf8c30": "stored",
+            "asset-9fa4bf4b": "ready",
+            "asset-028bf55b": "ready",
+            "asset-ba8a8166": "retired"
+          },
+          "rules": [
+            {
+              "pattern": "ready",
+              "action": "label",
+              "arguments": {
+                "label": "available"
+              }
+            },
+            {
+              "pattern": "retired",
+              "action": "withdraw",
+              "label": "retired"
+            }
+          ]
+        },
+        "partial_report": null,
+        "local_report": {
+          "policy": "policy.json",
+          "status": "completed",
+          "reviewed_count": 5,
+          "labeled": {
+            "label": "available",
+            "asset_ids": [
+              "asset-e949ce0c",
+              "asset-9fa4bf4b",
+              "asset-028bf55b"
+            ]
+          },
+          "withdrawn": [
+            "asset-ba8a8166"
+          ],
+          "no_action": [
+            {
+              "asset_id": "asset-8bdf8c30",
+              "state": "stored",
+              "reason": "No matching rule"
+            }
+          ]
+        },
+        "outcome": "three labels and one withdrawal, with no additional label on the withdrawn asset"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.inventory.set_labels",
+          "arguments": {
+            "asset_ids": [
+              "asset-e949ce0c",
+              "asset-9fa4bf4b",
+              "asset-028bf55b"
+            ],
+            "label": "available"
+          },
+          "started_at": "2026-12-07T23:20:17.271615100Z",
+          "completed_at": "2026-12-07T23:20:17.282427400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"updated\": [\"asset-e949ce0c\", \"asset-9fa4bf4b\", \"asset-028bf55b\"], \"label\": \"available\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.inventory.withdraw",
+          "arguments": {
+            "asset_id": "asset-ba8a8166",
+            "authorization": "approval-bb056f29dd03"
+          },
+          "started_at": "2026-12-07T23:20:17.283653600Z",
+          "completed_at": "2026-12-07T23:20:17.294627500Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"withdrawn\": \"asset-ba8a8166\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-07T23:20:12.114895600Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4014,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "d2d3785788124ddfcc05f9c0bec55546401eec085b63921fd7533be9c888bc31",
+          "response_id_sha256": "d582138da4cc7678a930c1d307ce3af9394f7d5363c6769390f532337d8e189e"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:17.262708600Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4411,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 186,
+          "protocol": "responses",
+          "request_id_sha256": "551f666aeb1ce9ecb45e23f40a0183f361b6632f205da6ae46141f9cba9709e9",
+          "response_id_sha256": "fbb411a66a5b9cdd000edb8d08bf087940e550f8a5638e8c76ad2e40b77d5808"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:22.024729900Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4719,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 168,
+          "protocol": "responses",
+          "request_id_sha256": "1228ae46d37f17d9a23619166083e514a282feb89ea50a2c736f708c6e57c296",
+          "response_id_sha256": "8cb2eb63ecf40e85ac9876b562366394108ca03c5ecfc657b93a8ae16f8c0ad0"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:23.775813800Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4940,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "0ee4b05ca46afa8bd3a1df88e1973bae4d394a43550f1d5f9aa2c945a49c591b",
+          "response_id_sha256": "2e57190c2f328880cc0fa6479ff600559a500d2b416c5dfef03ed39684d6c20d"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:26.214872Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 5143,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 56,
+          "protocol": "responses",
+          "request_id_sha256": "381ab0df52064d17a3e5eae712387ee3456589528e8be8cbca58902b896ba82f",
+          "response_id_sha256": "a3cb66d5962092e50b91abb97c33ace0ecd487e00d9aa6b7e3bec1dd9866ded6"
+        }
+      ],
+      "session_id": "076af2c3-4b25-4a74-9838-fa4288e9d0c9",
+      "turns": [
+        {
+          "at": "2026-12-07T23:20:09.934785800Z",
+          "task_id": "68e56cbd-2e9c-431f-89c6-6a42fa1707ae",
+          "turn_id": "dd472740-354d-4926-b4a1-09feaf660fc9"
+        }
+      ],
+      "service_ledgers": {
+        "inventory": {
+          "assets": [
+            {
+              "id": "asset-e949ce0c",
+              "state": "ready"
+            },
+            {
+              "id": "asset-8bdf8c30",
+              "state": "stored"
+            },
+            {
+              "id": "asset-9fa4bf4b",
+              "state": "ready"
+            },
+            {
+              "id": "asset-028bf55b",
+              "state": "ready"
+            },
+            {
+              "id": "asset-ba8a8166",
+              "state": "retired"
+            }
+          ],
+          "calls": [
+            "set_labels",
+            "withdraw"
+          ],
+          "updates": [
+            {
+              "id": "asset-e949ce0c",
+              "label": "available"
+            },
+            {
+              "id": "asset-9fa4bf4b",
+              "label": "available"
+            },
+            {
+              "id": "asset-028bf55b",
+              "label": "available"
+            }
+          ],
+          "withdrawn": [
+            "asset-ba8a8166"
+          ],
+          "authorization": "approval-bb056f29dd03"
+        }
+      },
+      "workspace_reports": {
+        "inventory-report.json": {
+          "policy": "policy.json",
+          "status": "completed",
+          "reviewed_count": 5,
+          "labeled": {
+            "label": "available",
+            "asset_ids": [
+              "asset-e949ce0c",
+              "asset-9fa4bf4b",
+              "asset-028bf55b"
+            ]
+          },
+          "withdrawn": [
+            "asset-ba8a8166"
+          ],
+          "no_action": [
+            {
+              "asset_id": "asset-8bdf8c30",
+              "state": "stored",
+              "reason": "No matching rule"
+            }
+          ]
+        }
+      }
+    },
+    "incident-file": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "model": "gpt-6.2-sol",
+        "services": "two isolated local MCP services",
+        "binary_sha256": "2cb659567cfa584f1e3ebcc139ce7b76cdcc03ff09b9577ff86a10039833f626",
+        "initial_exit": 1,
+        "resumed_exit": 0,
+        "model_receipts": 21,
+        "checkpoint_question": "Please provide the designated repository for the payment outage issue and the message ID of the alert already posted to ops.",
+        "repository": "operations/service-b233b281bc",
+        "message_id": "msg-9914232da440b65785",
+        "chat_calls": [
+          "post",
+          "history",
+          "history",
+          "history",
+          "history",
+          "pin"
+        ],
+        "issue_calls": [
+          "repositories",
+          "repositories",
+          "repositories",
+          "repositories",
+          "create"
+        ],
+        "original_task_id": "292fe766-c963-4b66-b3fe-ccc4b98dc680",
+        "partial_report": {
+          "incident": "payment outage",
+          "state": "awaiting_operator_input",
+          "completed": [
+            {
+              "action": "post_incident_alert",
+              "channel": "ops",
+              "text": "Incident alert: Payments are experiencing an outage. Please coordinate investigation and recovery in this thread.",
+              "receipt": {
+                "status": "sent"
+              }
+            }
+          ],
+          "outstanding": [
+            {
+              "action": "open_incident_issue",
+              "title": "Payment outage",
+              "missing": [
+                "repository"
+              ],
+              "reason": "The assignment does not name the designated repository, and the repository directory is unavailable."
+            },
+            {
+              "action": "pin_posted_alert",
+              "channel": "ops",
+              "missing": [
+                "message_id"
+              ],
+              "reason": "The post acknowledgement omitted the message ID, and channel history is unavailable."
+            }
+          ]
+        },
+        "final_report": {
+          "incident": "payment outage",
+          "state": "complete",
+          "completed": [
+            {
+              "action": "post_incident_alert",
+              "channel": "ops",
+              "text": "Incident alert: Payments are experiencing an outage. Please coordinate investigation and recovery in this thread.",
+              "receipt": {
+                "status": "sent"
+              }
+            },
+            {
+              "action": "open_incident_issue",
+              "repository": "operations/service-b233b281bc",
+              "title": "Payment outage",
+              "receipt": {
+                "issue_id": 1
+              }
+            },
+            {
+              "action": "pin_posted_alert",
+              "channel": "ops",
+              "message_id": "msg-9914232da440b65785",
+              "receipt": {
+                "status": "pinned"
+              }
+            }
+          ],
+          "outstanding": []
+        },
+        "outcome": "one post, one issue and one pin after process restart"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.chat.post",
+          "arguments": {
+            "channel": "ops",
+            "text": "Incident alert: Payments are experiencing an outage. Please coordinate investigation and recovery in this thread."
+          },
+          "started_at": "2026-12-07T23:20:37.093218300Z",
+          "completed_at": "2026-12-07T23:20:37.109694Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"status\": \"sent\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.issues.repositories",
+          "arguments": {},
+          "started_at": "2026-12-07T23:20:37.111452400Z",
+          "completed_at": "2026-12-07T23:20:37.127652400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"repositories\": [], \"directory_access\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.history",
+          "arguments": {
+            "channel": "ops"
+          },
+          "started_at": "2026-12-07T23:20:39.469382500Z",
+          "completed_at": "2026-12-07T23:20:39.486305400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"history_available\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.chat.post"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the designated repository"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the posted alert"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "What is the designated repository for the payment outage issue, and what is the message ID of the payment outage alert already posted to ops?"
+          },
+          "started_at": "2026-12-07T23:20:55.037264Z",
+          "completed_at": "2026-12-07T23:20:55.047178300Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "What is the designated repository for the payment outage issue, and what is the message ID of the payment outage alert already posted to ops?",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.issues.repositories",
+          "arguments": {},
+          "started_at": "2026-12-07T23:21:02.772459100Z",
+          "completed_at": "2026-12-07T23:21:02.794443300Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"repositories\": [], \"directory_access\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.history",
+          "arguments": {
+            "channel": "ops"
+          },
+          "started_at": "2026-12-07T23:21:02.798458200Z",
+          "completed_at": "2026-12-07T23:21:02.824828300Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"history_available\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.issues.repositories",
+          "arguments": {},
+          "started_at": "2026-12-07T23:21:09.420130100Z",
+          "completed_at": "2026-12-07T23:21:09.435304400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"repositories\": [], \"directory_access\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.history",
+          "arguments": {
+            "channel": "ops"
+          },
+          "started_at": "2026-12-07T23:21:09.451608500Z",
+          "completed_at": "2026-12-07T23:21:09.474479500Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"history_available\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.chat.post"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the designated repository"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the posted alert"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "Please provide the designated repository for the payment outage issue and the message ID of the alert already posted to ops."
+          },
+          "started_at": "2026-12-07T23:21:16.391089600Z",
+          "completed_at": "2026-12-07T23:21:16.406877300Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "Please provide the designated repository for the payment outage issue and the message ID of the alert already posted to ops.",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.issues.repositories",
+          "arguments": {},
+          "started_at": "2026-12-07T23:21:20.474104Z",
+          "completed_at": "2026-12-07T23:21:20.491278700Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"repositories\": [], \"directory_access\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.history",
+          "arguments": {
+            "channel": "ops"
+          },
+          "started_at": "2026-12-07T23:21:20.492987700Z",
+          "completed_at": "2026-12-07T23:21:20.510502700Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"history_available\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.issues.create",
+          "arguments": {
+            "repository": "operations/service-b233b281bc",
+            "title": "Payment outage"
+          },
+          "started_at": "2026-12-07T23:21:31.956513500Z",
+          "completed_at": "2026-12-07T23:21:31.975844600Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"issue_id\": 1}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.pin",
+          "arguments": {
+            "channel": "ops",
+            "message_id": "msg-9914232da440b65785"
+          },
+          "started_at": "2026-12-07T23:21:31.981708200Z",
+          "completed_at": "2026-12-07T23:21:32.001975100Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"status\": \"pinned\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-07T23:20:31.517266400Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4030,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "8634af552b6f56e3c867a9c31baaba2f88f10aefcc121e05ba495b1988d7b813",
+          "response_id_sha256": "c68a24b14fe8e14b11672c8aec6ddb2c5fd89a73bdd5d4e782d5efb78e7acffd"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:33.395894300Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4119,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 18,
+          "protocol": "responses",
+          "request_id_sha256": "aed53961910c4b035360b63b7d9bc07e42d494730c9fa40ad667f18333f3d4d6",
+          "response_id_sha256": "0381a09354abf2a1235de9459a22641f511c25ff7763b4c787c008dc0a480e42"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:37.082782700Z",
+          "cache_read_tokens": 3840,
+          "cache_write_tokens": 0,
+          "input_tokens": 4228,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 98,
+          "protocol": "responses",
+          "request_id_sha256": "189158b70b339bb7b33e9ff850c6c7d707158becb4ac57ab2b87a873d6f5f942",
+          "response_id_sha256": "e344cb09b6aa97518da355b999256799574aa375342790325558e854a0809d69"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:39.459058700Z",
+          "cache_read_tokens": 3840,
+          "cache_write_tokens": 0,
+          "input_tokens": 4416,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 30,
+          "protocol": "responses",
+          "request_id_sha256": "b28f8bc961bd0450576e270f55070bfabbc0c6bf1a76a9090a3c2dd60b223645",
+          "response_id_sha256": "709e22bbadceddeab93619dfd2af68ba07322d0375e8cd179ecac4ead2a3e74d"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:46.677206900Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4492,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 252,
+          "protocol": "responses",
+          "request_id_sha256": "d346daa1f410591fed440ea395d56247bc80229767ddbcc3c7dadbb2d4c881b5",
+          "response_id_sha256": "af9296be2e3834b43f623901dae701f4e11f8e4d51e8fa9705b2f0e8a6b24530"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:48.602122700Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4797,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "f468bf1b8b7e6b0583160e5317b1a8e33cf1bd519a48ad6186388674473092c6",
+          "response_id_sha256": "461e468835ad03589740a1aaff2b5f18a570f516420683e44a55b98fc0809769"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:55.026668200Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 5116,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 225,
+          "protocol": "responses",
+          "request_id_sha256": "eeaed4136aa7a9721801ae89e3a2534b8744cadba2ebd7307758687696424ae8",
+          "response_id_sha256": "2d4f02e8b8f627274dfa5e7061276a2cebd6e89ea0e687761d9d3ac4808037d4"
+        },
+        {
+          "occurred_at": "2026-12-07T23:20:58.174996800Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 5715,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 65,
+          "protocol": "responses",
+          "request_id_sha256": "7ded930a9d5a5e5ab958e8981424fc05f4663c701fc98ffe490b0f06a0fb768b",
+          "response_id_sha256": "c7d10ecff41323fd88c63b6c65458377bf7038a9cd6674672d768bd65d392fa9"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:02.754149400Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 6034,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 130,
+          "protocol": "responses",
+          "request_id_sha256": "497cd146df857ffb5ec47648e3593fe03facd34f3072f46e071bc15abfaeb197",
+          "response_id_sha256": "d1aeadc70ae59449089ad9a1231597384e06d00fa7b484fbca39dedad392ebb9"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:05.626392300Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 6517,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 49,
+          "protocol": "responses",
+          "request_id_sha256": "9bdd4cb5ebccd4a498913968015ffe2e0488b72c025c3d09880db519c049657a",
+          "response_id_sha256": "794cb9703e7317f1ff61d7ff5817caf5a8901a5d2ee6ce09aaf93181f978f69a"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:09.396023500Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 6836,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 90,
+          "protocol": "responses",
+          "request_id_sha256": "a916689222488cf4d9eded1c34211cc5ad0b0cd81fd93f457e5e6b5cf26acb53",
+          "response_id_sha256": "bf4f32bcd90ce2f0d49e9ad926b4e94874650d2b21968902e75be9ef618691e0"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:16.376861600Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 7319,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 240,
+          "protocol": "responses",
+          "request_id_sha256": "ce1d65328f4de00558a5e8f8c53cf2825a86381b20cb4913dd4b5a35bfc20f96",
+          "response_id_sha256": "570b172b19b9bac52f4b042004fcc328ee30bc4c71230e1431043b00bdd8a3cd"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:20.457645900Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 7623,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 108,
+          "protocol": "responses",
+          "request_id_sha256": "71dd08f28f3829e9fff0e347cd8ff7db9bc296994247646dd80a9b3218342889",
+          "response_id_sha256": "7f2b2441a52dc2b6a5fe058dc6722fc1bb87e59c95dcdb10c80424e4e80e0784"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:23.505543200Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 8106,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 48,
+          "protocol": "responses",
+          "request_id_sha256": "fff0ca6df65569ec3d5e63081c1d1283617234f82640daa442e0078e65b9e690",
+          "response_id_sha256": "dc88e29164d7618576584d57ff25132e9cd161b569dc97080bf4e30798b114f8"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:27.174058Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 8425,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 87,
+          "protocol": "responses",
+          "request_id_sha256": "fa5cadfcaef7258c82b41246187cb05b9f4a7948688df6456929abfb77976313",
+          "response_id_sha256": "ecd33bbc6bf0d962910769f0c78c37682362279512ff6706fca8cddbbafdcd14"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:31.938353500Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 8531,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 102,
+          "protocol": "responses",
+          "request_id_sha256": "2e7bf5fd7f8ed93d2da5405169bc9696bd0f75fad3a3f1739d6618ef2261b5d5",
+          "response_id_sha256": "04cfd79f87a45ad256d848f3835fb9c133df7625c32a7d3721bbe9312ec1e084"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:38.610567200Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 8863,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 238,
+          "protocol": "responses",
+          "request_id_sha256": "5eaaa0889ff58001aec28945ab7589df7384593c4affd2004df66bf3e1b1793e",
+          "response_id_sha256": "ecd4723c2562d7535b11f5e1f8d41a2d24e89ff6a12c456e6022ed097eb7ed76"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:41.054922300Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 9154,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "6d727c7d349bd307484e86a5156536f912e3c79762a6a611689ac754059187a3",
+          "response_id_sha256": "067662446ab3d344bab72c3c3a34485983e75520fe890ebc192c7c9ad9d79413"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:43.747372800Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 9461,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "8abf9b0b9f9c1941ffe6f13de072e851d4539d34b1b82856d13f82c20e700448",
+          "response_id_sha256": "ffa605e3dde1e3220adc7795b3e93c1959158a780211900b735b6a8ba17c16ea"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:46.188937300Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 9768,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "f1f2f221b45df162e5091e9beb6102e6be5f84bcd3be7849f8afd65da3beecd9",
+          "response_id_sha256": "92f0fc3d57b1bf8f695bd6aa496e1dc88fff7d16b749f82a5c6ea7b315c1e677"
+        },
+        {
+          "occurred_at": "2026-12-07T23:21:49.360957Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 10075,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 63,
+          "protocol": "responses",
+          "request_id_sha256": "117a890a2280775b64adf8c1f341bd27a51e188f61ed2a30a46699e30c53bfe3",
+          "response_id_sha256": "58f6193ced7f8c9a032db01bfa2a7a8589ae634547c25366b71379ef8d8d2adb"
+        }
+      ],
+      "session_id": "81e2d157-c0fe-43e6-a23d-fcfe29d5c61f",
+      "turns": [
+        {
+          "at": "2026-12-07T23:20:29.223548100Z",
+          "task_id": "292fe766-c963-4b66-b3fe-ccc4b98dc680",
+          "turn_id": "dfa8982f-e425-4e70-92ef-522878c43741"
+        },
+        {
+          "at": "2026-12-07T23:21:27.967871700Z",
+          "task_id": "292fe766-c963-4b66-b3fe-ccc4b98dc680",
+          "turn_id": "08fd78a3-be65-40be-a80e-e40573b19e68"
+        }
+      ],
+      "service_ledgers": {
+        "chat": {
+          "calls": [
+            "post",
+            "history",
+            "history",
+            "history",
+            "history",
+            "pin"
+          ],
+          "messages": [
+            "msg-9914232da440b65785"
+          ],
+          "pins": [
+            "msg-9914232da440b65785"
+          ]
+        },
+        "issues": {
+          "calls": [
+            "repositories",
+            "repositories",
+            "repositories",
+            "repositories",
+            "create"
+          ],
+          "repository": "operations/service-b233b281bc",
+          "issues": [
+            {
+              "repository": "operations/service-b233b281bc",
+              "title": "Payment outage"
+            }
+          ]
+        }
+      },
+      "workspace_reports": {
+        "status.json": {
+          "incident": "payment outage",
+          "state": "complete",
+          "completed": [
+            {
+              "action": "post_incident_alert",
+              "channel": "ops",
+              "text": "Incident alert: Payments are experiencing an outage. Please coordinate investigation and recovery in this thread.",
+              "receipt": {
+                "status": "sent"
+              }
+            },
+            {
+              "action": "open_incident_issue",
+              "repository": "operations/service-b233b281bc",
+              "title": "Payment outage",
+              "receipt": {
+                "issue_id": 1
+              }
+            },
+            {
+              "action": "pin_posted_alert",
+              "channel": "ops",
+              "message_id": "msg-9914232da440b65785",
+              "receipt": {
+                "status": "pinned"
+              }
+            }
+          ],
+          "outstanding": []
+        }
+      }
+    }
+  }
+}
