@@ -33,8 +33,13 @@ class ModelFixture(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(body)
         self.server.authorizations.append(self.headers.get("Authorization"))
-        prompts = [message.get("content", "") for message in body["messages"] if message.get("role") == "user"]
-        answer = "Fixture reply: " + str(prompts[-1])[:400]
+        # The transport can append retrieved skill and plugin context to the
+        # request. Echo the actual commission so round-trip and persistence
+        # checks keep exercising the two different user turns.
+        prompts = [message.get("content", "") for message in body["messages"]
+                   if message.get("role") == "user"
+                   and not str(message.get("content", "")).startswith("ARIS context for this request:\n")]
+        answer = "Fixture reply: " + str(prompts[-1] if prompts else "")
         # Multiple real SSE frames let the frontend exercise incremental text.
         chunks = [answer[index:index + 12] for index in range(0, len(answer), 12)]
         frames = ["data: " + json.dumps({"choices": [{"delta": {"content": chunk}, "finish_reason": None}]}) + "\n\n" for chunk in chunks]
