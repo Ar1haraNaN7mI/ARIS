@@ -1,5 +1,7 @@
 # ARIS
 
+<img align="right" src="docs/assets/aris-repository.png" alt="戴耳机的卡通角色" width="96" />
+
 <img src="docs/assets/aris-emblem.svg" alt="ARIS" width="80" />
 
 面向研究、写作、数据分析、运营、编程和浏览器工作的多智能体 Harness。Rust 运行时、终端 CLI、React 工作台与 Windows 原生窗口共用一套任务和会话状态。
