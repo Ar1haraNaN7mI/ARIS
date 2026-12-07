@@ -2,6 +2,7 @@ const tools = {
   skill_load: ["skillLoad", "加载技能"], skill_search: ["skillSearch", "搜索技能"],
   skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
   plugin_search: ["pluginSearch", "搜索插件"], plugin_list: ["catalog", "插件目录"],
+  mcp_search: ["mcpSearch", "查找 MCP 工具"],
   plugin_install: ["install", "安装插件"], plugin_reload: ["reload", "重载插件"], plugin_unload: ["unload", "卸载插件"],
   read_file: ["fileRead", "读取文件"], write_file: ["fileWrite", "写入文件"], create_file: ["fileWrite", "创建文件"],
   edit_file: ["edit", "编辑文件"], apply_patch: ["edit", "应用补丁"],
@@ -18,7 +19,7 @@ const browserActions = {
   drag: ["drag", "拖动"], wait: ["wait", "等待页面"], new_page: ["newPage", "新建标签页"],
   select_page: ["tabs", "切换标签页"], screenshot: ["screenshot", "截取页面"],
 } as const;
-export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0] | "pluginRun" | "tool";
+export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0] | "pluginRun" | "mcpRun" | "tool";
 export type ToolView = { kind: ToolKind; glyph?: ToolKind; name: string; label: string; title: string };
 export type ToolState = "running" | "success" | "failed" | "returned" | "unconfirmed";
 export const toolStateLabels: Record<ToolState, string> = {
@@ -39,9 +40,12 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
   // Native plugin names use dots. Some OpenAI-compatible clients encode
   // namespace separators as underscores. Catalog commands take precedence.
   const plugin = !builtIn && /^plugin(?:\.|__?)(.+?)(?:\.|__?)(.+)$/.test(name);
+  const mcp = /^mcp\.([^.]+)\.(.+)$/.exec(name);
   const [kind, action] = builtIn ?? (plugin ? ["pluginRun", "运行插件"] :
+    mcp ? ["mcpRun", "MCP"] :
     name.startsWith("browser_") ? ["browser", "操作浏览器"] : ["tool", name || "工具调用"]);
   const target = kind === "skillLoad" && typeof fields.name === "string" ? fields.name :
+    mcp ? `${mcp[1]}.${mcp[2]}` : kind === "mcpSearch" && typeof fields.query === "string" ? fields.query :
     plugin ? name.replace(/^plugin(?:\.|__?)/, "") : kind === "browser" ? name : "";
   const label = target ? `${action} · ${target}` : action;
   const operation = name.split(/[._]+/).pop();

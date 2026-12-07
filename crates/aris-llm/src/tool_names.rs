@@ -1,4 +1,4 @@
-//! Keep plugin namespaces in the workspace while sending portable function names on the wire.
+//! Keep tool namespaces in the workspace while sending portable function names on the wire.
 use crate::types::{ChatMessage, ToolCallDelta, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -9,8 +9,13 @@ pub(crate) struct ProviderTools<'a> {
     canonical: HashMap<String, &'a str>,
 }
 
-fn plugin_alias(name: &str) -> Option<String> {
-    let path = name.strip_prefix("plugin.")?;
+fn provider_alias(name: &str) -> Option<String> {
+    let (namespace, path) = name.split_once('.')?;
+    let prefix = match namespace {
+        "plugin" => "ext",
+        "mcp" => "mcp",
+        _ => return None,
+    };
     let readable: String = path
         .chars()
         .take(36)
@@ -23,7 +28,7 @@ fn plugin_alias(name: &str) -> Option<String> {
         })
         .collect();
     let digest = Sha256::digest(name.as_bytes());
-    Some(format!("ext_{readable}_{:.20}", format!("{digest:x}")))
+    Some(format!("{prefix}_{readable}_{:.20}", format!("{digest:x}")))
 }
 
 impl<'a> ProviderTools<'a> {
@@ -31,7 +36,7 @@ impl<'a> ProviderTools<'a> {
         let mut specs: Cow<'_, [ToolSpec]> = Cow::Borrowed(tools);
         let mut canonical = HashMap::new();
         for (i, tool) in tools.iter().enumerate() {
-            if let Some(alias) = plugin_alias(&tool.function.name) {
+            if let Some(alias) = provider_alias(&tool.function.name) {
                 specs.to_mut()[i].function.name = alias.clone();
                 canonical.insert(alias, tool.function.name.as_str());
             }
@@ -50,7 +55,7 @@ impl<'a> ProviderTools<'a> {
                     .function
                     .as_ref()
                     .and_then(|f| f.name.as_deref())
-                    .and_then(plugin_alias)
+                    .and_then(provider_alias)
                 {
                     let target = &mut result.to_mut()[i].tool_calls.as_mut().unwrap()[j];
                     target.function.as_mut().unwrap().name = Some(alias);
@@ -86,8 +91,16 @@ mod tests {
     use super::*;
     use crate::types::{FunctionCallDelta, ToolFunctionSpec};
     #[test]
-    fn plugin_schema_call_and_prior_turns_keep_the_same_portable_identity() {
-        let name = "plugin.广告日报.campaign-metrics.calculate_totals";
+    fn namespaced_calls_and_prior_turns_keep_the_same_portable_identity() {
+        for name in [
+            "plugin.广告日报.campaign-metrics.calculate_totals",
+            "mcp.广告日报.campaign-metrics.calculate_totals",
+        ] {
+            check_roundtrip(name);
+        }
+    }
+
+    fn check_roundtrip(name: &str) {
         let spec = ToolSpec {
             kind: "function".into(),
             function: ToolFunctionSpec {
@@ -105,7 +118,10 @@ mod tests {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         );
-        assert_ne!(alias, &plugin_alias(&name.replace("广告", "每日")).unwrap());
+        assert_ne!(
+            alias,
+            &provider_alias(&name.replace("广告", "每日")).unwrap()
+        );
         let mut calls = vec![ToolCallDelta {
             function: Some(FunctionCallDelta {
                 name: Some(alias.clone()),

@@ -121,7 +121,7 @@ pub async fn launch(
         Service::Owned(listener) => {
             crate::web_host::validate_frontend_assets(assets.as_deref())?;
             let authority = listener.local_addr()?.to_string();
-            let boot = crate::boot_tui(workspace, config_path, cli)?;
+            let boot = crate::boot_tui(workspace, config_path, cli).await?;
             crate::apply_cli_overrides(&boot.runtime, cli)?;
             let handle = tokio::spawn(crate::web_host::serve_harness(
                 boot.runtime,

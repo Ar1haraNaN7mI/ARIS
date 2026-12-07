@@ -6,6 +6,7 @@ mod extension_install;
 mod harness_extensions;
 mod harness_settings;
 mod kei_import;
+mod local_mcp;
 mod mcp_server;
 mod model_service;
 mod sim_optimizer;
@@ -594,6 +595,8 @@ enum TaskCmd {
 enum McpCmd {
     /// List configured MCP servers
     List,
+    /// Connect to enabled local stdio servers and list their native tool names
+    Tools,
     /// Add a stdio MCP server: aris mcp add <name> -- <cmd> [args...]
     Add {
         name: String,
@@ -760,6 +763,7 @@ fn desktop_entry_point() -> bool {
 }
 
 fn cli_main() -> Result<()> {
+    local_mcp::capture_launch_profile();
     load_dotenv_files();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
@@ -859,7 +863,7 @@ async fn run(cli: Cli) -> Result<()> {
             task,
             session,
         }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             let subject = team
                 .as_deref()
                 .map(|id| ("team", id))
@@ -873,19 +877,19 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Some(Commands::Models) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             let result = team_service::dispatch(boot.runtime, "kei/models", &serde_json::json!({}))
                 .await
                 .unwrap()?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Some(Commands::Team { action }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             run_team_command(boot.runtime, action).await?;
         }
         Some(Commands::Computer { action }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             computer_control::run(boot.runtime, action).await?;
         }
@@ -912,13 +916,13 @@ async fn run(cli: Cli) -> Result<()> {
             else {
                 return Ok(());
             };
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             web_host::serve_harness(boot.runtime, listener, assets, interactive && !no_open)
                 .await?;
         }
         None => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let has_key = llm_ready(&boot.runtime);
             let opts = TuiOptions {
@@ -935,7 +939,7 @@ async fn run(cli: Cli) -> Result<()> {
             run_tui(boot.runtime, opts).await?;
         }
         Some(Commands::Tui { session }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let has_key = llm_ready(&boot.runtime);
             let opts = TuiOptions {
@@ -952,7 +956,7 @@ async fn run(cli: Cli) -> Result<()> {
             run_tui(boot.runtime, opts).await?;
         }
         Some(Commands::Headless { prompt, session }) => {
-            let boot = boot_foreground(&workspace, config_path.as_ref())?;
+            let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
             run_headless(boot.runtime, prompt, session, false, None, None).await?;
@@ -963,7 +967,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             last_message_file,
         }) => {
-            let boot = boot_foreground(&workspace, config_path.as_ref())?;
+            let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
             run_headless(boot.runtime, prompt, session, json, last_message_file, None).await?;
@@ -975,7 +979,7 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             last_message_file,
         }) => {
-            let boot = boot_foreground(&workspace, config_path.as_ref())?;
+            let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
             let store = &boot.runtime.sessions;
@@ -999,7 +1003,7 @@ async fn run(cli: Cli) -> Result<()> {
             .await?;
         }
         Some(Commands::Fork { id, last }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let store = &boot.runtime.sessions;
             let source_id = if last || id.is_none() {
@@ -1030,19 +1034,19 @@ async fn run(cli: Cli) -> Result<()> {
             run_tui(boot.runtime, opts).await?;
         }
         Some(Commands::Archive { session }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             boot.runtime.sessions.set_archived(&session, true)?;
             println!("archived {session}");
         }
         Some(Commands::Unarchive { session }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             boot.runtime.sessions.set_archived(&session, false)?;
             println!("unarchived {session}");
         }
         Some(Commands::Delete { session, force }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             delete_session(&boot.runtime.sessions, &session, force)?;
         }
@@ -1061,12 +1065,14 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Commands::Mcp { action }) => {
             let (_config, outer_home, _workspace_outer) =
                 load_paths(&workspace, config_path.as_ref())?;
-            let mut mcp = load_mcp(&outer_home);
+            let mut mcp = aris_core::mcp::read_mcp(&outer_home)?;
             match action {
                 McpCmd::List => {
                     println!("{}", mcp.list_summary(true));
                 }
+                McpCmd::Tools => local_mcp::describe(&outer_home).await?,
                 McpCmd::Add { name, command } => {
+                    local_mcp::require_launch_profile(&outer_home)?;
                     let mut parts = command.into_iter();
                     let cmd = parts.next().ok_or_else(|| {
                         anyhow::anyhow!("usage: aris mcp add <name> -- <cmd> [args...]")
@@ -1127,7 +1133,7 @@ async fn run(cli: Cli) -> Result<()> {
             commit,
             prompt,
         }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
             let review_prompt = build_review_prompt(
@@ -1246,7 +1252,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Some(Commands::AppServer { listen }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             app_server::run_app_server(boot.runtime, listen).await?;
         }
@@ -1266,7 +1272,7 @@ async fn run(cli: Cli) -> Result<()> {
                         .unwrap_or(5);
                 }
             }
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             run_daemon(boot.runtime, interval, json).await?;
         }
@@ -1286,7 +1292,7 @@ async fn run(cli: Cli) -> Result<()> {
             .await?;
         }
         Some(Commands::Daemon { interval, json }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             run_daemon(boot.runtime, interval, json).await?;
         }
@@ -1297,7 +1303,7 @@ async fn run(cli: Cli) -> Result<()> {
             follow,
             wait_ms,
         }) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             if follow {
                 run_event_follow(boot.runtime, after, limit, json, wait_ms).await?;
@@ -1307,7 +1313,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Some(Commands::McpServer) => {
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             mcp_server::run_mcp_server(boot.runtime).await?;
         }
@@ -1321,7 +1327,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("usage: aris apply <artifact-id-or-path> [--dry-run] [--json]");
                 return Ok(());
             };
-            let boot = boot_full(&workspace, config_path.as_ref())?;
+            let boot = boot_full(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let provider = cloud_provider(&boot.runtime.outer_home, server.as_deref()).await?;
             let outcome = cloud::apply_artifact_with_provider(
@@ -1422,7 +1428,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&backends)?);
             }
             DebugCmd::ModelProfile => {
-                let boot = boot_full(&workspace, config_path.as_ref())?;
+                let boot = boot_full(&workspace, config_path.as_ref()).await?;
                 apply_cli_overrides(&boot.runtime, &cli)?;
                 println!(
                     "{}",
@@ -1430,7 +1436,7 @@ async fn run(cli: Cli) -> Result<()> {
                 );
             }
             DebugCmd::PromptInput { prompt } => {
-                let boot = boot_full(&workspace, config_path.as_ref())?;
+                let boot = boot_full(&workspace, config_path.as_ref()).await?;
                 apply_cli_overrides(&boot.runtime, &cli)?;
                 boot.runtime.sync_model_optimization();
                 let system = boot.runtime.prompt.read().render();
@@ -1449,7 +1455,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         },
         Some(Commands::Resume { id, last, all }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli)?;
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let store = &boot.runtime.sessions;
             let ids = store.list_ids();
@@ -1722,7 +1728,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Some(Commands::Task { action }) => {
-            let boot = boot_foreground(&workspace, config_path.as_ref())?;
+            let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             match action {
                 TaskCmd::List { all, json } => {
@@ -2433,26 +2439,26 @@ async fn run_event_follow(
     Ok(())
 }
 
-fn boot_full(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
+async fn boot_full(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
     let (config, outer_home, workspace_outer) = load_paths(workspace, config_path)?;
-    boot_from_config(workspace, config, outer_home, workspace_outer)
+    boot_from_config(workspace, config, outer_home, workspace_outer).await
 }
 
-fn boot_foreground(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
+async fn boot_foreground(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
     let (mut config, outer_home, workspace_outer) = load_paths(workspace, config_path)?;
     // A one-shot command owns its requested turn. Leave queue dispatch to
     // long-lived hosts so the scheduler cannot race a manual resume here.
     config.agent.scheduler_enabled = false;
-    boot_from_config(workspace, config, outer_home, workspace_outer)
+    boot_from_config(workspace, config, outer_home, workspace_outer).await
 }
 
-fn boot_tui(workspace: &Path, config_path: Option<&PathBuf>, cli: &Cli) -> Result<Boot> {
+async fn boot_tui(workspace: &Path, config_path: Option<&PathBuf>, cli: &Cli) -> Result<Boot> {
     let (config, outer_home, workspace_outer) = load_paths(workspace, config_path)?;
     let _ = cli;
-    boot_from_config(workspace, config, outer_home, workspace_outer)
+    boot_from_config(workspace, config, outer_home, workspace_outer).await
 }
 
-fn boot_from_config(
+async fn boot_from_config(
     workspace: &Path,
     config: AppConfig,
     outer_home: PathBuf,
@@ -2536,6 +2542,16 @@ fn boot_from_config(
         prompt.set_section("learn", runtime.learn.prompt_section("bootstrap"));
     }
 
+    match local_mcp::discover(&runtime.outer_home, tools).await {
+        Ok(reports) => {
+            for (server, result) in reports {
+                if let Err(error) = result {
+                    tracing::warn!(%server, %error, "Local MCP server unavailable");
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "Could not load local MCP configuration"),
+    }
     runtime.start_scheduler();
 
     Ok(Boot {

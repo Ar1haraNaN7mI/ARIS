@@ -1,4 +1,7 @@
 //! Public, credential-free MCP tools using the handshake-based Streamable HTTP revisions.
+use crate::mcp_protocol::{
+    initialize_params, tool_result, valid_server_key, ToolPages, MAX_RESPONSE_BYTES, VERSIONS,
+};
 use crate::{PluginManifest, PluginToolDecl};
 use anyhow::{bail, ensure, Context, Result};
 use eventsource_stream::Eventsource;
@@ -6,13 +9,11 @@ use futures::StreamExt;
 use reqwest::{header, Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
-const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const ACCEPT: &str = "application/json, text/event-stream";
-const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,12 +102,6 @@ fn public_address(ip: IpAddr) -> bool {
     }
 }
 
-fn valid_server_key(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-}
 pub(crate) fn validate_declarations(manifest: &PluginManifest) -> Result<()> {
     for (id, server) in &manifest.mcp_servers {
         ensure!(valid_server_key(id), "invalid MCP server name");
@@ -165,13 +160,7 @@ impl Session {
             session_id: None,
             id: 0,
         };
-        let init = session
-            .rpc(
-                "initialize",
-                Some(json!({"protocolVersion":VERSIONS[0],"capabilities":{},
-            "clientInfo":{"name":"ARIS","version":env!("CARGO_PKG_VERSION")}})),
-            )
-            .await?;
+        let init = session.rpc("initialize", Some(initialize_params())).await?;
         let version = init["protocolVersion"]
             .as_str()
             .context("MCP initialize missing protocolVersion")?;
@@ -331,59 +320,21 @@ impl Session {
             .context("MCP response has no result")
     }
     async fn list(&mut self, server: &str) -> Result<Vec<PluginToolDecl>> {
-        let mut tools = Vec::new();
-        let mut names = HashSet::new();
-        let mut cursors = HashSet::new();
+        let mut pages = ToolPages::default();
         let mut params = None;
         loop {
-            let page = self.rpc("tools/list", params.take()).await?;
-            for item in page["tools"].as_array().context("invalid MCP tools list")? {
-                let name = item["name"].as_str().context("missing MCP tool name")?;
-                ensure!(
-                    !name.trim().is_empty()
-                        && !name.chars().any(char::is_control)
-                        && names.insert(name.to_owned()),
-                    "empty or duplicate MCP tool name"
-                );
-                ensure!(
-                    item["inputSchema"].is_object() && item["inputSchema"]["type"] == "object",
-                    "invalid MCP input schema for {name}"
-                );
-                tools.push(PluginToolDecl {
-                    name: format!("{server}.{name}"),
-                    description: item["description"].as_str().unwrap_or(name).to_owned(),
-                    parameters: item["inputSchema"].clone(),
-                    rhai_fn: None,
-                    mcp_server: Some(server.to_owned()),
-                    mcp_tool: Some(name.to_owned()),
-                });
+            let page = self.rpc("tools/list", params).await?;
+            params = pages.append(server, page)?;
+            if params.is_none() {
+                return Ok(pages.tools);
             }
-            if page["nextCursor"].is_null() {
-                break;
-            }
-            let cursor = page["nextCursor"]
-                .as_str()
-                .context("invalid MCP tools cursor")?;
-            ensure!(
-                cursors.insert(cursor.to_owned()),
-                "MCP tools/list returned a repeated cursor"
-            );
-            params = Some(json!({"cursor":cursor}));
         }
-        Ok(tools)
     }
     async fn call(&mut self, tool: &str, args: Value) -> Result<String> {
         let result = self
             .rpc("tools/call", Some(json!({"name":tool,"arguments":args})))
             .await?;
-        ensure!(
-            result["content"].is_array(),
-            "MCP tool returned no content array"
-        );
-        if result["isError"] == true {
-            bail!("MCP tool reported an error: {}", result["content"]);
-        }
-        Ok(serde_json::to_string(&result)?)
+        tool_result(result)
     }
 }
 

@@ -46,18 +46,24 @@ pub fn mcp_path(outer_home: &Path) -> PathBuf {
 }
 
 pub fn load_mcp(outer_home: &Path) -> McpConfig {
+    read_mcp(outer_home).unwrap_or_default()
+}
+
+pub fn read_mcp(outer_home: &Path) -> Result<McpConfig> {
     let path = mcp_path(outer_home);
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or_default()
+    match fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text)
+            .map_err(|_| anyhow::anyhow!("Invalid MCP configuration at {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(McpConfig::default()),
+        Err(error) => Err(error).with_context(|| format!("Read {}", path.display())),
+    }
 }
 
 pub fn save_mcp(outer_home: &Path, cfg: &McpConfig) -> Result<PathBuf> {
     fs::create_dir_all(outer_home)?;
     let path = mcp_path(outer_home);
     let text = toml::to_string_pretty(cfg).context("serialize mcp")?;
-    fs::write(&path, text)?;
+    crate::settings::atomic_write(&path, text.as_bytes())?;
     Ok(path)
 }
 

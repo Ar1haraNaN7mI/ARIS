@@ -69,6 +69,14 @@ impl PathGuard {
         }
         let resolved = self.resolve_path(path);
         let canonical = canonicalize_for_policy(&resolved);
+        if starts_with_platform(
+            &canonical,
+            &canonicalize_for_policy(&self.config.outer_home.join("mcp.toml")),
+        ) {
+            return PathDecision::Deny(
+                "Local MCP launch configuration is managed by aris mcp".into(),
+            );
+        }
         let rel = relative_to_workspace(&canonical, &self.config.workspace_root);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
 

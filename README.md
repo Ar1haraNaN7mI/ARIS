@@ -71,6 +71,17 @@ aris plugin install https://github.com/MicrosoftDocs/mcp
 
 Microsoft Docs 插件提供官方文档检索。ARIS 读取包内的 `.mcp.json` 或清单中的 `mcpServers`，向公开的 HTTPS Streamable HTTP 服务查询可用工具，将名称和参数定义保存到插件目录。重启后可以直接查看工具，实际调用时需要联网。Gemini 扩展使用 `httpUrl` 声明同一类服务。需要本地启动进程、OAuth、自定义鉴权头或宿主 hooks 的包，会在安装结果中指出具体组件。[Microsoft Docs 插件清单](https://github.com/MicrosoftDocs/mcp)
 
+### 连接本地 MCP 服务
+
+用 `aris mcp add` 登记服务的启动命令，再用 `aris mcp tools` 检查握手和工具清单。例如，已有一个以 Python 启动的 stdio 服务，可以将以下脚本路径换为它的绝对路径。
+
+```powershell
+aris mcp add inventory -- python -u "C:\tools\inventory\server.py"
+aris mcp tools
+```
+
+重启工作台或开始下一次 CLI 运行后，智能体可以直接调用 `mcp.inventory.<操作名>`。工具清单较大时，使用精简工具清单的模型可以按名称或关键词查找后续操作。右侧泳道用不同图标显示查找和调用，点击节点可查看参数和回执。启动配置保存在用户配置目录的 `mcp.toml`，服务以该目录为工作目录。
+
 ## KEI 模型导入
 
 在设置中点击 **从 KEIAPI 一键导入**：

@@ -18,6 +18,7 @@ pub mod kei;
 pub mod learn;
 pub mod learn_tools;
 pub mod mcp;
+mod mcp_catalog;
 pub mod media;
 pub mod model_profile;
 pub mod model_usage;
@@ -287,6 +288,7 @@ impl Runtime {
         runtime.sync_model_optimization();
         runtime.sync_computer_tools(settings.computer_enabled);
         web_crawl::register(&runtime.tools);
+        mcp_catalog::register(&runtime.tools);
         runtime.teams.reconcile_tasks(&runtime.tasks)?;
         match runtime.workers.recover_stale_runs() {
             Ok(recovered) => {

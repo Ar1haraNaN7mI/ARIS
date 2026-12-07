@@ -2,7 +2,7 @@ use crate::session::{Session, SessionEvent};
 use crate::task::EventStore;
 use crate::verification::verify_goal;
 use crate::worker::RunLease;
-use crate::{compact_tool_description, compact_tool_schema, select_tools_for_query};
+use crate::{compact_tool_description, compact_tool_schema};
 use crate::{ApprovalScope, Runtime};
 use anyhow::Context;
 use aris_llm::{FinishReason, LlmEvent, LlmRequestOptions, ToolFunctionSpec, ToolSpec};
@@ -704,6 +704,7 @@ async fn run_turn_inner(
     // Cache tool schemas across steps until registry generation changes.
     let mut tool_gen = u64::MAX;
     let mut tool_specs: Arc<[ToolSpec]> = Arc::from([]);
+    let mut discovered_mcp_tools = Vec::<String>::new();
     let owner = runtime.tasks.task(&task_id).and_then(|task| task.owner);
     let team_worker = owner.is_some();
     let mut requested_commands = Vec::new();
@@ -913,8 +914,12 @@ async fn run_turn_inner(
                 })
                 .cloned()
                 .collect();
-            let mut definitions =
-                select_tools_for_query(&definitions, &user_text, model_policy.tool_budget);
+            let mut definitions = crate::mcp_catalog::select(
+                definitions,
+                &user_text,
+                model_policy.tool_budget,
+                &discovered_mcp_tools,
+            );
             for required in required_tools {
                 if !definitions
                     .iter()
@@ -928,25 +933,7 @@ async fn run_turn_inner(
             definitions.sort_by(|a, b| a.name.cmp(&b.name));
             tool_specs = definitions
                 .into_iter()
-                .map(|d| ToolSpec {
-                    kind: "function".into(),
-                    function: ToolFunctionSpec {
-                        name: d.name,
-                        description: if model_policy.compact_tool_schemas {
-                            compact_tool_description(&d.description, 320)
-                        } else {
-                            d.description
-                        },
-                        parameters: if model_policy.compact_tool_schemas {
-                            compact_tool_schema(
-                                &d.parameters,
-                                model_policy.tool_schema_chars.unwrap_or(2_400),
-                            )
-                        } else {
-                            d.parameters
-                        },
-                    },
-                })
+                .map(|definition| model_tool_spec(definition, &model_policy))
                 .collect();
         }
 
@@ -966,6 +953,15 @@ async fn run_turn_inner(
         } else {
             tool_specs.clone()
         };
+        if tools_for_llm.iter().any(|spec| {
+            crate::mcp_catalog::is_native(&spec.function.name)
+                || spec.function.name == crate::mcp_catalog::SEARCH
+        }) {
+            messages[0] = aris_llm::ChatMessage::system(format!(
+                "{system}\n## MCP operations\n{}",
+                crate::mcp_catalog::GUIDANCE
+            ));
+        }
         let observed_failures = std::mem::take(&mut recovery_failures);
         if !observed_failures.is_empty()
             && ["edit_file", "read_file"]
@@ -1259,6 +1255,7 @@ async fn run_turn_inner(
             cancel: cancel_rx.clone(),
         };
 
+        let mut found_this_step = Vec::new();
         for (call_id, name, args) in tool_calls {
             tool_calls_used += 1;
             if execution_limits.is_some_and(|limits| tool_calls_used > limits.2) {
@@ -1397,6 +1394,15 @@ async fn run_turn_inner(
             };
 
             let content = tool_result.content.clone();
+            if name == crate::mcp_catalog::SEARCH && tool_result.ok {
+                if let Ok(matches) = serde_json::from_str::<Vec<String>>(&content) {
+                    for matched in matches {
+                        if !found_this_step.contains(&matched) {
+                            found_this_step.push(matched);
+                        }
+                    }
+                }
+            }
             if let Some(class) =
                 crate::reviewer_rules::EditFailure::recognize(&name, tool_result.ok, &content)
             {
@@ -1467,6 +1473,10 @@ async fn run_turn_inner(
                     preview,
                 })
                 .await;
+        }
+        if !found_this_step.is_empty() && found_this_step != discovered_mcp_tools {
+            discovered_mcp_tools = found_this_step;
+            tool_gen = u64::MAX;
         }
 
         session.write().append(SessionEvent::StepEnd {
@@ -1613,6 +1623,40 @@ async fn run_turn_inner(
     drop(review);
     let _ = event_tx.send(AgentEvent::TurnEnded(turn_id)).await;
     Ok(())
+}
+
+fn model_tool_spec(
+    definition: aris_tools::ToolDefinition,
+    policy: &crate::ModelPolicy,
+) -> ToolSpec {
+    // Remote contracts may carry essential field descriptions, examples or
+    // constraints. Search bounds how many contracts a compact model sees.
+    let native = crate::mcp_catalog::is_native(&definition.name);
+    let compact = policy.compact_tool_schemas && !native;
+    let description = if native {
+        // Provider-safe aliases may truncate names. Keep the discovered
+        // identity visible so users' exact references still match.
+        format!("[{}] {}", definition.name, definition.description)
+    } else if compact {
+        compact_tool_description(&definition.description, 320)
+    } else {
+        definition.description
+    };
+    ToolSpec {
+        kind: "function".into(),
+        function: ToolFunctionSpec {
+            name: definition.name,
+            description,
+            parameters: if compact {
+                compact_tool_schema(
+                    &definition.parameters,
+                    policy.tool_schema_chars.unwrap_or(2_400),
+                )
+            } else {
+                definition.parameters
+            },
+        },
+    }
 }
 
 /// Official-aligned `agent/pre-step`: assemble routing sections once.
@@ -1919,6 +1963,29 @@ async fn execute_tool_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_policy_preserves_native_mcp_contracts() {
+        let input = json!({
+            "type": "object",
+            "properties": {"item": {"type": "string", "description": "Use the identifier returned by inventory", "examples": ["item_123"]}},
+            "required": ["item"],
+            "additionalProperties": false,
+        });
+        let policy = crate::ModelPolicy {
+            compact_tool_schemas: true,
+            tool_schema_chars: Some(40),
+            ..crate::ModelPolicy::standard()
+        };
+        let tool = aris_tools::ToolDefinition::builtin(
+            "mcp.store.reserve",
+            "Reserve one item",
+            input.clone(),
+        );
+        let function = model_tool_spec(tool, &policy).function;
+        assert_eq!(function.parameters, input);
+        assert!(function.description.contains("mcp.store.reserve"));
+    }
 
     #[tokio::test]
     async fn short_host_waits_for_its_claimed_review_and_skips_unrelated_corruption() {

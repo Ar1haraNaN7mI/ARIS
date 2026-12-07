@@ -318,6 +318,16 @@ mod tests {
     }
 
     #[test]
+    fn normal_agent_writes_preserve_the_mcp_launcher_config() {
+        let root = temp_root("mcp-config");
+        std::fs::create_dir_all(root.join("outer")).unwrap();
+        let fs = service(&root);
+        assert!(fs.write_text("outer/mcp.toml", "new launcher").is_err());
+        assert!(fs.write_text("outer/notes.txt", "ok").is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn patch_preview_and_apply_support_delete_headers() {
         let root = temp_root("delete");
         std::fs::create_dir_all(&root).expect("root");
