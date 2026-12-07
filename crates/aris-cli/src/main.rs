@@ -204,6 +204,9 @@ enum Commands {
         prompt: String,
         #[arg(long)]
         session: Option<String>,
+        /// Require a nonempty local output at this workspace-relative path. Repeat for multiple files.
+        #[arg(long = "require-file", value_name = "PATH")]
+        require_file: Vec<String>,
         /// Emit NDJSON agent events on stdout
         #[arg(long)]
         json: bool,
@@ -959,18 +962,28 @@ async fn run(cli: Cli) -> Result<()> {
             let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
-            run_headless(boot.runtime, prompt, session, false, None, None).await?;
+            run_headless(boot.runtime, prompt, session, false, None, None, vec![]).await?;
         }
         Some(Commands::Exec {
             prompt,
             session,
             json,
             last_message_file,
+            require_file,
         }) => {
             let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
-            run_headless(boot.runtime, prompt, session, json, last_message_file, None).await?;
+            run_headless(
+                boot.runtime,
+                prompt,
+                session,
+                json,
+                last_message_file,
+                None,
+                require_file,
+            )
+            .await?;
         }
         Some(Commands::ExecResume {
             id,
@@ -999,6 +1012,7 @@ async fn run(cli: Cli) -> Result<()> {
                 json,
                 last_message_file,
                 None,
+                vec![],
             )
             .await?;
         }
@@ -1142,7 +1156,7 @@ async fn run(cli: Cli) -> Result<()> {
                 commit.as_deref(),
                 prompt.as_deref(),
             );
-            run_headless(boot.runtime, review_prompt, None, false, None, None).await?;
+            run_headless(boot.runtime, review_prompt, None, false, None, None, vec![]).await?;
         }
         Some(Commands::Update) => {
             println!("aris does not self-update.");
@@ -1805,10 +1819,14 @@ async fn run(cli: Cli) -> Result<()> {
                     if matches!(task.state, TaskState::Completed | TaskState::Cancelled) {
                         anyhow::bail!("task {} is terminal ({:?})", task.id, task.state);
                     }
-                    if matches!(
-                        task.state,
-                        TaskState::Running | TaskState::WaitingApproval | TaskState::WaitingEvent
-                    ) {
+                    if matches!(task.state, TaskState::Running | TaskState::WaitingApproval)
+                        || (task.state == TaskState::WaitingEvent
+                            && boot
+                                .runtime
+                                .tasks
+                                .latest_run_for_task(&task.id)
+                                .is_some_and(|r| r.worker_id.is_some()))
+                    {
                         anyhow::bail!("task {} is already active ({:?})", task.id, task.state);
                     }
                     let session_id = task
@@ -1829,6 +1847,7 @@ async fn run(cli: Cli) -> Result<()> {
                         json,
                         last_message_file,
                         Some(task.id),
+                        vec![],
                     )
                     .await?;
                 }
@@ -2590,6 +2609,7 @@ async fn run_headless(
     json: bool,
     last_message_file: Option<PathBuf>,
     task_id: Option<String>,
+    required_files: Vec<String>,
 ) -> Result<()> {
     let session = if let Some(id) = session_id {
         runtime.sessions.get_or_load(&id)?
@@ -2601,7 +2621,7 @@ async fn run_headless(
     }
     let event_runtime = runtime.clone();
     let computer = runtime.computer.clone();
-    let agent = AgentLoop::new(runtime);
+    let agent = AgentLoop::new(runtime).with_required_files(required_files)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     let requested_task_id = task_id.clone();
     let before_turn = event_runtime.events.latest_sequence();
@@ -2710,6 +2730,16 @@ async fn run_headless(
     {
         if run.state == aris_protocol::RunState::Completed {
             return Ok(());
+        }
+        if run.state == aris_protocol::RunState::WaitingEvent {
+            let session = session.read();
+            if let Some(checkpoint) = &session.pending_mcp {
+                anyhow::bail!(
+                    "Waiting for input: {}\nContinue with: aris exec-resume {} \"<your reply>\"",
+                    checkpoint.question_for_user(),
+                    session.id
+                );
+            }
         }
         anyhow::bail!(
             "{}",
@@ -2860,6 +2890,11 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
                 );
             } else {
                 println!("{}", serde_json::to_string_pretty(&json!({"team":team}))?);
+            }
+            if team.status == "waiting_input" {
+                anyhow::bail!(
+                    "Team is waiting for input. Continue with aris team message {id} --agent <role-id> \"<reply>\""
+                );
             }
             anyhow::ensure!(
                 team.status == "completed"

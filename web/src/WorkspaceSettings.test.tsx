@@ -22,6 +22,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
 describe("ARIS workspace settings", () => {
+  it("resumes the original waiting task with the information the operator supplies", async () => {
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "tasks/list") return { tasks: [{ ...task, state: "waiting_event" }] };
+      if (method === "sessions/get") return {
+        ...output, state: "waiting_event",
+        session: { ...output.session, pending_mcp: { task_id: task.id, question: "请提供消息 ID" } },
+      };
+      return { accepted: true };
+    });
+    render(<WorkspaceSettings token="fixture-token" section="tasks" />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看等待事项" }));
+    fireEvent.change(await screen.findByLabelText("请提供消息 ID"), { target: { value: "msg-762" } });
+    fireEvent.click(screen.getByRole("button", { name: "补充并继续" }));
+    await waitFor(() => expect(api.rpc).toHaveBeenCalledWith("fixture-token", "tasks/resume",
+      { id: task.id, prompt: "msg-762", wait: false }));
+  });
   it("reads real runtime paths and Git status without any execution or cloud request", async () => {
     render(<WorkspaceSettings token="fixture-token" section="workspace" />);
     expect(await screen.findByText("/fixture/outer")).toBeTruthy();

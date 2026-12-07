@@ -43,6 +43,17 @@ pub(crate) fn render(
         .filter(|e| matches!(e.kind.as_str(), "agent_finished" | "agent_error"))
         .filter_map(|e| e.agent_id.as_deref())
         .collect();
+    if team.status == "waiting_input" {
+        sections.push("任务已暂停，等待补充信息。".into());
+        for role in team.agents.iter().filter(|r| r.status == "waiting_input") {
+            let question = role.output.trim();
+            sections.push(
+                format!("{} [{}]\n{}", role.name, role.id, question)
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+    }
     if matches!(team.status.as_str(), "failed" | "cancelled") {
         sections.push(
             if team.status == "cancelled" {
@@ -182,6 +193,31 @@ mod tests {
             "最终回复\n\n已核对 最终回复\n\n独立回复\n\n已核对 独立回复"
         );
         assert_eq!(render(&t, 4, None, answer).unwrap(), "本轮没有新增交付。");
+    }
+
+    #[test]
+    fn waiting_lanes_show_each_question_and_current_completed_work() {
+        let mut t = team(
+            vec![
+                role("github", None, &[]),
+                role("chat", None, &[]),
+                role("文稿", Some("independent"), &[]),
+            ],
+            &["github", "chat", "文稿"],
+        );
+        t.status = "waiting_input".into();
+        for (role, (name, question)) in t
+            .agents
+            .iter_mut()
+            .zip([("仓库", "请提供 owner/repo。"), ("聊天", "请提供消息 ID。")])
+        {
+            role.name = name.into();
+            role.status = "waiting_input".into();
+            role.output = question.into();
+        }
+        let output = render(&t, 1, None, answer).unwrap();
+        assert_eq!(output,
+            "任务已暂停，等待补充信息。\n\n仓库 [github]\n请提供 owner/repo。\n\n聊天 [chat]\n请提供消息 ID。\n\n已核对 文稿");
     }
 
     #[test]

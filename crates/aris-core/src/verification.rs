@@ -3,7 +3,7 @@
 //! Verification criteria are intentionally declarative so a supervisor can
 //! replay the result without invoking the model or bypassing tool policy.
 //! Supported forms are:
-//! `file_exists:path`, `dir_exists:path`, `contains:path::text`,
+//! `local_artifact:path`, `file_exists:path`, `dir_exists:path`, `contains:path::text`,
 //! `not_contains:path::text`, `session_contains:text`, and
 //! `assistant_contains:text` and `command_passed:exact shell command`. Command
 //! criteria use native shell receipts in the latest turn after workspace edits.
@@ -11,7 +11,98 @@
 use crate::Session;
 use aris_protocol::GoalSpec;
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufReader, Seek};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+pub(crate) const LOCAL_ARTIFACT: &str = "local_artifact:";
+
+#[derive(Debug, PartialEq)]
+struct FileVersion {
+    digest: String,
+    modified: Option<SystemTime>,
+}
+
+/// Captured before a turn can change the workspace. A new attempt must
+/// update its output even when a previous attempt left a valid partial report.
+#[derive(Default)]
+pub(crate) struct LocalOutputs {
+    before: BTreeMap<String, Option<FileVersion>>,
+}
+
+impl LocalOutputs {
+    pub(crate) fn capture(root: &Path, goal: Option<&GoalSpec>) -> Self {
+        let before = goal
+            .into_iter()
+            .flat_map(|g| &g.verification)
+            .filter_map(|criterion| criterion.trim().strip_prefix(LOCAL_ARTIFACT))
+            .map(|path| (path.to_string(), local_version(root, path, false).ok()))
+            .collect();
+        Self { before }
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &String> {
+        self.before.keys()
+    }
+
+    pub(crate) fn checks(&self, root: &Path) -> Vec<VerificationCheck> {
+        self.paths().map(|path| self.check(root, path)).collect()
+    }
+
+    fn check(&self, root: &Path, path: &str) -> VerificationCheck {
+        let observed = local_version(root, path, true).and_then(|version| {
+            anyhow::ensure!(
+                self.before.get(path).and_then(Option::as_ref) != Some(&version),
+                "file still matches the copy present before this turn"
+            );
+            Ok(format!("Read local file, SHA-256 {}", version.digest))
+        });
+        VerificationCheck {
+            criterion: format!("{LOCAL_ARTIFACT}{path}"),
+            passed: observed.is_ok(),
+            detail: observed.unwrap_or_else(|e| format!("{e:#}")),
+        }
+    }
+}
+
+fn local_version(root: &Path, path: &str, validate: bool) -> anyhow::Result<FileVersion> {
+    use anyhow::{ensure, Context};
+    use sha2::{Digest, Sha256};
+    let resolved = resolve_relative(root, path)
+        .map_err(anyhow::Error::msg)?
+        .canonicalize()
+        .with_context(|| format!("Could not locate local workspace file {path}"))?;
+    ensure!(
+        resolved.starts_with(root.canonicalize()?) && resolved.is_file(),
+        "Expected a regular file inside the workspace"
+    );
+    let mut file = File::open(&resolved)?;
+    let meta = file.metadata()?;
+    if validate {
+        ensure!(meta.len() > 0, "Local output is empty");
+        if Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            serde_json::from_reader::<_, serde::de::IgnoredAny>(BufReader::new(&file))
+                .context("Local output contains invalid JSON")?;
+            file.rewind()?;
+        }
+    }
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut file, &mut hash)?;
+    let modified = meta.modified().ok();
+    ensure!(
+        bytes == meta.len() && modified == file.metadata()?.modified().ok(),
+        "File changed during local readback"
+    );
+    Ok(FileVersion {
+        digest: format!("{:x}", hash.finalize()),
+        modified,
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VerificationCheck {
@@ -40,6 +131,15 @@ pub fn verify_goal(
     goal: &GoalSpec,
     session: &Session,
 ) -> VerificationReport {
+    verify_goal_with_outputs(workspace_root, goal, session, &LocalOutputs::default())
+}
+
+pub(crate) fn verify_goal_with_outputs(
+    workspace_root: &Path,
+    goal: &GoalSpec,
+    session: &Session,
+    outputs: &LocalOutputs,
+) -> VerificationReport {
     let criteria: Vec<String> = goal
         .verification
         .iter()
@@ -57,6 +157,8 @@ pub fn verify_goal(
     for criterion in criteria {
         if criterion.starts_with(crate::coding_checks::PREFIX) {
             results.extend(checks.next());
+        } else if let Some(path) = criterion.strip_prefix(LOCAL_ARTIFACT) {
+            results.push(outputs.check(workspace_root, path));
         } else {
             results.push(evaluate_criterion(workspace_root, &transcript, &criterion));
         }
@@ -127,7 +229,7 @@ fn evaluate_criterion(
     } else {
         (
             false,
-            "unknown verification syntax; use file_exists:, dir_exists:, contains:, not_contains:, session_contains:, assistant_contains:, or command_passed:".into(),
+            "unknown verification syntax; use local_artifact:, file_exists:, dir_exists:, contains:, not_contains:, session_contains:, assistant_contains:, or command_passed:".into(),
         )
     };
 
@@ -148,7 +250,7 @@ fn split_path_text(spec: &str) -> Result<(&str, &str), String> {
     Ok((path.trim(), text))
 }
 
-fn resolve_relative(workspace_root: &Path, raw: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_relative(workspace_root: &Path, raw: &str) -> Result<PathBuf, String> {
     let relative = Path::new(raw.trim());
     if relative.as_os_str().is_empty() {
         return Err("verification path must not be empty".into());
@@ -172,6 +274,32 @@ mod tests {
     use aris_protocol::GoalSpec;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn local_outputs_require_fresh_readable_files_and_valid_json() {
+        let root = std::env::temp_dir().join(format!("aris-outputs-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let output = root.join("result.json");
+        let mut goal = GoalSpec::new("deliver a local report");
+        goal.verification = vec!["local_artifact:result.json".into()];
+        fs::write(&output, r#"{"old":true}"#).unwrap();
+        let outputs = LocalOutputs::capture(&root, Some(&goal));
+        let check = || outputs.checks(&root).pop().unwrap();
+        assert!(check().detail.contains("before this turn"));
+        fs::write(&output, []).unwrap();
+        assert!(check().detail.contains("empty"));
+        fs::write(&output, "unfinished {").unwrap();
+        assert!(check().detail.contains("invalid JSON"));
+        fs::remove_file(&output).unwrap();
+        assert!(!check().passed);
+        fs::create_dir(&output).unwrap();
+        assert!(!check().passed);
+        fs::remove_dir(&output).unwrap();
+        fs::write(&output, r#"{"published":true}"#).unwrap();
+        assert!(check().passed);
+        assert!(verify_goal_with_outputs(&root, &goal, &Session::new(), &outputs).passed);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn verifies_files_and_transcript_without_running_commands() {

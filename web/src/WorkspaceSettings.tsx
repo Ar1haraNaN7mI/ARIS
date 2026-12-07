@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { errorText, isAbort, rpc } from "./api";
 import type { SessionResult } from "./types";
+import { pendingMcpInput } from "./types";
 import "./workspace-settings.css";
 
 type Section = "workspace" | "tasks" | "review";
@@ -17,6 +18,7 @@ type Workspace = {
 };
 type Task = {
   id: string;
+  owner?: { team_id: string; agent_id: string } | null;
   session_id: string | null;
   goal: { outcome: string };
   state: string;
@@ -139,7 +141,7 @@ function SessionOutput({ result }: { result: SessionResult | null }) {
   if (!result) return null;
   const answers = result.session.events.filter(event => event.type === "assistant_message" && event.text);
   return <div className="ws-result" aria-label="任务输出">
-    <div className="ws-item-heading"><strong>任务输出</strong><span className="ws-subtle">{result.state ? states[result.state] || result.state : "正在创建任务"}</span></div>
+    <div className="ws-item-heading"><strong>任务输出</strong><span className="ws-subtle">{pendingMcpInput(result) ? "等待补充信息" : result.state ? states[result.state] || result.state : "正在创建任务"}</span></div>
     {answers.length ? answers.map(event => <div className="ws-markdown" key={event.id}><ReactMarkdown>{event.text!}</ReactMarkdown></div>) : <p className="sc-description">尚无模型回答。执行中的任务会持续刷新；需要审批时请在主对话中处理。</p>}
     <details><summary>执行记录（{result.session.events.length}）</summary>
       {result.session.events.filter(event => event.type !== "assistant_message").map(event => <div className="ws-event" key={event.id}><b>{event.name || event.type}</b><pre>{event.content || event.text || (event.arguments ? JSON.stringify(event.arguments, null, 2) : "")}</pre></div>)}
@@ -153,6 +155,10 @@ function TasksPanel({ token, onChanged }: Omit<Props, "section">) {
   const [prompt, setPrompt] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [result, setResult] = useState<SessionResult | null>(null);
+  const [reply, setReply] = useState("");
+  const pending = pendingMcpInput(result);
+  const waitingTask = pending && tasks.find(task => task.id === pending.task_id && !task.owner && task.state === "waiting_event");
+  useEffect(() => { setReply(""); }, [selected, pending?.task_id, pending?.question]);
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
@@ -192,13 +198,24 @@ function TasksPanel({ token, onChanged }: Omit<Props, "section">) {
         <div className="ws-item-heading"><strong>{task.goal.outcome}</strong><span className="ws-subtle">{states[task.state] || task.state}</span></div>
         <code className="ws-subtle">{task.id}</code>
         <div className="sc-actions">
-          {task.session_id && <button className="sc-button" disabled={op.busy} onClick={() => { setResult(null); setSelected(task.session_id); }}>查看输出</button>}
+          {task.session_id && <button className="sc-button" disabled={op.busy} onClick={() => { if (selected !== task.session_id) { setResult(null); setSelected(task.session_id); } }}>{task.state === "waiting_event" ? "查看等待事项" : "查看输出"}</button>}
           {active.has(task.state) && <button className="sc-button" disabled={op.busy} onClick={() => control(task, "pause")}>暂停任务</button>}
           {["paused", "failed"].includes(task.state) && <button className="sc-button" disabled={op.busy} onClick={() => control(task, "resume")}>继续任务</button>}
           {!terminal.has(task.state) && (cancelId === task.id ? <><button className="sc-button sc-danger" disabled={op.busy} onClick={() => control(task, "cancel")}>确认取消任务</button><button className="sc-button" disabled={op.busy} onClick={() => setCancelId(null)}>保留任务</button></> : <button className="sc-button" disabled={op.busy} onClick={() => setCancelId(task.id)}>取消任务</button>)}
         </div>
       </div>)}</div>
       <SessionOutput result={result} />
+      {waitingTask && pending && <form onSubmit={event => {
+        event.preventDefault();
+        if (!reply.trim() || op.busy) return;
+        void op.run(async () => {
+          await rpc(token, "tasks/resume", { id: waitingTask.id, prompt: reply.trim(), wait: false });
+          setReply(""); onChanged?.(); op.setNotice("补充信息已提交。");
+        });
+      }}>
+        <label className="sc-field">{pending.question}<textarea className="sc-textarea" rows={2} value={reply} onChange={event => setReply(event.target.value)} /></label>
+        <button className="sc-button sc-primary" disabled={op.busy || !reply.trim()}>补充并继续</button>
+      </form>}
     </section>
     <Feedback {...op} />
   </>;

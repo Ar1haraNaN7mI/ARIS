@@ -4,7 +4,13 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 
 pub(crate) const SEARCH: &str = "mcp_search";
-pub(crate) const GUIDANCE: &str = "Use the available native MCP functions for service operations. Follow their declared arguments and constraints. For dependent calls, first read the preceding result. Use identifiers supplied by the user, specified by the tool contract, or observed in service data. An acknowledgement confirms only what it says. If a required value is missing, use an available read-only lookup or report that dependency. Avoid repeating an acknowledged change unless the request calls for another operation. Once the requested actions and deliverables are complete, report their observed outcomes.";
+pub(crate) const GUIDANCE: &str = concat!(
+    "Use native MCP functions for service operations. Follow declared arguments and read the preceding result before dependent calls. ",
+    "For multiple records, use a service's bulk operation when it supports the requested changes. Otherwise finish the dependent changes to each record together so an interruption leaves fewer partially updated records. ",
+    "Use identifiers from the user, actual service data, or the tool contract. An acknowledgement confirms only what it says. ",
+    "If identifiers are missing, finish independent actions and use relevant read-only lookups. When values remain unavailable, call mcp_request_input to save the unfinished operations and completed changes, write any requested partial local deliverables, then ask for the missing values. ",
+    "For local workspace deliverables, write the file locally and read it back. Service filesystems have their own storage unless a shared mount is established. Report observed outcomes."
+);
 
 pub(crate) fn is_native(name: &str) -> bool {
     name.starts_with("mcp.")

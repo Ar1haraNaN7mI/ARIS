@@ -20,6 +20,7 @@ import { Emblem } from "./Emblem";
 import { type TeamTemplate, type TeamDraft, type ModelProfile } from "./teamTypes";
 import { ADMIN_VIEW, adminAgent, conversationAgents, isAdminOnly, progressAgents, teamIsActive, workerAgents } from "./teamConversationModel";
 import type { Bootstrap, Profile } from "./types";
+import { pendingMcpInput } from "./types";
 import "./aris.css";
 import "./workspace.css";
 
@@ -60,6 +61,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
   const agent = workers.find((item) => item.id === selection);
   const selectedAdmin = !!admin && (selection === ADMIN_VIEW || selection === admin.id);
   const conversation = selectedAdmin ? admin : agent;
+  const pending = agent && pendingMcpInput(activity.sessions[agent.id]);
   const channels = activeTeam?.tunnels || [];
   const focusedTunnel = channels.find((item) => item.id === tunnelId);
   const relatedChannels = agent ? channels.filter((item) => item.participants.includes(agent.id)) : channels;
@@ -101,6 +103,11 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
   }
   function resumeTeam() {
     if (!activeTeam) return;
+    const waiting = activeTeam.agents.find(member => member.status === "waiting_input");
+    if (activeTeam.status === "waiting_input" && waiting) {
+      selectTeam(activeTeam.id, waiting.id);
+      return;
+    }
     if (activeTeam.admin && ["failed", "cancelled"].includes(activeTeam.admin.phase)) {
       void state.admin("继续完成上一次未完成的请求。", activeTeam.id, adminProfiles[activeTeam.id]);
     } else {
@@ -117,7 +124,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
   }
   const taskList = state.teams.filter((item) => `${item.name} ${item.goal} ${item.agents.map((member) => member.name).join(" ")}`.toLowerCase().includes(search.toLowerCase()));
   return <div className={`aris-shell aw-shell lp-shell ${mobileNav ? "aw-nav-open" : ""} ${mode === "models" ? "lp-settings-mode" : ""}`}>
-    <header className="aw-topbar"><button className="aw-icon aw-nav-toggle" aria-label="切换任务侧栏" onClick={() => setMobileNav((value) => !value)}><HamburgerMenuIcon /></button><button className="aw-brand" onClick={newChat}><Emblem size={22} /><strong>ARIS</strong><small>多任务 · 会话过程</small></button><ModelReel allowAuto={mode !== "team"} profiles={profiles} selected={reelProfile} onSelect={changeModel} /><div className="aw-top-tools">{running && activeTeam ? <button className="aw-button" disabled={state.busy || activeTeam.status === "cancelling"} onClick={() => void state.cancel(activeTeam.id)}><StopIcon />{activeTeam.status === "cancelling" ? "停止中" : "停止"}</button> : activeTeam && activeTeam.status !== "completed" && <button className="aw-button primary" disabled={state.busy} onClick={resumeTeam}>▶ 继续</button>}<button className="aw-button" onClick={() => setMode("models")}><span className={`aw-connection ${config?.configured ? "ready" : ""}`} />KEI API</button><SettingsCenter harness={harness} open={settings} onOpenChange={(open) => { setSettings(open); if (!open) void state.refreshConfig(); }} /></div></header>
+    <header className="aw-topbar"><button className="aw-icon aw-nav-toggle" aria-label="切换任务侧栏" onClick={() => setMobileNav((value) => !value)}><HamburgerMenuIcon /></button><button className="aw-brand" onClick={newChat}><Emblem size={22} /><strong>ARIS</strong><small>多任务 · 会话过程</small></button><ModelReel allowAuto={mode !== "team"} profiles={profiles} selected={reelProfile} onSelect={changeModel} /><div className="aw-top-tools">{running && activeTeam ? <button className="aw-button" disabled={state.busy || activeTeam.status === "cancelling"} onClick={() => void state.cancel(activeTeam.id)}><StopIcon />{activeTeam.status === "cancelling" ? "停止中" : "停止"}</button> : activeTeam && activeTeam.status !== "completed" && <button className="aw-button primary" disabled={state.busy} onClick={resumeTeam}>{activeTeam.status === "waiting_input" ? "补充信息" : "▶ 继续"}</button>}<button className="aw-button" onClick={() => setMode("models")}><span className={`aw-connection ${config?.configured ? "ready" : ""}`} />KEI API</button><SettingsCenter harness={harness} open={settings} onOpenChange={(open) => { setSettings(open); if (!open) void state.refreshConfig(); }} /></div></header>
     {mobileNav && <button className="aw-nav-scrim" aria-label="关闭任务侧栏" onClick={() => setMobileNav(false)} />}
     <aside className="aw-sidebar"><div className="aw-sidebar-top"><label className="aw-search"><MagnifyingGlassIcon /><input aria-label="搜索任务" placeholder="搜索会话" value={search} onChange={(event) => setSearch(event.target.value)} /></label><button className="aw-icon lp-new-chat" aria-label="新建会话" title="新建会话" onClick={newChat}><PlusIcon /></button></div><nav className="aw-sidebar-scroll" aria-label="任务与子流程">{taskList.map((item, index) => <section className="lp-session-group" key={item.id}><button className={`lp-group-heading ${activeTeam?.id === item.id && selection === "overview" ? "selected" : ""}`} onClick={() => selectTeam(item.id)}><span>{item.name}</span><small>{isAdminOnly(item) ? item.status === "planning" ? "处理中" : "" : `${progressAgents(item).filter((member) => member.status === "completed").length}/${progressAgents(item).length}`}</small></button>{!isAdminOnly(item) && (item.admin ? conversationAgents(item) : item.agents).map((member) => { const model = config?.profiles.find((candidate) => candidate.id === member.profile_id); return <button className={`lp-session-row ${activeTeam?.id === item.id && selection === member.id ? "selected" : ""}`} key={member.id} title={`${member.name} · ${model?.model || member.profile_id}`} onClick={() => selectTeam(item.id, member.id)}><ModelGlyph family={model?.family} /><span><strong>{member.session_id === item.admin?.session_id ? "ARIS · 主会话" : `${model?.name || member.profile_id} · ${member.name}`}</strong><small>{member.files[0] || `会话/${member.id}`}</small></span><i className={`aw-status-dot ${member.status}`} style={{ "--lane-color": ["#4c92d1", "#8976c4", "#38a38f", "#c29142"][index % 4] } as CSSProperties} /></button>; })}</section>)}{!taskList.length && <p className="aw-sidebar-empty">{state.loading ? "正在读取会话…" : search ? "没有匹配的会话" : "会话和子任务会保留在这里。"}</p>}</nav><footer className="lp-sidebar-footer"><button onClick={onChat}><ChatBubbleIcon />独立聊天</button><button onClick={() => startDraft(selectedTemplate)}><GearIcon />模板与智能体</button></footer></aside>
     <main className="aw-main">
@@ -163,6 +170,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
             <WorkflowReview key={activeTeam.events.at(-1)?.at || activeTeam.admin?.request_id} token={data.token} subject="team_id" id={activeTeam.id}
               startedAt={activeTeam.events.filter((event) => event.kind === "started" || event.kind === "admin_started").at(-1)?.at} />}
           {view !== "tunnel" && view !== "delivery" && <div className="lp-composer-wrap">
+            {pending && <p className="model-warning" role="status">{pending.question}</p>}
             <MessageComposer key={activeTeam.id} agent={conversation} agents={simple ? undefined : workers}
               recipientLabel={activeTeam.admin ? "ARIS" : "整个团队"} files={activeTeam.files}
               running={!!running && !!agent && !adminBusy} busy={state.busy || !!adminBusy || (!agent && running)}

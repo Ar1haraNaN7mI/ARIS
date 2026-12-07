@@ -410,16 +410,26 @@ fn session_result(
         personality,
         cwd,
         events,
+        pending_mcp,
     } = &*session;
     let snapshot = json!({
         "schema_version":schema_version, "id":id, "name":name, "archived":archived,
         "goal":goal, "goal_paused":goal_paused, "personality":personality, "cwd":cwd,
-        "events":&events[offset..]
+        "events":&events[offset..],
+        "pending_mcp":pending_mcp.as_ref().map(|checkpoint| json!({
+            "task_id":checkpoint.task_id, "question":checkpoint.question_for_user()
+        }))
     });
     let sync = json!({"cursor":next_cursor,"reset":reset,"event_count":events.len()});
     let id = id.clone();
+    let waiting_task = pending_mcp
+        .as_ref()
+        .map(|checkpoint| checkpoint.task_id.clone());
     drop(session);
-    let task = runtime.tasks.task_for_session(&id);
+    let task = waiting_task
+        .and_then(|task_id| runtime.tasks.task(&task_id))
+        .filter(|task| task.session_id.as_deref() == Some(id.as_str()))
+        .or_else(|| runtime.tasks.task_for_session(&id));
     json!({"session":snapshot,"sync":sync,"task_id":task.as_ref().map(|task| &task.id),"state":task.map(|task| task.state)})
 }
 
@@ -588,6 +598,7 @@ async fn handle_request(
         }
         "tasks/resume" => {
             let wait = optional_bool(&params, "wait")?.unwrap_or(false);
+            let agent = turn_agent(&runtime, &params)?;
             let id = required_string(&params, "id")?;
             let task = resolve_task(&runtime, &id)?;
             if let Some(owner) = &task.owner {
@@ -629,12 +640,21 @@ async fn handle_request(
                 .to_string();
             let task_id = task.id;
             if wait {
-                run_agent(runtime, Some(task_id), session, prompt, session_guard).await
+                run_agent(
+                    runtime,
+                    agent,
+                    Some(task_id),
+                    session,
+                    prompt,
+                    session_guard,
+                )
+                .await
             } else {
                 let session_id = session.read().id.clone();
                 runtime.reserve_task(task_id.clone());
                 spawn_agent(
                     runtime,
+                    agent,
                     Some(task_id.clone()),
                     session,
                     prompt,
@@ -849,6 +869,7 @@ async fn handle_request(
             Ok(json!({"artifact": artifact}))
         }
         "agent/turn" => {
+            let agent = turn_agent(&runtime, &params)?;
             require_api_key(&runtime)?;
             let wait = optional_bool(&params, "wait")?.unwrap_or(false);
             let prompt = required_string(&params, "prompt")?;
@@ -889,13 +910,20 @@ async fn handle_request(
                 .get_or_load(&session_id)
                 .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
             if wait {
-                run_agent(runtime, task_id, session, prompt, session_guard).await
+                run_agent(runtime, agent, task_id, session, prompt, session_guard).await
             } else {
                 let session_id = session.read().id.clone();
                 if let Some(task_id) = &task_id {
                     runtime.reserve_task(task_id.clone());
                 }
-                spawn_agent(runtime, task_id.clone(), session, prompt, session_guard);
+                spawn_agent(
+                    runtime,
+                    agent,
+                    task_id.clone(),
+                    session,
+                    prompt,
+                    session_guard,
+                );
                 Ok(json!({
                     "accepted": true,
                     "task_id": task_id,
@@ -981,15 +1009,32 @@ async fn wait_for_events(
     }
 }
 
+fn turn_agent(
+    runtime: &Arc<Runtime>,
+    params: &Value,
+) -> std::result::Result<AgentLoop, RpcFailure> {
+    let files = match params.get("required_files") {
+        None => Vec::new(),
+        Some(value) => serde_json::from_value::<Vec<String>>(value.clone()).map_err(|_| {
+            RpcFailure::invalid_params(
+                "required_files must be an array of workspace-relative paths",
+            )
+        })?,
+    };
+    AgentLoop::new(runtime.clone())
+        .with_required_files(files)
+        .map_err(|error| RpcFailure::invalid_params(error.to_string()))
+}
+
 async fn run_agent(
     runtime: Arc<Runtime>,
+    agent: AgentLoop,
     task_id: Option<String>,
     session: Arc<parking_lot::RwLock<aris_core::Session>>,
     prompt: String,
     _session_guard: SessionTurnGuard,
 ) -> std::result::Result<Value, RpcFailure> {
     let session_id = session.read().id.clone();
-    let agent = AgentLoop::new(runtime.clone());
     let (event_tx, mut event_rx) = mpsc::channel(256);
     let handle = if let Some(task_id) = task_id.clone() {
         agent
@@ -1049,10 +1094,16 @@ async fn run_agent(
     if let Some(task_id) = context.task_id.as_deref() {
         runtime.clear_agent_handle(task_id);
     }
+    let state = context
+        .run_id
+        .as_deref()
+        .and_then(|id| runtime.tasks.run(id))
+        .map(|run| run.state);
     Ok(json!({
         "session_id": session_id,
         "task_id": context.task_id,
         "run_id": context.run_id,
+        "state": state,
         "events": events,
         "ok": error.is_none(),
         "error": error,
@@ -1061,6 +1112,7 @@ async fn run_agent(
 
 fn spawn_agent(
     runtime: Arc<Runtime>,
+    agent: AgentLoop,
     task_id: Option<String>,
     session: Arc<parking_lot::RwLock<aris_core::Session>>,
     prompt: String,
@@ -1070,6 +1122,7 @@ fn spawn_agent(
         let session_id = session.read().id.clone();
         if let Err(err) = run_agent(
             runtime.clone(),
+            agent,
             task_id.clone(),
             session,
             prompt,
@@ -1246,6 +1299,46 @@ mod tests {
             required_string(&json!({"id": "task-1"}), "id").unwrap(),
             "task-1"
         );
+    }
+
+    #[tokio::test]
+    async fn session_snapshot_shows_reconciliation_for_an_interrupted_mutation() {
+        let (runtime, root) = test_runtime("pending-receipt");
+        let session = runtime.sessions.create();
+        session.write().pending_mcp = Some(
+            serde_json::from_value(json!({
+                "task_id":"task-a", "question":"Which repository?", "pending":[], "completed":[],
+                "created_at":"2026-01-01T00:00:00Z",
+                "in_flight":{"call_id":"call-17","tool":"mcp.issues.create","arguments":{}}
+            }))
+            .unwrap(),
+        );
+        let snapshot = session_result(&runtime, &session, None);
+        let question = snapshot["session"]["pending_mcp"]["question"]
+            .as_str()
+            .unwrap();
+        assert!(question.contains("applied call-17") && question.contains("retry call-17"));
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_required_outputs_are_rejected_before_the_rpc_accepts_a_turn() {
+        let (runtime, root) = test_runtime("required-outputs");
+        for value in [json!("report.json"), json!([2]), json!(["../outside.json"])] {
+            let error = handle_request(
+                runtime.clone(),
+                "agent/turn",
+                json!({"prompt":"Prepare a report", "required_files":value}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, -32602);
+        }
+        assert!(turn_agent(&runtime, &json!({"required_files":["reports/result.json"]})).is_ok());
+        assert!(runtime.tasks.tasks().is_empty());
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

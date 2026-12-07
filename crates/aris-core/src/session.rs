@@ -145,6 +145,8 @@ pub struct Session {
     pub personality: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_mcp: Option<crate::mcp_continuation::Continuation>,
     pub events: Vec<SessionEvent>,
 }
 
@@ -192,6 +194,7 @@ impl Session {
             goal_paused: false,
             personality: None,
             cwd: None,
+            pending_mcp: None,
             events: Vec::new(),
         }
     }
@@ -206,6 +209,7 @@ impl Session {
             goal_paused: false,
             personality: None,
             cwd: None,
+            pending_mcp: None,
             events: Vec::new(),
         }
     }
@@ -277,6 +281,7 @@ impl Session {
             goal_paused: self.goal_paused,
             personality: self.personality.clone(),
             cwd: self.cwd.clone(),
+            pending_mcp: None,
             events: self.events.clone(),
         }
     }
@@ -550,6 +555,7 @@ impl Session {
             goal_paused: self.goal_paused,
             personality: self.personality.clone(),
             cwd: self.cwd.clone(),
+            pending_mcp: self.pending_mcp.clone(),
             events: self
                 .events
                 .iter()
@@ -697,6 +703,14 @@ impl SessionStore {
 
     pub fn get(&self, id: &str) -> Option<Arc<RwLock<Session>>> {
         self.sessions.read().get(id).cloned()
+    }
+
+    pub(crate) fn durable_snapshot(&self, id: &str) -> anyhow::Result<Option<Session>> {
+        let _io = self.io_lock.lock();
+        self.dir
+            .as_ref()
+            .map(|dir| Session::load_json(&dir.join(format!("{id}.json"))))
+            .transpose()
     }
 
     pub fn mark_dirty(&self, session: &Arc<RwLock<Session>>) {

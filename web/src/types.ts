@@ -53,6 +53,7 @@ export type Session = {
   name: string | null;
   events: SessionEvent[];
   cwd?: string;
+  pending_mcp?: { task_id: string; question: string } | null;
 };
 export type SessionResult = {
   session: Session;
@@ -60,6 +61,11 @@ export type SessionResult = {
   state: string | null;
   sync?: { cursor: string; reset: boolean; event_count: number };
 };
+export function pendingMcpInput(result?: SessionResult | null) {
+  const checkpoint = result?.session.pending_mcp;
+  return checkpoint && result?.state === "waiting_event" && checkpoint.task_id === result.task_id
+    ? checkpoint : undefined;
+}
 export type Bootstrap = {
   token: string;
   workspace: string;

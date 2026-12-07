@@ -78,8 +78,15 @@ def evidence(home, trace, workspace):
                 usage.append({k: receipt.get(k) for k in ("model", "input_tokens", "output_tokens")})
     native = []
     outcomes = {}
+    checkpoints = []
     for path in (home / "sessions").glob("*.json"):
-        for event in json.loads(path.read_text(encoding="utf-8"))["events"]:
+        session = json.loads(path.read_text(encoding="utf-8"))
+        if checkpoint := session.get("pending_mcp"):
+            checkpoints.append({
+                "pending": [{"tool": item["tool"], "missing": item["missing"]} for item in checkpoint["pending"]],
+                "completed": [item["tool"] for item in checkpoint["completed"]],
+            })
+        for event in session["events"]:
             if event["type"] == "tool_call" and event["name"].startswith(PREFIX):
                 call = call_record(event["name"][len(PREFIX):], event["arguments"])
                 native.append(dict(call, call_id=event["call_id"]))
@@ -94,12 +101,17 @@ def evidence(home, trace, workspace):
     def fingerprints(rows):
         return Counter((row["name"], row["arguments_sha256"]) for row in rows)
 
+    snapshot = home / "events/tasks.snapshot.json"
+    states = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else {}
     return {
         "model_receipts": usage,
         "aris_native_calls": native,
         "forwarded_calls": forwarded,
         "official_calls": official,
         "call_multisets_match": fingerprints(native) == fingerprints(forwarded) == fingerprints(official),
+        "checkpoints": checkpoints,
+        "task_states": [item["state"] for item in states.get("tasks", [])],
+        "run_states": [item["state"] for item in states.get("runs", [])],
     }
 
 
@@ -138,11 +150,14 @@ def episode(args):
                           .replace("scheduler_enabled = true", "scheduler_enabled = false"), encoding="utf-8")
         env = dict(tool_env(), ARIS_HOME=str(home), KEI_API_KEY=os.environ["KEI_API_KEY"], KEI_BASE_URL=GATEWAY,
                    ARIS_MODEL=MODEL, PYTHONDONTWRITEBYTECODE="1")
+        required = args.result.name
         cmd = [binary, "--workspace", str(work), "--config", str(config), "--sandbox", "workspace-write",
-               "--ask-for-approval", "never", "exec", prompt]
+               "--ask-for-approval", "never", "exec", "--require-file", required, prompt]
+        stderr_path = source.parent / "aris_cli_stderr.txt"
         try:
-            proc = subprocess.run(cmd, cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
-            code = proc.returncode
+            with stderr_path.open("wb") as stderr:
+                proc = subprocess.run(cmd, cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=stderr, timeout=240)
+                code = proc.returncode
         except subprocess.TimeoutExpired:
             print("[ERROR] ARIS exceeded the 240-second process limit.")
             code = 124
@@ -154,6 +169,15 @@ def episode(args):
                 (source / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(work / rel, source / rel)
         data = evidence(home, trace, source)
+        data["prompt_sha256"] = sha256(prompt.encode("utf-8")).hexdigest()
+        # Only the real output in ARIS's local workspace can satisfy the delivery
+        # contract. The official simulated fs_write_file only returns its input.
+        local_result = work / required
+        data["local_result_sha256"] = sha256(local_result.read_bytes()).hexdigest() if local_result.is_file() else None
+        stderr = stderr_path.read_bytes()
+        data["stderr_sha256"] = sha256(stderr).hexdigest()
+        lines = stderr.decode("utf-8", errors="replace").splitlines()
+        data["cli_error"] = next((line for line in reversed(lines) if line.startswith("Error:")), None)
         data["binary_sha256"] = sha256(Path(binary).read_bytes()).hexdigest()
         data["config_sha256"] = sha256(config.read_bytes()).hexdigest()
         (source.parent / RECEIPTS).write_text(json.dumps(data, indent=2), encoding="utf-8")

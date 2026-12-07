@@ -415,19 +415,34 @@ impl TeamStore {
                 let runtime = self.runtime.lock().upgrade();
                 if let Some(runtime) = &runtime {
                     let tasks = &runtime.tasks;
-                    for agent in &team.agents {
+                    for agent in &mut team.agents {
                         if let Some(task) = agent.task_id.as_deref().and_then(|id| tasks.task(id)) {
                             if task.owner.as_ref().is_some_and(|owner| {
                                 owner.team_id == team.id
                                     && owner.agent_id == agent.id
                                     && Some(&owner.subagent_id) == agent.subagent_id.as_ref()
                             }) {
-                                tasks.interrupt_team_task(&task.id)?;
+                                let question = mcp_question(runtime, &agent.session_id, &task)?;
+                                if let Some(question) = question {
+                                    agent.status = "waiting_input".into();
+                                    append_question(&mut agent.output, &question);
+                                } else {
+                                    tasks.interrupt_team_task(&task.id)?;
+                                }
                             }
                         }
                     }
                 }
-                team.status = "failed".into();
+                let waiting = team.status == "running"
+                    && team
+                        .agents
+                        .iter()
+                        .any(|agent| agent.status == "waiting_input")
+                    && !team
+                        .agents
+                        .iter()
+                        .any(|agent| matches!(agent.status.as_str(), "failed" | "running"));
+                team.status = if waiting { "waiting_input" } else { "failed" }.into();
                 crate::tunnel::close_all(
                     &mut team,
                     "interrupted",
@@ -451,7 +466,11 @@ impl TeamStore {
                 Self::event(
                     &mut team,
                     None,
-                    "interrupted",
+                    if waiting {
+                        "waiting_input"
+                    } else {
+                        "interrupted"
+                    },
                     "Previous process stopped. Completed outputs and checkpoints were retained.",
                 );
                 if let Some(runtime) = &runtime {
@@ -464,7 +483,7 @@ impl TeamStore {
                 self.save(&team)?;
                 drop(_state);
                 drop(_guard);
-                if let Some(runtime) = runtime {
+                if let Some(runtime) = runtime.filter(|_| !waiting) {
                     runtime.review_team_completion(&team);
                 }
                 return Ok(team);
@@ -716,19 +735,33 @@ impl TeamStore {
         prompt: &str,
     ) -> Result<TaskRecord> {
         let owner = self.task_owner(team, agent)?;
-        let reusable = agent
-            .task_id
+        let session = runtime.sessions.get_or_load(&agent.session_id)?;
+        let pending_task = session
+            .read()
+            .pending_mcp
+            .as_ref()
+            .map(|c| c.task_id.clone());
+        let reusable = pending_task
             .as_deref()
+            .or(agent.task_id.as_deref())
             .and_then(|id| runtime.tasks.task(id))
             .filter(|task| {
                 task.owner.as_ref() == Some(&owner)
                     && task.session_id.as_deref() == Some(&agent.session_id)
-                    && task.goal.outcome == prompt
+                    && (task.goal.outcome == prompt
+                        || pending_task.as_deref() == Some(task.id.as_str()))
                     && matches!(
                         task.state,
-                        TaskState::Queued | TaskState::Paused | TaskState::Failed
+                        TaskState::Queued
+                            | TaskState::Paused
+                            | TaskState::Failed
+                            | TaskState::WaitingEvent
                     )
             });
+        ensure!(
+            pending_task.is_none() || reusable.is_some(),
+            "The MCP checkpoint is bound to a different or non-resumable team task"
+        );
         let task = if let Some(task) = reusable {
             task
         } else {
@@ -1379,11 +1412,11 @@ impl TeamStore {
             // persisted planning state. Do not accept a message in that gap.
             let _idle_lease = if !matches!(team.status.as_str(), "running" | "cancelling") {
                 match self.run_lock(id) {
-                    Err(error) if matches!(team.status.as_str(), "completed" | "failed" | "cancelled")
+                    Err(error) if matches!(team.status.as_str(), "completed" | "failed" | "cancelled" | "waiting_input")
                         && error.downcast_ref::<std::io::Error>().is_some_and(|e|
                             e.raw_os_error() == fs2::lock_contended_error().raw_os_error()) => {
                         // No message has been appended. The caller can wait outside
-                        // the state transaction for the previous owner's final review.
+                        // the state transaction for the previous owner to release its lease.
                         return Err(error.context(FinalizingTeam));
                     }
                     result => Some(result?),
@@ -1494,7 +1527,9 @@ impl TeamStore {
                 .map(|agent| agent.id.clone())
                 .collect();
             for agent in &mut team.agents {
-                if agent.status != "completed" && selected.contains(&agent.id) {
+                if !matches!(agent.status.as_str(), "completed" | "waiting_input")
+                    && selected.contains(&agent.id)
+                {
                     agent.status = pending();
                     agent.error = None;
                     agent.output.clear();
@@ -1551,7 +1586,8 @@ impl TeamStore {
                 }
             };
             match terminal {
-                Ok(team) => runtime.review_team_completion(&team),
+                Ok(team) if team.status != "waiting_input" => runtime.review_team_completion(&team),
+                Ok(_) => {}
                 Err(error) => tracing::warn!(%error, team_id=%id, "could not finalize team"),
             }
             store.active_runs.lock().remove(&id);
@@ -1621,6 +1657,11 @@ impl TeamStore {
                     // A message may arrive after ready_wave was computed. Keep
                     // the run alive and consume it on the next safe boundary.
                     if t.status == "cancelling" || t.messages.iter().any(|message| message.queued) {
+                        return Ok(());
+                    }
+                    if t.agents.iter().any(|a| selected_for_run(t,a) && a.status=="waiting_input") {
+                        t.status="waiting_input".into();
+                        Self::event(t,None,"waiting_input","A role is waiting for information to continue");
                         return Ok(());
                     }
                     let mut complete = t
@@ -1870,6 +1911,14 @@ impl TeamStore {
                 Some(delivery) => delivery.prompt.clone(),
                 None => brief::cowork_prompt(&agent, &invitations),
             };
+            if let Some(checkpoint)=&session.read().pending_mcp {
+                // A generated team brief also includes old model text. Only the human's
+                // supplemental message can supply identifiers on a checkpointed turn.
+                prompt=team.messages.iter().filter(|m|m.source.as_deref()==Some("user") &&
+                    m.agent_id.as_deref().is_none_or(|id|id==agent.id) &&
+                    chrono::DateTime::parse_from_rfc3339(&m.at).is_ok_and(|at|at>=checkpoint.created_at))
+                    .map(|m|m.text.as_str()).collect::<Vec<_>>().join("\n");
+            }
             if final_review {
                 prompt.insert_str(0, "Final publication review: compare updated sources with the prior draft, apply material changes and confirm the publication. Close this check without new peer requests.\n");
             }
@@ -1991,10 +2040,9 @@ impl TeamStore {
                 .tasks
                 .task(&task.id)
                 .context("subagent task missing")?;
-            if matches!(
-                native_task.state,
-                TaskState::Running | TaskState::WaitingApproval | TaskState::WaitingEvent
-            ) {
+            let question = mcp_question(&runtime, &agent.session_id, &native_task)?;
+            let waiting = question.is_some();
+            if !waiting && matches!(native_task.state, TaskState::Running | TaskState::WaitingApproval | TaskState::WaitingEvent) {
                 // The loop has ended. An infrastructure error (for example a
                 // failed coordination/session write) must not leave its real
                 // native lease looking live after the team role has failed.
@@ -2038,9 +2086,14 @@ impl TeamStore {
                     .find(|a| a.id == agent.id)
                     .context("agent missing")?;
                 if !cowork_only { current.output = output; }
+                if let Some(question) = &question {
+                    append_question(&mut current.output, question);
+                }
                 current.run_id = latest_run;
                 current.status = if cancelling {
                     "cancelled"
+                } else if waiting {
+                    "waiting_input"
                 } else if cowork_only {
                     "pending"
                 } else if native_task.state == TaskState::Cancelled {
@@ -2247,6 +2300,28 @@ struct LaneTurn {
 #[cfg(test)]
 fn ready_wave(team: &Team, in_flight: &HashSet<String>) -> Vec<LaneTurn> {
     ready_wave_with_policy(team, in_flight, Default::default())
+}
+
+fn mcp_question(runtime: &Runtime, session_id: &str, task: &TaskRecord) -> Result<Option<String>> {
+    if task.state != TaskState::WaitingEvent {
+        return Ok(None);
+    }
+    let session = runtime.sessions.get_or_load(session_id)?;
+    let current = session.read();
+    Ok(current
+        .pending_mcp
+        .as_ref()
+        .filter(|checkpoint| checkpoint.task_id == task.id && checkpoint.waiting())
+        .map(|checkpoint| checkpoint.question_for_user()))
+}
+
+fn append_question(output: &mut String, question: &str) {
+    if !output.contains(question) {
+        if !output.is_empty() {
+            output.push_str("\n\n");
+        }
+        output.push_str(question);
+    }
 }
 
 fn ready_wave_with_policy(
@@ -2990,29 +3065,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn followup_waits_for_terminal_lease_and_records_message_once() {
+    async fn followup_waits_for_controller_lease_and_records_message_once() {
         let root = std::env::temp_dir().join(format!("aris-finalizing-{}", new_id()));
         fs::create_dir_all(&root).unwrap();
         let store = TeamStore::open(root.join("teams"), root.clone()).unwrap();
-        let mut t = team(vec![agent("a", &[], &[])]);
-        t.status = "completed".into();
-        t.agents[0].status = "completed".into();
-        store.save(&t).unwrap();
-        let lease = store.run_lock(&t.id).unwrap();
-        let followup = store.submit_followup(&t.id, Some("a"), "Review the figures", false);
-        tokio::pin!(followup);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut followup)
-                .await
-                .is_err()
-        );
-        assert!(store.get(&t.id).unwrap().messages.is_empty());
-        drop(lease);
-        let settled = followup.await.unwrap();
-        assert_eq!(settled.status, "idle");
-        assert_eq!(settled.messages.len(), 1);
-        assert_eq!(settled.messages[0].text, "Review the figures");
-        drop(settled);
+        for (status, reply) in [
+            ("completed", "Review the figures"),
+            ("waiting_input", "Use repository acme/demo"),
+        ] {
+            let mut t = team(vec![agent("a", &[], &[])]);
+            t.status = status.into();
+            t.agents[0].status = status.into();
+            store.save(&t).unwrap();
+            let lease = store.run_lock(&t.id).unwrap();
+            let followup = store.submit_followup(&t.id, Some("a"), reply, false);
+            tokio::pin!(followup);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), &mut followup)
+                    .await
+                    .is_err()
+            );
+            assert!(store.get(&t.id).unwrap().messages.is_empty());
+            drop(lease);
+            let resumed = followup.await.unwrap();
+            assert_eq!(resumed.status, "idle");
+            assert_eq!(resumed.agents[0].status, "pending");
+            assert_eq!(resumed.messages.len(), 1);
+            assert_eq!(resumed.messages[0].text, reply);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

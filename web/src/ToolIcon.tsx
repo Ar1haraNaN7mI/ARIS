@@ -4,6 +4,7 @@ import type { CollaborationAction } from "./collaborationActions";
 import "./ToolIcon.css";
 
 const paths: Record<ToolKind, string> = {
+  mcpInput: "M3 3h14v10H9l-5 4v-4H3z M8 6a2 2 0 1 1 3 1.7Q10 8 10 9 M10 11h.1",
   mcpRun: "M3 7h5v6H3z M13 2h5v5h-5z M13 13h5v5h-5z M8 10h2.5V4.5H13m-2.5 5.5v5.5H13",
   mcpSearch: "M2 3h4v4H2z M2 13h4v4H2z M4 7v6m0-3h4 M14 5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z M17 13l2.5 3",
   calculate: "M4 2h12v16H4z M6 5h8v3H6z M7 11h1m3 0h2m-6 3h1m3 0h2",

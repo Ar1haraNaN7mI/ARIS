@@ -279,6 +279,26 @@ describe("Harness request lifecycle", () => {
       vi.mocked(api.rpc).mock.calls.some((call) => call[1] === "agent/turn"),
     ).toBe(false);
   });
+  it("lets a reopened session answer its pending MCP request on the original task", async () => {
+    const waiting = { ...data, sessions: [{ ...data.sessions[0], task_id: "t1", state: "waiting_event" }] };
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "sessions/get") return {
+        ...snapshot, state: "waiting_event", task_id: "t1",
+        session: { ...snapshot.session, pending_mcp: { task_id: "t1", question: "Which repository?" } },
+      };
+      if (method === "sessions/list") return { sessions: waiting.sessions };
+      if (method === "approvals/list") return { approvals: [] };
+      if (method === "events/wait") return new Promise(() => {});
+      if (method === "agent/turn") return { accepted: true, task_id: "t1" };
+      throw new Error(method);
+    });
+    const { result } = renderHook(() => useHarness(waiting));
+    await waitFor(() => expect(result.current.live?.running).toBe(false));
+    await act(async () => { expect(await result.current.send("Use example/operations")).toBe(true); });
+    expect(api.rpc).toHaveBeenCalledWith("test", "agent/turn", {
+      session_id: "s1", task_id: "t1", prompt: "Use example/operations", wait: false,
+    });
+  });
   it("stops polling an expired token and reconnects with a fresh bootstrap without resending", async () => {
     vi.mocked(api.bootstrap).mockResolvedValue({ ...data, token: "fresh" });
     vi.mocked(api.rpc).mockImplementation(async (token, method) => {

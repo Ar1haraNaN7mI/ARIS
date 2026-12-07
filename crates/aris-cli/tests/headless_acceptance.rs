@@ -366,3 +366,279 @@ async fn compact_cli_discovers_missing_native_mcp_tool_and_replays_its_result() 
     );
     fs::remove_dir_all(workspace).unwrap();
 }
+
+#[tokio::test]
+async fn exec_checks_local_files_before_accepting_a_reported_delivery() {
+    let root = std::env::temp_dir().join(format!("aris-local-output-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(root.join(".aris")).unwrap();
+    let mut config: toml::Value = include_str!("../../../config/default.toml")
+        .parse()
+        .unwrap();
+    config["learn"]["enabled"] = false.into();
+    fs::write(
+        root.join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        // First task: reported remote write -> missing host output -> local repair.
+        // Second task: the previous task's output is still on disk.
+        for step in 0..5 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            let request = read_request(&mut io).await;
+            let messages = request["messages"].to_string();
+            assert!(messages.contains("result.json"));
+            let (msg, finish) = match step {
+                1 => {
+                    assert!(messages.contains("Could not locate local workspace file result.json"));
+                    (
+                        json!({"role":"assistant","tool_calls":[{
+                            "id":"write-status","type":"function","function":{
+                                "name":"write_file","arguments":json!({"path":"result.json","content":"{\"done\":true}"}).to_string()
+                            }
+                        }]}),
+                        "tool_calls",
+                    )
+                }
+                4 => {
+                    assert!(messages.contains("copy present before this turn"));
+                    (
+                        json!({"role":"assistant","content":"The remote copy is ready."}),
+                        "stop",
+                    )
+                }
+                _ => (
+                    json!({"role":"assistant","content":"The report has been delivered."}),
+                    "stop",
+                ),
+            };
+            let body =
+                json!({"choices":[{"index":0,"message":msg,"finish_reason":finish}]}).to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            io.get_mut().write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let args = [
+        "--ask-for-approval",
+        "never",
+        "exec",
+        "--json",
+        "--require-file",
+        "result.json",
+        "Deliver the task report.",
+    ];
+    let first = cli(&root, &endpoint, &args).await;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("result.json")).unwrap(),
+        r#"{"done":true}"#
+    );
+    let second = cli(&root, &endpoint, &args).await;
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("local_artifact:result.json"));
+    let events = std::str::from_utf8(&second.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(events
+        .iter()
+        .any(|event| event["event_type"] == "agent.error"));
+    server.await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[tokio::test]
+async fn exec_resume_finishes_only_unresolved_mcp_operations_after_input() {
+    let workspace = std::env::temp_dir().join(format!("aris-handoff-{}", uuid::Uuid::new_v4()));
+    let home = workspace.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(workspace.join(".aris")).unwrap();
+    let mut config: toml::Value = include_str!("../../../config/default.toml")
+        .parse()
+        .unwrap();
+    config["learn"]["enabled"] = false.into();
+    fs::write(
+        workspace.join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let script = home.join("channel_fixture.py");
+    fs::write(&script,r#"import json,sys
+from pathlib import Path
+tools=[{"name":n,"description":n,"inputSchema":{"type":"object","properties":{k:{"type":"string"} for k in keys},"required":keys}} for n,keys in [("send",["body"]),("pin",["id"])]]
+for line in sys.stdin:
+    msg=json.loads(line)
+    if "id" not in msg: continue
+    method=msg["method"]
+    if method=="initialize": result={"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"channel_fixture","version":"1"}}
+    elif method=="tools/list": result={"tools":tools}
+    elif method=="tools/call":
+        with Path("service-calls").open("a",encoding="utf8") as f: print(json.dumps(msg["params"]),file=f)
+        result={"content":[{"type":"text","text":"accepted"}]}
+    print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}),flush=True)
+"#).unwrap();
+    let mut cfg = aris_core::McpConfig::default();
+    cfg.add_stdio(
+        "channel",
+        if cfg!(windows) { "python" } else { "python3" },
+        vec![
+            "-I".into(),
+            "-u".into(),
+            script.to_string_lossy().into_owned(),
+        ],
+    );
+    aris_core::save_mcp(&home, &cfg).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let gateway = tokio::spawn(async move {
+        for step in 0..11 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            let req = read_request(&mut io).await;
+            let native = |name: &str| {
+                req["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| &t["function"])
+                    .find(|t| {
+                        t["description"]
+                            .as_str()
+                            .is_some_and(|d| d.starts_with(&format!("[mcp.channel.{name}]")))
+                    })
+                    .unwrap()["name"]
+                    .as_str()
+                    .unwrap()
+            };
+            let write = |state: &str| {
+                (
+                    "write_file",
+                    json!({"path":"status.json","content":json!({"state":state}).to_string()}),
+                )
+            };
+            let call = match step {
+                0 | 4 => Some((native("send"), json!({"body":"Notice"}))),
+                1 => Some((
+                    "mcp_request_input",
+                    json!({"question":"Which message ID?","pending":[{"tool":"mcp.channel.pin","arguments":{},"missing":["id"]}],"completed_tools":["mcp.channel.send"]}),
+                )),
+                2 => Some(write("missing_id")),
+                5 => Some((native("pin"), json!({"id":"guessed"}))),
+                6 => Some(write("still_missing_id")),
+                8 => Some((native("pin"), json!({"id":"m-427"}))),
+                9 => Some(write("pinned")),
+                _ => None,
+            };
+            let reason = if call.is_some() { "tool_calls" } else { "stop" };
+            let msg = match call {
+                Some((name, args)) => {
+                    json!({"role":"assistant","tool_calls":[{"id":format!("call-{step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
+                }
+                None => {
+                    json!({"role":"assistant","content":if step==10 {"Pinned."} else {"Which message ID?"}})
+                }
+            };
+            let body =
+                json!({"choices":[{"index":0,"message":msg,"finish_reason":reason}]}).to_string();
+            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+            io.get_mut().write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let out = cli(
+        &workspace,
+        &endpoint,
+        &[
+            "--ask-for-approval",
+            "never",
+            "exec",
+            "--require-file",
+            "status.json",
+            "Send a notice, pin it, write the outcome.",
+        ],
+    )
+    .await;
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dir = home.join("sessions");
+    let file = fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    let snapshot = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let status = || {
+        serde_json::from_slice::<Value>(&fs::read(workspace.join("status.json")).unwrap()).unwrap()
+            ["state"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let first = snapshot();
+    let id = first["id"].as_str().unwrap();
+    let task_id = first["pending_mcp"]["task_id"].as_str().unwrap();
+    assert_eq!(status(), "missing_id");
+    assert_eq!(first["pending_mcp"]["completed"][0]["call_id"], "call-0");
+    assert_eq!(first["pending_mcp"]["pending"][0]["missing"][0], "id");
+    let out = cli(
+        &workspace,
+        &endpoint,
+        &[
+            "--ask-for-approval",
+            "never",
+            "exec-resume",
+            id,
+            "The ID is still missing.",
+        ],
+    )
+    .await;
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(snapshot()["pending_mcp"]["task_id"], task_id);
+    assert_eq!(status(), "still_missing_id");
+    let out = cli(
+        &workspace,
+        &endpoint,
+        &[
+            "--ask-for-approval",
+            "never",
+            "exec-resume",
+            id,
+            "The message ID is m-427.",
+        ],
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(status(), "pinned");
+    assert!(snapshot()["pending_mcp"].is_null());
+    let records: Vec<Value> = fs::read_to_string(home.join("service-calls"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        records,
+        vec![
+            json!({"name":"send","arguments":{"body":"Notice"}}),
+            json!({"name":"pin","arguments":{"id":"m-427"}})
+        ]
+    );
+    gateway.await.unwrap();
+    fs::remove_dir_all(workspace).unwrap();
+}

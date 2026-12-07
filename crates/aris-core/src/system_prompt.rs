@@ -137,9 +137,12 @@ impl SystemPromptBuilder {
                 continue;
             }
             let target = match key.as_str() {
-                "skills" | "plugins" | "learn" | "continuous_thought" | "acceptance_commands" => {
-                    &mut context
-                }
+                "skills"
+                | "plugins"
+                | "learn"
+                | "continuous_thought"
+                | "acceptance_commands"
+                | "local_deliverables" => &mut context,
                 _ => &mut system,
             };
             writeln!(target, "## {key}\n{value}\n").expect("writing to a String");

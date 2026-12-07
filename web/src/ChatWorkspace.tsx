@@ -19,6 +19,7 @@ import { unlockNotificationAudio } from "./notifications";
 import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
 import type { Bootstrap, Profile } from "./types";
+import { pendingMcpInput } from "./types";
 
 const labelSession = (name: string | null, id: string) =>
   name || `会话 ${id.slice(0, 8)}`;
@@ -81,6 +82,7 @@ export function ChatWorkspace({
     follow.current = true;
   }, [currentId]);
   const events = snapshot?.session.events || [];
+  const pending = !live?.running && pendingMcpInput(snapshot);
   const visibleEvents = events.filter((event) =>
     ["user_message", "assistant_message", "tool_call", "system_note"].includes(
       event.type,
@@ -359,12 +361,13 @@ export function ChatWorkspace({
                 {harness.error || live?.error}
               </div>
             )}
-            {data && currentId && snapshot?.session.id === currentId && !live?.running &&
+            {data && currentId && snapshot?.session.id === currentId && !live?.running && !pending &&
               (["completed", "failed", "cancelled"].includes(snapshot.state || "") || events.at(-1)?.type === "turn_end") &&
               <WorkflowReview key={snapshot.task_id || events.at(-1)?.id} token={data.token} subject="session_id" id={currentId}
                 startedAt={events.filter((event) => event.type === "turn_start").at(-1)?.at} />}
           </div>
           <div className="composer-area">
+            {pending && <p className="model-warning" role="status">{pending.question}</p>}
             {data && !data.model.ready && (
               <div className="model-warning">
                 模型尚未配置凭据。请配置本机 LLM 后重启 <code>aris web</code>
@@ -375,7 +378,7 @@ export function ChatWorkspace({
               <textarea
                 ref={composer}
                 aria-label="任务内容"
-                placeholder="描述你的任务…"
+                placeholder={pending ? "补充所需信息，继续此任务…" : "描述你的任务…"}
                 rows={3}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
@@ -410,7 +413,7 @@ export function ChatWorkspace({
                     className="send-button"
                     type="submit"
                     disabled={!data || !draft.trim() || harness.submitting}
-                    aria-label="发送任务"
+                    aria-label={pending ? "补充并继续" : "发送任务"}
                   >
                     <ArrowUpIcon />
                   </button>

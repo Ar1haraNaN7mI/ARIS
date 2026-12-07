@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, bootstrap, errorText, isAbort, rpc } from "./api";
+import { pendingMcpInput } from "./types";
 import { deliverNotice, noticeForEvent, type HarnessNotice } from "./notifications";
 import { acceptVisualProfile } from "./visualStyle";
 import {
@@ -72,6 +73,8 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
     setSnapshots((previous) => ({ ...previous, [id]: result }));
     mutateLive((previous) => {
       const current = previous[id];
+      if (pendingMcpInput(result) && !current?.requestId && !current?.turnId)
+        return { ...previous, [id]: { ...(current || emptyTurn()), running: false, taskId: result.task_id, status: "等待补充信息" } };
       const completed = completedTurns.current.get(id);
       // A newer selection fetch may supersede completion reconciliation. It
       // must also retire that completed stream, but never a new local turn.
@@ -297,12 +300,13 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
     }
   }
   async function send(prompt: string) {
+    const checkpoint = pendingMcpInput(snapshots[currentId || ""]);
     if (
       !data ||
       submitting ||
       !prompt.trim() ||
       liveRef.current[currentId || ""]?.running ||
-      (!liveRef.current[currentId || ""] &&
+      (!liveRef.current[currentId || ""] && !checkpoint &&
         isRunningState(snapshots[currentId || ""]?.state))
     )
       return false;
@@ -325,7 +329,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
       const result = await rpc<{ accepted: boolean; task_id: string | null }>(
         data.token,
         "agent/turn",
-        { session_id: id, prompt, wait: false },
+        { session_id: id, ...(checkpoint && { task_id: checkpoint.task_id }), prompt, wait: false },
       );
       if (!mounted.current || serial !== requestSequence.current) return false;
       mutateLive((previous) => ({

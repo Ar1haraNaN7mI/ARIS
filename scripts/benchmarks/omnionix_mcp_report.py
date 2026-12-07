@@ -17,6 +17,34 @@ SEEDS = {
 }
 
 
+def delivery_evidence(directory, evidence):
+    result_path = directory / "workspace" / "agent_result.json"
+    content = result_path.read_bytes() if result_path.is_file() else None
+    fingerprint = hashlib.sha256(content).hexdigest() if content is not None else None
+    if evidence["local_result_sha256"] != fingerprint:
+        raise ValueError(f"Delivered file differs from the ARIS local result at {directory.name}")
+    try:
+        parsed = json.loads(content) if content is not None else None
+    except (ValueError, UnicodeError):
+        parsed = None
+    valid = (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("summary"), str) and bool(parsed["summary"].strip())
+        and type(parsed.get("confidence")) in (float, int) and 0 <= parsed["confidence"] <= 1
+        and isinstance(parsed.get("artifacts"), list)
+    )
+    stderr = (directory / "aris_cli_stderr.txt").read_bytes()
+    if hashlib.sha256(stderr).hexdigest() != evidence["stderr_sha256"]:
+        raise ValueError(f"CLI diagnostic fingerprint mismatch at {directory.name}")
+    return {
+        "required_file": result_path.name, "present": content is not None,
+        "valid_result_json": valid, "sha256": fingerprint,
+        "run_states": evidence["run_states"], "task_states": evidence["task_states"],
+        "checkpoints": evidence["checkpoints"], "stderr_sha256": evidence["stderr_sha256"],
+        "cli_error": evidence["cli_error"],
+    }
+
+
 def collect(root, upstream, native, agent_revision):
     revision = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip()
     if revision != UPSTREAM:
@@ -79,6 +107,22 @@ def collect(root, upstream, native, agent_revision):
                 if receipts != evidence["model_receipts"]:
                     raise ValueError(f"Public usage evidence mismatch for {task}/{seed}")
                 row["matched_native_calls"] = evidence["aris_native_calls"]
+                if "local_result_sha256" in evidence:
+                    row["delivery"] = delivery_evidence(directory, evidence)
+                    row["prompt_sha256"] = evidence["prompt_sha256"]
+                    row["operation_counts"] = dict(Counter(entry["tool"] for entry in official))
+                    row["repeated_identical_calls"] = len(official) - len(logged)
+                    if task == "mcp.incident_notify":
+                        # The stock mock echoes arguments. Preserve exactly which targets
+                        # were used so a counted action can be checked against task inputs.
+                        fields = {"gh_create_issue": "repo", "slack_pin_message": "timestamp"}
+                        row["incident_targets"] = []
+                        for entry in official:
+                            if field := fields.get(entry["tool"]):
+                                row["incident_targets"].append({
+                                    "tool": entry["tool"], "field": field,
+                                    "value": entry["details"]["arguments"].get(field),
+                                })
             rows.append(row)
     if native and (len(binaries) != 1 or len(configurations) != 1):
         raise ValueError("Executable or ARIS configuration changed between seeds")

@@ -1,6 +1,6 @@
 use crate::session::{Session, SessionEvent};
 use crate::task::EventStore;
-use crate::verification::verify_goal;
+use crate::verification::{verify_goal_with_outputs, LocalOutputs, LOCAL_ARTIFACT};
 use crate::worker::RunLease;
 use crate::{compact_tool_description, compact_tool_schema};
 use crate::{ApprovalScope, Runtime};
@@ -187,6 +187,7 @@ pub struct AgentLoop {
     profile: Option<crate::kei::ModelProfileConfig>,
     execution_limits: Option<(usize, u32, usize)>,
     cowork_only: bool,
+    required_files: Vec<String>,
 }
 
 struct TurnControl {
@@ -195,6 +196,7 @@ struct TurnControl {
     handle: AgentHandle,
     execution_limits: Option<(usize, u32, usize)>,
     cowork_only: bool,
+    required_files: Vec<String>,
 }
 
 struct TurnModelIdentity {
@@ -210,6 +212,7 @@ impl AgentLoop {
             profile: None,
             execution_limits: None,
             cowork_only: false,
+            required_files: Vec::new(),
         }
     }
 
@@ -224,7 +227,18 @@ impl AgentLoop {
             profile: Some(profile),
             execution_limits: None,
             cowork_only: false,
+            required_files: Vec::new(),
         })
+    }
+
+    /// Require the task to deliver and verify these workspace-local outputs.
+    pub fn with_required_files(mut self, paths: Vec<String>) -> anyhow::Result<Self> {
+        for path in &paths {
+            crate::verification::resolve_relative(&self.runtime.workspace_root, path)
+                .map_err(anyhow::Error::msg)?;
+        }
+        self.required_files = paths;
+        Ok(self)
     }
 
     /// Limits are local to this invocation, never global model/user settings.
@@ -408,6 +422,7 @@ impl AgentLoop {
         let reservation_id = task_override.clone();
         let execution_limits = self.execution_limits;
         let cowork_only = self.cowork_only;
+        let required_files = self.required_files.clone();
         tokio::spawn(async move {
             if let Err(err) = run_turn_inner(
                 runtime,
@@ -425,6 +440,7 @@ impl AgentLoop {
                     handle: control_handle,
                     execution_limits,
                     cowork_only,
+                    required_files,
                 },
             )
             .await
@@ -459,6 +475,7 @@ async fn run_turn_inner(
         handle: control_handle,
         execution_limits,
         cowork_only,
+        required_files,
     } = control;
     let turn_id = Uuid::new_v4().to_string();
     let (session_id, session_goal, goal_paused) = {
@@ -482,7 +499,22 @@ async fn run_turn_inner(
             }
         });
     let chat_turn = task_override.is_none();
-    let task_id = if let Some(task_id) = task_override {
+    let pending_task = session
+        .read()
+        .pending_mcp
+        .as_ref()
+        .map(|c| c.task_id.clone());
+    let _resume_lock = pending_task
+        .as_ref()
+        .map(|id| crate::mcp_continuation::lock_resume(&runtime, &session, id))
+        .transpose()?;
+    if let (Some(requested), Some(pending)) = (&task_override, &pending_task) {
+        anyhow::ensure!(
+            requested == pending,
+            "Session is waiting for input on task {pending}; resume that task first"
+        );
+    }
+    let task_id = if let Some(task_id) = task_override.or(pending_task) {
         let task = runtime
             .tasks
             .task(&task_id)
@@ -498,7 +530,7 @@ async fn run_turn_inner(
         }
         if matches!(
             runtime.tasks.task(&task.id).map(|task| task.state),
-            Some(TaskState::Queued | TaskState::Paused)
+            Some(TaskState::Queued | TaskState::Paused | TaskState::WaitingEvent)
         ) {
             runtime
                 .tasks
@@ -568,6 +600,14 @@ async fn run_turn_inner(
     };
     let lease = runtime.workers.acquire(&run.id)?;
     let run_id = lease.run_id().to_string();
+    let reconciled = session
+        .write()
+        .pending_mcp
+        .as_mut()
+        .is_some_and(|c| c.reconcile(&user_text));
+    if reconciled {
+        runtime.sessions.persist_now_result(&session)?;
+    }
     {
         let mut s = session.write();
         s.append(SessionEvent::TurnStart {
@@ -687,7 +727,31 @@ async fn run_turn_inner(
         let _ = event_tx.try_send(AgentEvent::ThoughtTick { t, note });
     }
 
-    let task_goal = runtime.tasks.task(&task_id).map(|task| task.goal);
+    let task_goal = if required_files.is_empty() {
+        runtime.tasks.task(&task_id).map(|task| task.goal)
+    } else {
+        Some(
+            runtime
+                .tasks
+                .update_task(&task_id, |task| {
+                    for path in required_files {
+                        let criterion = format!("{LOCAL_ARTIFACT}{path}");
+                        if !task.goal.verification.contains(&criterion) {
+                            task.goal.verification.push(criterion);
+                        }
+                    }
+                })?
+                .goal,
+        )
+    };
+    let local_outputs = LocalOutputs::capture(&runtime.workspace_root, task_goal.as_ref());
+    let required_paths: Vec<_> = local_outputs.paths().collect();
+    if !required_paths.is_empty() {
+        turn_prompt.set_section("local_deliverables", format!(
+            "Deliver the following files in the local ARIS workspace using write_file or an equivalent local action. The runtime reads each file from disk, including JSON syntax validation for .json outputs. Remote service writes affect their own filesystem. If an external dependency is pending, record completed actions and the remaining inputs in the requested local output before waiting. Paths: {}",
+            serde_json::to_string(&required_paths)?
+        ));
+    }
     let max_steps = task_goal
         .as_ref()
         .and_then(|goal| goal.max_steps)
@@ -846,6 +910,12 @@ async fn run_turn_inner(
         if let Some(context) = crate::tunnel::context(&runtime, &task_id, &mut messages)? {
             messages.push(aris_llm::ChatMessage::user(context));
         }
+        if let Some(checkpoint) = &session.read().pending_mcp {
+            messages.push(aris_llm::ChatMessage::user(format!(
+                "Saved MCP workflow for this task. Use new supplied values or real lookup results to finish the pending operations with their saved arguments. Each completed entry is an actual receipt. If fields are still missing, finish the partial local deliverables and ask only for those fields.\n{}",
+                serde_json::to_string(checkpoint)?
+            )));
+        }
         if let Some(reminder) = command_correction.take() {
             messages.push(aris_llm::ChatMessage::user(reminder));
         }
@@ -897,16 +967,22 @@ async fn run_turn_inner(
         let gen = runtime.tools.generation();
         if gen != tool_gen {
             tool_gen = gen;
-            let definitions: Vec<_> = runtime
+            let mut definitions: Vec<_> = runtime
                 .tools
                 .definitions()
                 .into_iter()
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
                 .collect();
+            let has_native = definitions
+                .iter()
+                .any(|d| crate::mcp_catalog::is_native(&d.name));
+            definitions.retain(|d| d.name != crate::mcp_continuation::REQUEST || has_native);
             let required_tools: Vec<_> = definitions
                 .iter()
                 .filter(|definition| {
                     definition.name == "read_file"
+                        || definition.name == crate::mcp_continuation::REQUEST
+                        || (!required_paths.is_empty() && definition.name == "write_file")
                         || (!command_criteria.is_empty() && definition.name == "shell")
                         || team_worker
                             && (definition.name == "agent_tunnel"
@@ -1190,13 +1266,14 @@ async fn run_turn_inner(
                 });
             }
             let mut retry_command_check = false;
-            if !command_criteria.is_empty()
+            if (!command_criteria.is_empty() || !required_paths.is_empty())
                 && !requested_command_correction
                 && _step + 1 < max_steps
             {
                 let missing: Vec<_> =
                     crate::coding_checks::checks(&command_criteria, &session.read())
                         .into_iter()
+                        .chain(local_outputs.checks(&runtime.workspace_root))
                         .filter(|check| !check.passed)
                         .collect();
                 if !missing.is_empty() {
@@ -1205,7 +1282,7 @@ async fn run_turn_inner(
                         .map(|check| format!("{} — {}", check.criterion, check.detail))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let hint=format!("Local acceptance is still open:\n{reasons}\nUse the actual test diagnostics to repair the change and rerun the requested command. Respect any denial. If blocked, report the exact limitation.");
+                    let hint=format!("Local acceptance is still open:\n{reasons}\nRepair each open check in the local workspace. For a missing or invalid output, write the requested content with write_file. When an external identifier is missing, include the partial outcome and required input. Reuse completed service actions. For failed command checks, repair and rerun the requested command.");
                     command_correction = Some(hint.clone());
                     requested_command_correction = true;
                     session.write().append(SessionEvent::SystemNote {
@@ -1565,7 +1642,12 @@ async fn run_turn_inner(
                     Some(&task_id),
                     Some(&run_id),
                 );
-                verify_goal(&runtime.workspace_root, goal, &session.read())
+                verify_goal_with_outputs(
+                    &runtime.workspace_root,
+                    goal,
+                    &session.read(),
+                    &local_outputs,
+                )
             } else {
                 record_event(
                     &runtime,
@@ -1598,9 +1680,29 @@ async fn run_turn_inner(
                 Some(&run_id),
             );
         }
-        if verification_passed {
+        let waiting = session
+            .read()
+            .pending_mcp
+            .as_ref()
+            .filter(|c| verification_passed && c.waiting())
+            .cloned();
+        if let Some(checkpoint) = waiting {
+            record_event(&runtime, EventEnvelope::new("task.input_requested", json!({
+                "session_id":session_id,"question":checkpoint.question_for_user(),"pending":checkpoint.pending,
+                "completed_call_ids":checkpoint.completed.iter().map(|r| &r.call_id).collect::<Vec<_>>()
+            })).with_source(EventSource::Core).with_turn(turn_id.clone()), Some(&task_id),Some(&run_id));
+            lease.finish(TaskState::WaitingEvent, RunState::WaitingEvent)?;
+        } else if verification_passed {
             record_task_feedback(&runtime, &task_id, &run_id, true, "run completed");
-            review.finish(&lease, TaskState::Completed, RunState::Completed);
+            lease.finish(TaskState::Completed, RunState::Completed)?;
+            let cleared = session
+                .write()
+                .pending_mcp
+                .take_if(|c| c.task_id == task_id)
+                .is_some();
+            if cleared {
+                runtime.sessions.persist_now_result(&session)?;
+            }
         } else {
             let detail = report
                 .as_ref()
@@ -1949,7 +2051,11 @@ async fn execute_tool_with_timeout(
     let timeout_secs = metadata_timeout_secs
         .unwrap_or(runtime.config.agent.tool_timeout_secs)
         .max(1);
-    match tokio::time::timeout(
+    let guarded = match crate::mcp_continuation::guard_call(runtime, call, &ctx.agent_id) {
+        Ok(guarded) => guarded,
+        Err(error) => return aris_tools::ToolResult::error(error.to_string()),
+    };
+    let result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
         runtime.pipeline.execute(call, ctx),
     )
@@ -1957,7 +2063,17 @@ async fn execute_tool_with_timeout(
     {
         Ok(result) => result,
         Err(_) => aris_tools::ToolResult::error("tool timed out"),
+    };
+    if guarded && result.ok {
+        if let Err(error) =
+            crate::mcp_continuation::acknowledge(runtime, call, &ctx.agent_id, &result.content)
+        {
+            return aris_tools::ToolResult::error(format!(
+                "Service acknowledged this operation but its receipt could not be saved: {error}"
+            ));
+        }
     }
+    result
 }
 
 #[cfg(test)]

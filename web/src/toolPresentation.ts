@@ -3,6 +3,7 @@ const tools = {
   skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
   plugin_search: ["pluginSearch", "搜索插件"], plugin_list: ["catalog", "插件目录"],
   mcp_search: ["mcpSearch", "查找 MCP 工具"],
+  mcp_request_input: ["mcpInput", "请求补充信息"],
   plugin_install: ["install", "安装插件"], plugin_reload: ["reload", "重载插件"], plugin_unload: ["unload", "卸载插件"],
   read_file: ["fileRead", "读取文件"], write_file: ["fileWrite", "写入文件"], create_file: ["fileWrite", "创建文件"],
   edit_file: ["edit", "编辑文件"], apply_patch: ["edit", "应用补丁"],

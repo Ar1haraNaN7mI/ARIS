@@ -561,6 +561,78 @@ async fn legacy_registry_migration_is_idempotent_and_scheduler_cannot_steal_retr
 }
 
 #[tokio::test]
+async fn coordinator_restart_keeps_waiting_mcp_lane_bound_to_its_task() {
+    let (fixture, _, server) = fixture().await;
+    let runtime = &fixture.runtime;
+    let team = runtime
+        .teams
+        .create(
+            runtime,
+            TeamSpec {
+                name: "Recovery".into(),
+                goal: "Find and pin the issue".into(),
+                agents: vec![worker("lookup", &[]), worker("report", &["lookup"])],
+                files: vec![],
+            },
+        )
+        .unwrap();
+    let lane = &team.agents[0];
+    let task = runtime
+        .teams
+        .prepare_task(runtime, &team, lane, "Locate the issue")
+        .unwrap();
+    let session = runtime.sessions.get_or_load(&lane.session_id).unwrap();
+    session.write().pending_mcp = Some(crate::mcp_continuation::Continuation {
+        task_id: task.id.clone(),
+        question: "Which repository?".into(),
+        pending: vec![crate::mcp_continuation::PendingOperation {
+            tool: "mcp.projects.find".into(),
+            arguments: Default::default(),
+            missing: vec!["repo".into()],
+        }],
+        completed: vec![],
+        in_flight: None,
+        created_at: Utc::now(),
+    });
+    runtime.sessions.persist_now_result(&session).unwrap();
+    runtime
+        .tasks
+        .transition_task(&task.id, TaskState::Running)
+        .unwrap();
+    runtime
+        .tasks
+        .transition_task(&task.id, TaskState::WaitingEvent)
+        .unwrap();
+    runtime
+        .teams
+        .mutate(&team.id, |t| {
+            t.status = "running".into();
+            t.agents[0].status = "running".into();
+            Ok(())
+        })
+        .unwrap();
+    let restored = runtime.teams.get(&team.id).unwrap();
+    assert_eq!(restored.status, "waiting_input");
+    assert_eq!(restored.agents[0].status, "waiting_input");
+    assert_eq!(restored.agents[1].status, "pending");
+    assert_eq!(
+        runtime.tasks.task(&task.id).unwrap().state,
+        TaskState::WaitingEvent
+    );
+    assert!(ready_wave(&restored, &HashSet::new()).is_empty());
+    let stale_lane = TeamAgent {
+        task_id: None,
+        ..restored.agents[0].clone()
+    };
+    let resumed = runtime
+        .teams
+        .prepare_task(runtime, &restored, &stale_lane, "Use example/product")
+        .unwrap();
+    assert_eq!(resumed.id, task.id);
+    server.abort();
+}
+
+#[tokio::test]
 async fn team_execution_lock_protects_live_native_runs_and_released_lock_recovers_retry() {
     let (fixture, mut requests, server) = fixture().await;
     let runtime = fixture.runtime.clone();

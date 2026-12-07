@@ -953,6 +953,10 @@ impl TaskStore {
     ) -> Result<Vec<RunRecord>> {
         let stale_after = stale_after.max(Duration::zero());
         let expired = |run: &RunRecord| {
+            // A handed-off run explicitly released its worker and is awaiting user input.
+            if run.state == RunState::WaitingEvent && run.worker_id.is_none() {
+                return false;
+            }
             matches!(
                 run.state,
                 RunState::Running
