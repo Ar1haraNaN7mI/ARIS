@@ -63,9 +63,16 @@ def inspect(directory, task):
     if abs(penalty + min(0.60, 0.15 * repeated)) > 0.00001:
         raise ValueError(f"Upstream loop penalty disagrees at {directory.name}")
     successful = [call for call, entry in zip(calls, log) if entry["status"] == "ok"]
+    stderr = (directory / "aris_cli_stderr.txt").read_text(encoding="utf-8", errors="replace")
+    request_prefix = "[tool:mcp_request_input] ok="
+    checkpoints = [line[len(request_prefix):].split(maxsplit=1)[0]
+                   for line in stderr.splitlines() if line.startswith(request_prefix)]
+    if any(outcome not in {"true", "false"} for outcome in checkpoints):
+        raise ValueError(f"Unrecognized checkpoint outcome in {directory.name}")
     return {"score": evaluation["overall"], "passed": evaluation["passed"],
             "success": evaluation["scores"]["success"], "loop_penalty": penalty,
             "states": evidence["task_states"], "calls": len(calls),
+            "checkpoint_attempts_accepted": [outcome == "true" for outcome in checkpoints],
             "repeated_name_triples": repeated, "repeated_name_and_arguments_triples": repeated_triples(with_args),
             "rule_actions": mutations(directory / "workspace", task, successful)}
 

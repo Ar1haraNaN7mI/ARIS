@@ -1,0 +1,386 @@
+[
+  {
+    "task": "mcp.file_organise",
+    "seed": 11,
+    "previous": {
+      "score": 0.3996,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 5,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      }
+    },
+    "current": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 12,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 5,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      }
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 29,
+    "previous": {
+      "score": 0.3999,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      }
+    },
+    "current": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      }
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 47,
+    "previous": {
+      "score": 0.399,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 9,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    },
+    "current": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 12,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 13,
+    "previous": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 8,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    },
+    "current": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 8,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 31,
+    "previous": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 9,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": [
+          [
+            "label",
+            2,
+            "wontfix"
+          ],
+          [
+            "label",
+            4,
+            "wontfix"
+          ]
+        ]
+      }
+    },
+    "current": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 9,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": [
+          [
+            "label",
+            2,
+            "wontfix"
+          ],
+          [
+            "label",
+            4,
+            "wontfix"
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 53,
+    "previous": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    },
+    "current": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      }
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 17,
+    "previous": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 37,
+    "previous": {
+      "score": 0.6555,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        false
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 59,
+    "previous": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        false
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {}
+    }
+  }
+]
