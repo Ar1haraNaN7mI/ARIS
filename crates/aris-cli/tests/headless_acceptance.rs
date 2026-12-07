@@ -498,7 +498,7 @@ for line in sys.stdin:
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let gateway = tokio::spawn(async move {
-        for step in 0..11 {
+        for step in 0..13 {
             let (socket, _) = listener.accept().await.unwrap();
             let mut io = BufReader::new(socket);
             let req = read_request(&mut io).await;
@@ -524,17 +524,17 @@ for line in sys.stdin:
                 )
             };
             let call = match step {
-                0 | 4 => Some((native("send"), json!({"body":"Notice"}))),
-                1 => Some((
+                0 | 6 => Some((native("send"), json!({"body":"Notice"}))),
+                1 => Some(write("missing_id")),
+                2 | 4 => Some((
                     "mcp_request_input",
                     json!({"question":"Which message ID?","pending":[{"tool":"mcp.channel.pin","arguments":{},"missing":["id"],
-                        "basis":{"target":"notice","evidence":"Send a notice, pin it, write the outcome.","rule":null,"check":null}}],"completed_tools":["mcp.channel.send"]}),
+                        "basis":{"target":"notice","evidence":if step==2 {"Pin our notice in the other channel."} else {"Send a notice, pin it, write the outcome."},"rule":null,"check":null}}],"completed_tools":["mcp.channel.send"]}),
                 )),
-                2 => Some(write("missing_id")),
-                5 => Some((native("pin"), json!({"id":"guessed"}))),
-                6 => Some(write("still_missing_id")),
-                8 => Some((native("pin"), json!({"id":"m-427"}))),
-                9 => Some(write("pinned")),
+                7 => Some((native("pin"), json!({"id":"guessed"}))),
+                8 => Some(write("still_missing_id")),
+                10 => Some((native("pin"), json!({"id":"m-427"}))),
+                11 => Some(write("pinned")),
                 _ => None,
             };
             let reason = if call.is_some() { "tool_calls" } else { "stop" };
@@ -543,7 +543,7 @@ for line in sys.stdin:
                     json!({"role":"assistant","tool_calls":[{"id":format!("call-{step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
                 }
                 None => {
-                    json!({"role":"assistant","content":if step==10 {"Pinned."} else {"Which message ID?"}})
+                    json!({"role":"assistant","content":match step {3=>"Done.",12=>"Pinned.",_=>"Which message ID?"}})
                 }
             };
             let body =

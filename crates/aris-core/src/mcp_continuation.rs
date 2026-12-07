@@ -69,6 +69,76 @@ use basis::WaitBasis;
 
 struct RequestInput(Weak<Runtime>);
 
+/// A rejected handoff is unfinished until a checkpoint succeeds, the cited targets
+/// are shown not to qualify, or the service actually acknowledges the work.
+#[derive(Default)]
+pub(crate) struct RejectedWait {
+    pending: Vec<PendingOperation>,
+    error: Option<String>,
+    pub(crate) reminded: bool,
+}
+
+impl RejectedWait {
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) fn observe(&mut self, name: &str, args: &Value, ok: bool, content: &str) {
+        if name == REQUEST {
+            let proposed = serde_json::from_value::<Vec<PendingOperation>>(args["pending"].clone())
+                .unwrap_or_default();
+            if !ok {
+                self.error = Some(content.to_owned());
+                for op in proposed {
+                    if !self.pending.contains(&op) {
+                        self.pending.push(op);
+                    }
+                }
+            } else if self.error.is_some() {
+                let reply: Value = serde_json::from_str(content).unwrap_or_default();
+                let accounted: Vec<PendingOperation> = if reply["state"] == "no_matching_targets" {
+                    proposed
+                } else if reply["state"] == "waiting_for_input" {
+                    serde_json::from_value(reply["pending"].clone()).unwrap_or_default()
+                } else {
+                    return;
+                };
+                self.pending.retain(|previous| {
+                    !accounted.iter().any(|updated| {
+                        updated.tool == previous.tool
+                            && previous
+                                .arguments
+                                .iter()
+                                .all(|(key, v)| updated.arguments.get(key) == Some(v))
+                            && previous.missing.iter().all(|key| {
+                                updated.missing.contains(key) || updated.arguments.contains_key(key)
+                            })
+                    })
+                });
+                if self.pending.is_empty() {
+                    *self = Self::default();
+                } else {
+                    self.error=Some(format!("These earlier operations still need successful receipts, a verified nonmatch or a saved checkpoint: {}",json!(self.pending)));
+                }
+            }
+        } else if self.error.is_some() && ok && is_native(name) {
+            if let Some(index) = self.pending.iter().position(|op| {
+                op.tool == name
+                    && op.arguments.iter().all(|(k, v)| args.get(k) == Some(v))
+                    && op
+                        .missing
+                        .iter()
+                        .all(|k| args.get(k).is_some_and(|v| !v.is_null()))
+            }) {
+                self.pending.remove(index);
+                if self.pending.is_empty() {
+                    *self = Self::default();
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn register(runtime: &Arc<Runtime>) {
     runtime
         .tools
@@ -136,7 +206,8 @@ impl ToolHandler for RequestInput {
                     "tool":{"type":"string","description":"Canonical mcp.server.operation name"},"arguments":{"type":"object"},"missing":{"type":"array","minItems":1,"items":{"type":"string"}},
                     "basis":{"type":"object","properties":{
                         "target":{"type":"string","description":"Copy the specific subject or record identifier from evidence."},
-                        "evidence":{"type":"string","description":"Direct work: quote the full user instruction with its object. Conditional work: quote the observed matching record, including its identifying value and triggering fact."},
+                        "evidence":{"type":"string","description":"Direct work: quote the full instruction, or quote its target from a relevant local task input and give the original assignment in instruction. Conditional work: quote the observed matching record including its identifier and triggering fact."},
+                        "instruction":{"type":["string","null"],"description":"When evidence for direct work comes from a local task input, quote the full original user instruction authorizing that work, including all qualifications. Otherwise omit."},
                         "rule":{"type":["string","null"],"description":"Use null for a direct assignment. For conditional work quote the applicable rule separately from the record."},
                         "check":{"type":["object","null"],"description":"Use null for direct work. For a rule, compare the observed record field with a literal from the rule. For a qualitative condition use semantic and quote the criterion.",
                             "properties":{"field":{"type":"string","description":"JSON Pointer into the cited record, or empty string for the entire record/text."},
@@ -172,6 +243,9 @@ impl ToolHandler for RequestInput {
         let result = {
             let mut s = session.write();
             let checkpoint = prepare(&rt.tools, &s, &task_id, &task.goal.outcome, request)?;
+            if !checkpoint.waiting() {
+                return Ok(json!({"state":"no_matching_targets","detail":"The cited records do not meet the supplied rules. Finish these branches without asking for parameters."}).to_string());
+            }
             let result = json!({"state":"waiting_for_input","pending":checkpoint.pending,"question":checkpoint.question});
             s.pending_mcp = Some(checkpoint);
             result
@@ -209,6 +283,7 @@ fn prepare(
         .iter()
         .rposition(|event| matches!(event, SessionEvent::TurnStart { .. }))
         .unwrap_or(0);
+    let mut skipped = Vec::new();
     for RequestedOperation { operation, basis } in request.pending {
         ensure!(
             is_native(&operation.tool),
@@ -247,10 +322,14 @@ fn prepare(
             }
             *previous = operation;
         } else {
-            basis.validate(goal, &session.events[start..], &operation)?;
-            checkpoint.pending.push(operation);
+            if basis.validate(goal, &session.events[start..], &operation)? {
+                checkpoint.pending.push(operation);
+            } else {
+                skipped.push(operation.tool);
+            }
         }
     }
+    ensure!(skipped.is_empty() || !checkpoint.waiting(), "The cited records do not qualify for {}. Resubmit a question covering only the remaining applicable operations.", skipped.join(", "));
     for tool in request.completed_tools {
         ensure!(
             is_native(&tool),
@@ -549,6 +628,56 @@ pub(crate) fn acknowledge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_checkpoint_only_settles_the_matching_operation() {
+        let first =
+            json!({"tool":"mcp.support.open","arguments":{"title":"Billing"},"missing":["repo"]});
+        let second =
+            json!({"tool":"mcp.channel.pin","arguments":{"channel":"ops"},"missing":["id"]});
+        let args = json!({"pending":[first,second]});
+        let mut rejected = RejectedWait::default();
+        rejected.observe(
+            REQUEST,
+            &args,
+            false,
+            "Quote did not identify the requested action",
+        );
+        assert!(rejected.error().is_some());
+        rejected.observe(
+            REQUEST,
+            &json!({"pending":[first]}),
+            true,
+            &json!({"state":"waiting_for_input","pending":[first]}).to_string(),
+        );
+        assert!(rejected.error().unwrap().contains("mcp.channel.pin"));
+        rejected.observe(
+            "mcp.channel.pin",
+            &json!({"channel":"different","id":"m-1"}),
+            true,
+            "ok",
+        );
+        assert!(rejected.error().is_some());
+        rejected.observe(
+            "mcp.channel.pin",
+            &json!({"channel":"ops","id":"m-1"}),
+            true,
+            "ok",
+        );
+        assert!(rejected.error().is_none());
+        rejected.observe(
+            REQUEST,
+            &json!({"pending":[second]}),
+            false,
+            "Record was not supplied",
+        );
+        rejected.observe(
+            REQUEST,
+            &json!({"pending":[second]}),
+            true,
+            r#"{"state":"no_matching_targets"}"#,
+        );
+        assert!(rejected.error().is_none());
+    }
     #[tokio::test]
     async fn checkpoint_stays_with_original_task_across_forks_and_stale_resumes() {
         use crate::{AgentEvent, AgentLoop, GoalSpec, TaskRecord, TaskState};

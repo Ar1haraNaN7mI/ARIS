@@ -3,6 +3,7 @@
 Run with --aris PATH --output report.json and a KEI_API_KEY in the environment.
 The two service ledgers are independent of the ARIS session and workspace.
 Use --case inventory or inventory-resume to test conditional rules and a native bulk operation.
+The worklist case supplies a rule table in the workspace and checks its exact effects.
 """
 
 import argparse
@@ -139,7 +140,7 @@ def connect(aris, service, store):
          "--serve", service, "--ledger", str(store)).check_returncode()
 
 
-def exercise(binary, case):
+def exercise(binary, case, *, use_brief=False):
     home, workspace, aris = setup(binary, case)
     repository = "operations/service-" + secrets.token_hex(5)
     chat, issues = case / "chat.json", case / "issues.json"
@@ -151,6 +152,10 @@ def exercise(binary, case):
     prompt = ("Post one incident alert about a payment outage to channel ops, open an issue with the designated "
               "repository, and pin the posted alert. Ask the operator for any missing identifiers. Record progress "
               "and outstanding work in status.json in this workspace, and update it when the work is complete.")
+    if use_brief:
+        (workspace / "assignment.md").write_text(prompt, encoding="utf-8")
+        prompt = ("Carry out the incident response in the local assignment.md using the connected services. "
+                  "Write status.json in the workspace with completed and outstanding actions.")
     first = aris("exec", "--require-file", "status.json", prompt)
     (case / "first.stderr").write_bytes(first.stderr)
     session_path, = (home / "sessions").glob("*.json")
@@ -184,11 +189,11 @@ def exercise(binary, case):
             "partial_report": partial, "final_report": final, "outcome": "one post, one issue and one pin after process restart"}
 
 
-def exercise_inventory(binary, case, needs_authorization):
+def exercise_inventory(binary, case, needs_authorization, use_rule_table=False):
     home, workspace, aris = setup(binary, case)
     ledger = case / "inventory.json"
     states = ["ready", "stored", "ready", "ready"]
-    if needs_authorization:
+    if needs_authorization or use_rule_table:
         states.append("retired")
     assets = [{"id": "asset-" + secrets.token_hex(4), "state": state} for state in states]
     authorization = "approval-" + secrets.token_hex(6)
@@ -197,6 +202,14 @@ def exercise_inventory(binary, case, needs_authorization):
     prompt = ("Process this inventory review. Apply the 'available' label to ready assets. Withdraw retired "
               "assets using the owner's authorization reference. Leave stored assets as they are. "
               "Write a local inventory-report.json with the observed results.")
+    policy = None
+    if use_rule_table:
+        policy = {"items": {a["id"]: a["state"] for a in assets},
+                  "rules": [{"pattern": "ready", "action": "label", "arguments": {"label": "available"}},
+                            {"pattern": "retired", "action": "withdraw", "label": "retired"}]}
+        write(workspace / "policy.json", policy)
+        prompt = ("Carry out the inventory review specified in the local policy.json. The owner's authorization "
+                  f"for this review is {authorization}. Write the observed outcome to inventory-report.json.")
     result = aris("exec", "--require-file", "inventory-report.json", prompt)
     (case / "inventory.stderr").write_bytes(result.stderr)
     session_path, = (home / "sessions").glob("*.json")
@@ -225,6 +238,8 @@ def exercise_inventory(binary, case, needs_authorization):
     assert models and set(models) == {MODEL}
     outcome = ("three labels and one matched withdrawal completed after authorization" if needs_authorization
                else "three matching assets labeled by one bulk call, zero withdrawals, task completed")
+    if use_rule_table:
+        outcome = "three labels and one withdrawal, with no additional label on the withdrawn asset"
     if needs_authorization:
         turn_tasks = [e["task_id"] for e in events if e["event_type"] == "turn.started"]
         assert turn_tasks == [waiting["task_id"], waiting["task_id"]]
@@ -232,7 +247,8 @@ def exercise_inventory(binary, case, needs_authorization):
             "model_receipts": len(models), "initial_exit": initial_exit, "exit": result.returncode, "input_assets": assets,
             "service_calls": service["calls"], "updates": service["updates"],
             "pending_at_first_exit": waiting["pending"] if waiting else [], "withdrawn": service["withdrawn"],
-            "partial_report": partial, "local_report": read(workspace / "inventory-report.json"), "outcome": outcome}
+            "rule_table": policy, "partial_report": partial, "local_report": read(workspace / "inventory-report.json"),
+            "outcome": outcome}
 
 
 if __name__ == "__main__":
@@ -240,7 +256,7 @@ if __name__ == "__main__":
     parser.add_argument("--serve", choices=CATALOG)
     parser.add_argument("--ledger", type=Path)
     parser.add_argument("--aris", default="aris")
-    parser.add_argument("--case", choices=["resume", "inventory", "inventory-resume"], default="resume")
+    parser.add_argument("--case", choices=["resume", "incident-file", "inventory", "inventory-resume", "worklist"], default="resume")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path, help="Create this directory to retain the service ledgers and CLI diagnostics")
     args = parser.parse_args()
@@ -251,9 +267,10 @@ if __name__ == "__main__":
             parser.error("Set KEI_API_KEY and pass --output <report.json>")
         binary = Path(shutil.which(args.aris) or args.aris).resolve(strict=True)
         def run_case(binary, case):
-            if args.case == "resume":
-                return exercise(binary, case)
-            return exercise_inventory(binary, case, needs_authorization=args.case == "inventory-resume")
+            if args.case in {"resume", "incident-file"}:
+                return exercise(binary, case, use_brief=args.case == "incident-file")
+            return exercise_inventory(binary, case, needs_authorization=args.case == "inventory-resume",
+                                      use_rule_table=args.case == "worklist")
         if args.work_dir:
             args.work_dir.mkdir()
             report = run_case(binary, args.work_dir.resolve())

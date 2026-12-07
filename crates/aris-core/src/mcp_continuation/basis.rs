@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub(super) struct WaitBasis {
     target: String,
     evidence: String,
+    instruction: Option<String>,
     rule: Option<String>,
     check: Option<RuleCheck>,
 }
@@ -35,17 +36,17 @@ enum Operator {
 }
 
 impl RuleCheck {
-    fn matches(&self, record: &Value, rule: &str) -> bool {
+    fn verdict(&self, record: &Value, rule: &str) -> Option<bool> {
         let actual = record.pointer(&self.field);
         if self.operator == Operator::Absent {
-            return !self.field.is_empty()
+            return (!self.field.is_empty()
                 && (record.is_array() || record.is_object())
-                && actual.is_none()
                 && self.field.rsplit('/').next().is_some_and(|field| {
                     !field.is_empty() && rule.contains(&field.replace("~1", "/").replace("~0", "~"))
-                });
+                }))
+            .then_some(actual.is_none());
         }
-        let Some(actual) = actual else { return false };
+        let actual = actual?;
         let expected = self
             .value
             .as_str()
@@ -72,9 +73,9 @@ impl RuleCheck {
             },
         );
         if expected.trim().is_empty() || !stated {
-            return false;
+            return None;
         }
-        match self.operator {
+        Some(match self.operator {
             Operator::Equals => actual == &self.value,
             Operator::NotEquals => actual != &self.value,
             Operator::Contains => {
@@ -91,14 +92,14 @@ impl RuleCheck {
             _ => actual
                 .as_f64()
                 .zip(self.value.as_f64())
-                .is_some_and(|(a, b)| match self.operator {
+                .map(|(a, b)| match self.operator {
                     Operator::Less => a < b,
                     Operator::AtMost => a <= b,
                     Operator::Greater => a > b,
                     Operator::AtLeast => a >= b,
                     _ => false,
-                }),
-        }
+                })?,
+        })
     }
 }
 
@@ -157,6 +158,23 @@ fn complete_instruction(text: &str, quote: &str) -> bool {
         (before.is_empty() || matches!(before, "-" | "*" | "+") || before.ends_with(end))
             && (after.is_empty() || quote.ends_with(end) || after.starts_with(end))
     })
+}
+
+fn matching_instruction<'a>(goal: &'a str, evidence: &str) -> &'a str {
+    let words: BTreeSet<_> = evidence
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    goal.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with(['#', '{', '[']))
+        .max_by_key(|line| {
+            line.split(|c: char| !c.is_alphanumeric())
+                .filter(|word| words.contains(&word.to_lowercase()))
+                .count()
+        })
+        .unwrap_or(goal)
 }
 
 // Only operations already performed on the same service can establish that this
@@ -275,6 +293,7 @@ mod tests {
         let direct = |target: &str, evidence: &str| WaitBasis {
             target: target.into(),
             evidence: evidence.into(),
+            instruction: None,
             rule: None,
             check: None,
         };
@@ -287,6 +306,7 @@ mod tests {
         let conditional = |target: &str, evidence: &str| WaitBasis {
             target: target.into(),
             evidence: evidence.into(),
+            instruction: None,
             rule: Some(rule.into()),
             check: Some(RuleCheck {
                 field: "/status".into(),
@@ -298,9 +318,9 @@ mod tests {
             .validate(goal, &events, &operation())
             .is_err());
         assert!(
-            conditional("asset-1", r#"{"id":"asset-1","status":"active"}"#)
+            !conditional("asset-1", r#"{"id":"asset-1","status":"active"}"#)
                 .validate(goal, &events, &operation())
-                .is_err()
+                .unwrap()
         );
         assert!(
             conditional("asset-2", r#"{"id":"asset-2","status":"retired"}"#)
@@ -317,6 +337,7 @@ mod tests {
         let make = |id: &str, rate: u32| WaitBasis {
             target: id.into(),
             evidence: format!(r#"{{ "rate" : {rate}, "id" : "{id}" }}"#),
+            instruction: None,
             rule: Some(r#"{"action":"review","threshold":8}"#.into()),
             check: Some(RuleCheck {
                 field: "/rate".into(),
@@ -330,9 +351,9 @@ mod tests {
         assert!(make("A-21", 10)
             .validate(goal, &events, &operation())
             .is_err());
-        assert!(make("A-21", 4)
+        assert!(!make("A-21", 4)
             .validate(goal, &events, &operation())
-            .is_err());
+            .unwrap());
     }
 
     #[test]
@@ -341,6 +362,7 @@ mod tests {
         let basis = WaitBasis {
             target: "库存清单".into(),
             evidence: "读取指定的库存清单。".into(),
+            instruction: None,
             rule: None,
             check: None,
         };
@@ -372,6 +394,7 @@ mod tests {
         let make = |id: &str, name: &str| WaitBasis {
             target: id.into(),
             evidence: json!({"id":id,"name":name}).to_string(),
+            instruction: None,
             rule: Some(goal.into()),
             check: Some(RuleCheck {
                 field: "/approval".into(),
@@ -379,12 +402,39 @@ mod tests {
                 value: Value::Null,
             }),
         };
-        assert!(make("P-1", "oak")
+        assert!(!make("P-1", "oak")
             .validate(goal, &events, &operation())
-            .is_err());
+            .unwrap());
         assert!(make("P-2", "ash")
             .validate(goal, &events, &operation())
             .is_ok());
+    }
+
+    #[test]
+    fn local_brief_supplies_target_but_user_assigns_the_work() {
+        let goal = "Notify support about the incident and pin the notification.";
+        let mut events = service_call("read_file", "brief", json!({"path":"brief.md"}), json!({}));
+        if let SessionEvent::ToolResult { content, .. } = &mut events[1] {
+            *content="     1|Incident home: unit-284\n     2|Pin the incident notification in the channel.".into();
+        }
+        let basis = WaitBasis {
+            target: "notification".into(),
+            evidence: "Pin the incident notification in the channel.".into(),
+            instruction: Some(goal.into()),
+            rule: None,
+            check: None,
+        };
+        assert!(basis.validate(goal, &events, &operation()).unwrap());
+        assert!(basis
+            .validate("Save the log archive.", &events, &operation())
+            .is_err());
+        let unrelated = service_call(
+            "mcp.external.search",
+            "web",
+            json!({"q":"incident"}),
+            json!(basis.evidence),
+        );
+        assert!(basis.validate(goal, &unrelated, &operation()).is_err());
     }
 }
 
@@ -394,7 +444,7 @@ impl WaitBasis {
         goal: &str,
         turn: &[SessionEvent],
         op: &PendingOperation,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let target = self.target.trim();
         let evidence = self.evidence.trim();
         ensure!(
@@ -407,9 +457,11 @@ impl WaitBasis {
                 _ => None,
             }));
         let rule = self.rule.as_deref().map(str::trim);
+        let authority = self.instruction.as_deref().unwrap_or(evidence).trim();
         if rule.is_none() {
-            ensure!(self.check.is_none() && user_inputs.clone().any(|s| complete_instruction(s,evidence)),
-                "For a direct assignment, quote the complete instruction with the target and any conditions. For conditional work, cite the matching record. Finish branches with no matches.");
+            ensure!(self.check.is_none() && !authority.is_empty() && user_inputs.clone().any(|s| complete_instruction(s,authority)),
+                "The wait was not saved. For a direct assignment copy the full original sentence in basis.instruction. Quote its specific target in basis.evidence from that instruction or from the task's local input. A line in this task is: {}",
+                matching_instruction(goal,evidence));
         }
         let record_json = structured(evidence);
         let rule_json = rule.and_then(structured);
@@ -423,15 +475,12 @@ impl WaitBasis {
                     .check
                     .as_ref()
                     .context("Specify the rule check on the observed record")?;
-                let record = record_json
-                    .clone()
-                    .unwrap_or_else(|| Value::String(evidence.into()));
-                ensure!(check.matches(&record,r), "The cited record does not satisfy the cited condition. Finish the branch if no records qualify.");
                 Some(check)
             }
             None => None,
         };
-        let (mut has_rule, mut has_record) = (false, false);
+        let (mut has_rule, mut has_record, mut confirmed_nonmatch) = (false, false, false);
+        let mut direct_evidence = authority.contains(evidence);
         let subjects = if rule.is_none() && op.arguments.is_empty() {
             processed_subjects(turn, op)
         } else {
@@ -451,11 +500,27 @@ impl WaitBasis {
                 if let (Some(data), Some(q)) = (&parsed, &record_json) {
                     has_record |= find_value(
                         data,
-                        &|v| contains_fields(v, q) && check.is_some_and(|c| c.matches(v, r)),
+                        &|v| {
+                            contains_fields(v, q)
+                                && check.and_then(|c| c.verdict(v, r)) == Some(true)
+                        },
                         rule_json.as_ref(),
                     );
-                } else {
-                    has_record |= source.split(r).any(|part| part.contains(evidence));
+                    confirmed_nonmatch |= find_value(
+                        data,
+                        &|v| {
+                            contains_fields(v, q)
+                                && check.and_then(|c| c.verdict(v, r)) == Some(false)
+                        },
+                        rule_json.as_ref(),
+                    );
+                } else if source.split(r).any(|part| part.contains(evidence)) {
+                    let record = record_json
+                        .clone()
+                        .unwrap_or_else(|| Value::String(evidence.into()));
+                    let verdict = check.and_then(|c| c.verdict(&record, r));
+                    has_record |= verdict == Some(true);
+                    confirmed_nonmatch |= verdict == Some(false);
                 }
             } else if from_service && subjects.len() > 1 {
                 if let Some(data) = &parsed {
@@ -516,6 +581,24 @@ impl WaitBasis {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                if rule.is_none() && !direct_evidence && unnumbered.contains(evidence) {
+                    let read_path = turn[..i].iter().rev().find_map(|e| match e {
+                        SessionEvent::ToolCall {
+                            call_id: id,
+                            name,
+                            arguments,
+                            ..
+                        } if id == call_id && name == "read_file" => arguments["path"].as_str(),
+                        _ => None,
+                    });
+                    // File contents supply details for an existing delegation. Its authority
+                    // remains the user's complete instruction, never a tool response.
+                    direct_evidence = read_path.is_some_and(|path| {
+                        !turn[..i].iter().any(|e| matches!(e,SessionEvent::ToolCall{name,arguments,..}
+                            if matches!(name.as_str(),"write_file"|"edit_file") && arguments["path"].as_str()==Some(path)))
+                        && (authority.contains(target) || op.arguments.values().any(|value| observed(value,&unnumbered)))
+                    });
+                }
                 inspect(&unnumbered, true);
             } else if is_native(name) {
                 let sent = turn[..i].iter().rev().find_map(|e| match e {
@@ -564,10 +647,14 @@ impl WaitBasis {
             }
         }
         if rule.is_some() {
+            if has_rule && !has_record && confirmed_nonmatch {
+                return Ok(false);
+            }
             ensure!(has_rule && has_record, "The rule and a qualifying record must occur in the observed inputs. Complete zero-match branches. Request an unavailable input collection only when the task actually requires it.");
         } else {
+            ensure!(direct_evidence,"Quote the target in the original assignment or in a read task input tied to that assignment. Candidate instruction: {}",matching_instruction(goal,evidence));
             ensure!(!op.arguments.is_empty() || !saw_records || saw_target, "The inputs already include records. Identify the actual outstanding subject before requesting missing fields, or finish when no target qualifies.");
         }
-        Ok(())
+        Ok(true)
     }
 }

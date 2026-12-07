@@ -822,10 +822,13 @@ async fn run_turn_inner(
     }
     let mut command_correction: Option<String> = None;
     let mut requested_command_correction = false;
+    let mut rejected_wait = crate::mcp_continuation::RejectedWait::default();
+    let mut wait_correction = None;
     let mut public_reply_draft: Option<String> = None;
     let mut private_tool_notes: Vec<String> = Vec::new();
     let (system, turn_context) = turn_prompt.render_for_turn();
     let mut indexed_messages = HashMap::new();
+    let mut rule_observations = HashMap::<String, String>::new();
     let mut tool_calls_used = 0usize;
     let mut recovery_failures = std::collections::BTreeSet::new();
 
@@ -917,6 +920,9 @@ async fn run_turn_inner(
             )));
         }
         if let Some(reminder) = command_correction.take() {
+            messages.push(aris_llm::ChatMessage::user(reminder));
+        }
+        if let Some(reminder) = wait_correction.take() {
             messages.push(aris_llm::ChatMessage::user(reminder));
         }
         if team_worker && _step > 0 {
@@ -1071,6 +1077,26 @@ async fn run_turn_inner(
                 tool_page,
                 &mut indexed_messages,
             )?;
+        }
+        // Attach advisory data at tool authority after the original receipts
+        // have been packed. Providers may reuse call IDs across turns.
+        if !rule_observations.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            for message in messages[current_user + 1..].iter_mut().rev() {
+                if message.role != aris_llm::Role::Tool {
+                    continue;
+                }
+                let Some(id) = message.tool_call_id.as_ref() else {
+                    continue;
+                };
+                if seen.insert(id) {
+                    if let (Some(note), Some(aris_llm::ContentPart::Text(body))) =
+                        (rule_observations.get(id), &mut message.content)
+                    {
+                        body.push_str(note);
+                    }
+                }
+            }
         }
         let request_options = Some(LlmRequestOptions {
             turn_context_index: (!turn_context.is_empty()).then_some(current_user + 1),
@@ -1257,6 +1283,26 @@ async fn run_turn_inner(
             };
             let repair =
                 !missing_files.is_empty() && !requested_correction && _step + 1 < max_steps;
+            let mut retry_wait = false;
+            if let Some(error) = rejected_wait.error() {
+                if rejected_wait.reminded || _step + 1 >= max_steps {
+                    let reason = format!(
+                        "Unresolved MCP work: the request for input was not saved. {error}"
+                    );
+                    record_task_feedback(&runtime, &task_id, &run_id, false, &reason);
+                    review.finish(&lease, TaskState::Failed, RunState::Failed);
+                    anyhow::bail!(reason);
+                }
+                let hint=format!("The previous mcp_request_input was rejected: {error}\nIf a concrete action still needs input, correct the native tool call now, check the response says waiting_for_input, and keep the partial delivery. If lookup has supplied the values, finish the actual operations. For an inapplicable conditional target, cite its actual record and rule in the tool so the runtime can verify the nonmatch.");
+                wait_correction = Some(hint.clone());
+                session.write().append(SessionEvent::SystemNote {
+                    id: Uuid::new_v4().to_string(),
+                    text: hint,
+                    at: Utc::now(),
+                });
+                rejected_wait.reminded = true;
+                retry_wait = true;
+            }
             if repair {
                 requested_correction = true;
                 session.write().append(SessionEvent::SystemNote {
@@ -1293,7 +1339,7 @@ async fn run_turn_inner(
                     retry_command_check = true;
                 }
             }
-            completed_response = !peer_arrived && !repair && !retry_command_check;
+            completed_response = !peer_arrived && !repair && !retry_command_check && !retry_wait;
             session.write().append(SessionEvent::StepEnd {
                 id: step_id.clone(),
                 turn_id: turn_id.clone(),
@@ -1309,7 +1355,7 @@ async fn run_turn_inner(
                 Some(&run_id),
             );
             save_step_checkpoint(&runtime, &session, &task_id, &run_id, _step);
-            if peer_arrived || repair || retry_command_check {
+            if peer_arrived || repair || retry_command_check || retry_wait {
                 continue;
             }
             if !missing_files.is_empty() {
@@ -1471,6 +1517,29 @@ async fn run_turn_inner(
             };
 
             let content = tool_result.content.clone();
+            rule_observations.remove(&call_id);
+            rejected_wait.observe(&name, &args, tool_result.ok, &content);
+            if tool_result.ok
+                && tool_specs.iter().any(|spec| {
+                    crate::mcp_catalog::is_native(&spec.function.name)
+                        || spec.function.name == crate::mcp_catalog::SEARCH
+                })
+            {
+                if let Some(note) = crate::mcp_rule_actions::observation(&name, &args, &content) {
+                    let page = model_policy
+                        .tool_result_max_chars
+                        .unwrap_or(runtime.config.agent.tool_result_max_chars);
+                    let view = if note.chars().count() > page {
+                        crate::synthesis::index_context_text(&runtime, &session_id, &note).ok().map(|reference|
+                            format!("\n\nARIS literal rule-table observation, indexed separately from the source receipt:\n{reference}"))
+                    } else {
+                        Some(note)
+                    };
+                    if let Some(view) = view {
+                        rule_observations.insert(call_id.clone(), view);
+                    }
+                }
+            }
             if name == crate::mcp_catalog::SEARCH && tool_result.ok {
                 if let Ok(matches) = serde_json::from_str::<Vec<String>>(&content) {
                     for matched in matches {
@@ -1578,7 +1647,12 @@ async fn run_turn_inner(
     }
 
     if !completed_response && !*cancel_rx.borrow() && !*pause_rx.borrow() {
-        let message = if max_steps == 0 {
+        let unresolved_message = rejected_wait
+            .error()
+            .map(|err| format!("Step budget exhausted with unresolved MCP work: {err}"));
+        let message = if let Some(detail) = unresolved_message.as_deref() {
+            detail
+        } else if max_steps == 0 {
             "goal has no executable steps"
         } else {
             "maximum agent steps exceeded"
@@ -1593,7 +1667,7 @@ async fn run_turn_inner(
         );
         record_task_feedback(&runtime, &task_id, &run_id, false, message);
         review.finish(&lease, TaskState::Failed, RunState::Failed);
-        return Err(anyhow::anyhow!(message));
+        return Err(anyhow::anyhow!("{message}"));
     }
 
     session.write().append(SessionEvent::TurnEnd {

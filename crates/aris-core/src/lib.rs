@@ -20,6 +20,7 @@ pub mod learn_tools;
 pub mod mcp;
 mod mcp_catalog;
 pub mod mcp_continuation;
+mod mcp_rule_actions;
 pub mod media;
 pub mod model_profile;
 pub mod model_usage;
