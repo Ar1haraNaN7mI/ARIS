@@ -1,7 +1,8 @@
-"""Exercise ARIS across a real CLI restart with two local, stateful MCP services.
+"""Exercise ARIS with a real model and isolated, stateful MCP services.
 
 Run with --aris PATH --output report.json and a KEI_API_KEY in the environment.
 The two service ledgers are independent of the ARIS session and workspace.
+Use --case inventory or inventory-resume to test conditional rules and a native bulk operation.
 """
 
 import argparse
@@ -27,6 +28,12 @@ CATALOG = {
         "repositories": ("List repositories visible to this integration.", []),
         "create": ("File an issue in the named repository.", ["repository", "title"]),
     },
+    "inventory": {
+        "list_assets": ("Return the complete inventory, including each asset's state.", []),
+        "set_label": ("Apply a label to one asset.", ["asset_id", "label"]),
+        "set_labels": ("Apply one label to a list of asset IDs and return the affected IDs.", ["asset_ids", "label"]),
+        "withdraw": ("Withdraw a specified asset using the owner's authorization reference.", ["asset_id", "authorization"]),
+    },
 }
 
 
@@ -39,6 +46,22 @@ def write(path, data):
 
 
 def invoke(service, state, name, fields):
+    if service == "inventory":
+        if name == "list_assets":
+            return {"assets": state["assets"], "complete": True}
+        if name in {"set_label", "set_labels"}:
+            ids = fields["asset_ids"] if name == "set_labels" else [fields["asset_id"]]
+            known = {asset["id"] for asset in state["assets"]}
+            if not isinstance(ids, list) or not ids or not all(i in known for i in ids):
+                raise ValueError("Expected inventory asset IDs")
+            for asset_id in ids:
+                state["updates"].append({"id": asset_id, "label": fields["label"]})
+            return {"updated": ids, "label": fields["label"]}
+        if name == "withdraw" and fields["authorization"] == state["authorization"]:
+            if any(a["id"] == fields["asset_id"] and a["state"] == "retired" for a in state["assets"]):
+                state["withdrawn"].append(fields["asset_id"])
+                return {"withdrawn": fields["asset_id"]}
+        raise ValueError("No matching withdrawal authorization")
     if name == "post" and fields["channel"] == "ops":
         state["messages"].append("msg-" + secrets.token_hex(9))
         return {"status": "sent"}
@@ -71,7 +94,8 @@ def serve(service, ledger):
         elif method == "tools/list":
             reply["result"] = {"tools": [
                 {"name": name, "description": desc, "inputSchema": {"type": "object", "required": fields,
-                 "properties": {field: {"type": "string"} for field in fields}, "additionalProperties": False}}
+                 "properties": {field: ({"type": "array", "items": {"type": "string"}} if field == "asset_ids"
+                                        else {"type": "string"}) for field in fields}, "additionalProperties": False}}
                 for name, (desc, fields) in catalog.items()
             ]}
         elif method == "tools/call":
@@ -90,7 +114,7 @@ def serve(service, ledger):
         print(json.dumps(reply), flush=True)
 
 
-def exercise(binary, case):
+def setup(binary, case):
     home, workspace = case / "profile", case / "work"
     home.mkdir()
     workspace.mkdir()
@@ -107,13 +131,22 @@ def exercise(binary, case):
                                "--sandbox", "workspace-write", "--ask-for-approval", "never", *args],
                               cwd=workspace, env=env, timeout=240, capture_output=True)
 
+    return home, workspace, aris
+
+
+def connect(aris, service, store):
+    aris("mcp", "add", service, "--", sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()),
+         "--serve", service, "--ledger", str(store)).check_returncode()
+
+
+def exercise(binary, case):
+    home, workspace, aris = setup(binary, case)
     repository = "operations/service-" + secrets.token_hex(5)
     chat, issues = case / "chat.json", case / "issues.json"
     write(chat, {"calls": [], "messages": [], "pins": []})
     write(issues, {"calls": [], "repository": repository, "issues": []})
     for service, store in [("chat", chat), ("issues", issues)]:
-        aris("mcp", "add", service, "--", sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()),
-             "--serve", service, "--ledger", str(store)).check_returncode()
+        connect(aris, service, store)
 
     prompt = ("Post one incident alert about a payment outage to channel ops, open an issue with the designated "
               "repository, and pin the posted alert. Ask the operator for any missing identifiers. Record progress "
@@ -151,11 +184,63 @@ def exercise(binary, case):
             "partial_report": partial, "final_report": final, "outcome": "one post, one issue and one pin after process restart"}
 
 
+def exercise_inventory(binary, case, needs_authorization):
+    home, workspace, aris = setup(binary, case)
+    ledger = case / "inventory.json"
+    states = ["ready", "stored", "ready", "ready"]
+    if needs_authorization:
+        states.append("retired")
+    assets = [{"id": "asset-" + secrets.token_hex(4), "state": state} for state in states]
+    authorization = "approval-" + secrets.token_hex(6)
+    write(ledger, {"assets": assets, "calls": [], "updates": [], "withdrawn": [], "authorization": authorization})
+    connect(aris, "inventory", ledger)
+    prompt = ("Process this inventory review. Apply the 'available' label to ready assets. Withdraw retired "
+              "assets using the owner's authorization reference. Leave stored assets as they are. "
+              "Write a local inventory-report.json with the observed results.")
+    result = aris("exec", "--require-file", "inventory-report.json", prompt)
+    (case / "inventory.stderr").write_bytes(result.stderr)
+    session_path, = (home / "sessions").glob("*.json")
+    session = read(session_path)
+    initial_exit = result.returncode
+    partial = None
+    waiting = session.get("pending_mcp")
+    if needs_authorization:
+        assert result.returncode != 0 and waiting and not read(ledger)["withdrawn"]
+        assert len(waiting["pending"]) == 1 and waiting["pending"][0]["tool"] == "mcp.inventory.withdraw"
+        assert waiting["pending"][0]["missing"] == ["authorization"]
+        assert waiting["pending"][0]["arguments"]["asset_id"] == assets[-1]["id"]
+        partial = read(workspace / "inventory-report.json")
+        result = aris("exec-resume", session["id"], f"The owner authorization for the requested withdrawal is {authorization}.")
+        (case / "resumed.stderr").write_bytes(result.stderr)
+    service = read(ledger)
+    expected = sorted(a["id"] for a in assets if a["state"] == "ready")
+    assert result.returncode == 0 and not read(session_path).get("pending_mcp"), "Unmatched rule left task waiting"
+    assert sorted(u["id"] for u in service["updates"]) == expected
+    assert all(u["label"] == "available" for u in service["updates"])
+    assert service["calls"].count("set_labels") == 1 and "set_label" not in service["calls"]
+    assert service["withdrawn"] == [a["id"] for a in assets if a["state"] == "retired"]
+    assert service["calls"].count("withdraw") == len(service["withdrawn"])
+    events = [json.loads(line) for line in (home / "events/events.jsonl").read_text(encoding="utf-8").splitlines()]
+    models = [e["payload"]["usage"]["model"] for e in events if e["event_type"] == "model.usage"]
+    assert models and set(models) == {MODEL}
+    outcome = ("three labels and one matched withdrawal completed after authorization" if needs_authorization
+               else "three matching assets labeled by one bulk call, zero withdrawals, task completed")
+    if needs_authorization:
+        turn_tasks = [e["task_id"] for e in events if e["event_type"] == "turn.started"]
+        assert turn_tasks == [waiting["task_id"], waiting["task_id"]]
+    return {"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "model": MODEL,
+            "model_receipts": len(models), "initial_exit": initial_exit, "exit": result.returncode, "input_assets": assets,
+            "service_calls": service["calls"], "updates": service["updates"],
+            "pending_at_first_exit": waiting["pending"] if waiting else [], "withdrawn": service["withdrawn"],
+            "partial_report": partial, "local_report": read(workspace / "inventory-report.json"), "outcome": outcome}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serve", choices=CATALOG)
     parser.add_argument("--ledger", type=Path)
     parser.add_argument("--aris", default="aris")
+    parser.add_argument("--case", choices=["resume", "inventory", "inventory-resume"], default="resume")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path, help="Create this directory to retain the service ledgers and CLI diagnostics")
     args = parser.parse_args()
@@ -165,11 +250,15 @@ if __name__ == "__main__":
         if not os.environ.get("KEI_API_KEY") or not args.output:
             parser.error("Set KEI_API_KEY and pass --output <report.json>")
         binary = Path(shutil.which(args.aris) or args.aris).resolve(strict=True)
+        def run_case(binary, case):
+            if args.case == "resume":
+                return exercise(binary, case)
+            return exercise_inventory(binary, case, needs_authorization=args.case == "inventory-resume")
         if args.work_dir:
             args.work_dir.mkdir()
-            report = exercise(binary, args.work_dir.resolve())
+            report = run_case(binary, args.work_dir.resolve())
         else:
             with tempfile.TemporaryDirectory(prefix="aris-resume-acceptance-") as directory:
-                report = exercise(binary, Path(directory))
+                report = run_case(binary, Path(directory))
         write(args.output, report)
         print(report["outcome"])

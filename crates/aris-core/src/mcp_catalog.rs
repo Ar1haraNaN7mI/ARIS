@@ -6,9 +6,10 @@ use std::sync::{Arc, Weak};
 pub(crate) const SEARCH: &str = "mcp_search";
 pub(crate) const GUIDANCE: &str = concat!(
     "Use native MCP functions for service operations. Follow declared arguments and read the preceding result before dependent calls. ",
-    "For multiple records, use a service's bulk operation when it supports the requested changes. Otherwise finish the dependent changes to each record together so an interruption leaves fewer partially updated records. ",
+    "Evaluate a supplied rule set against the available records first. For each matching record, perform the rule's stated action: conditions and attributes describe where or how it applies. A branch with zero matches, or an action with no applicable rule, creates no work. Finish when the applicable actions and deliverables are complete. Distinguish an unavailable required input collection from a successfully inspected empty set. ",
+    "For multiple targets, prefer an advertised bulk operation whose input accepts those targets and whose effects match the request. If the catalog is trimmed, mcp_search with array_input=true can find candidates. Check what the array represents. With individual operations, follow the input order and finish dependent changes per record. Where the model supports multiple calls per turn, send independent requests together and track each target's result separately. ",
     "Use identifiers from the user, actual service data, or the tool contract. An acknowledgement confirms only what it says. ",
-    "If identifiers are missing, finish independent actions and use relevant read-only lookups. When values remain unavailable, call mcp_request_input to save the unfinished operations and completed changes, write any requested partial local deliverables, then ask for the missing values. ",
+    "If identifiers are missing, finish independent actions and use relevant read-only lookups. Ask for missing fields only for an explicitly assigned action, required input, or concrete match. In mcp_request_input, cite the supporting instruction or observed record, save the unfinished operations and completed changes, then write any requested partial local deliverables before asking. ",
     "For local workspace deliverables, write the file locally and read it back. Service filesystems have their own storage unless a shared mount is established. Report observed outcomes."
 );
 
@@ -27,8 +28,8 @@ impl ToolHandler for Search {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::builtin(
             SEARCH,
-            "Search connected MCP tools by operation, server, or keywords. Top matches appear in your next step's available functions. Search by exact name to narrow the results.",
-            json!({"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false}),
+            "Search connected MCP tools by operation, server, or keywords. Top matches appear in your next step's available functions. Set array_input=true to restrict candidates to tools advertising array parameters; inspect their schema for the intended targets.",
+            json!({"type":"object","properties":{"query":{"type":"string","minLength":1},"array_input":{"type":"boolean"}},"required":["query"],"additionalProperties":false}),
         )
         .with_metadata(ToolMetadata::read_only())
     }
@@ -41,12 +42,52 @@ impl ToolHandler for Search {
             .0
             .upgrade()
             .ok_or_else(|| ToolError::Message("tool registry unavailable".into()))?;
-        let names = search(&registry.definitions(), query);
+        let array_input = args
+            .get("array_input")
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| ToolError::Message("array_input must be a boolean".into()))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let names = search(&registry.definitions(), query, array_input);
         serde_json::to_string(&names).map_err(|error| ToolError::Message(error.to_string()))
     }
 }
 
-fn search(definitions: &[ToolDefinition], query: &str) -> Vec<String> {
+// Search the declared input schema, including local references. An array of
+// labels on one issue and an array of target issues have different contracts;
+// the caller sees the complete selected schema before dispatching.
+fn declares_array_input(root: &Value) -> bool {
+    let mut schemas = vec![root];
+    let mut references = std::collections::HashSet::new();
+    while let Some(schema) = schemas.pop() {
+        let ty = &schema["type"];
+        if ty == "array"
+            || ty
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == "array"))
+        {
+            return true;
+        }
+        if let Some(properties) = schema["properties"].as_object() {
+            schemas.extend(properties.values());
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            if let Some(options) = schema[key].as_array() {
+                schemas.extend(options);
+            }
+        }
+        if let Some(reference) = schema["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
+            if references.insert(reference) {
+                schemas.extend(root.pointer(reference));
+            }
+        }
+    }
+    false
+}
+
+fn search(definitions: &[ToolDefinition], query: &str, array_input: bool) -> Vec<String> {
     let query = query.trim().to_lowercase();
     let words: Vec<_> = query
         .split(|c: char| !c.is_alphanumeric())
@@ -56,13 +97,20 @@ fn search(definitions: &[ToolDefinition], query: &str) -> Vec<String> {
     for tool in definitions.iter().filter(|tool| is_native(&tool.name)) {
         let name = tool.name.to_lowercase();
         let description = tool.description.to_lowercase();
+        let properties = tool.parameters["properties"].as_object();
         let score: usize = words
             .iter()
             .map(|word| {
-                2 * usize::from(name.contains(word)) + usize::from(description.contains(word))
+                2 * usize::from(name.contains(word))
+                    + usize::from(description.contains(word))
+                    + usize::from(properties.is_some_and(|fields| {
+                        fields
+                            .keys()
+                            .any(|field| field.to_lowercase().contains(word))
+                    }))
             })
             .sum();
-        if score > 0 {
+        if score > 0 && (!array_input || declares_array_input(&tool.parameters)) {
             let exact = name == query || name.rsplit('.').next() == Some(query.as_str());
             matches.push((std::cmp::Reverse((exact, score)), &tool.name));
         }
@@ -135,12 +183,46 @@ mod tests {
         let initial = select(catalogs(), "find", Some(1), &[]);
         assert_eq!(names(initial), ["mcp.music.find", SEARCH]);
 
-        let matches = search(&catalogs(), "play");
+        let matches = search(&catalogs(), "play", false);
         assert_eq!(matches, ["mcp.music.play"]);
         let followup = select(catalogs(), "find", Some(1), &matches);
         assert_eq!(names(followup), ["mcp.music.play", SEARCH]);
-        assert!(search(&catalogs(), "read_file").is_empty());
-        assert!(search(&catalogs(), "unavailable").is_empty());
+        assert!(search(&catalogs(), "read_file", false).is_empty());
+        assert!(search(&catalogs(), "unavailable", false).is_empty());
+    }
+
+    #[test]
+    fn discover_collection_operations_only_when_the_service_advertises_an_array() {
+        let move_one = ToolDefinition::builtin(
+            "mcp.files.move_file",
+            "Move one file.",
+            json!({"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}}),
+        );
+        let mut tools = vec![move_one];
+        assert!(search(&tools, "move", true).is_empty());
+        assert_eq!(search(&tools, "move", false), ["mcp.files.move_file"]);
+
+        tools.push(ToolDefinition::builtin(
+            "mcp.files.apply", "Apply changes.",
+            json!({"type":"object","properties":{"moves":{"$ref":"#/$defs/changes"}},
+                   "$defs":{"changes":{"oneOf":[{"type":"null"},{"type":"array","items":{"type":"object"}}]}}}),
+        ));
+        let matches = search(&tools, "move", true);
+        assert_eq!(matches, ["mcp.files.apply"]);
+        tools.push(ToolDefinition::builtin(SEARCH, "Discover tools", json!({})));
+        let selected = select(tools, "move", Some(1), &matches);
+        assert_eq!(selected[0].name, "mcp.files.apply");
+        assert!(selected[0].parameters["$defs"].is_object());
+    }
+
+    #[test]
+    fn collection_search_ignores_unreferenced_definitions_and_recursive_scalars() {
+        let schema = json!({"type":"object","properties":{"next":{"$ref":"#"},"state":{"enum":["open","closed"]}},
+                            "$defs":{"unused":{"type":"array"}}});
+        assert!(!declares_array_input(&schema));
+        assert!(declares_array_input(&json!({"type":"object","properties":{
+            "targets":{"type":["null","array"],"items":{"type":"string"}}
+        }})));
     }
 
     #[test]

@@ -527,7 +527,8 @@ for line in sys.stdin:
                 0 | 4 => Some((native("send"), json!({"body":"Notice"}))),
                 1 => Some((
                     "mcp_request_input",
-                    json!({"question":"Which message ID?","pending":[{"tool":"mcp.channel.pin","arguments":{},"missing":["id"]}],"completed_tools":["mcp.channel.send"]}),
+                    json!({"question":"Which message ID?","pending":[{"tool":"mcp.channel.pin","arguments":{},"missing":["id"],
+                        "basis":{"target":"notice","evidence":"Send a notice, pin it, write the outcome.","rule":null,"check":null}}],"completed_tools":["mcp.channel.send"]}),
                 )),
                 2 => Some(write("missing_id")),
                 5 => Some((native("pin"), json!({"id":"guessed"}))),

@@ -52,10 +52,20 @@ pub struct Continuation {
 #[derive(Deserialize)]
 struct InputRequest {
     question: String,
-    pending: Vec<PendingOperation>,
+    pending: Vec<RequestedOperation>,
     #[serde(default)]
     completed_tools: Vec<String>,
 }
+
+#[derive(Deserialize)]
+struct RequestedOperation {
+    #[serde(flatten)]
+    operation: PendingOperation,
+    basis: WaitBasis,
+}
+
+mod basis;
+use basis::WaitBasis;
 
 struct RequestInput(Weak<Runtime>);
 
@@ -119,13 +129,23 @@ pub(crate) fn lock_resume(
 impl ToolHandler for RequestInput {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::builtin(REQUEST,
-            "Save unfinished native MCP operations and ask the user for missing inputs after relevant lookups. Use canonical mcp.server.operation names. Include the names of successful changes to preserve in completed_tools. For each pending action pass known arguments and list the missing fields. Once saved, write any requested partial workspace deliverables and ask the question.",
+            "Ask for missing fields of specific outstanding work. For a direct assignment, cite the full instruction naming its target. For an action conditional on rules, cite both its rule and a separate observed record that triggers it. A rule with no matching records is settled. When a required input collection is unavailable, ask for access to that collection instead of guessing matches. Save successful changes in completed_tools and write requested partial deliverables before waiting.",
             json!({"type":"object","properties":{
                 "question":{"type":"string","minLength":1},
                 "pending":{"type":"array","minItems":1,"items":{"type":"object","properties":{
-                    "tool":{"type":"string"},"arguments":{"type":"object"},"missing":{"type":"array","minItems":1,"items":{"type":"string"}}},
-                    "required":["tool","arguments","missing"],"additionalProperties":false}},
-                "completed_tools":{"type":"array","items":{"type":"string"}}},
+                    "tool":{"type":"string","description":"Canonical mcp.server.operation name"},"arguments":{"type":"object"},"missing":{"type":"array","minItems":1,"items":{"type":"string"}},
+                    "basis":{"type":"object","properties":{
+                        "target":{"type":"string","description":"Copy the specific subject or record identifier from evidence."},
+                        "evidence":{"type":"string","description":"Direct work: quote the full user instruction with its object. Conditional work: quote the observed matching record, including its identifying value and triggering fact."},
+                        "rule":{"type":["string","null"],"description":"Use null for a direct assignment. For conditional work quote the applicable rule separately from the record."},
+                        "check":{"type":["object","null"],"description":"Use null for direct work. For a rule, compare the observed record field with a literal from the rule. For a qualitative condition use semantic and quote the criterion.",
+                            "properties":{"field":{"type":"string","description":"JSON Pointer into the cited record, or empty string for the entire record/text."},
+                                "operator":{"type":"string","enum":["equals","not_equals","less","at_most","greater","at_least","contains","absent","semantic"]},
+                                "value":{"description":"Comparison value from the rule. Use null for absent."}},
+                            "required":["field","operator","value"],"additionalProperties":false}},
+                        "required":["target","evidence","rule","check"],"additionalProperties":false}},
+                    "required":["tool","arguments","missing","basis"],"additionalProperties":false}},
+                "completed_tools":{"type":"array","description":"Only canonical mcp.server.operation names of successful changes whose receipts must be preserved. Omit read-only queries, arguments and explanatory text.","items":{"type":"string"}}},
                 "required":["question","pending","completed_tools"],"additionalProperties":false}))
             .with_metadata(ToolMetadata::read_only())
     }
@@ -148,9 +168,10 @@ impl ToolHandler for RequestInput {
         };
         let request: InputRequest =
             serde_json::from_value(args).context("Invalid MCP input request")?;
+        let task = rt.tasks.task(&task_id).context("Active task not found")?;
         let result = {
             let mut s = session.write();
-            let checkpoint = prepare(&rt.tools, &s, &task_id, request)?;
+            let checkpoint = prepare(&rt.tools, &s, &task_id, &task.goal.outcome, request)?;
             let result = json!({"state":"waiting_for_input","pending":checkpoint.pending,"question":checkpoint.question});
             s.pending_mcp = Some(checkpoint);
             result
@@ -164,6 +185,7 @@ fn prepare(
     registry: &ToolRegistry,
     session: &Session,
     task_id: &str,
+    goal: &str,
     request: InputRequest,
 ) -> Result<Continuation> {
     ensure!(
@@ -182,7 +204,12 @@ fn prepare(
         checkpoint.task_id == task_id,
         "Checkpoint belongs to another task"
     );
-    for operation in request.pending {
+    let start = session
+        .events
+        .iter()
+        .rposition(|event| matches!(event, SessionEvent::TurnStart { .. }))
+        .unwrap_or(0);
+    for RequestedOperation { operation, basis } in request.pending {
         ensure!(
             is_native(&operation.tool),
             "Use the native MCP operation name"
@@ -220,14 +247,10 @@ fn prepare(
             }
             *previous = operation;
         } else {
+            basis.validate(goal, &session.events[start..], &operation)?;
             checkpoint.pending.push(operation);
         }
     }
-    let start = session
-        .events
-        .iter()
-        .rposition(|e| matches!(e, SessionEvent::TurnStart { .. }))
-        .unwrap_or(0);
     for tool in request.completed_tools {
         ensure!(
             is_native(&tool),
