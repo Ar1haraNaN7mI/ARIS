@@ -207,7 +207,7 @@ impl ToolHandler for RequestInput {
                     "basis":{"type":"object","properties":{
                         "target":{"type":"string","description":"Copy the specific subject or record identifier from evidence."},
                         "evidence":{"type":"string","description":"Direct work: quote the full instruction, or quote its target from a relevant local task input and give the original assignment in instruction. Conditional work: quote the observed matching record including its identifier and triggering fact."},
-                        "instruction":{"type":["string","null"],"description":"When evidence for direct work comes from a local task input, quote the full original user instruction authorizing that work, including all qualifications. Otherwise omit."},
+                        "instruction":{"type":["string","null"],"description":"When evidence comes from a local task input, quote the full user instruction assigning the work. If the user delegated to a named work order, quote the user sentence naming that path here and copy the applicable full sentence from the file into evidence, with its qualifications. Otherwise omit."},
                         "rule":{"type":["string","null"],"description":"Use null for a direct assignment. For conditional work quote the applicable rule separately from the record."},
                         "check":{"type":["object","null"],"description":"Use null for direct work. For a rule, compare the observed record field with a literal from the rule. For a qualitative condition use semantic and quote the criterion.",
                             "properties":{"field":{"type":"string","description":"JSON Pointer into the cited record, or empty string for the entire record/text."},
@@ -242,7 +242,14 @@ impl ToolHandler for RequestInput {
         let task = rt.tasks.task(&task_id).context("Active task not found")?;
         let result = {
             let mut s = session.write();
-            let checkpoint = prepare(&rt.tools, &s, &task_id, &task.goal.outcome, request)?;
+            let checkpoint = prepare(
+                &rt.tools,
+                &s,
+                &task_id,
+                &task.goal.outcome,
+                request,
+                &rt.workspace_root,
+            )?;
             if !checkpoint.waiting() {
                 return Ok(json!({"state":"no_matching_targets","detail":"The cited records do not meet the supplied rules. Finish these branches without asking for parameters."}).to_string());
             }
@@ -261,6 +268,7 @@ fn prepare(
     task_id: &str,
     goal: &str,
     request: InputRequest,
+    workspace: &std::path::Path,
 ) -> Result<Continuation> {
     ensure!(
         !request.question.trim().is_empty() && !request.pending.is_empty(),
@@ -322,7 +330,7 @@ fn prepare(
             }
             *previous = operation;
         } else {
-            if basis.validate(goal, &session.events[start..], &operation)? {
+            if basis.validate(goal, &session.events[start..], &operation, workspace)? {
                 checkpoint.pending.push(operation);
             } else {
                 skipped.push(operation.tool);

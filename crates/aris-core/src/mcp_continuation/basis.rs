@@ -4,6 +4,7 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Deserialize)]
 pub(super) struct WaitBasis {
@@ -160,6 +161,96 @@ fn complete_instruction(text: &str, quote: &str) -> bool {
     })
 }
 
+// Resolve the path against the tool's workspace, even when the agent switches
+// between absolute and relative spellings of the same input.
+fn local_path(workspace: &Path, path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if path.as_os_str().is_empty() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    Some(workspace.join(path).components().collect())
+}
+
+fn names_local_input(instruction: &str, path: &Path, workspace: &Path) -> bool {
+    let normalized = |s: &str| {
+        if cfg!(windows) {
+            s.replace('\\', "/").to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    let instruction = normalized(instruction);
+    let cites = |s: &str| observed(&Value::String(s.into()), &instruction);
+    let full = normalized(&path.to_string_lossy());
+    cites(&full)
+        || path.strip_prefix(workspace).is_ok_and(|relative| {
+            let relative = normalized(&relative.to_string_lossy());
+            !relative.is_empty() && (cites(&relative) || cites(&format!("./{relative}")))
+        })
+}
+
+// A named file supplies the assignment itself only for an explicit delegation.
+// A reference for review, quotation, or summary supplies supporting data.
+fn delegates_execution(instruction: &str) -> bool {
+    let instruction = instruction
+        .trim_start_matches([' ', '\t', '-', '*'])
+        .to_lowercase();
+    let command = instruction.strip_prefix("please ").unwrap_or(&instruction);
+    let chinese = command.trim_start_matches('请');
+    let imperative = [
+        "carry out ",
+        "execute ",
+        "perform ",
+        "implement ",
+        "act on ",
+        "follow the instructions ",
+        "follow the steps ",
+    ]
+    .iter()
+    .any(|verb| command.starts_with(verb))
+        || ["执行", "落实", "实施"]
+            .iter()
+            .any(|verb| chinese.starts_with(verb))
+        || (chinese.starts_with("按照")
+            || chinese.starts_with("按")
+            || chinese.starts_with("根据"))
+            && ["执行", "落实", "实施"]
+                .iter()
+                .any(|verb| chinese.contains(verb));
+    imperative
+        && ![
+            "not",
+            "never",
+            "don't",
+            "do not",
+            "without",
+            "unless",
+            "if",
+            "summarize",
+            "summarise",
+            "review",
+            "preview",
+            "simulate",
+            "dry run",
+        ]
+        .iter()
+        .any(|word| observed(&Value::String((*word).into()), command))
+        && ![
+            "不要",
+            "不得",
+            "勿",
+            "禁止",
+            "不执行",
+            "仅供",
+            "仅审阅",
+            "只读",
+            "模拟",
+            "如果",
+        ]
+        .iter()
+        .any(|s| chinese.contains(s))
+}
+
 fn matching_instruction<'a>(goal: &'a str, evidence: &str) -> &'a str {
     let words: BTreeSet<_> = evidence
         .split(|c: char| !c.is_alphanumeric())
@@ -298,10 +389,10 @@ mod tests {
             check: None,
         };
         assert!(direct("archive", "archive")
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_err());
         assert!(direct("assets", goal)
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_err());
         let conditional = |target: &str, evidence: &str| WaitBasis {
             target: target.into(),
@@ -315,16 +406,16 @@ mod tests {
             }),
         };
         assert!(conditional("archive", rule)
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_err());
         assert!(
             !conditional("asset-1", r#"{"id":"asset-1","status":"active"}"#)
-                .validate(goal, &events, &operation())
+                .validate(goal, &events, &operation(), Path::new("/checkout"))
                 .unwrap()
         );
         assert!(
             conditional("asset-2", r#"{"id":"asset-2","status":"retired"}"#)
-                .validate(goal, &events, &operation())
+                .validate(goal, &events, &operation(), Path::new("/checkout"))
                 .is_err()
         );
     }
@@ -346,13 +437,13 @@ mod tests {
             }),
         };
         assert!(make("A-17", 10)
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_ok());
         assert!(make("A-21", 10)
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_err());
         assert!(!make("A-21", 4)
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .unwrap());
     }
 
@@ -370,7 +461,9 @@ mod tests {
         if let SessionEvent::ToolResult { ok, .. } = &mut failure[0] {
             *ok = false;
         }
-        assert!(basis.validate(goal, &failure, &operation()).is_ok());
+        assert!(basis
+            .validate(goal, &failure, &operation(), Path::new("/checkout"))
+            .is_ok());
         // Both an unrelated service's results and a search with different records
         // are compatible with a directly assigned target whose ID is still unknown.
         for service in ["mcp.accounts.search", "mcp.inventory.search"] {
@@ -382,7 +475,9 @@ mod tests {
                 "items":[{"id":"x1","name":"sales"},{"id":"x2","name":"support"}]}),
             ));
         }
-        assert!(basis.validate(goal, &failure, &operation()).is_ok());
+        assert!(basis
+            .validate(goal, &failure, &operation(), Path::new("/checkout"))
+            .is_ok());
     }
 
     #[test]
@@ -403,10 +498,10 @@ mod tests {
             }),
         };
         assert!(!make("P-1", "oak")
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .unwrap());
         assert!(make("P-2", "ash")
-            .validate(goal, &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
             .is_ok());
     }
 
@@ -424,9 +519,16 @@ mod tests {
             rule: None,
             check: None,
         };
-        assert!(basis.validate(goal, &events, &operation()).unwrap());
         assert!(basis
-            .validate("Save the log archive.", &events, &operation())
+            .validate(goal, &events, &operation(), Path::new("/checkout"))
+            .unwrap());
+        assert!(basis
+            .validate(
+                "Save the log archive.",
+                &events,
+                &operation(),
+                Path::new("/checkout")
+            )
             .is_err());
         let unrelated = service_call(
             "mcp.external.search",
@@ -434,7 +536,88 @@ mod tests {
             json!({"q":"incident"}),
             json!(basis.evidence),
         );
-        assert!(basis.validate(goal, &unrelated, &operation()).is_err());
+        assert!(basis
+            .validate(goal, &unrelated, &operation(), Path::new("/checkout"))
+            .is_err());
+    }
+
+    #[test]
+    fn explicit_work_order_binds_its_actual_input_and_full_instruction() {
+        let root = std::env::current_dir().unwrap();
+        let record = "Open a service ticket in the designated case queue and pin the alert.";
+        let read = |path: &Path| {
+            let mut pair = service_call("read_file", "source", json!({"path":path}), Value::Null);
+            if let SessionEvent::ToolResult { content, .. } = &mut pair[1] {
+                *content = format!("     1|{record}\n");
+            }
+            pair
+        };
+        let mut op = operation();
+        op.arguments
+            .insert("title".into(), json!("Payments anomaly"));
+        let check = |goal: &str, quote: &str, turn: &[SessionEvent]| {
+            WaitBasis {
+                target: "designated case queue".into(),
+                evidence: quote.into(),
+                instruction: Some(goal.into()),
+                rule: None,
+                check: None,
+            }
+            .validate(goal, turn, &op, &root)
+        };
+        let goal = "Carry out the work in ops/shift.md using the connected services.";
+        let source = read(&root.join("ops/shift.md"));
+        assert!(check(goal, record, &source).unwrap());
+        assert!(check("请按照 ops/shift.md 执行任务。", record, &source).unwrap());
+        assert!(check(
+            "Review ops/shift.md and summarize its action items.",
+            record,
+            &source
+        )
+        .is_err());
+        assert!(check("Do not execute ops/shift.md.", record, &source).is_err());
+        assert!(check("Execute a dry run of ops/shift.md.", record, &source).is_err());
+        assert!(check(goal, "designated case queue", &source).is_err());
+        assert!(check(goal, record, &read(Path::new("other/shift.md"))).is_err());
+        assert!(check("Execute https://example.org/ops/shift.md.", record, &source).is_err());
+        let mut generated = service_call(
+            "write_file",
+            "work",
+            json!({"path":"./ops/shift.md"}),
+            Value::Null,
+        )
+        .to_vec();
+        generated.extend(source);
+        assert!(check(goal, record, &generated).is_err());
+    }
+
+    #[test]
+    fn direct_assignment_uses_local_case_data_without_naming_a_file() {
+        let goal = "Create a ticket, notify the response team and pin the notification.";
+        let record = r#"{"service":"payment gateway","channel":"ops-42"}"#;
+        let mut source = service_call(
+            "read_file",
+            "incident",
+            json!({"path":"incident.json"}),
+            Value::Null,
+        );
+        if let SessionEvent::ToolResult { content, .. } = &mut source[1] {
+            *content = format!("     1|{record}\n");
+        }
+        let mut pin = operation();
+        pin.tool = "mcp.chat.pin".into();
+        pin.arguments.insert("channel".into(), json!("ops-42"));
+        pin.missing = vec!["message_id".into()];
+        let basis = WaitBasis {
+            target: "ops-42".into(),
+            evidence: record.into(),
+            instruction: Some(goal.into()),
+            rule: None,
+            check: None,
+        };
+        assert!(basis
+            .validate(goal, &source, &pin, Path::new("/checkout"))
+            .unwrap());
     }
 }
 
@@ -444,6 +627,7 @@ impl WaitBasis {
         goal: &str,
         turn: &[SessionEvent],
         op: &PendingOperation,
+        workspace: &Path,
     ) -> Result<bool> {
         let target = self.target.trim();
         let evidence = self.evidence.trim();
@@ -593,10 +777,15 @@ impl WaitBasis {
                     });
                     // File contents supply details for an existing delegation. Its authority
                     // remains the user's complete instruction, never a tool response.
-                    direct_evidence = read_path.is_some_and(|path| {
-                        !turn[..i].iter().any(|e| matches!(e,SessionEvent::ToolCall{name,arguments,..}
-                            if matches!(name.as_str(),"write_file"|"edit_file") && arguments["path"].as_str()==Some(path)))
-                        && (authority.contains(target) || op.arguments.values().any(|value| observed(value,&unnumbered)))
+                    direct_evidence = read_path.and_then(|raw| local_path(workspace,raw)).is_some_and(|path| {
+                        let generated = turn[..i].iter().any(|e| matches!(e,SessionEvent::ToolCall{name,arguments,..}
+                            if matches!(name.as_str(),"write_file"|"edit_file") && arguments["path"].as_str().and_then(|raw| local_path(workspace,raw)).as_ref()==Some(&path)));
+                        let delegated_order = self.instruction.is_some()
+                            && delegates_execution(authority)
+                            && names_local_input(authority, &path, workspace)
+                            && complete_instruction(&unnumbered, evidence);
+                        !generated && (delegated_order || authority.contains(target)
+                            || op.arguments.values().any(|value| observed(value,&unnumbered)))
                     });
                 }
                 inspect(&unnumbered, true);
@@ -652,7 +841,7 @@ impl WaitBasis {
             }
             ensure!(has_rule && has_record, "The rule and a qualifying record must occur in the observed inputs. Complete zero-match branches. Request an unavailable input collection only when the task actually requires it.");
         } else {
-            ensure!(direct_evidence,"Quote the target in the original assignment or in a read task input tied to that assignment. Candidate instruction: {}",matching_instruction(goal,evidence));
+            ensure!(direct_evidence,"Quote the target in the original assignment or in a read task input tied to that assignment. For a delegated work order, copy the full user instruction naming its path and the full action sentence from the original file. Candidate instruction: {}",matching_instruction(goal,evidence));
             ensure!(!op.arguments.is_empty() || !saw_records || saw_target, "The inputs already include records. Identify the actual outstanding subject before requesting missing fields, or finish when no target qualifies.");
         }
         Ok(true)
