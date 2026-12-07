@@ -268,7 +268,7 @@ impl SkillCatalog {
 
     /// Mount a skill path from a plugin (or other outer source) without full rediscovery.
     pub fn validate_path(path: &Path) -> anyhow::Result<()> {
-        parse_skill_file(path, SkillSource::Plugin)?;
+        crate::parse::parse_installable_skill(path, SkillSource::Plugin)?;
         Ok(())
     }
 
@@ -501,41 +501,10 @@ fn skill_error(path: &Path, source: SkillSource, message: String) -> SkillLoadEv
 // The existing parser intentionally falls back to defaults for malformed YAML.
 // Keep that compatibility while making the fallback visible to an observer.
 fn report_frontmatter_diagnostic(record: &SkillRecord, observe: &mut dyn FnMut(SkillLoadEvent)) {
-    // Match parse.rs's accepted field types through the YAML deserializer itself:
-    // scalar numbers/bools can be strings there, unlike deserializing a Value.
-    #[derive(Deserialize)]
-    struct FrontmatterDiagnostic {
-        #[serde(rename = "name")]
-        _name: Option<String>,
-        #[serde(rename = "description")]
-        _description: Option<String>,
-        #[serde(rename = "whenToUse")]
-        _when_to_use: Option<String>,
-        #[serde(default, rename = "tags")]
-        _tags: Vec<String>,
-        #[serde(default, rename = "allowed-tools")]
-        _allowed_tools: Option<String>,
-    }
     let Ok(text) = std::fs::read_to_string(&record.summary.path) else {
         return;
     };
-    let trimmed = text.trim_start_matches('\u{feff}');
-    let Some(rest) = trimmed.strip_prefix("---") else {
-        return;
-    };
-    let diagnostic = match rest.find("\n---") {
-        None => {
-            Some("unterminated frontmatter; loaded as body by the compatibility parser".to_string())
-        }
-        Some(end) if rest[..end].trim().is_empty() => None,
-        Some(end) => match serde_yaml::from_str::<FrontmatterDiagnostic>(&rest[..end]) {
-            Err(error) => Some(format!(
-                "invalid frontmatter; default metadata used: {error}"
-            )),
-            Ok(_) => None,
-        },
-    };
-    if let Some(message) = diagnostic {
+    if let Some(message) = crate::parse::frontmatter_error(&text) {
         observe(SkillLoadEvent::from_record(
             record,
             SkillLoadStatus::Error,
@@ -827,6 +796,8 @@ mod observed_tests {
         assert!(catalog.get("malformed").is_some());
         assert!(catalog.get("wrong-type").is_some());
         assert!(catalog.get("invalid").is_none());
+        assert!(SkillCatalog::validate_path(&malformed).is_err());
+        assert!(SkillCatalog::validate_path(&wrong_type).is_err());
         for path in [malformed, wrong_type, invalid_name] {
             assert!(events
                 .iter()

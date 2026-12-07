@@ -190,3 +190,27 @@ it("keeps a final chat draft ahead of the supporting files", async () => {
   fireEvent.click(screen.getByRole("button", { name: "最终稿" }));
   await screen.findByText("直接发布的文字");
 });
+
+it("previews HTML with local styles inside a sandbox and keeps the original source intact", async () => {
+  const html = '<!doctype html><html><head><style>h1{color:teal}</style><meta http-equiv="refresh" content="3600"></head><body><h1 class="title">本期投放</h1><a href="/source">来源</a><img src="/sample.png"><iframe title="embed"></iframe><form><button>确认</button></form><script type="application/json">{}</script></body></html>';
+  vi.mocked(rpc).mockResolvedValue({ delivery: {
+    agent_id: "writer", status: "completed", stale: false, text: "", artifacts: [{path:"成果/投放.HTM", text:html}],
+    sources: [], tunnel_ids: [],
+  } });
+  render(<TeamDelivery team={team} token="local" onOpenTunnel={vi.fn()} />);
+  const frame = await screen.findByTitle("预览 成果/投放.HTM");
+  expect(frame.getAttribute("sandbox")).toBe("");
+  expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+  const doc = new DOMParser().parseFromString(frame.getAttribute("srcdoc")!, "text/html");
+  expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content")).toContain("default-src 'none'");
+  expect(doc.querySelector("style")?.textContent).toContain("h1{color:teal}");
+  expect(doc.querySelector("h1.title")?.textContent).toBe("本期投放");
+  expect(doc.querySelector("a")?.textContent).toBe("来源");
+  expect(doc.querySelector('iframe, form, script, [href], [src], meta[http-equiv="refresh"]')).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"源代码"}));
+  expect(screen.getByText(html).textContent).toBe(html);
+  expect(screen.queryByTitle("预览 成果/投放.HTM")).toBeNull();
+  expect(screen.getByRole("button", {name:"下载原文件"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"预览"}));
+  expect(screen.getByTitle("预览 成果/投放.HTM")).toBeTruthy();
+});

@@ -735,7 +735,24 @@ async fn real_tunnel_roundtrip(dependent: bool, late_peer: bool) {
         "open-peer",
         json!({"action":"ask","to":"b","topic":"Verify the conclusion","text":"Please verify the denominator before I finalize.","resume_on_reply":true}),
     );
-    let a_after_open = request(&mut rx).await;
+    let first = request(&mut rx).await;
+    let (a_after_open, early_b) = if dependent {
+        // Keep A's HTTP request open until B is working on the question.
+        // B's main assignment still depends on A.
+        let second = request(&mut rx).await;
+        let (a, b) = if worker_packet(&first)["agent_id"] == "a" {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(worker_packet(&b)["agent_id"], "b");
+        let question = &runtime.teams.get(&team.id).unwrap().tunnels[0].messages[0];
+        assert_eq!(worker_packet(&b)["invitations"], json!([question.id]));
+        (a, Some(b))
+    } else {
+        (first, None)
+    };
+    assert_eq!(worker_packet(&a_after_open)["agent_id"], "a");
     assert!(a_after_open
         .body
         .to_string()
@@ -754,13 +771,14 @@ async fn real_tunnel_roundtrip(dependent: bool, late_peer: bool) {
     let initial_a_task = runtime.teams.get(&team.id).unwrap().agents[0]
         .task_id
         .clone();
-    let b = if let Some(held_b) = held_b {
+    let b = if let Some(b) = early_b {
+        b
+    } else {
         held_b
+            .unwrap()
             .reply
             .send("Draft before the pending peer message was delivered.".into())
             .unwrap();
-        request(&mut rx).await
-    } else {
         request(&mut rx).await
     };
     assert!(b.body.to_string().contains("Please verify the denominator"));
@@ -779,6 +797,7 @@ async fn real_tunnel_roundtrip(dependent: bool, late_peer: bool) {
     } else {
         (second, first)
     };
+    assert_eq!(worker_packet(&b_after_answer)["agent_id"], "b");
     b_after_answer
         .reply
         .send("Peer verification complete.".into())
@@ -797,7 +816,24 @@ async fn real_tunnel_roundtrip(dependent: bool, late_peer: bool) {
         .reply
         .send("Final analysis corrected using the peer's denominator.".into())
         .unwrap();
+    if dependent {
+        let primary_b = request(&mut rx).await;
+        let brief = worker_packet(&primary_b);
+        assert_eq!(brief["agent_id"], "b");
+        assert_eq!(brief["assignment"], "Answer as b");
+        assert!(brief.to_string().contains("Final analysis corrected"));
+        primary_b
+            .reply
+            .send("Source B verified the corrected primary analysis.".into())
+            .unwrap();
+    }
     let final_request = request(&mut rx).await;
+    assert_eq!(worker_packet(&final_request)["agent_id"], "c");
+    if dependent {
+        assert!(worker_packet(&final_request)
+            .to_string()
+            .contains("Source B verified the corrected primary analysis"));
+    }
     assert!(final_request
         .body
         .to_string()

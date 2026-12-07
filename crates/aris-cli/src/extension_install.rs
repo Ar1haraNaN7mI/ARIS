@@ -6,7 +6,7 @@ use vendor::Vendor;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use aris_plugin::PluginRegistry;
-use aris_skill::{parse_skill_file, SkillCatalog, SkillSource};
+use aris_skill::{parse_installable_skill, SkillCatalog, SkillSource};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -223,7 +223,7 @@ fn skills_in(root: &Path, vendor: Option<&Vendor>) -> Result<BTreeMap<String, Pa
     while let Some(folder) = folders.pop() {
         let manifest = folder.join("SKILL.md");
         if manifest.is_file() {
-            let record = parse_skill_file(&manifest, SkillSource::OuterHome)?;
+            let record = parse_installable_skill(&manifest, SkillSource::OuterHome)?;
             ensure!(
                 !record.body.trim().is_empty(),
                 "skill contains no instructions: {}",

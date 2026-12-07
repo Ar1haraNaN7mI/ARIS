@@ -123,6 +123,8 @@
 .lp-final nav button { border:1px solid var(--aw-line); border-radius:4px; padding:4px 10px; background:white; overflow-wrap:anywhere; }
 .lp-final nav button[aria-pressed=true] { color:#176b81; background:#eaf6f9; border-color:#96cbd6; }
 .lp-final > article { width:min(760px,100%); margin:0 auto; padding:18px clamp(14px,3vw,40px); overflow-wrap:anywhere; }
+.lp-html-preview { flex:1 0 320px; width:100%; min-height:320px; border:0; background:white; }
+.lp-html-source { flex:1; min-height:200px; margin:0; padding:16px 22px; overflow:auto; color:var(--aw-ink); white-space:pre-wrap; overflow-wrap:anywhere; }
 .lp-delivery-notice { padding:24px; color:#516e7a; }
 .lp-agent-receipts { display:flex; flex-wrap:wrap; gap:6px; padding:5px 0; }
 .lp-agent-receipts button { padding:3px 9px; border:1px solid var(--aw-line); border-radius:5px; color:#176e83; background:var(--aw-primary-soft); }

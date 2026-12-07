@@ -1571,6 +1571,7 @@ impl TeamStore {
         let started = Instant::now();
         let mut publication_deadline = None;
         let mut peer_closeout = None;
+        let mut deferred_primaries = HashSet::new();
         let mut runs = 0usize;
         let mut in_flight = HashSet::new();
         let mut publication_ran = false;
@@ -1729,7 +1730,9 @@ impl TeamStore {
                             peer_closeout,
                         )
                     };
-                    if has_peer_work {
+                    // A lane that answered early still owes its primary output.
+                    // Its prerequisite may finish inside this same closeout.
+                    if has_peer_work || deferred_primaries.contains(&agent.id) {
                         ordinary.max(peer_closeout.unwrap_or(ordinary))
                     } else {
                         ordinary
@@ -1768,6 +1771,11 @@ impl TeamStore {
             runs += dispatch.len();
             for (turn, deadline) in dispatch {
                 let worker_id = turn.agent.id.clone();
+                if turn.cowork_only {
+                    deferred_primaries.insert(worker_id.clone());
+                } else {
+                    deferred_primaries.remove(&worker_id);
+                }
                 let publishing = !turn.cowork_only
                     && turn.agent.delivery == Some(crate::synthesis::DeliveryKind::Final);
                 publication_ran |= publishing;

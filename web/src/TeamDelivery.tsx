@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { errorText, rpc } from "./api";
+import { HtmlArtifactPreview } from "./HtmlArtifactPreview";
 import type { Team } from "./teamTypes";
 
 type Artifact = { path: string; text: string; sha256: string; size_bytes: number };
@@ -54,7 +55,9 @@ export function TeamDelivery({ team, token, onOpenTunnel }: { team: Team; token:
       {Array.from(artifacts.values(), (file) =>
       <button key={file.path} title={file.path} aria-pressed={file.path === selected?.path} onClick={() => { setPath(file.path); setCopied(""); }}>{file.path.split("/").at(-1)}</button>
     )}</nav>}
-    <article className="message-body"><Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{content}</Markdown></article>
+    {selected && /\.html?$/i.test(selected.path)
+      ? <HtmlArtifactPreview key={selected.path} name={selected.path} content={content} />
+      : <article className="message-body"><Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{content}</Markdown></article>}
     {!!delivery.tunnel_ids.length && <footer>{delivery.tunnel_ids.map((id) => {
       const tunnel = team.tunnels?.find((t) => t.id === id);
       return tunnel && <button className="aw-button" key={id} onClick={() => onOpenTunnel(id)}>查看协商 · {tunnel.topic}</button>;

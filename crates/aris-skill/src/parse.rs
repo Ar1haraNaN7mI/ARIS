@@ -24,9 +24,17 @@ enum AllowedTools {
 }
 
 pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord> {
+    parse_record(path, source, false)
+}
+
+pub fn parse_installable_skill(path: &Path, source: SkillSource) -> Result<SkillRecord> {
+    parse_record(path, source, true)
+}
+
+fn parse_record(path: &Path, source: SkillSource, strict: bool) -> Result<SkillRecord> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("read skill {}", path.display()))?;
-    let (fm, body) = split_frontmatter(&text)?;
+    let (fm, body) = split_frontmatter(&text, strict)?;
     let dir_name = path
         .parent()
         .and_then(|p| p.file_name())
@@ -49,7 +57,7 @@ pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord>
     }
     let description = fm
         .description
-        .unwrap_or_else(|| first_paragraph(&body).unwrap_or_else(|| name.clone()));
+        .unwrap_or_else(|| first_paragraph(body).unwrap_or_else(|| name.clone()));
 
     let format = if path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md")
         || source == SkillSource::ProjectAgents
@@ -83,10 +91,10 @@ pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord>
             source,
             path: path.to_path_buf(),
             tags,
-            examples: extract_examples(&body),
+            examples: extract_examples(body),
             resources: resources.clone(),
         },
-        body,
+        body: body.to_owned(),
         format,
         resources,
     })
@@ -129,32 +137,43 @@ fn list_rel(dir: &Path, sub: &str) -> Vec<String> {
     out
 }
 
-fn split_frontmatter(text: &str) -> Result<(Frontmatter, String)> {
+pub(crate) fn frontmatter_error(text: &str) -> Option<String> {
+    split_frontmatter(text, true)
+        .err()
+        .map(|err| format!("{err:#}"))
+}
+
+fn split_frontmatter(text: &str, strict: bool) -> Result<(Frontmatter, &str)> {
     let trimmed = text.trim_start_matches('\u{feff}');
     if trimmed
         .lines()
         .next()
         .is_none_or(|line| line.trim_end() != "---")
     {
-        return Ok((Frontmatter::default(), trimmed.to_string()));
+        return Ok((Frontmatter::default(), trimmed));
     }
-    let mut lines = trimmed.split_inclusive('\n');
-    lines.next();
-    let mut yaml = String::new();
-    for line in lines.by_ref() {
+    let rest = trimmed.split_once('\n').map_or("", |(_, rest)| rest);
+    let mut pos = 0;
+    for line in rest.split_inclusive('\n') {
         if line.trim_end() == "---" {
-            let fm = serde_yaml::from_str(&yaml).context("invalid YAML in skill frontmatter")?;
+            let parsed =
+                serde_yaml::from_str(&rest[..pos]).context("invalid YAML in skill frontmatter");
+            let fm = if strict {
+                parsed?
+            } else {
+                parsed.unwrap_or_default()
+            };
             return Ok((
                 fm,
-                lines
-                    .collect::<String>()
-                    .trim_start_matches(['\r', '\n'])
-                    .to_owned(),
+                rest[pos + line.len()..].trim_start_matches(['\r', '\n']),
             ));
         }
-        yaml.push_str(line);
+        pos += line.len();
     }
-    bail!("unterminated skill frontmatter")
+    if strict {
+        bail!("unterminated skill frontmatter");
+    }
+    Ok((Frontmatter::default(), trimmed))
 }
 
 fn sanitize_name(raw: &str) -> String {
