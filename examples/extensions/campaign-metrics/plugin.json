@@ -1,0 +1,26 @@
+{
+  "id": "campaign-metrics",
+  "name": "投放指标",
+  "version": "1.0.0",
+  "description": "按同一归因周期的花费、线索、成交和收入计算获客成本、线索成本与广告回报。",
+  "entry": "main.rhai",
+  "tags": ["广告投放", "获客成本", "线索成本", "广告回报", "投放复盘", "CPA", "CPL", "ROAS", "campaign performance"],
+  "skills": ["skills/campaign-performance"],
+  "tools": [
+    {
+      "name": "calculate",
+      "description": "核算同币种同归因周期的投放成效。Calculate cost per lead (CPL), cost per acquired customer (CPA), lead conversion percent and return on ad spend (ROAS) from observed totals.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ad_spend": { "type": "number", "minimum": 0, "description": "Advertising spend for the period" },
+          "leads": { "type": "integer", "minimum": 0, "description": "Attributed leads" },
+          "customers": { "type": "integer", "minimum": 0, "description": "Acquired customers from those leads" },
+          "revenue": { "type": "number", "minimum": 0, "description": "Attributed revenue in the same currency as ad_spend" }
+        },
+        "required": ["ad_spend", "leads", "customers", "revenue"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
