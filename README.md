@@ -6,6 +6,18 @@
 
 面向研究、写作、数据分析、运营、编程和浏览器工作的多智能体 Harness。Rust 运行时、终端 CLI、React 工作台与 Windows 原生窗口共用一套任务和会话状态。
 
+## 基准实测
+
+2026-12-08，使用 ARIS CLI [`ed080ca`](https://github.com/Ar1haraNaN7mI/ARIS/commit/ed080ca8fcc9068150b014921f03613596f3bb9f) 通过 KEI API 调用 `gpt-6.2-sol`。以下三项各固定抽取 32 题，每题在独立会话中作答一次，失败计入分母。
+
+| 基准 | 测什么 | 本次成绩 |
+| --- | --- | --- |
+| [IFEval](docs/benchmarks/ifeval.json) | 同时遵守一条提示中的多项指令 | 整题满足 **27/32（84.38%）**，逐条满足 **43/51（84.31%）** |
+| [CRUXEval-O](docs/benchmarks/cruxeval-o.json) | 根据 Python 函数和输入预测输出 | 单次作答 **32/32（100%）**，题库共 800 题 |
+| [BFCL V4 · simple_python](docs/benchmarks/bfcl-scores.json) | 选择函数并填写参数 | 首步通过官方参数检查 **29/32（90.63%）**，同时正常结束 CLI 的有 **17/32（53.13%）** |
+
+BFCL 的两项成绩相差 12 题。这些题首步已调对函数，ARIS 在收到模拟工具回执后继续调用工具，直到用完本次设定的两步预算。[评测设置与复现命令](docs/benchmarks/README.md)
+
 ## 工作方式
 
 - **自由组队**：1–32 个智能体；角色、任务、固定模型档案、依赖与交付文件均可编辑，每波最多 8 个并行。

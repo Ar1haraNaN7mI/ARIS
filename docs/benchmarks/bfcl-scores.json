@@ -1,0 +1,551 @@
+{
+  "benchmark": "BFCL V4",
+  "category": "simple_python",
+  "upstream_commit": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+  "population": 400,
+  "sample_seed_prefix": "ARIS-public-v1:",
+  "passed": 17,
+  "total": 32,
+  "accuracy": 0.53125,
+  "first_step_ast_passed": 29,
+  "first_step_ast_accuracy": 0.90625,
+  "run_errors": 13,
+  "first_step_ast_passed_with_run_error": 12,
+  "cases": [
+    {
+      "id": "simple_python_18",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.number_analysis_prime_factors",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_13",
+      "passed": false,
+      "first_step_ast_passed": false,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [],
+      "ast_error_type": "simple_function_checker:wrong_count"
+    },
+    {
+      "id": "simple_python_389",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.currency_converter",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_363",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.restaurant_search_find_closest",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_364",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.find_restaurant",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_267",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.find_exhibition",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "plugin.bfcl.find_exhibition",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_158",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.get_criminal_records",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_125",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.predict_house_price",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_70",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_vehicle_emission",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "report_calculate",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_275",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.metropolitan_museum_get_top_artworks",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_14",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_derivative",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_50",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.entropy_change_calculate",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "shell",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_16",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculus_derivative",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_61",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.diabetes_prediction",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_282",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.find_flute",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_59",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_molecular_weight",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_257",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.identify_color_rgb",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_32",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_final_speed",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_355",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.recipe_info_get_calories",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_212",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.get_stock_info",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_221",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.population_growth_estimate",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "report_calculate",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_15",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.integrate",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_25",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_final_velocity",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_184",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.lawsuit_check_case",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_87",
+      "passed": false,
+      "first_step_ast_passed": false,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.array_sort",
+          "ok": true
+        }
+      ],
+      "ast_error_type": "type_error:nested"
+    },
+    {
+      "id": "simple_python_3",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.algebra_quadratic_roots",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_371",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.whole_foods_check_price",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_289",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.concert_find_nearby",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "shell",
+          "ok": false
+        }
+      ]
+    },
+    {
+      "id": "simple_python_273",
+      "passed": false,
+      "first_step_ast_passed": false,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.museum_get_hours",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_crawl",
+          "ok": true
+        }
+      ],
+      "ast_error_type": "value_error:string"
+    },
+    {
+      "id": "simple_python_286",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.concert_get_details",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_44",
+      "passed": true,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": null,
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.calculate_electric_field_strength",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "simple_python_316",
+      "passed": false,
+      "first_step_ast_passed": true,
+      "first_model_receipt": true,
+      "run_error": "ARIS exited with code 1",
+      "calls": [
+        {
+          "step": 1,
+          "name": "plugin.bfcl.get_sport_ranking",
+          "ok": true
+        },
+        {
+          "step": 2,
+          "name": "web_fetch",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}

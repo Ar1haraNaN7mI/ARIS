@@ -1,0 +1,734 @@
+{
+  "benchmark": "IFEval",
+  "revision": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+  "dataset_sha256": "67ffeee0fcb87c317c5b08a2de85557b4a7e96ada6178aa645b4954fe4b53d49",
+  "sample": {
+    "population": 541,
+    "count": 32,
+    "sort": "SHA256(UTF8('ARIS-public-v1:' + str(key))) ascending"
+  },
+  "grader": {
+    "function": "instruction_following_eval.evaluation_lib.test_instruction_following_strict",
+    "python": "3.13.5",
+    "packages": {
+      "absl-py": "2.3.1",
+      "immutabledict": "4.2.2",
+      "langdetect": "1.0.9",
+      "nltk": "3.9.2"
+    },
+    "random_seed": 0,
+    "punkt_tab_sha256": "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106"
+  },
+  "models_reported_by_runner": {
+    "gpt-6.2-sol": 32
+  },
+  "run": {
+    "started_at": "2026-12-07T20:27:03.860011+00:00",
+    "model": "gpt-6.2-sol",
+    "gateway": "https://kei-code.com/v1",
+    "binary_sha256": "6f9ee9e32e28e46d641bcd4a76d2bc2cd9be380369442ae72cae83284c13395c",
+    "manifest_sha256": "80b15ea983f54e5e91f1604b71e1443995a18471f69b32be02ec8c45a5402d75",
+    "config_sha256": "f117583cc75ee8d4cacbc78993eb38157f2fc0069d3d4027375b7e0212b8ce6d",
+    "cases": 32,
+    "jobs": 3,
+    "timeout_s": 180,
+    "native_bfcl": false
+  },
+  "inference_status": {
+    "answered": 27,
+    "runner_error": 5
+  },
+  "aris": {
+    "prompt_strict": {
+      "passed": 27,
+      "total": 32,
+      "accuracy": 0.84375
+    },
+    "instruction_strict": {
+      "passed": 43,
+      "total": 51,
+      "accuracy": 0.8431372549019608
+    }
+  },
+  "archived_gpt4": {
+    "source": "https://raw.githubusercontent.com/google-research/google-research/e6890f85757dd84e27ca6df2dd30651dafad28e0/instruction_following_eval/data/input_response_data_gpt4_20231107_145030.jsonl",
+    "sha256": "0cff1d1469b774e80296bee20ca696894df35f3c6d6539f2c886d67c07599dcb",
+    "prompt_strict": {
+      "passed": 24,
+      "total": 32,
+      "accuracy": 0.75
+    },
+    "instruction_strict": {
+      "passed": 43,
+      "total": 51,
+      "accuracy": 0.8431372549019608
+    }
+  },
+  "cases": [
+    {
+      "id": "1132",
+      "instruction_ids": [
+        "change_case:english_capital",
+        "keywords:forbidden_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "1776",
+      "instruction_ids": [
+        "startend:quotation"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "2139",
+      "instruction_ids": [
+        "length_constraints:number_sentences",
+        "keywords:existence"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "1325",
+      "instruction_ids": [
+        "startend:quotation",
+        "detectable_format:number_bullet_lists"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "2417",
+      "instruction_ids": [
+        "punctuation:no_comma"
+      ],
+      "status": "runner_error",
+      "aris": {
+        "all": false,
+        "checks": [
+          false
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1131",
+      "instruction_ids": [
+        "detectable_format:multiple_sections"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "3534",
+      "instruction_ids": [
+        "change_case:english_lowercase",
+        "length_constraints:number_sentences",
+        "length_constraints:number_sentences"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          true,
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "id": "3351",
+      "instruction_ids": [
+        "length_constraints:number_paragraphs",
+        "detectable_format:number_highlighted_sections"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "1108",
+      "instruction_ids": [
+        "language:response_language"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "343",
+      "instruction_ids": [
+        "length_constraints:number_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "152",
+      "instruction_ids": [
+        "change_case:english_lowercase",
+        "length_constraints:number_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "id": "349",
+      "instruction_ids": [
+        "detectable_format:number_highlighted_sections",
+        "length_constraints:number_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "3617",
+      "instruction_ids": [
+        "change_case:english_capital"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1480",
+      "instruction_ids": [
+        "combination:repeat_prompt"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1943",
+      "instruction_ids": [
+        "length_constraints:number_paragraphs",
+        "startend:end_checker"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "3682",
+      "instruction_ids": [
+        "language:response_language"
+      ],
+      "status": "runner_error",
+      "aris": {
+        "all": false,
+        "checks": [
+          false
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "2439",
+      "instruction_ids": [
+        "punctuation:no_comma",
+        "length_constraints:nth_paragraph_first_word",
+        "detectable_content:number_placeholders"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          false,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "179",
+      "instruction_ids": [
+        "length_constraints:number_sentences"
+      ],
+      "status": "runner_error",
+      "aris": {
+        "all": false,
+        "checks": [
+          false
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          false
+        ]
+      }
+    },
+    {
+      "id": "295",
+      "instruction_ids": [
+        "detectable_format:title"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1893",
+      "instruction_ids": [
+        "startend:end_checker"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "2728",
+      "instruction_ids": [
+        "change_case:english_lowercase"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1307",
+      "instruction_ids": [
+        "detectable_format:number_highlighted_sections"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1739",
+      "instruction_ids": [
+        "punctuation:no_comma",
+        "language:response_language"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "3345",
+      "instruction_ids": [
+        "keywords:frequency",
+        "detectable_format:number_bullet_lists",
+        "keywords:forbidden_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "3748",
+      "instruction_ids": [
+        "combination:two_responses",
+        "keywords:existence"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "2801",
+      "instruction_ids": [
+        "detectable_format:number_bullet_lists"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "3156",
+      "instruction_ids": [
+        "keywords:existence"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "1675",
+      "instruction_ids": [
+        "keywords:forbidden_words"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          false
+        ]
+      }
+    },
+    {
+      "id": "1481",
+      "instruction_ids": [
+        "detectable_format:multiple_sections",
+        "detectable_format:number_bullet_lists"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true,
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "id": "2275",
+      "instruction_ids": [
+        "change_case:capital_word_frequency",
+        "punctuation:no_comma",
+        "keywords:frequency"
+      ],
+      "status": "runner_error",
+      "aris": {
+        "all": false,
+        "checks": [
+          false,
+          false,
+          false
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          true,
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "id": "332",
+      "instruction_ids": [
+        "combination:repeat_prompt",
+        "length_constraints:number_words"
+      ],
+      "status": "runner_error",
+      "aris": {
+        "all": false,
+        "checks": [
+          false,
+          false
+        ]
+      },
+      "archived_gpt4": {
+        "all": false,
+        "checks": [
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "id": "1082",
+      "instruction_ids": [
+        "length_constraints:number_paragraphs"
+      ],
+      "status": "answered",
+      "aris": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      },
+      "archived_gpt4": {
+        "all": true,
+        "checks": [
+          true
+        ]
+      }
+    }
+  ]
+}

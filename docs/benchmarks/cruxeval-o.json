@@ -1,0 +1,686 @@
+{
+  "benchmark": "CRUXEval-O",
+  "protocol": "ARIS, upstream direct user prompt, one answer per selected problem",
+  "protocol_notes": [
+    "Uses the original two-shot make_direct_output_prompt text with ARIS system instructions and its closed-book workspace rule.",
+    "Each case starts a fresh ARIS session. The upstream chat script uses a Python-expert system prompt, a 100-token direct-answer budget and 10 samples.",
+    "The upstream [/ANSWER] stop sequence is applied to the saved final text before its direct-output extraction rule."
+  ],
+  "scoring": [
+    "Upstream compares the supplied reference output and the extracted generation using Python equality and skips predictions containing the original function call.",
+    "This evaluator parses that same assertion and uses ast.literal_eval on both operands. Invalid syntax, expressions outside its literal grammar, extra statements and extracted answers longer than 4096 characters score zero.",
+    "For literal operands the equality result is identical to the upstream assertion. The case verdict records any use of the restricted fallback."
+  ],
+  "upstream": "https://github.com/facebookresearch/cruxeval/tree/190faf16d175b5847b0af05d937872b1fb395942",
+  "upstream_revision": "190faf16d175b5847b0af05d937872b1fb395942",
+  "upstream_sha256": {
+    "data/cruxeval.jsonl": "8368b81047dc5014e4caf5a2f97604eff7644e0ecd7415e3ceeb184bbc2e0c96",
+    "prompts.py": "8e5378163b70897fcce63035f520ac35b8de333c96ee32029c83a472b17c1fca"
+  },
+  "population": 800,
+  "selection": "First 32 IDs by ascending SHA-256 of UTF-8 'ARIS-public-v1:' + official ID",
+  "correct": 32,
+  "total": 32,
+  "pass_at_1_percent": 100.0,
+  "cases": [
+    {
+      "id": "sample_304",
+      "prompt_sha256": "752945c65a0849cd2c07d0720f44b61a45c05d032f987face6979113b5052e66",
+      "answer": "[ANSWER]\nassert f({2: 3, 17: 3, 16: 6, 18: 6, 87: 7}) == {87: 7, 18: 6}\n[/ANSWER]",
+      "extracted": "{87: 7, 18: 6}",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 4.352,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3145,
+          "output_tokens": 55
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_296",
+      "prompt_sha256": "56aa08fa7df1c665173d72f8a5da22d525a3d3f45ddeef33c96854beeeaaf4c7",
+      "answer": "[ANSWER]\nassert f(\"https://www.www.ekapusta.com/image/url\") == \"https://www.www.ekapusta.com/image/url\"\n[/ANSWER]",
+      "extracted": "\"https://www.www.ekapusta.com/image/url\"",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.98,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3060,
+          "output_tokens": 39
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_61",
+      "prompt_sha256": "5e671e44d34e8a2f899d75aa9b8831eef7a957fe8708706b27f4ceabb8fc5097",
+      "answer": "[ANSWER]\nassert f(\"\") == \"nada\"\n[/ANSWER]",
+      "extracted": "\"nada\"",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.238,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3096,
+          "output_tokens": 18
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_708",
+      "prompt_sha256": "93775213ca3f37f1d816f23dc40d5018c0e08c48f247f038e01bc4a1c6779408",
+      "answer": "[ANSWER]\nassert f('    jcmfxv     ') == '    jcmfxv'\n[/ANSWER]",
+      "extracted": "'    jcmfxv'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.546,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3082,
+          "output_tokens": 28
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_439",
+      "prompt_sha256": "bf0146a63f7f051f7168981711da98aa93d3f902d50d2b678c6222646275ec65",
+      "answer": "[ANSWER]\nassert f('coscifysu') == 'coscifysu'\n[/ANSWER]",
+      "extracted": "'coscifysu'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.656,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3058,
+          "output_tokens": 27
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_645",
+      "prompt_sha256": "6110ecd449ee375cd5844774b868cf2dab09718a8ded10f881ec3c1f1888cc00",
+      "answer": "[ANSWER]\nassert f([1, 1, 1, 2], 3) == 1\n[/ANSWER]",
+      "extracted": "1",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.821,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3088,
+          "output_tokens": 31
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_658",
+      "prompt_sha256": "1079791de952fdcd9633036fbea5efa82879e96096f01636cb00131a48152882",
+      "answer": "[ANSWER]\nassert f({3: \"swims like a bull\"}, [3, 2, 'c', True, 5]) == [\"swims like a bull\", None, None, None, None]\n[/ANSWER]",
+      "extracted": "[\"swims like a bull\", None, None, None, None]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.096,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3086,
+          "output_tokens": 52
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_230",
+      "prompt_sha256": "cc8e2d350f3a44c9bd8bb778f50ff1c966cc75035957417c76093a9f9c419706",
+      "answer": "[ANSWER]\nassert f('102x0zoq') == 'qozx'\n[/ANSWER]",
+      "extracted": "'qozx'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.83,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3088,
+          "output_tokens": 25
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_772",
+      "prompt_sha256": "8080e346261acbbb89e6bca8d67bb97c3ac1021ef6d31e533ded35c2f753b67f",
+      "answer": "[ANSWER]\nassert f('serjgpoDFdbcA.') == 'DFA.'\n[/ANSWER]",
+      "extracted": "'DFA.'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.401,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3070,
+          "output_tokens": 25
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_303",
+      "prompt_sha256": "067084ec25f050bbfcde2e008e530f0a0d7336bcd848b393e82dc08e1e0294f1",
+      "answer": "[ANSWER]\nassert f('mJkLbn') == 'mJklbn'\n[/ANSWER]",
+      "extracted": "'mJklbn'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.67,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3113,
+          "output_tokens": 26
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_22",
+      "prompt_sha256": "23b5b0df2b138b732d6b558295b15126a47aa299edd8e9248c68ed344e8d943c",
+      "answer": "[ANSWER]\nassert f(000) == [0]\n[/ANSWER]",
+      "extracted": "[0]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.441,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3093,
+          "output_tokens": 19
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_673",
+      "prompt_sha256": "17d215f8ca710a64a1c1f94d26ee5f27b42a6fa8bc64891589f6c7147c63375d",
+      "answer": "[ANSWER]\nassert f(\"cA\") == \"cA\"\n[/ANSWER]",
+      "extracted": "\"cA\"",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.771,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3065,
+          "output_tokens": 21
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_42",
+      "prompt_sha256": "e75c7101683398255eaaec3d66eba4fd2d371f5e20edc48c29c615bdc84201cd",
+      "answer": "[ANSWER]\nassert f([4, 3, 2, 1, 2, -1, 4, 2]) == []\n[/ANSWER]",
+      "extracted": "[]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.946,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3080,
+          "output_tokens": 38
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_2",
+      "prompt_sha256": "4b3d465aba1c1703f842ee5c494c12817854bd3cda6d43fc78971485f1776854",
+      "answer": "[ANSWER]\nassert f('hbtofdeiequ') == 'hbtofdeiequ'\n[/ANSWER]",
+      "extracted": "'hbtofdeiequ'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.0,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3077,
+          "output_tokens": 27
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_541",
+      "prompt_sha256": "f2ca02804aae7166fe3b0f4e70937e1567f67415be2384325b9bbca90b046e20",
+      "answer": "[ANSWER]\nassert f(' \\t  \\u3000') == True\n[/ANSWER]",
+      "extracted": "True",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.689,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3054,
+          "output_tokens": 24
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_62",
+      "prompt_sha256": "264b1ef7f285bb27cbd4a8304b73438c99e8f8d17a0c4b901bf76249f1560d24",
+      "answer": "[ANSWER]\nassert f({\"eating\" : \"ja\", \"books\" : \"nee\", \"piano\" : \"coke\", \"excitement\" : \"zoo\"}) == (\"ja\", \"nee\", \"coke\", \"zoo\")\n[/ANSWER]",
+      "extracted": "(\"ja\", \"nee\", \"coke\", \"zoo\")",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 4.053,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3095,
+          "output_tokens": 61
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_478",
+      "prompt_sha256": "60c54120a2cb5dd0a439c68bcd9e1cf821a2f193b339830bce4e3a4685151268",
+      "answer": "[ANSWER]\nassert f('meow meow') == {'m': 2, 'e': 2, 'o': 2, 'w': 2, ' ': 1}\n[/ANSWER]",
+      "extracted": "{'m': 2, 'e': 2, 'o': 2, 'w': 2, ' ': 1}",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.194,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3071,
+          "output_tokens": 48
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_39",
+      "prompt_sha256": "bfd343ab5fdd2418ef7c5e71ba1f7ed11e3bc5402d38f5bee195230cfc689a94",
+      "answer": "[ANSWER]\nassert f([6, 2, 7, 1], 6) == 0\n[/ANSWER]",
+      "extracted": "0",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.833,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3069,
+          "output_tokens": 31
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_381",
+      "prompt_sha256": "d9dcdf69a9891f44cc33c9d42b9eade2d4f12c6563b072d16c302a50f1eb8284",
+      "answer": "[ANSWER]\nassert f('19', 5) == '00019'\n[/ANSWER]",
+      "extracted": "'00019'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.647,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3061,
+          "output_tokens": 23
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_677",
+      "prompt_sha256": "0004441660cad76d887889545b105ae96cc26c9f55e05f046b03da53149a82b6",
+      "answer": "[ANSWER]\nassert f('I got 1 and 0.', 5) == 'I'\n[/ANSWER]",
+      "extracted": "'I'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.67,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3105,
+          "output_tokens": 28
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_57",
+      "prompt_sha256": "b0a6671babeb47c2d885dc08441bb3bf69d4c1c4f40a1b79ca3fe5173929a912",
+      "answer": "[ANSWER]\nassert f('ax') == 1\n[/ANSWER]",
+      "extracted": "1",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 5.247,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3086,
+          "output_tokens": 19
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_293",
+      "prompt_sha256": "eac3ae7ce42c1adf1e279e5847ee5f787cdc8369963fccce5d7bd00c79b12446",
+      "answer": "[ANSWER]\nassert f('dEXE') == 'no'\n[/ANSWER]",
+      "extracted": "'no'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.592,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3074,
+          "output_tokens": 21
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_260",
+      "prompt_sha256": "4ad6309874f48920ef463447fbf614bd475938cb43993e062defb7e0aff51f5d",
+      "answer": "[ANSWER]\nassert f([1, 2, 3, 4, 5, 6], 4, 2) == [1, 2, 3, 4, 6, 5]\n[/ANSWER]",
+      "extracted": "[1, 2, 3, 4, 6, 5]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.22,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3083,
+          "output_tokens": 55
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_367",
+      "prompt_sha256": "34a5d8bb09fde4a6c756059994a0007b6cb28ae5f7e6b487326107a306b11756",
+      "answer": "[ANSWER]\nassert f([6, 2, 1, 1, 4, 1], 5) == [6, 2, 1, 1, 4, 1]\n[/ANSWER]",
+      "extracted": "[6, 2, 1, 1, 4, 1]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.016,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3102,
+          "output_tokens": 52
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_44",
+      "prompt_sha256": "779aa3e2224203b0f31241899cfe66079eb32e0c83554ea74ac0f48116c41a08",
+      "answer": "[ANSWER]\nassert f('nzoh') == '*+++n+z+o+h'\n[/ANSWER]",
+      "extracted": "'*+++n+z+o+h'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.626,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3091,
+          "output_tokens": 26
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_52",
+      "prompt_sha256": "9a9ac5de8b8b569ecf99260320ef47ff61582f62f3ad661ee42f92787f1c2fb7",
+      "answer": "[ANSWER]\nassert f(\"seiq7229 d27\") == \"seiq d\"\n[/ANSWER]",
+      "extracted": "\"seiq d\"",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.108,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3076,
+          "output_tokens": 26
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_180",
+      "prompt_sha256": "69f3bc23d18e1066ac431cc00a8d8441b07b3e76f5f68280fe3411836e54920f",
+      "answer": "[ANSWER]\nassert f([-1, 5, 3, -2, -6, 8, 8]) == [-1, -2, -6, 8, 8]\n[/ANSWER]",
+      "extracted": "[-1, -2, -6, 8, 8]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 14.483,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3101,
+          "output_tokens": 49
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_101",
+      "prompt_sha256": "87ebba1564cea9767d23896cd907016b3e68e3d60e10507e9d9a8b1705f91771",
+      "answer": "[ANSWER]\nassert f([ -4,   1,  0], 1, 4) == [-4, 4, 1, 0]\n[/ANSWER]",
+      "extracted": "[-4, 4, 1, 0]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 3.714,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3070,
+          "output_tokens": 43
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_656",
+      "prompt_sha256": "3029008bfecc25b118ad4ec24a854f653f72cf46f68f47945ebc15d4fa8e263a",
+      "answer": "[ANSWER]\nassert f(['b', 'i', 'r', 'o', 's', 'j', 'v', 'p']) == 'yes'\n[/ANSWER]",
+      "extracted": "'yes'",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.822,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3100,
+          "output_tokens": 40
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_137",
+      "prompt_sha256": "6556064a89f44e62f32d9ae699afb4bbc5d47bc3c29817ded0b31002f6d059b7",
+      "answer": "[ANSWER]\nassert f([3, 2, 0, 0, 2, 3]) == []\n[/ANSWER]",
+      "extracted": "[]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 21.573,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3113,
+          "output_tokens": 32
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_329",
+      "prompt_sha256": "823ffec9d891d72951d13824c89be359edecddccac927db73c37f151dede580c",
+      "answer": "[ANSWER]\nassert f('jh54kkk6') == True\n[/ANSWER]",
+      "extracted": "True",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 2.87,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3078,
+          "output_tokens": 22
+        }
+      ],
+      "tool_calls": []
+    },
+    {
+      "id": "sample_301",
+      "prompt_sha256": "c08efac68ec30ca8fb972d44b3a25a7f5faf2db0efbf13c8edf269a24233d04f",
+      "answer": "[ANSWER]\nassert f([0, 6, 2, -1, -2]) == [0, 6, 2, -1, -2, 6, 6, -2, -2, -2, -2, -2, -2]\n[/ANSWER]",
+      "extracted": "[0, 6, 2, -1, -2, 6, 6, -2, -2, -2, -2, -2, -2]",
+      "verdict": "correct",
+      "correct": true,
+      "model": "gpt-6.2-sol",
+      "error": null,
+      "elapsed_s": 4.416,
+      "usage": [
+        {
+          "stage": "chat",
+          "model": "gpt-6.2-sol",
+          "input_tokens": 3083,
+          "output_tokens": 107
+        }
+      ],
+      "tool_calls": []
+    }
+  ],
+  "run": {
+    "started_at": "2026-12-07T20:27:03.864957+00:00",
+    "model": "gpt-6.2-sol",
+    "gateway": "https://kei-code.com/v1",
+    "binary_sha256": "6f9ee9e32e28e46d641bcd4a76d2bc2cd9be380369442ae72cae83284c13395c",
+    "manifest_sha256": "7738341817b9f215f7823a49aaac7f92195373bf2f635a318eb93b7a9ef9903a",
+    "config_sha256": "f117583cc75ee8d4cacbc78993eb38157f2fc0069d3d4027375b7e0212b8ce6d",
+    "cases": 32,
+    "jobs": 2,
+    "timeout_s": 180,
+    "native_bfcl": false
+  },
+  "scorer_check": {
+    "source": "https://raw.githubusercontent.com/crux-eval/crux-eval.github.io/bbca8150320397859dbb3c359fbb6a885b1d9a3f/evaluation_results/claude-3-opus-20240229_temp0.2_output.json",
+    "sha256": "97179b5241117acc346986cdb7af86eb818b2458c24e0e542cdbedef97eb88d0",
+    "official_correct": 22,
+    "our_labels_matching_official": 32,
+    "total": 32
+  }
+}
