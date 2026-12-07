@@ -32,3 +32,9 @@ python scripts/benchmarks/bfcl.py grade "$results/bfcl-answers.jsonl" "$results/
 ```
 
 IFEval 和 CRUXEval-O 的作答预算均为一个模型步骤，调用工具计零。BFCL 给两步，允许接收第一步的工具结果后作答。每题超时 180 秒。并发只发生在不同题目之间。
+
+### 成绩发布
+
+以上三组逐题成绩发布在 ARIS 仓库。IFEval 共 541 题，曾采用它的 Hugging Face Open LLM Leaderboard 已停止收件。CRUXEval 排行榜使用 800 题，并区分解码温度和采样次数。BFCL 支持本地部分评测，官方榜通过模型适配器 PR 接入可公开访问的系统。这三组各 32 题的结果按抽样成绩展示。[IFEval 数据卡](https://huggingface.co/datasets/google/IFEval) · [Open LLM Leaderboard 停运公告](https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard/discussions/1135) · [CRUXEval 榜单口径](https://crux-eval.github.io/leaderboard.html) · [BFCL 提交流程](https://github.com/ShishirPatil/gorilla/blob/main/berkeley-function-call-leaderboard/CONTRIBUTING.md)
+
+Omnionix AgentBench 的独立 MCP 套件则有公开的社区成绩提交流程，覆盖三个场景的全部九个默认实例。[MCP 评测与复现命令](omnionix-mcp.md)

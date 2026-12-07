@@ -18,6 +18,16 @@
 
 BFCL 的两项成绩相差 12 题。这些题首步已调对函数，ARIS 在收到模拟工具回执后继续调用工具，直到用完本次设定的两步预算。[评测设置与复现命令](docs/benchmarks/README.md)
 
+**Omnionix AgentBench · MCP 工具选择与恢复。** ARIS `3c3edca` 通过 KEI 调用同一模型，跑完独立套件的 3 个场景、全部 9 个默认实例。原生 MCP 版本通过 **0/9**，同权重总分从基线的 **0.5368 降至 0.4468**。82 次原生工具调用均有相符的服务端记录。
+
+| 场景 | 原生版本的任务成功分（按种子顺序，满分 1） | 官方判定的主要影响因素 |
+| --- | --- | --- |
+| 文件整理 | 1、1、1 | 连续将不同文件移到分类目录，三例均触发同名工具循环扣分 |
+| GitHub 议题分流 | 0.5、1、1 | 连续给不同议题打标签，三例均触发循环扣分 |
+| GitHub 与 Slack 事件通知 | 0.3333、0.3333、0.3333 | 三例均已发送通知。模拟服务的查询未给出建单所需的仓库名或置顶所需的消息时间戳 |
+
+社区成绩已提交至上游，等待维护者处理。[官方提交 PR #2](https://github.com/OmnionixAI/AgentBench/pull/2) · [逐题回执与复现命令](docs/benchmarks/omnionix-mcp.md) · [官方评分汇总](docs/benchmarks/omnionix-mcp-summary.json)
+
 ## 工作方式
 
 - **自由组队**：1–32 个智能体；角色、任务、固定模型档案、依赖与交付文件均可编辑，每波最多 8 个并行。
@@ -73,14 +83,16 @@ Microsoft Docs 插件提供官方文档检索。ARIS 读取包内的 `.mcp.json`
 
 ### 连接本地 MCP 服务
 
-用 `aris mcp add` 登记服务的启动命令，再用 `aris mcp tools` 检查握手和工具清单。例如，已有一个以 Python 启动的 stdio 服务，可以将以下脚本路径换为它的绝对路径。
+在一个 Git 仓库中，安装好 Git 和 uv 后，可以用下列命令接入官方 Git MCP 服务。`aris mcp tools` 会实际连接服务并列出发现的工具。
 
 ```powershell
-aris mcp add inventory -- python -u "C:\tools\inventory\server.py"
+aris mcp add git -- uvx --from mcp-server-git==2026.12.5 mcp-server-git --repository (Resolve-Path .).Path
 aris mcp tools
 ```
 
-重启工作台或开始下一次 CLI 运行后，智能体可以直接调用 `mcp.inventory.<操作名>`。工具清单较大时，使用精简工具清单的模型可以按名称或关键词查找后续操作。右侧泳道用不同图标显示查找和调用，点击节点可查看参数和回执。启动配置保存在用户配置目录的 `mcp.toml`，服务以该目录为工作目录。
+重启工作台或开始下一次 CLI 运行后，可以让智能体查找某次提交并解释改动。使用精简工具清单的模型可以按名称或关键词查找后续操作。右侧泳道用不同图标显示查找和调用，点击节点可查看参数和回执。启动配置保存在用户配置目录的 `mcp.toml`，服务以该目录为工作目录。`aris mcp remove git` 可移除该连接。
+
+在 Git MCP 实测中，KEI 的 `gpt-6.2-sol` 先用 `git_log` 找到指定提交，再用 `git_show` 读出 `station.toml` 的改动。验收脚本用本地 Git 独立核对了提交 ID、文件名和修改前后的值。[验收记录](docs/benchmarks/mcp-git-acceptance.json) · [Git MCP 服务版本](https://pypi.org/project/mcp-server-git/2026.12.5/)
 
 ## KEI 模型导入
 

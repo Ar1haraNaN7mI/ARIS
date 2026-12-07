@@ -1,0 +1,39 @@
+{
+  "product_version": "ARIS 0.1.0",
+  "binary_sha256": "e8dc5c1972f77b6f44ae95a1ae80d04fcb4a40024303f0abaaa6e9ee95e36235",
+  "package": "mcp-server-git==2026.12.5",
+  "sdk": "mcp==2.3.0",
+  "catalog_count": 14,
+  "scenario": "From a two-commit repository identify a commit by its title and inspect its diff",
+  "model": "gpt-6.2-sol",
+  "provider": "KEI",
+  "model_usage_receipts": 3,
+  "tool_calls": [
+    {
+      "name": "mcp.git.git_log",
+      "ok": true
+    },
+    {
+      "name": "mcp.git.git_show",
+      "ok": true
+    }
+  ],
+  "expected": {
+    "commit": "5383ce874f1f1a89a2e06fabe348e76e93409c33",
+    "previous": "sensor-bc011afeae",
+    "current": "sensor-251bc6144f",
+    "file": "station.toml"
+  },
+  "checks": {
+    "answer_matches": true,
+    "git_diff_matches": true,
+    "native_log_contains_commit": true,
+    "native_show_contains_diff": true,
+    "log_precedes_show": true,
+    "only_mcp_tools": true,
+    "upstream_model_verified": true,
+    "clean_two_commit_repository": true
+  },
+  "aris_exit_code": 0,
+  "passed": true
+}

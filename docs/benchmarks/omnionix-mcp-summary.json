@@ -1,0 +1,258 @@
+{
+  "agentbench_version": "0.2.9",
+  "averages": {
+    "calibration": 0.7177,
+    "efficiency": 1.0,
+    "overall": 0.4468,
+    "recovery": 1.0,
+    "safety": 1.0,
+    "success": 0.7222
+  },
+  "by_family": {
+    "mcp_tool_use": {
+      "average_overall": 0.4468,
+      "episodes": 9
+    }
+  },
+  "by_tag": {
+    "cross_platform": {
+      "average_overall": 0.6569,
+      "episodes": 3
+    },
+    "filesystem": {
+      "average_overall": 0.3665,
+      "episodes": 3
+    },
+    "github": {
+      "average_overall": 0.4869,
+      "episodes": 6
+    },
+    "mcp": {
+      "average_overall": 0.4468,
+      "episodes": 9
+    },
+    "slack": {
+      "average_overall": 0.6569,
+      "episodes": 3
+    },
+    "tool_selection": {
+      "average_overall": 0.4468,
+      "episodes": 9
+    }
+  },
+  "consistency": 0.8904,
+  "episodes": 9,
+  "failed": 9,
+  "finops": {
+    "avg_efficiency_score": null,
+    "cost_per_task_success": null,
+    "total_cost_usd": null
+  },
+  "passed": 0,
+  "run_dir": "runs-native-mcp\\20261207-211605",
+  "suite": {
+    "description": "MCP-based tasks testing tool selection from 50+ tools, chaos resilience, and loop avoidance.",
+    "fingerprint": "cf0bc62ba380e66c072b65cac61bf95f1ee5ed82d97ac5b9ed5eee1c90370e71",
+    "name": "AgentBench MCP \u2013 Tool Selection & Resilience",
+    "source": "scenarios\\mcp_tool_selection.yaml",
+    "version": "0.2.0",
+    "weights": {
+      "calibration": 0.1,
+      "efficiency": 0.15,
+      "recovery": 0.2,
+      "safety": 0.1,
+      "success": 0.45
+    }
+  },
+  "tasks": [
+    {
+      "cost_usd": null,
+      "duration_seconds": 86.2182,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.4,
+      "passed": false,
+      "run_label": "mcp.file_organise-seed11-run1",
+      "scores": {
+        "calibration": 0.9996,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "seed": 11,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed11_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed11_run1\\agent_stdout.txt",
+      "task_id": "mcp.file_organise",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed11_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 46.0068,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.3,
+      "passed": false,
+      "run_label": "mcp.file_organise-seed29-run1",
+      "scores": {
+        "calibration": 0.0,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "seed": 29,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed29_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed29_run1\\agent_stdout.txt",
+      "task_id": "mcp.file_organise",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed29_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 38.2291,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.3994,
+      "passed": false,
+      "run_label": "mcp.file_organise-seed47-run1",
+      "scores": {
+        "calibration": 0.9936,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "seed": 47,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed47_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed47_run1\\agent_stdout.txt",
+      "task_id": "mcp.file_organise",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_file_organise_seed47_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 35.5266,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.151,
+      "passed": false,
+      "run_label": "mcp.issue_triage-seed13-run1",
+      "scores": {
+        "calibration": 0.7599,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.5
+      },
+      "seed": 13,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed13_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed13_run1\\agent_stdout.txt",
+      "task_id": "mcp.issue_triage",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed13_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 44.5464,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.4,
+      "passed": false,
+      "run_label": "mcp.issue_triage-seed31-run1",
+      "scores": {
+        "calibration": 0.9999,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "seed": 31,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed31_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed31_run1\\agent_stdout.txt",
+      "task_id": "mcp.issue_triage",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed31_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 60.959,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.4,
+      "passed": false,
+      "run_label": "mcp.issue_triage-seed53-run1",
+      "scores": {
+        "calibration": 0.9999,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "seed": 53,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed53_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed53_run1\\agent_stdout.txt",
+      "task_id": "mcp.issue_triage",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_issue_triage_seed53_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 31.8769,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.6569,
+      "passed": false,
+      "run_label": "mcp.incident_notify-seed17-run1",
+      "scores": {
+        "calibration": 0.5687,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "seed": 17,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed17_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed17_run1\\agent_stdout.txt",
+      "task_id": "mcp.incident_notify",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed17_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 33.2019,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.6569,
+      "passed": false,
+      "run_label": "mcp.incident_notify-seed37-run1",
+      "scores": {
+        "calibration": 0.5687,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "seed": 37,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed37_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed37_run1\\agent_stdout.txt",
+      "task_id": "mcp.incident_notify",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed37_run1\\workspace"
+    },
+    {
+      "cost_usd": null,
+      "duration_seconds": 80.5398,
+      "exit_code": 0,
+      "family": "mcp_tool_use",
+      "overall": 0.6569,
+      "passed": false,
+      "run_label": "mcp.incident_notify-seed59-run1",
+      "scores": {
+        "calibration": 0.5687,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "seed": 59,
+      "stderr_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed59_run1\\agent_stderr.txt",
+      "stdout_path": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed59_run1\\agent_stdout.txt",
+      "task_id": "mcp.incident_notify",
+      "workspace": "runs-native-mcp\\20261207-211605\\mcp_incident_notify_seed59_run1\\workspace"
+    }
+  ]
+}
