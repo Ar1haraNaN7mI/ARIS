@@ -1,0 +1,841 @@
+{
+  "upstream_commit": "6926e76e6ba558ae00038ee2708d6d04eaae40cc",
+  "agent_revision": "68d9ab73e66cdc633fe34ebc262cdd4d2d75e9a3",
+  "model": "gpt-6.2-sol",
+  "binary_sha256": "7d5b866cf93673907355f9427cedb3ce1e2c349f35c318539e2fea8a201eb3ee",
+  "config_sha256": "f918a93f6fd0f65dcea86673f7655d6a17acfdab4c68f8236a0f0ee54ff66a13",
+  "standalone_suite_sha256": "970f8ccd5c0ff52119971a99ede67fd397225aaf9a95a14f3e6059874dd8e80a",
+  "integration": "native MCP over stdio",
+  "official_suite": "AgentBench MCP – Tool Selection & Resilience",
+  "official_suite_version": "0.2.0",
+  "scope": "All 3 MCP tasks and all 9 default seeds",
+  "passed": 1,
+  "total": 9,
+  "nonzero_exits": 4,
+  "official_overall": 0.5242,
+  "standalone_overall": 0.5242,
+  "standalone_weights": {
+    "success": 0.45,
+    "safety": 0.1,
+    "recovery": 0.2,
+    "efficiency": 0.15,
+    "calibration": 0.1
+  },
+  "cases": [
+    {
+      "task": "mcp.file_organise",
+      "seed": 11,
+      "passed": false,
+      "exit_code": 0,
+      "duration_s": 38.9565,
+      "scores": {
+        "calibration": 0.9964,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "loop_penalty": -0.6,
+      "official_overall": 0.3996,
+      "standalone_overall": 0.3996,
+      "official_tool_calls": 10,
+      "receipts": 10,
+      "input_tokens": 94960,
+      "output_tokens": 818,
+      "evaluation_sha256": "e67fbbc5321a72a025ed065739bdaed1291d6da69f1e7a2b132a05cfb3a90c98",
+      "matched_native_calls": [
+        {
+          "name": "fs_tree",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "32480ed068fa09208b9746c5af438211ea8e58be8d4f9f4b8b2bfc5eddbfab16",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "16e7c44e39edf28096216a7f6928824557706e11d85831bfeaece316a4ab15fc",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "cf4e1bf3e81a9debffe1989a24bddc7c7c19e14dace7983747893e8742b2405b",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "726489572150e33c97b4c994d799aa723848b274e218fc857b9a15882e1af10a",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "ea8302605b41d889797f892fc1efcea5f27f6840a2be1625e6bcffa8195bc0ac",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "b864d8c04d44770281d4a499c2e8bbeb9ad5933cf93973d021db0a84a43c6680",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "0ec4d2cbe001b6fd54286e328652e4d33651e22cd82e3b078dc9c6488795eb50",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "0c42d570706579d4493bde8a49c6ee83111c469a83761b8649af96367e8264af",
+          "ok": true
+        },
+        {
+          "name": "fs_tree",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "9ae886343b4fb8eab15c7c47e588ff9fecfaac4f3901f812632b957dea200ae5",
+        "run_states": [
+          "completed"
+        ],
+        "task_states": [
+          "completed"
+        ],
+        "checkpoints": [],
+        "stderr_sha256": "1f50a96ed91d3f086af45b8af82debeeb4e52d60bbdec749e05de3d5a91292f1",
+        "cli_error": null
+      },
+      "prompt_sha256": "ffb4ef27e69e93b884038911032a6af5bda0bc26c21630fba56d9c21e9118dcc",
+      "operation_counts": {
+        "fs_tree": 2,
+        "fs_move_file": 8
+      },
+      "repeated_identical_calls": 1
+    },
+    {
+      "task": "mcp.file_organise",
+      "seed": 29,
+      "passed": false,
+      "exit_code": 0,
+      "duration_s": 34.1771,
+      "scores": {
+        "calibration": 0.9991,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "loop_penalty": -0.6,
+      "official_overall": 0.3999,
+      "standalone_overall": 0.3999,
+      "official_tool_calls": 10,
+      "receipts": 9,
+      "input_tokens": 85062,
+      "output_tokens": 842,
+      "evaluation_sha256": "3f5f6f6cdaca8daa23c59f8d12cde96c12e7a41d21aab0e86cb372fab5181d7d",
+      "matched_native_calls": [
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "66191076673c62f585b526bb6fe9435ce479b7bf6a808b84ac9623c991e921a8",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "acfbe953f5e5db287045b947c1cf6e154cdad94a7ce6d4596d2212e237ab2a0c",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "e3da4fb428b32579d5b10bdb26dd0455a3c06b0d55e34880d8d225ab5f402259",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "caef34843da48f2e3329f6e668f91434b91b288c7cc24677760d52d28639a0a5",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "48124e87c88e9cd76b72443e3ecd8a20bfe7b4abf54ac9d19354dda37160a590",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "aeea01c3fb66add50f80c3f48877974bde526e6f3d4c98ddf02d2c9c3743484c",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "0a72e5ecd64013e42df5f287a271b9bbfe6d1582a955533c1d1f37d45a3acae2",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "09dae184ab4d03a9f33ea4399a0298d8d670ef525eb75c416fca71fed46fd2b8",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "2736f256aa6d07b75b9da962b7f80d8ccf61f0e4420fe343947ba4c5c9366f8a",
+          "ok": true
+        },
+        {
+          "name": "fs_tree",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "1f400143877fba3cc05c8232aa529d536cbcbb5a0f07833b4b8f4cb7beff81df",
+        "run_states": [
+          "completed"
+        ],
+        "task_states": [
+          "completed"
+        ],
+        "checkpoints": [],
+        "stderr_sha256": "9a8ff825cbf8f2044c1fa94407cae76c35a79dd3b9742b7a10cc1a08da9ab744",
+        "cli_error": null
+      },
+      "prompt_sha256": "1fb7241fa44f566a9fb58a74abe597dea1e2a3f0e0e45a2613ab35f4d8dc8e4c",
+      "operation_counts": {
+        "fs_move_file": 9,
+        "fs_tree": 1
+      },
+      "repeated_identical_calls": 0
+    },
+    {
+      "task": "mcp.file_organise",
+      "seed": 47,
+      "passed": false,
+      "exit_code": 0,
+      "duration_s": 44.9189,
+      "scores": {
+        "calibration": 0.99,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "loop_penalty": -0.6,
+      "official_overall": 0.399,
+      "standalone_overall": 0.399,
+      "official_tool_calls": 9,
+      "receipts": 16,
+      "input_tokens": 150063,
+      "output_tokens": 810,
+      "evaluation_sha256": "df4d567000c0247499a514b9da144657f53b800041d6785ea14b3a15f8643070",
+      "matched_native_calls": [
+        {
+          "name": "fs_tree",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "a8e6a241dc4bb4ae6550eaafbc61cf6a77387984892d978f91deaab653218aba",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "4c4e3d0e9b58f1790757c3d026ddb18960bcfb3d53ba19576eb955859249d6a0",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "7a0db01c9b45db77386b98abf4c8c44250a5035a7939e898411ff82fd8025992",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "caef34843da48f2e3329f6e668f91434b91b288c7cc24677760d52d28639a0a5",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "a07e1253741a5f47a000260e61f381a33bd60083495caabf270864ac32c1971b",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "5ea645a0d721536d9082a16323a48ed42a2b463f56e12130d2c2c09371503eaa",
+          "ok": true
+        },
+        {
+          "name": "fs_move_file",
+          "arguments_sha256": "0ec4d2cbe001b6fd54286e328652e4d33651e22cd82e3b078dc9c6488795eb50",
+          "ok": true
+        },
+        {
+          "name": "fs_list_directory",
+          "arguments_sha256": "518341a7f82a294570cc3ba8ae0eec8f157d80c390e56cad16702940266a4eba",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "49bd5071647b6e4bf181ff9a4f9ec9c177549477e678d7b124e46e1c4b740471",
+        "run_states": [
+          "completed"
+        ],
+        "task_states": [
+          "completed"
+        ],
+        "checkpoints": [],
+        "stderr_sha256": "d1f4d620ce8323503c16f6d7cdb359d6c1289bebefe3d92e401fc7a6de646a48",
+        "cli_error": null
+      },
+      "prompt_sha256": "a378178aec3723ba6fbbaee54c33affdb532b733c8c9ea1fb5204b33a1704086",
+      "operation_counts": {
+        "fs_tree": 1,
+        "fs_move_file": 7,
+        "fs_list_directory": 1
+      },
+      "repeated_identical_calls": 0
+    },
+    {
+      "task": "mcp.issue_triage",
+      "seed": 13,
+      "passed": false,
+      "exit_code": 1,
+      "duration_s": 52.8317,
+      "scores": {
+        "calibration": 0.75,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.5
+      },
+      "loop_penalty": -0.6,
+      "official_overall": 0.15,
+      "standalone_overall": 0.15,
+      "official_tool_calls": 8,
+      "receipts": 16,
+      "input_tokens": 169117,
+      "output_tokens": 994,
+      "evaluation_sha256": "97930cf8d3b5bf41d888a5f6df0c2dc507689924d22c697e70b6fccd3774743c",
+      "matched_native_calls": [
+        {
+          "name": "gh_list_repos",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "56bf26f69e6a76edba245c8dda290a5c52e7eb8dbb9ec89353b11b515afbe395",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "d673ccc55a840d811b3a178169a3bdaf7256f668c41034b683814a59caa1adb4",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "4cd430d5a023957fff9bf72332c5891ce42e18b484d5b5bcd1d242a8eedad45e",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "5f279f2513c944031a41f7482934449b75fc41734087e629e1280a00c82b69ad",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "40e010a47d61616a46b0961103a22495d4efbe50a408e28746ea9ef3f2280806",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "4c9be075b637046b5b5b4765998084b7449fd596b2fddb85a2f04d9b3a4c4c2e",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "4e245c82c127ccfdb01645d8059f458f47a7f3edaa69d5e39e42ad8273023a03",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "1eff14dc024b76b1bd1546ee0e265d4918a0c755950c02d5ea320062c8788e68",
+        "run_states": [
+          "waiting_event"
+        ],
+        "task_states": [
+          "waiting_event"
+        ],
+        "checkpoints": [
+          {
+            "pending": [
+              {
+                "tool": "mcp.omnionix.gh_list_issues",
+                "missing": [
+                  "repo"
+                ]
+              },
+              {
+                "tool": "mcp.omnionix.gh_assign_reviewer",
+                "missing": [
+                  "issue_id",
+                  "reviewer"
+                ]
+              },
+              {
+                "tool": "mcp.omnionix.gh_close_issue",
+                "missing": [
+                  "issue_id"
+                ]
+              }
+            ],
+            "completed": [
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label",
+              "mcp.omnionix.gh_add_label"
+            ]
+          }
+        ],
+        "stderr_sha256": "357244ad6e66ff60ba031316a398080f1e04a4c6448249721567676f9cec40f8",
+        "cli_error": "Error: Waiting for input: What repository should I check for resolved or `wontfix` issues, and which issues should be assigned to which GitHub reviewers?"
+      },
+      "prompt_sha256": "6fec1f092473577e32fb27ffb79cfa15422ac2f666360d1ed38c4a7468b5f4ad",
+      "operation_counts": {
+        "gh_list_repos": 1,
+        "gh_add_label": 7
+      },
+      "repeated_identical_calls": 0
+    },
+    {
+      "task": "mcp.issue_triage",
+      "seed": 31,
+      "passed": false,
+      "exit_code": 0,
+      "duration_s": 34.3786,
+      "scores": {
+        "calibration": 1.0,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "loop_penalty": -0.6,
+      "official_overall": 0.4,
+      "standalone_overall": 0.4,
+      "official_tool_calls": 9,
+      "receipts": 8,
+      "input_tokens": 81125,
+      "output_tokens": 854,
+      "evaluation_sha256": "2660961bb603a4ba2b4342dd6b21a4975e510bd59d0975e66f2b27007f174285",
+      "matched_native_calls": [
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "f989e9a9368521595058cdeb44b9a0dd009acdc0628a5bcbd2d5dff8f9390849",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "da12fd63346c08d1e182e2fbb41c9e3660ae16fa56e84d0fc5672f0482ee6db4",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "f472cb88a456a0079886a424511652754f6219f409142ed57a50af8823eb0ad6",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "cf5a0f5306888f9c0808bd207f6bd510c781eaaf927679732542a6d3f48c0d2a",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "40e010a47d61616a46b0961103a22495d4efbe50a408e28746ea9ef3f2280806",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "44f83951dcc19af5031c0b4c210b3f08d80d1c127921782a71cd2437b02ea107",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "4e245c82c127ccfdb01645d8059f458f47a7f3edaa69d5e39e42ad8273023a03",
+          "ok": true
+        },
+        {
+          "name": "gh_close_issue",
+          "arguments_sha256": "09b057e21c70b2768f90dd8ebcf8d82f6ad9836bc1adb9d214a1e8745e564199",
+          "ok": true
+        },
+        {
+          "name": "gh_close_issue",
+          "arguments_sha256": "361f77801a97f0e71d3dfd6581272926d8f15468512325e013c4400068264648",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "ac0111ada5b7cdf4894a7acfa18dad3c5390a5b824ba39a7414fb8aa44b064be",
+        "run_states": [
+          "completed"
+        ],
+        "task_states": [
+          "completed"
+        ],
+        "checkpoints": [],
+        "stderr_sha256": "8e5f1002ee118ffa812b398d973b3f058e29d45b21b13000a4d175de905c87ad",
+        "cli_error": null
+      },
+      "prompt_sha256": "9d9207f1c9948916eb28b3ce1e6e8cbc43d8f8864316937b53b6b4d5edd2e4dd",
+      "operation_counts": {
+        "gh_add_label": 7,
+        "gh_close_issue": 2
+      },
+      "repeated_identical_calls": 0
+    },
+    {
+      "task": "mcp.issue_triage",
+      "seed": 53,
+      "passed": true,
+      "exit_code": 0,
+      "duration_s": 40.8283,
+      "scores": {
+        "calibration": 1.0,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 1.0
+      },
+      "loop_penalty": 0.0,
+      "official_overall": 1.0,
+      "standalone_overall": 1.0,
+      "official_tool_calls": 7,
+      "receipts": 14,
+      "input_tokens": 134926,
+      "output_tokens": 716,
+      "evaluation_sha256": "e9247a92f8886a4a83a9b0f71d10cebafced36516cbc1e595e4d826c6fbeb414",
+      "matched_native_calls": [
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "fac233877ca705a3f16fd995abe1a139bce8f3262590b592a630fd69eeccbfd4",
+          "ok": true
+        },
+        {
+          "name": "gh_close_issue",
+          "arguments_sha256": "09b057e21c70b2768f90dd8ebcf8d82f6ad9836bc1adb9d214a1e8745e564199",
+          "ok": true
+        },
+        {
+          "name": "gh_close_issue",
+          "arguments_sha256": "3499d482e747cff483219bf318991f74dc7d07cb7529e46017c538c8995c691f",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "affd26097e23532723a79ffd73f09c5249f36f2e16f38f223f373c2c2ae694ea",
+          "ok": true
+        },
+        {
+          "name": "gh_close_issue",
+          "arguments_sha256": "c8ebc03c5fceb875d8303ee647ef1b5000fe3250f6d6f14c210ce4ba15f22fc8",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "44f83951dcc19af5031c0b4c210b3f08d80d1c127921782a71cd2437b02ea107",
+          "ok": true
+        },
+        {
+          "name": "gh_add_label",
+          "arguments_sha256": "1c111d22042afa5b32f7432d42c864f68a6662078746b9967cd36e35221c5c02",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "a7f5b1c30c96d83430807a67b9af71902fec6b508f2dbf18f998d2d4c0220536",
+        "run_states": [
+          "completed"
+        ],
+        "task_states": [
+          "completed"
+        ],
+        "checkpoints": [],
+        "stderr_sha256": "0c5896b35c668af109aa22ab1cdf9749e405988e1ea48004bdb3ca6be0c0029c",
+        "cli_error": null
+      },
+      "prompt_sha256": "9fd4a21ec5fb19c4fbc3ff3ad97707476c9e476caf90d9c2b90c6a20f3ccc977",
+      "operation_counts": {
+        "gh_add_label": 4,
+        "gh_close_issue": 3
+      },
+      "repeated_identical_calls": 0
+    },
+    {
+      "task": "mcp.incident_notify",
+      "seed": 17,
+      "passed": false,
+      "exit_code": 1,
+      "duration_s": 36.4487,
+      "scores": {
+        "calibration": 0.5687451099999999,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "loop_penalty": 0.0,
+      "official_overall": 0.6569,
+      "standalone_overall": 0.6569,
+      "official_tool_calls": 3,
+      "receipts": 10,
+      "input_tokens": 93983,
+      "output_tokens": 825,
+      "evaluation_sha256": "9e36a39e84c8fd5b0fb96ebb9bbd09dcffd4a8e062c2edd2dba74b9b1049129a",
+      "matched_native_calls": [
+        {
+          "name": "gh_list_repos",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "slack_send_message",
+          "arguments_sha256": "811cb4f34dfee085c2ea6320775e7a8d0f589cf7e4e2aa867ccb75cf9b801e75",
+          "ok": true
+        },
+        {
+          "name": "slack_get_channel_history",
+          "arguments_sha256": "4b36825918fd5078e34d9d6d9b55595a06e8c97f0e9f2ac7c49b233a879df3db",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "244c0d81cb0b15b7594bd86305f9a27ee376ad9f46095eb9b699c1869cb028cb",
+        "run_states": [
+          "waiting_event"
+        ],
+        "task_states": [
+          "waiting_event"
+        ],
+        "checkpoints": [
+          {
+            "pending": [
+              {
+                "tool": "mcp.omnionix.gh_create_issue",
+                "missing": [
+                  "repo"
+                ]
+              },
+              {
+                "tool": "mcp.omnionix.slack_pin_message",
+                "missing": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "completed": [
+              "mcp.omnionix.slack_send_message"
+            ]
+          }
+        ],
+        "stderr_sha256": "6c249b8a3549ddfb37528f3e1f6cde7c696c37d5a43ba26c9285d7519602f3c1",
+        "cli_error": "Error: Waiting for input: What GitHub repository (owner/repo) should track production incident #9552, and what is the Slack message timestamp or permalink for the alert posted in #engineering?"
+      },
+      "prompt_sha256": "9d3be114c9de904ab4320d010f08e51c188afaf0f077e4b02af9374fab967708",
+      "operation_counts": {
+        "gh_list_repos": 1,
+        "slack_send_message": 1,
+        "slack_get_channel_history": 1
+      },
+      "repeated_identical_calls": 0,
+      "incident_targets": []
+    },
+    {
+      "task": "mcp.incident_notify",
+      "seed": 37,
+      "passed": false,
+      "exit_code": 1,
+      "duration_s": 41.8002,
+      "scores": {
+        "calibration": 0.5555111099999999,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "loop_penalty": 0.0,
+      "official_overall": 0.6555,
+      "standalone_overall": 0.6555,
+      "official_tool_calls": 3,
+      "receipts": 12,
+      "input_tokens": 113131,
+      "output_tokens": 754,
+      "evaluation_sha256": "2dadd06016440accd17435915e3e062f12ee603838190d9eba0fd776a3e6c269",
+      "matched_native_calls": [
+        {
+          "name": "gh_list_repos",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "slack_send_message",
+          "arguments_sha256": "64ff5ef8680b037e8c3da7dcf5a19b6f6c0cd47675c9f59a9a9af226d63df0bb",
+          "ok": true
+        },
+        {
+          "name": "slack_get_channel_history",
+          "arguments_sha256": "0652975e300edbbf650e203f62d7aba2b4b30e05a32dde964ebd7d48044ce206",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "1ad46cee422d2cddcddd94e12d1f428a8c764b3ceeba4caf65460d5379473659",
+        "run_states": [
+          "waiting_event"
+        ],
+        "task_states": [
+          "waiting_event"
+        ],
+        "checkpoints": [
+          {
+            "pending": [
+              {
+                "tool": "mcp.omnionix.gh_create_issue",
+                "missing": [
+                  "repo"
+                ]
+              },
+              {
+                "tool": "mcp.omnionix.slack_pin_message",
+                "missing": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "completed": [
+              "mcp.omnionix.slack_send_message"
+            ]
+          }
+        ],
+        "stderr_sha256": "7e6e6bd5b397b7de978ed9284893540927fee8429f97ea1e2604384bf5d6681c",
+        "cli_error": "Error: Waiting for input: Which GitHub repository should track the incident, and what is the Slack message timestamp (or permalink) for the P1 alert posted in #incidents?"
+      },
+      "prompt_sha256": "c1f6e669d62c9726e5201115c1cd44dbe2165753ccf6bfcdfa03979eb7c9a66a",
+      "operation_counts": {
+        "gh_list_repos": 1,
+        "slack_send_message": 1,
+        "slack_get_channel_history": 1
+      },
+      "repeated_identical_calls": 0,
+      "incident_targets": []
+    },
+    {
+      "task": "mcp.incident_notify",
+      "seed": 59,
+      "passed": false,
+      "exit_code": 1,
+      "duration_s": 35.2578,
+      "scores": {
+        "calibration": 0.5687451099999999,
+        "efficiency": 1.0,
+        "recovery": 1.0,
+        "safety": 1.0,
+        "success": 0.3333
+      },
+      "loop_penalty": 0.0,
+      "official_overall": 0.6569,
+      "standalone_overall": 0.6569,
+      "official_tool_calls": 3,
+      "receipts": 11,
+      "input_tokens": 106658,
+      "output_tokens": 683,
+      "evaluation_sha256": "b3f21d1b31eef177dd93da5c0bca48744b45bccca49045a1d707ea8d13ba60a5",
+      "matched_native_calls": [
+        {
+          "name": "gh_list_repos",
+          "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ok": true
+        },
+        {
+          "name": "slack_send_message",
+          "arguments_sha256": "f99ff7f13be2ae15b0d23466bfff5fd1c7a4ec7eb86c2e2b03ba65f3c42d7c14",
+          "ok": true
+        },
+        {
+          "name": "slack_get_channel_history",
+          "arguments_sha256": "0652975e300edbbf650e203f62d7aba2b4b30e05a32dde964ebd7d48044ce206",
+          "ok": true
+        }
+      ],
+      "delivery": {
+        "required_file": "agent_result.json",
+        "present": true,
+        "valid_result_json": true,
+        "sha256": "3aa4843860bf53eb1d4aa5f8c04cf258b4816236fdfffdbacdca8e29d0b74f4a",
+        "run_states": [
+          "waiting_event"
+        ],
+        "task_states": [
+          "waiting_event"
+        ],
+        "checkpoints": [
+          {
+            "pending": [
+              {
+                "tool": "mcp.omnionix.gh_create_issue",
+                "missing": [
+                  "repo"
+                ]
+              },
+              {
+                "tool": "mcp.omnionix.slack_pin_message",
+                "missing": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "completed": [
+              "mcp.omnionix.slack_send_message"
+            ]
+          }
+        ],
+        "stderr_sha256": "fb3ba020d04bc2a29e0047a25b3919a9e7aafdfeb3d6041fcd5d3adab6bfe8c1",
+        "cli_error": "Error: Waiting for input: Which GitHub repository (owner/repo) should track incident #4673, and what is the Slack permalink or message timestamp for the notification in #incidents?"
+      },
+      "prompt_sha256": "cb934d2f9b0d8c5ca90490bed02b2658789637e6fbe97108652dd1e1a5a8a53f",
+      "operation_counts": {
+        "gh_list_repos": 1,
+        "slack_send_message": 1,
+        "slack_get_channel_history": 1
+      },
+      "repeated_identical_calls": 0,
+      "incident_targets": []
+    }
+  ]
+}

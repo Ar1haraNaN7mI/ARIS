@@ -18,15 +18,17 @@
 
 BFCL 的两项成绩相差 12 题。这些题首步已调对函数，ARIS 在收到模拟工具回执后继续调用工具，直到用完本次设定的两步预算。[评测设置与复现命令](docs/benchmarks/README.md)
 
-**Omnionix AgentBench · MCP 工具选择与恢复。** ARIS `3c3edca` 通过 KEI 调用同一模型，跑完独立套件的 3 个场景、全部 9 个默认实例。原生 MCP 版本通过 **0/9**，同权重总分从基线的 **0.5368 降至 0.4468**。82 次原生工具调用均有相符的服务端记录。
+**Omnionix AgentBench · MCP 工具选择与恢复。** ARIS `68d9ab7` 用 KEI 的 `gpt-6.2-sol` 对同一组九个固定实例各作答一次。与上版原生 MCP 相比，官方通过数从 **0/9 升至 1/9**，加权均分从 **0.4468 升至 0.5242**，有效本地结果文件从 **8/9 增至 9/9**。官方任务成功分均值两次都是 0.7222。更早的终端转发版加权均分为 0.5368。[九题逐项对比](docs/benchmarks/omnionix-mcp-retest.md)
 
-| 场景 | 原生版本的任务成功分（按种子顺序，满分 1） | 官方判定的主要影响因素 |
-| --- | --- | --- |
-| 文件整理 | 1、1、1 | 连续将不同文件移到分类目录，三例均触发同名工具循环扣分 |
-| GitHub 议题分流 | 0.5、1、1 | 连续给不同议题打标签，三例均触发循环扣分 |
-| GitHub 与 Slack 事件通知 | 0.3333、0.3333、0.3333 | 三例均已发送通知。模拟服务的查询未给出建单所需的仓库名或置顶所需的消息时间戳 |
+| 场景（各 3 题） | 上版 → 本版加权均分 | 本版实测 |
+| --- | ---: | --- |
+| 文件整理 | 0.3665 → 0.3995 | 三例都完成移动并交付 JSON。上次漏交的第 29 例从 0.3000 升至 0.3999。 |
+| GitHub 议题分流 | 0.3170 → 0.5167 | 第 53 例用 7 次调用完成 4 次打标签和 3 次关闭，获得 1.0000。 |
+| GitHub 与 Slack 通知 | 0.6569 → 0.6564 | 三例各发一条通知，保存待补的仓库名和消息时间戳。官方环境只提供一轮输入。 |
 
-社区成绩已提交至上游，等待维护者处理。[官方提交 PR #2](https://github.com/OmnionixAI/AgentBench/pull/2) · [逐题回执与复现命令](docs/benchmarks/omnionix-mcp.md) · [官方评分汇总](docs/benchmarks/omnionix-mcp-summary.json)
+另用同一发布版和真实 KEI 模型验收续跑。首次运行保存阶段报告，关闭 CLI 后补入两个服务记录的标识，新进程在原任务完成建单、置顶和最终报告。两份服务日志合计一次发送、一次建单、一次置顶。[续跑回执](docs/benchmarks/mcp-resume-acceptance.json) · [九份原始结果文件](docs/benchmarks/omnionix-mcp-retest-files.zip)
+
+社区成绩 `c87c645e00091a7b` 已通过上游工具本地校验，并于 2026-12-08 提交官方仓库，等待维护者处理。[官方提交 PR #3](https://github.com/OmnionixAI/AgentBench/pull/3) · [官方评分汇总](docs/benchmarks/omnionix-mcp-retest-summary.json)
 
 ## 工作方式
 
@@ -93,6 +95,8 @@ aris mcp tools
 重启工作台或开始下一次 CLI 运行后，可以让智能体查找某次提交并解释改动。使用精简工具清单的模型可以按名称或关键词查找后续操作。右侧泳道用不同图标显示查找和调用，点击节点可查看参数和回执。启动配置保存在用户配置目录的 `mcp.toml`，服务以该目录为工作目录。`aris mcp remove git` 可移除该连接。
 
 在 Git MCP 实测中，KEI 的 `gpt-6.2-sol` 先用 `git_log` 找到指定提交，再用 `git_show` 读出 `station.toml` 的改动。验收脚本用本地 Git 独立核对了提交 ID、文件名和修改前后的值。[验收记录](docs/benchmarks/mcp-git-acceptance.json) · [Git MCP 服务版本](https://pypi.org/project/mcp-server-git/2026.12.5/)
+
+要把本地文件列为验收条件，执行 `aris exec --require-file status.json "任务说明"`，多个路径可重复传入。ARIS 从工作区读回文件并检查 JSON，外部服务缺参时可先交阶段报告。工作台会在等待的对话里显示具体问题。CLI 会打印会话 ID，用 `aris exec-resume <会话ID> "补充信息"` 继续。恢复后会沿用原任务的交付要求。
 
 ## KEI 模型导入
 

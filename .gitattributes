@@ -3,3 +3,6 @@
 # This upstream notice is preserved byte for byte, including Markdown hard breaks.
 web/public/pets/deepseek-fat-fish/UPSTREAM-README.md -text -whitespace
 web/public/pets/deepseek-fat-fish/pet.json -text -whitespace
+# Preserve the official scorer's output bytes for comparison with the upstream submission.
+docs/benchmarks/omnionix-mcp-retest-summary.json -text whitespace=cr-at-eol
+docs/benchmarks/omnionix-mcp-submission/c87c645e00091a7b.json -text whitespace=cr-at-eol

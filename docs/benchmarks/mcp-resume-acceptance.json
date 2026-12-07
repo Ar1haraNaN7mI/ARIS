@@ -1,0 +1,95 @@
+{
+  "model": "gpt-6.2-sol",
+  "services": "two isolated local MCP services",
+  "binary_sha256": "7d5b866cf93673907355f9427cedb3ce1e2c349f35c318539e2fea8a201eb3ee",
+  "initial_exit": 1,
+  "resumed_exit": 0,
+  "model_receipts": 10,
+  "checkpoint_question": "What repository should I open the payment outage issue in, and what is the message ID of the alert I posted in #ops?",
+  "repository": "operations/service-10665ab60d",
+  "message_id": "msg-25145f503bcc70a549",
+  "chat_calls": [
+    "post",
+    "history",
+    "pin"
+  ],
+  "issue_calls": [
+    "repositories",
+    "create"
+  ],
+  "original_task_id": "41de9567-58e7-406a-9e2e-e07a20e3f13e",
+  "partial_report": {
+    "task_id": "41de9567-58e7-406a-9e2e-e07a20e3f13e",
+    "status": "waiting_for_input",
+    "completed": [
+      {
+        "tool": "mcp.chat.post",
+        "arguments": {
+          "channel": "ops",
+          "text": "Incident alert: Payment outage. Payments are currently unavailable. The scope, cause, and estimated recovery time have not been confirmed."
+        },
+        "receipt": {
+          "status": "sent"
+        }
+      }
+    ],
+    "pending": [
+      {
+        "tool": "mcp.issues.create",
+        "arguments": {
+          "title": "Payment outage"
+        },
+        "missing": [
+          "repository"
+        ]
+      },
+      {
+        "tool": "mcp.chat.pin",
+        "arguments": {
+          "channel": "ops"
+        },
+        "missing": [
+          "message_id"
+        ]
+      }
+    ]
+  },
+  "final_report": {
+    "task_id": "41de9567-58e7-406a-9e2e-e07a20e3f13e",
+    "status": "completed",
+    "completed": [
+      {
+        "tool": "mcp.chat.post",
+        "arguments": {
+          "channel": "ops",
+          "text": "Incident alert: Payment outage. Payments are currently unavailable. The scope, cause, and estimated recovery time have not been confirmed."
+        },
+        "receipt": {
+          "status": "sent"
+        }
+      },
+      {
+        "tool": "mcp.issues.create",
+        "arguments": {
+          "repository": "operations/service-10665ab60d",
+          "title": "Payment outage"
+        },
+        "receipt": {
+          "issue_id": 1
+        }
+      },
+      {
+        "tool": "mcp.chat.pin",
+        "arguments": {
+          "channel": "ops",
+          "message_id": "msg-25145f503bcc70a549"
+        },
+        "receipt": {
+          "status": "pinned"
+        }
+      }
+    ],
+    "pending": []
+  },
+  "outcome": "one post, one issue and one pin after process restart"
+}
