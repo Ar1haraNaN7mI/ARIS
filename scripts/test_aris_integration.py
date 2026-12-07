@@ -50,6 +50,13 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).redemption=None
             self.respond({"success":True,"data":{"base_url":f"http://127.0.0.1:{self.server.server_port}/v1","api_key":"fixture-import-only","models":[{"id":"fixture-a","family":"gpt","protocol":"chat_completions","vision":False}]}})
             return
+        # Worker concurrency and dispatch assertions measure the selected lanes.
+        # The independent background reviewer has its own response contract.
+        if any(m.get("role") == "system" and str(m.get("content", "")).startswith("You are the ARIS post-task workflow reviewer.")
+               for m in data.get("messages", [])):
+            assessment = {"summary":"Fixture workflow reviewed","findings":[],"scheduling_candidate":None}
+            self.respond({"choices":[{"message":{"role":"assistant","content":json.dumps(assessment)},"finish_reason":"stop"}]})
+            return
         with self.lock:
             type(self).active+=1; type(self).peak=max(self.peak,self.active); self.calls.append(data)
         if "STREAM-TEST" in json.dumps(data.get("messages",[])):
