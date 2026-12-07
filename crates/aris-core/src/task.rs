@@ -58,8 +58,42 @@ pub trait EventStore: Send + Sync {
 /// Append-only JSONL event log with monotonic sequence assignment.
 pub struct JsonlEventStore {
     path: PathBuf,
-    writer: Mutex<File>,
+    writer: Mutex<AppendCursor>,
     next_sequence: AtomicU64,
+}
+
+#[derive(Clone, Default)]
+struct LogPosition {
+    offset: u64,
+    sequence: u64,
+    lines: usize,
+}
+
+#[derive(Default)]
+struct AppendCursor {
+    position: LogPosition,
+    // Canonically serialized by this writer, this prefix includes the sequence
+    // and event UUID. Check it before trusting the offset in the current file.
+    anchor: Vec<u8>,
+    anchor_start: u64,
+}
+
+impl AppendCursor {
+    fn matches(&self, file: &mut File, len: u64) -> Result<bool> {
+        if self.anchor.is_empty() || len < self.position.offset {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(self.anchor_start))?;
+        let mut header = [0u8; 128];
+        file.read_exact(&mut header[..self.anchor.len()])?;
+        if header[..self.anchor.len()] != *self.anchor {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(self.position.offset - 1))?;
+        let mut last = [0u8];
+        file.read_exact(&mut last)?;
+        Ok(last[0] == b'\n')
+    }
 }
 
 impl JsonlEventStore {
@@ -70,26 +104,25 @@ impl JsonlEventStore {
                 .with_context(|| format!("create event store directory {}", parent.display()))?;
         }
 
-        let mut writer = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .read(true)
-            .open(&path)
-            .with_context(|| format!("open event store {}", path.display()))?;
-        let existing = with_process_lock(&path, || {
-            let existing = read_events(&path)?;
+        let latest = with_process_lock(&path, || {
+            let mut writer = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(&path)
+                .with_context(|| format!("open event store {}", path.display()))?;
+            let (_, latest) = read_events_after(&path, 0, 0)?;
             // A process can crash after the final JSON object is completely
             // written but before its line terminator reaches disk. Preserve
             // that valid event, while restoring the delimiter before the
             // next append so two objects can never be glued together.
             ensure_trailing_newline(&mut writer, &path)?;
-            Ok(existing)
+            Ok(latest)
         })?;
-        let latest = existing.last().map(|event| event.sequence).unwrap_or(0);
 
         Ok(Self {
             path,
-            writer: Mutex::new(writer),
+            writer: Mutex::new(AppendCursor::default()),
             next_sequence: AtomicU64::new(latest),
         })
     }
@@ -110,9 +143,13 @@ impl JsonlEventStore {
     /// Flush the underlying file after a checkpoint or other durability
     /// boundary.  Normal events only need the cheaper `append` flush.
     pub fn sync(&self) -> Result<()> {
-        let writer = self.writer.lock();
+        let _writer = self.writer.lock();
         with_process_lock(&self.path, || {
-            writer.sync_data().context("sync event store")
+            OpenOptions::new()
+                .write(true)
+                .open(&self.path)?
+                .sync_data()
+                .context("sync event store")
         })
     }
 }
@@ -155,22 +192,45 @@ impl EventStore for JsonlEventStore {
             .validate()
             .map_err(anyhow::Error::msg)
             .context("validate event envelope")?;
-        let mut writer = self.writer.lock();
+        let mut cursor = self.writer.lock();
         with_process_lock(&self.path, || {
-            // Refresh while holding the OS-level lock so separate aris
-            // processes cannot allocate the same sequence number.
-            let latest = read_events(&self.path)?
-                .last()
-                .map(|existing| existing.sequence)
-                .unwrap_or(0);
-            let sequence = latest
+            // Reopen under the same process lock as scanning and writing. This
+            // also prevents appending through an old handle after a log restore.
+            let mut writer = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .open(&self.path)?;
+            let len = writer.metadata()?.len();
+            let mut position = if cursor.matches(&mut writer, len)? {
+                cursor.position.clone()
+            } else {
+                LogPosition::default()
+            };
+            if len > position.offset {
+                (_, position) = scan_events(&self.path, Some((0, 0)), position)?;
+                ensure_trailing_newline(&mut writer, &self.path)?;
+                position.offset = writer.metadata()?.len();
+            }
+            let sequence = position
+                .sequence
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("event sequence exhausted at u64::MAX"))?;
-            self.next_sequence.store(sequence, Ordering::Release);
             event.sequence = sequence;
-            let line = serde_json::to_string(&event).context("serialize event envelope")?;
-            writeln!(writer, "{line}").context("append event")?;
+            let mut line = serde_json::to_vec(&event).context("serialize event envelope")?;
+            line.push(b'\n');
+            writer.write_all(&line).context("append event")?;
             writer.flush().context("flush event")?;
+            cursor.anchor_start = position.offset;
+            cursor.anchor.clear();
+            cursor
+                .anchor
+                .extend_from_slice(&line[..line.len().min(128)]);
+            cursor.position = LogPosition {
+                sequence,
+                offset: position.offset + line.len() as u64,
+                lines: position.lines + 1,
+            };
+            self.next_sequence.store(sequence, Ordering::Release);
             Ok(event)
         })
     }
@@ -324,18 +384,29 @@ fn read_events_internal(
     path: &Path,
     selection: Option<(u64, usize)>,
 ) -> Result<(Vec<EventEnvelope>, u64)> {
+    scan_events(path, selection, LogPosition::default()).map(|(events, end)| (events, end.sequence))
+}
+
+fn scan_events(
+    path: &Path,
+    selection: Option<(u64, usize)>,
+    start: LogPosition,
+) -> Result<(Vec<EventEnvelope>, LogPosition)> {
     if !path.exists() {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), LogPosition::default()));
     }
-    let file = File::open(path).with_context(|| format!("read event store {}", path.display()))?;
+    let mut file =
+        File::open(path).with_context(|| format!("read event store {}", path.display()))?;
+    file.seek(SeekFrom::Start(start.offset))?;
     let mut reader = BufReader::new(file);
     let mut events = Vec::new();
-    let mut previous_sequence = 0;
-    let mut line_no = 0usize;
-    let mut byte_offset = 0u64;
+    let mut previous_sequence = start.sequence;
+    let mut line_no = start.lines;
+    let mut byte_offset = start.offset;
+    let mut raw_line = Vec::new();
     loop {
         let line_start = byte_offset;
-        let mut raw_line = Vec::new();
+        raw_line.clear();
         let bytes_read = reader
             .read_until(b'\n', &mut raw_line)
             .with_context(|| format!("read event line {}", line_no + 1))?;
@@ -371,6 +442,8 @@ fn read_events_internal(
                     error = %error,
                     "discarded unterminated JSONL event tail after a partial write"
                 );
+                byte_offset = line_start;
+                line_no -= 1;
                 break;
             }
             Err(error) => {
@@ -401,7 +474,14 @@ fn read_events_internal(
             events.push(event);
         }
     }
-    Ok((events, previous_sequence))
+    Ok((
+        events,
+        LogPosition {
+            offset: byte_offset,
+            lines: line_no,
+            sequence: previous_sequence,
+        },
+    ))
 }
 
 /// In-memory task projection rebuilt from the append-only event log.
@@ -1506,6 +1586,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual JSONL append latency benchmark"]
+    fn measure_event_appends_with_history() {
+        for history in [0u64, 5_000] {
+            let mut samples = Vec::new();
+            for _ in 0..3 {
+                let dir = temp_path("append-latency");
+                fs::create_dir(&dir).unwrap();
+                let path = dir.join("events.jsonl");
+                let mut seed = std::io::BufWriter::new(File::create(&path).unwrap());
+                for sequence in 1..=history {
+                    let mut event = EventEnvelope::new(
+                        "bench.history",
+                        serde_json::json!({"content":"Historical model output."}),
+                    );
+                    event.sequence = sequence;
+                    serde_json::to_writer(&mut seed, &event).unwrap();
+                    seed.write_all(b"\n").unwrap();
+                }
+                seed.flush().unwrap();
+                drop(seed);
+                let store = JsonlEventStore::open(&path).unwrap();
+                let start = std::time::Instant::now();
+                for item in 0..100 {
+                    store.append_payload("bench.token", &item).unwrap();
+                }
+                samples.push(start.elapsed().as_micros());
+                assert_eq!(store.latest_sequence(), history + 100);
+                drop(store);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            samples.sort_unstable();
+            println!(
+                "history={history} appends=100 microseconds={samples:?} median={}",
+                samples[1]
+            );
+        }
+    }
+
+    #[test]
     fn jsonl_store_assigns_sequences_and_reopens() {
         let dir = temp_path("events");
         let path = dir.join("events.jsonl");
@@ -1877,6 +1996,43 @@ mod tests {
     }
 
     #[test]
+    fn independent_processes_allocate_a_single_sequence() {
+        const CHILD_LOG: &str = "ARIS_TEST_EVENT_APPEND_CHILD_LOG";
+        if let Some(path) = std::env::var_os(CHILD_LOG) {
+            let store = JsonlEventStore::open(path).unwrap();
+            for item in 0..30 {
+                store.append_payload("test.process", &item).unwrap();
+            }
+            return;
+        }
+        let dir = temp_path("multi-process-log");
+        let path = dir.join("events.jsonl");
+        let children: Vec<_> = (0..2)
+            .map(|_| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "task::tests::independent_processes_allocate_a_single_sequence",
+                    ])
+                    .env(CHILD_LOG, &path)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let events = JsonlEventStore::open(&path).unwrap().read_all().unwrap();
+        assert_eq!(events.len(), 60);
+        assert!(events
+            .iter()
+            .enumerate()
+            .all(|(i, event)| event.sequence == i as u64 + 1));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn reopening_rejects_duplicate_sequences() {
         let dir = temp_path("duplicate-sequences");
         let path = dir.join("events.jsonl");
@@ -1893,6 +2049,63 @@ mod tests {
         fs::write(&path, content).expect("write");
         assert!(JsonlEventStore::open(&path).is_err());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_writer_validates_external_appends_and_recovers_crash_tails() {
+        let dir = temp_path("append-live-tail");
+        let path = dir.join("events.jsonl");
+        let store = JsonlEventStore::open(&path).unwrap();
+        store.append_payload("test.first", &1).unwrap();
+        let mut foreign = EventEnvelope::new("test.foreign", serde_json::json!({}));
+        foreign.sequence = 20;
+        let append_bytes = |bytes: &[u8]| {
+            OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        // Another writer left a complete event without its newline.
+        append_bytes(&serde_json::to_vec(&foreign).unwrap());
+        assert_eq!(store.append_payload("test.next", &2).unwrap().sequence, 21);
+        // Only the partial tail is removed, then the next sequence is allocated.
+        append_bytes(b"{\"sequence\":22");
+        assert_eq!(store.append_payload("test.next", &3).unwrap().sequence, 22);
+        let valid = fs::read(&path).unwrap();
+        for extra in [
+            b"{bad}\n".as_slice(),
+            &[serde_json::to_vec(&foreign).unwrap(), b"\n".to_vec()].concat(),
+        ] {
+            append_bytes(extra);
+            assert!(store.append_payload("test.reject", &4).is_err());
+            assert!(store.read_all().is_err());
+            assert_eq!(fs::read(&path).unwrap(), [valid.as_slice(), extra].concat());
+            fs::write(&path, &valid).unwrap();
+        }
+        // A restored file can be larger than the cached offset. Its own
+        // sequence is authoritative, even while this instance remains open.
+        foreign.sequence = 70;
+        foreign.payload = serde_json::json!("large restored event".repeat(200));
+        fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+        assert_eq!(
+            store
+                .append_payload("test.after_restore", &5)
+                .unwrap()
+                .sequence,
+            71
+        );
+        assert_eq!(store.read_all().unwrap().len(), 2);
+        fs::write(&path, []).unwrap();
+        assert_eq!(
+            store
+                .append_payload("test.after_reset", &6)
+                .unwrap()
+                .sequence,
+            1
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

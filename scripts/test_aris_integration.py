@@ -97,7 +97,7 @@ class ArisIntegration(unittest.TestCase):
         return reply.get("result",reply)
     def configure(self):
         self.rpc("kei/credential",{"api_key":"fixture-local-only"})
-        self.rpc("kei/update",{"base_url":self.gateway,"profiles":[{"id":"a","name":"Fixture A","family":"gpt","model":"fixture-a"},{"id":"b","name":"Fixture B","family":"gemini","model":"fixture-b"}]})
+        self.rpc("kei/update",{"base_url":self.gateway,"profiles":[{"id":"a","name":"Fixture A","family":"gpt","model":"fixture-a","protocol":"chat_completions"},{"id":"b","name":"Fixture B","family":"gemini","model":"fixture-b"}]})
     def wait_team(self,team_id):
         for _ in range(200):
             team=self.rpc("teams/get",{"id":team_id})["team"]

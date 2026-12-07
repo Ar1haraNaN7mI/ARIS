@@ -211,6 +211,10 @@ impl FromStr for LlmBackend {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmEndpoint {
     pub base_url: String,
+    /// A full API path can also select the wire protocol. A bare base URL
+    /// without this field inherits the primary protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<LlmProtocol>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -230,6 +234,7 @@ impl LlmEndpoint {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
+            protocol: None,
             model: None,
             // Leave the preset open so a well-known port can be inferred
             // (11434 → Ollama, 4000 → LiteLLM, etc.). Unknown URLs fall back
@@ -242,7 +247,7 @@ impl LlmEndpoint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LlmProtocol {
     #[default]
@@ -253,6 +258,8 @@ pub enum LlmProtocol {
 
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
+    /// Family selected in the KEI profile, including opaque model aliases.
+    pub model_family: Option<crate::ModelFamily>,
     pub api_key: String,
     pub base_url: String,
     pub model: String,
@@ -261,6 +268,8 @@ pub struct LlmConfig {
     pub temperature: f32,
     pub backend: LlmBackend,
     pub protocol: LlmProtocol,
+    /// Re-evaluate the wire protocol when an unpinned route or model changes.
+    pub auto_protocol: bool,
     /// Optional provider-specific JSON fields, merged without overwriting
     /// reserved request fields (`model`, `messages`, `stream`, etc.).
     pub extra_body: Option<Value>,
@@ -272,6 +281,7 @@ pub struct LlmConfig {
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
+            model_family: None,
             api_key: String::new(),
             base_url: "https://api.deepseek.com".into(),
             model: "deepseek-v4-pro".into(),
@@ -280,6 +290,7 @@ impl Default for LlmConfig {
             temperature: 0.2,
             backend: LlmBackend::DeepSeek,
             protocol: LlmProtocol::ChatCompletions,
+            auto_protocol: false,
             extra_body: None,
             fallbacks: Vec::new(),
         }
@@ -290,6 +301,11 @@ impl Default for LlmConfig {
 /// client defaults, so providers and existing callers remain compatible.
 #[derive(Debug, Clone, Default)]
 pub struct LlmRequestOptions {
+    /// Opaque, stable across requests for the same conversation.
+    pub cache_scope: Option<String>,
+    /// Position of ARIS-generated, turn-local guidance in the projected history.
+    /// Responses models with a post-input instructions field can move it there.
+    pub turn_context_index: Option<usize>,
     pub thinking: Option<bool>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
@@ -333,9 +349,18 @@ pub struct ChatMessage {
     /// Responses reasoning items are replayed only by the Responses adapter.
     #[serde(skip)]
     pub provider_items: Option<Vec<Value>>,
+    /// Local provenance, never included in provider payloads.
+    #[serde(skip)]
+    pub replay_route: Option<String>,
 }
 
 impl ChatMessage {
+    pub(crate) fn can_replay_reasoning(&self, route: &str, model: &str) -> bool {
+        self.replay_route
+            .as_deref()
+            .is_none_or(|origin| origin == route || origin.strip_prefix("model:") == Some(model))
+    }
+
     pub fn system(text: impl Into<String>) -> Self {
         Self {
             role: Role::System,
@@ -345,6 +370,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             provider_items: None,
+            replay_route: None,
         }
     }
 
@@ -357,6 +383,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             provider_items: None,
+            replay_route: None,
         }
     }
 
@@ -369,6 +396,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             provider_items: None,
+            replay_route: None,
         }
     }
 
@@ -381,6 +409,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             provider_items: None,
+            replay_route: None,
         }
     }
 
@@ -470,10 +499,22 @@ pub enum LlmError {
     Http(String),
     #[error("api error: {0}")]
     Api(String),
+    #[error("api error: {0}")]
+    ResponseError(&'static str, Box<crate::ModelUsage>),
     #[error("Responses tool call was truncated; increase max_tokens before retrying")]
-    IncompleteToolCalls(Vec<ToolCallDelta>),
+    IncompleteToolCalls(Vec<ToolCallDelta>, Box<crate::ModelUsage>),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+impl LlmError {
+    /// An accepted model response can carry usage even when its output failed.
+    pub fn usage(&self) -> Option<&crate::ModelUsage> {
+        match self {
+            Self::ResponseError(_, usage) | Self::IncompleteToolCalls(_, usage) => Some(usage),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

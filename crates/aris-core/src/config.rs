@@ -30,13 +30,11 @@ pub struct LlmSection {
     pub thinking: bool,
     pub max_tokens: u32,
     pub temperature: f32,
-    /// Transport preset. All presets speak the OpenAI-compatible
-    /// `/chat/completions` protocol; the preset only supplies sensible local
-    /// defaults and authentication behavior.
+    /// Transport preset for provider-specific defaults and authentication.
     #[serde(default)]
     pub backend: LlmBackend,
     #[serde(default)]
-    pub protocol: aris_llm::LlmProtocol,
+    pub protocol: Option<aris_llm::LlmProtocol>,
     /// Adaptive request budgets for models below 70B.
     #[serde(default)]
     pub optimization: ModelOptimizationConfig,
@@ -253,7 +251,7 @@ impl AppConfig {
                 max_tokens: 8192,
                 temperature: 0.2,
                 backend: LlmBackend::Kei,
-                protocol: aris_llm::LlmProtocol::ChatCompletions,
+                protocol: None,
                 optimization: ModelOptimizationConfig::default(),
                 extra_body: None,
                 fallbacks: Vec::new(),
@@ -353,6 +351,7 @@ impl AppConfig {
             );
         }
         aris_llm::LlmConfig {
+            model_family: None,
             api_key,
             base_url,
             model: std::env::var("ARIS_MODEL")
@@ -364,10 +363,12 @@ impl AppConfig {
             max_tokens: self.llm.max_tokens,
             temperature: self.llm.temperature,
             backend,
-            protocol: self.llm.protocol,
+            protocol: Default::default(),
+            auto_protocol: false,
             extra_body,
             fallbacks,
         }
+        .with_protocol(self.llm.protocol)
     }
 }
 

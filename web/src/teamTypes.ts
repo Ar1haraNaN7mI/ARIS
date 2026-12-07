@@ -1,7 +1,7 @@
 export type ModelFamily = "deepseek" | "grok" | "gemini" | "gpt" | "glm" | "kimi";
 export type ModelProfile = {
   id: string; name: string; family: ModelFamily; model: string;
-  protocol: "chat_completions" | "responses";
+  protocol?: "chat_completions" | "responses";
   base_url?: string; api_key_env?: string; thinking?: boolean;
   max_tokens?: number; temperature?: number; extra_body?: Record<string, unknown>;
 };

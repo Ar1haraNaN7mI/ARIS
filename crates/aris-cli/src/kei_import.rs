@@ -174,7 +174,7 @@ pub async fn callback(runtime: &Runtime, raw_path: &str) -> Result<usize> {
             let mut profile=ModelProfileConfig::new(model.family,model.id.clone());
             let hash=hex::encode(Sha256::digest(format!("{}|{}",bundle.base_url,model.id).as_bytes()));
             profile.id=format!("kei-{}-{}",model.family.id(),&hash[..16]);
-            profile.name=model.id; profile.protocol=model.protocol; profile.vision=model.vision;
+            profile.name=model.id; profile.protocol=Some(model.protocol); profile.vision=model.vision;
             profile.api_key_env=Some(credential_name.clone());
             profile.base_url=Some(bundle.base_url.clone());
             if let Some(alias)=config.profiles.iter_mut().find(|p|p.id==model.family.id()&&p.model.is_empty()) { let id=alias.id.clone(); *alias=profile.clone(); alias.id=id; }

@@ -126,6 +126,27 @@ impl SystemPromptBuilder {
         self.render_with_limit(None)
     }
 
+    /// Keep role and policy in the system message. Retrieved guidance depends
+    /// on the current question and belongs next to that turn in the request.
+    pub(crate) fn render_for_turn(&self) -> (String, String) {
+        use std::fmt::Write;
+        let mut system = String::new();
+        let mut context = String::new();
+        for (key, value) in &self.sections {
+            if value.trim().is_empty() {
+                continue;
+            }
+            let target = match key.as_str() {
+                "skills" | "plugins" | "learn" | "continuous_thought" | "acceptance_commands" => {
+                    &mut context
+                }
+                _ => &mut system,
+            };
+            writeln!(target, "## {key}\n{value}\n").expect("writing to a String");
+        }
+        (system, context)
+    }
+
     /// Render the prompt while optionally bounding its UTF-8 character count.
     /// Sections are ordered by importance in the builder, so a compact model
     /// keeps identity/tool policy and only truncates the later routing notes.

@@ -20,6 +20,7 @@ pub mod learn_tools;
 pub mod mcp;
 pub mod media;
 pub mod model_profile;
+pub mod model_usage;
 pub mod permissions;
 pub mod policy;
 mod project_checks;

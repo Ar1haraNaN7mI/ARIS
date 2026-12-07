@@ -23,6 +23,7 @@ use uuid::Uuid;
 /// Automatic administration is bounded independently of manually created teams.
 pub const ADMIN_WORKER_LIMIT: usize = 8;
 const FINALIZATION_WINDOW_SECS: u64 = 480;
+const PEER_CLOSEOUT_SECS: u64 = 180;
 
 fn now() -> String {
     Utc::now().to_rfc3339()
@@ -180,31 +181,42 @@ pub struct TeamExecutionBudget {
     /// keep their original shared deadline.
     #[serde(default)]
     pub finalization_window_secs: u64,
+    /// One shared reserve for actionable peer work at the end of a dispatch.
+    #[serde(default)]
+    pub peer_closeout_secs: u64,
 }
 
 impl TeamExecutionBudget {
+    fn peer_cutoff(&self, started: Instant) -> Instant {
+        started
+            + Duration::from_secs(self.max_runtime_secs)
+            + Duration::from_secs(self.peer_closeout_secs.min(PEER_CLOSEOUT_SECS))
+    }
     fn role_deadline(
         &self,
         started: Instant,
         wave_started: Instant,
         role: &TeamAgent,
         publication_deadline: &mut Option<Instant>,
+        peer_closeout: Option<Instant>,
     ) -> Instant {
         let base = started + Duration::from_secs(self.max_runtime_secs);
-        if role.delivery != Some(crate::synthesis::DeliveryKind::Final)
-            || self.finalization_window_secs == 0
-        {
+        if role.delivery != Some(crate::synthesis::DeliveryKind::Final) {
             return base;
+        }
+        let admission = peer_closeout.unwrap_or(base);
+        if self.finalization_window_secs == 0 {
+            return admission;
         }
         if let Some(deadline) = *publication_deadline {
-            return deadline;
+            return deadline.max(admission);
         }
-        if wave_started >= base {
-            return base;
+        if wave_started >= admission {
+            return admission;
         }
         let window =
             Duration::from_secs(self.finalization_window_secs.min(FINALIZATION_WINDOW_SECS));
-        let deadline = base.max(wave_started + window);
+        let deadline = admission.max((wave_started + window).min(base + window));
         *publication_deadline = Some(deadline);
         deadline
     }
@@ -274,6 +286,10 @@ struct ActiveTeam {
     wakeup: Arc<Notify>,
     handles: HashMap<String, AgentHandle>,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("team is finalizing the completed run")]
+struct FinalizingTeam;
 
 pub struct TeamStore {
     root: PathBuf,
@@ -1065,6 +1081,20 @@ impl TeamStore {
     pub fn chat_message(&self, id: &str, agent_id: Option<&str>, text: &str) -> Result<Team> {
         self.submit_message(id, agent_id, text, false)
     }
+    pub async fn submit_followup(
+        &self,
+        id: &str,
+        agent_id: Option<&str>,
+        text: &str,
+        cascade: bool,
+    ) -> Result<Team> {
+        loop {
+            match self.submit_message(id, agent_id, text, cascade) {
+                Err(error) if error.is::<FinalizingTeam>() => self.wait_for_controller(id).await?,
+                result => return result,
+            }
+        }
+    }
     pub fn set_model(
         &self,
         runtime: &Runtime,
@@ -1293,6 +1323,7 @@ impl TeamStore {
                 max_parallel: 3,
                 max_runtime_secs: 900,
                 finalization_window_secs,
+                peer_closeout_secs: PEER_CLOSEOUT_SECS,
             });
             let admin = team.admin.as_mut().unwrap();
             admin.phase = if delegated { "delegated" } else { "answered" }.into();
@@ -1347,7 +1378,16 @@ impl TeamStore {
             // A controller can already own the lease while preparing its
             // persisted planning state. Do not accept a message in that gap.
             let _idle_lease = if !matches!(team.status.as_str(), "running" | "cancelling") {
-                Some(self.run_lock(id)?)
+                match self.run_lock(id) {
+                    Err(error) if matches!(team.status.as_str(), "completed" | "failed" | "cancelled")
+                        && error.downcast_ref::<std::io::Error>().is_some_and(|e|
+                            e.raw_os_error() == fs2::lock_contended_error().raw_os_error()) => {
+                        // No message has been appended. The caller can wait outside
+                        // the state transaction for the previous owner's final review.
+                        return Err(error.context(FinalizingTeam));
+                    }
+                    result => Some(result?),
+                }
             } else { None };
             // A direct user instruction starts its own ordinary, explicit run.
             if !matches!(team.status.as_str(), "running" | "cancelling") {
@@ -1530,6 +1570,7 @@ impl TeamStore {
     ) -> Result<Team> {
         let started = Instant::now();
         let mut publication_deadline = None;
+        let mut peer_closeout = None;
         let mut runs = 0usize;
         let mut in_flight = HashSet::new();
         let mut publication_ran = false;
@@ -1662,15 +1703,36 @@ impl TeamStore {
             for turn in ready {
                 let agent = &turn.agent;
                 let deadline = team.execution_budget.as_ref().map(|budget| {
-                    if turn.cowork_only {
-                        started + Duration::from_secs(budget.max_runtime_secs)
+                    let base = started + Duration::from_secs(budget.max_runtime_secs);
+                    let has_peer_work =
+                        turn.cowork_only || crate::tunnel::pending_peer_turn(&team, &agent.id);
+                    let cutoff = budget.peer_cutoff(started);
+                    // An actual late collaboration may also delay its final writer.
+                    // All collaborators share one fixed cutoff across every follow-up.
+                    if has_peer_work
+                        && cutoff > base
+                        && wave_started < cutoff
+                        && wave_started
+                            + Duration::from_secs(budget.peer_closeout_secs.min(PEER_CLOSEOUT_SECS))
+                            >= base
+                    {
+                        peer_closeout = Some(cutoff);
+                    }
+                    let ordinary = if turn.cowork_only {
+                        base
                     } else {
                         budget.role_deadline(
                             started,
                             wave_started,
                             agent,
                             &mut publication_deadline,
+                            peer_closeout,
                         )
+                    };
+                    if has_peer_work {
+                        ordinary.max(peer_closeout.unwrap_or(ordinary))
+                    } else {
+                        ordinary
                     }
                 });
                 if deadline.is_some_and(|limit| wave_started >= limit) {
@@ -1680,18 +1742,17 @@ impl TeamStore {
                 }
             }
             if !expired.is_empty() {
+                let reason = format!(
+                    "Admin execution time budget exhausted before starting the lane (team elapsed {}s)",
+                    wave_started.duration_since(started).as_secs()
+                );
                 self.mutate(id, |t| {
                     for agent_id in &expired {
                         if let Some(agent) = t.agents.iter_mut().find(|a| &a.id == agent_id) {
                             agent.status = "cancelled".into();
-                            agent.error = Some("Admin execution time budget exhausted".into());
+                            agent.error = Some(reason.clone());
                         }
-                        Self::event(
-                            t,
-                            Some(agent_id),
-                            "agent_error",
-                            "Admin execution time budget exhausted",
-                        );
+                        Self::event(t, Some(agent_id), "agent_error", &reason);
                     }
                     Ok(())
                 })?;
@@ -1746,6 +1807,7 @@ impl TeamStore {
         final_review: bool,
     ) -> Result<()> {
         let LaneTurn { agent, cowork_only } = turn;
+        let lane_started = Instant::now();
         let mut cowork_starts = Vec::new();
         let mut invitations = Vec::new();
         let team = self.mutate(id, |t| {
@@ -1832,7 +1894,10 @@ impl TeamStore {
                     event = rx.recv() => match event { Some(value) => value, None => break },
                     _ = clock.tick() => {
                         if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
-                            error = Some("Admin execution time budget exhausted".into());
+                            error.get_or_insert_with(|| format!(
+                                "Admin execution time budget exhausted during the lane (lane elapsed {}s)",
+                                lane_started.elapsed().as_secs()
+                            ));
                             handle.cancel();
                         }
                         match self.read(id) {
@@ -1871,7 +1936,7 @@ impl TeamStore {
                             .push_str(&text);
                     }
                     AgentEvent::Error(message) => {
-                        error = Some(message);
+                        error.get_or_insert(message);
                     }
                     AgentEvent::ToolStarted { name, .. } => {
                         if let Err(failure) = self.mutate(id, |t| {
@@ -2414,7 +2479,7 @@ mod tests {
         let mut writer = agent("writer", &["first", "second"], &[]);
         writer.delivery = Some(crate::synthesis::DeliveryKind::Final);
         assert_eq!(
-            budget.role_deadline(started, at(899), &writer, &mut publication),
+            budget.role_deadline(started, at(899), &writer, &mut publication, None),
             at(900)
         );
         assert!(
@@ -2423,7 +2488,7 @@ mod tests {
         );
         budget.finalization_window_secs = 480;
         assert_eq!(
-            budget.role_deadline(started, at(900), &writer, &mut publication),
+            budget.role_deadline(started, at(900), &writer, &mut publication, None),
             at(900)
         );
         assert!(
@@ -2431,27 +2496,40 @@ mod tests {
             "eligibility cannot be granted after the research cutoff"
         );
         assert_eq!(
-            budget.role_deadline(started, at(899), &writer, &mut publication),
+            budget.role_deadline(started, at(899), &writer, &mut publication, None),
             at(1379)
         );
         assert_eq!(
-            budget.role_deadline(started, at(899), &other, &mut publication),
+            budget.role_deadline(started, at(899), &other, &mut publication, None),
             at(900)
         );
         assert_eq!(
-            budget.role_deadline(started, at(1200), &writer, &mut publication),
+            budget.role_deadline(started, at(1200), &writer, &mut publication, None),
             at(1379)
         );
         assert_eq!(
-            budget.role_deadline(started, at(1380), &writer, &mut publication),
+            budget.role_deadline(started, at(1380), &writer, &mut publication, None),
             at(1379)
         );
         assert_eq!(
-            budget.role_deadline(started, at(1200), &other, &mut publication),
+            budget.role_deadline(started, at(1200), &other, &mut publication, None),
             at(900)
         );
         assert_eq!(
-            budget.role_deadline(started, at(100), &writer, &mut None),
+            budget.role_deadline(started, at(100), &writer, &mut None, None),
+            at(900)
+        );
+        // A peer resumed in the tail of the run, so the writer becomes
+        // eligible later. All actors still share absolute end times.
+        budget.peer_closeout_secs = 180;
+        let closeout = budget.peer_cutoff(started);
+        assert_eq!(closeout, at(1080));
+        assert_eq!(
+            budget.role_deadline(started, at(1020), &writer, &mut None, Some(closeout)),
+            at(1380)
+        );
+        assert_eq!(
+            budget.role_deadline(started, at(1020), &other, &mut None, Some(closeout)),
             at(900)
         );
     }
@@ -2885,6 +2963,33 @@ mod tests {
         let body = brief::assignment(&t, &writer);
         assert_eq!(body["assignment_ref"], "goal");
         assert!(body.get("assignment").is_none());
+    }
+
+    #[tokio::test]
+    async fn followup_waits_for_terminal_lease_and_records_message_once() {
+        let root = std::env::temp_dir().join(format!("aris-finalizing-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let store = TeamStore::open(root.join("teams"), root.clone()).unwrap();
+        let mut t = team(vec![agent("a", &[], &[])]);
+        t.status = "completed".into();
+        t.agents[0].status = "completed".into();
+        store.save(&t).unwrap();
+        let lease = store.run_lock(&t.id).unwrap();
+        let followup = store.submit_followup(&t.id, Some("a"), "Review the figures", false);
+        tokio::pin!(followup);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut followup)
+                .await
+                .is_err()
+        );
+        assert!(store.get(&t.id).unwrap().messages.is_empty());
+        drop(lease);
+        let settled = followup.await.unwrap();
+        assert_eq!(settled.status, "idle");
+        assert_eq!(settled.messages.len(), 1);
+        assert_eq!(settled.messages[0].text, "Review the figures");
+        drop(settled);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

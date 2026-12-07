@@ -5,7 +5,8 @@ model = ""
 thinking = true
 max_tokens = 8192
 temperature = 0.2
-# All supported presets use the OpenAI-compatible chat-completions protocol.
+# KEI GPT models prefer Responses by default. Set protocol = "chat_completions"
+# or "responses" here to pin a protocol explicitly.
 # Use ollama, llama_cpp, vllm, sglang, litellm, localai, tgi, mlx_lm, or
 # lm_studio for local/open-source servers, and set base_url to that server's
 # /v1 endpoint when needed.

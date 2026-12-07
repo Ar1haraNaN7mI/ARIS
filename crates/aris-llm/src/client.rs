@@ -1,4 +1,8 @@
+use crate::transport::{
+    cancelled, configured_timeout, http_error, read_json_body, stream_error, ModelProgress,
+};
 use crate::types::*;
+use crate::ModelUsage;
 use anyhow::Context;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -12,6 +16,7 @@ use tokio::sync::mpsc;
 
 pub struct DeepSeekClient {
     http: Client,
+    progress_timeout: Duration,
     config: RwLock<LlmConfig>,
     send_local_api_key: RwLock<Option<bool>>,
 }
@@ -20,16 +25,45 @@ pub struct DeepSeekClient {
 /// compatibility name used by the existing core and CLI.
 pub type OpenAiCompatibleClient = DeepSeekClient;
 
+#[cfg(test)]
+mod protocol_tests;
+#[cfg(test)]
+mod timeout_tests;
+
 impl DeepSeekClient {
     /// Construct a client. Empty API key is allowed so the CLI/TUI can boot
     /// and configure credentials later (`set_api_key`).
     pub fn new(config: LlmConfig) -> Result<Self, LlmError> {
+        Self::with_timeouts(
+            config,
+            configured_timeout("ARIS_LLM_READ_TIMEOUT_SECS", 240)?,
+            configured_timeout("ARIS_LLM_PROGRESS_TIMEOUT_SECS", 900)?,
+        )
+    }
+
+    fn with_timeouts(
+        config: LlmConfig,
+        read_timeout: Duration,
+        progress_timeout: Duration,
+    ) -> Result<Self, LlmError> {
         let http = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(read_timeout)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().first().is_some_and(|original| {
+                    original.host_str() == Some("kei-code.com")
+                        && original.origin() != attempt.url().origin()
+                }) {
+                    attempt.stop()
+                } else {
+                    reqwest::redirect::Policy::default().redirect(attempt)
+                }
+            }))
             .build()
             .map_err(|error| LlmError::Http(error.to_string()))?;
         Ok(Self {
             http,
+            progress_timeout,
             config: RwLock::new(config),
             send_local_api_key: RwLock::new(None),
         })
@@ -82,7 +116,15 @@ impl DeepSeekClient {
     }
 
     pub fn set_model(&self, model: impl Into<String>) {
-        self.config.write().model = model.into();
+        let model = model.into();
+        let mut config = self.config.write();
+        if config.model != model {
+            config.model = model;
+            config.model_family = None;
+            if config.auto_protocol {
+                config.protocol = config.preferred_protocol();
+            }
+        }
     }
 
     pub fn replace_config(&self, config: LlmConfig) {
@@ -94,11 +136,19 @@ impl DeepSeekClient {
     }
 
     pub fn set_backend(&self, backend: LlmBackend) {
-        self.config.write().backend = backend;
+        let mut config = self.config.write();
+        config.backend = backend;
+        if config.auto_protocol {
+            config.protocol = config.preferred_protocol();
+        }
     }
 
     pub fn set_base_url(&self, base_url: impl Into<String>) {
-        self.config.write().base_url = base_url.into();
+        let mut config = self.config.write();
+        config.base_url = base_url.into();
+        if config.auto_protocol {
+            config.protocol = config.preferred_protocol();
+        }
     }
 
     pub fn set_extra_body(&self, extra_body: Option<Value>) {
@@ -177,84 +227,39 @@ impl DeepSeekClient {
                 "Model ID is missing; set KEI_MODEL or choose an exact ID from aris models".into(),
             ));
         }
-        if config.protocol == LlmProtocol::Responses {
-            return crate::responses::stream(
-                &self.http,
-                config,
-                messages,
-                tools,
-                tx,
-                cancel,
-                options,
-                self.sends_local_api_key(),
-            )
-            .await;
-        }
-        let (primary, fallbacks, default_thinking, default_temperature, default_max_tokens) = {
-            let cfg = self.config.read();
-            let primary = ResolvedEndpoint {
-                api_key: cfg.api_key.clone(),
-                base_url: cfg.base_url.clone(),
-                model: cfg.model.clone(),
-                backend: cfg.backend,
-                extra_body: cfg.extra_body.clone(),
-            };
-            let fallbacks = cfg
-                .fallbacks
-                .iter()
-                .map(|endpoint| ResolvedEndpoint {
-                    api_key: endpoint
-                        .api_key
-                        .clone()
-                        .or_else(|| {
-                            endpoint
-                                .api_key_env
-                                .as_deref()
-                                .and_then(|name| std::env::var(name).ok())
-                        })
-                        .unwrap_or_else(|| cfg.api_key.clone()),
-                    base_url: endpoint.base_url.clone(),
-                    model: endpoint.model.clone().unwrap_or_else(|| cfg.model.clone()),
-                    backend: endpoint
-                        .backend
-                        .or_else(|| LlmBackend::infer_from_base_url(&endpoint.base_url))
-                        .unwrap_or(LlmBackend::OpenAiCompatible),
-                    extra_body: merge_extra_values(
-                        cfg.extra_body.clone(),
-                        endpoint.extra_body.clone(),
-                    ),
-                })
-                .collect::<Vec<_>>();
-            (
-                primary,
-                fallbacks,
-                cfg.thinking,
-                cfg.temperature,
-                cfg.max_tokens,
-            )
-        };
+        let mut primary = config;
+        let routes = std::mem::take(&mut primary.fallbacks);
+        let fallbacks: Vec<_> = routes
+            .iter()
+            .map(|route| fallback_config(&primary, route))
+            .collect();
 
-        let request_options = options.as_ref();
+        let primary_route = (primary.protocol, primary.cache_family());
         if cancel.as_ref().is_some_and(|receiver| *receiver.borrow()) {
             let _ = tx.send(LlmEvent::Error("cancelled".into())).await;
             return Err(LlmError::Api("cancelled".into()));
         }
-        let thinking = request_options
-            .and_then(|o| o.thinking)
-            .unwrap_or(default_thinking);
-        let temperature = request_options
-            .and_then(|o| o.temperature)
-            .unwrap_or(default_temperature);
-        let max_tokens = request_options
-            .and_then(|o| o.max_tokens)
-            .unwrap_or(default_max_tokens);
 
         // Fail over only before consuming a stream. Once deltas have been
         // emitted, retrying could duplicate visible output and tool calls.
         let mut response = None;
         let mut last_error = None;
-        let total_attempts = 1 + fallbacks.len();
-        for (attempt, endpoint) in std::iter::once(primary).chain(fallbacks).enumerate() {
+        let mut routes: std::collections::VecDeque<_> = std::iter::once((primary, true))
+            .chain(fallbacks)
+            .enumerate()
+            .collect();
+        while let Some((attempt, (mut endpoint, own_credential))) = routes.pop_front() {
+            let mut request_options = options.clone();
+            if primary_route != (endpoint.protocol, endpoint.cache_family()) {
+                if let Some(settings) = request_options.as_mut() {
+                    if primary_route.0 != endpoint.protocol {
+                        settings.extra_body = None;
+                    } else {
+                        clear_route_overrides(&mut settings.extra_body);
+                    }
+                }
+            }
+            let request_options = request_options.as_ref();
             if cancel.as_ref().is_some_and(|receiver| *receiver.borrow()) {
                 let _ = tx.send(LlmEvent::Error("cancelled".into())).await;
                 return Err(LlmError::Api("cancelled".into()));
@@ -268,30 +273,63 @@ impl DeepSeekClient {
             } else {
                 endpoint.base_url.clone()
             };
-            let url = completion_url(&base_url);
-            let tuning = RequestTuning {
-                thinking,
-                temperature,
-                max_tokens,
-                parallel_tool_calls: request_options.and_then(|o| o.parallel_tool_calls),
+            let (url, body) = match endpoint.protocol {
+                LlmProtocol::Responses => (
+                    crate::responses::response_url(&base_url),
+                    crate::responses::request_body(&endpoint, messages, tools, request_options),
+                ),
+                LlmProtocol::ChatCompletions => {
+                    let tuning = RequestTuning {
+                        cache_scope: request_options.and_then(|o| o.cache_scope.as_deref()),
+                        thinking: request_options
+                            .and_then(|o| o.thinking)
+                            .unwrap_or(endpoint.thinking),
+                        temperature: request_options
+                            .and_then(|o| o.temperature)
+                            .unwrap_or(endpoint.temperature),
+                        max_tokens: request_options
+                            .and_then(|o| o.max_tokens)
+                            .unwrap_or(endpoint.max_tokens),
+                        parallel_tool_calls: request_options.and_then(|o| o.parallel_tool_calls),
+                    };
+                    (
+                        completion_url(&base_url),
+                        request_body(
+                            messages,
+                            tools,
+                            &endpoint,
+                            tuning,
+                            request_options.and_then(|o| o.extra_body.as_ref()),
+                        ),
+                    )
+                }
             };
-            let body = request_body(
-                messages,
-                tools,
-                &endpoint,
-                tuning,
-                request_options.and_then(|o| o.extra_body.as_ref()),
-            );
             let mut request = self
                 .http
                 .post(&url)
                 .header("Content-Type", "application/json");
-            if should_send_api_key(&endpoint, &base_url, self.sends_local_api_key()) {
+            request = crate::cache::add_session_headers(
+                request,
+                &endpoint,
+                request_options.and_then(|o| o.cache_scope.as_deref()),
+            );
+            if should_send_api_key(
+                &endpoint,
+                &base_url,
+                self.sends_local_api_key(),
+                own_credential,
+            ) {
                 request = request.bearer_auth(&endpoint.api_key);
             }
-            match request.json(&body).send().await {
+            let sent = tokio::select! {
+                biased;
+                _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
+                result = request.json(&body).send() => result,
+            };
+            match sent {
                 Ok(candidate) if candidate.status().is_success() => {
-                    response = Some(candidate);
+                    let replay_route = endpoint.replay_route();
+                    response = Some((candidate, endpoint.model, endpoint.protocol, replay_route));
                     if attempt > 0 {
                         tracing::info!(
                             backend = endpoint.backend.label(),
@@ -303,9 +341,36 @@ impl DeepSeekClient {
                 }
                 Ok(candidate) => {
                     let status = candidate.status();
-                    let text = candidate.text().await.unwrap_or_default();
-                    last_error = Some(LlmError::Api(format!("{status}: {text}")));
-                    if attempt + 1 < total_attempts {
+                    if matches!(status.as_u16(), 404 | 405 | 501)
+                        && endpoint.auto_protocol
+                        && endpoint.protocol == LlmProtocol::Responses
+                        && endpoint.is_kei_gpt()
+                        && crate::cache::explicit_url_protocol(&base_url).is_none()
+                    {
+                        tracing::info!(%status, model = %endpoint.model, "KEI Responses unavailable; using Chat Completions");
+                        endpoint.protocol = LlmProtocol::ChatCompletions;
+                        endpoint.auto_protocol = false;
+                        let extras = merge_extra_values(
+                            endpoint.extra_body.take(),
+                            request_options.and_then(|o| o.extra_body.clone()),
+                        );
+                        endpoint.extra_body = extras
+                            .as_ref()
+                            .and_then(crate::cache::compatible_chat_fields);
+                        routes.push_front((attempt, (endpoint, own_credential)));
+                        continue;
+                    }
+                    let description = if endpoint.protocol == LlmProtocol::Responses {
+                        format!("Responses endpoint returned {status}")
+                    } else {
+                        let text = tokio::select! {
+                            _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
+                            body = tokio::time::timeout(self.progress_timeout, candidate.text()) => body.ok().and_then(Result::ok).unwrap_or_default(),
+                        };
+                        format!("{status}: {text}")
+                    };
+                    last_error = Some(LlmError::Api(description));
+                    if !routes.is_empty() {
                         tracing::warn!(
                             backend = endpoint.backend.label(),
                             status = %status,
@@ -314,21 +379,26 @@ impl DeepSeekClient {
                     }
                 }
                 Err(error) => {
-                    last_error = Some(LlmError::Http(error.to_string()));
-                    if attempt + 1 < total_attempts {
+                    if !routes.is_empty() {
                         tracing::warn!(
                             backend = endpoint.backend.label(),
                             error = %error,
                             "LLM endpoint unavailable; trying fallback"
                         );
                     }
+                    last_error = Some(http_error(error, "waiting for response headers"));
                 }
             }
         }
-        let response = response.ok_or_else(|| {
+        let (response, model, protocol, replay_route) = response.ok_or_else(|| {
             last_error.unwrap_or_else(|| LlmError::Http("no LLM endpoint configured".into()))
         })?;
 
+        if protocol == LlmProtocol::Responses {
+            return crate::responses::consume(response, model, tx, cancel, self.progress_timeout)
+                .await
+                .map(|r| r.bind_reasoning(replay_route));
+        }
         // A few OpenAI-compatible local servers ignore `stream=true` unless a
         // feature flag is enabled and return one JSON completion instead. It
         // is still safe to expose that response through the same event API.
@@ -348,11 +418,10 @@ impl DeepSeekClient {
                 let _ = tx.send(LlmEvent::Error("cancelled".into())).await;
                 return Err(LlmError::Api("cancelled".into()));
             }
-            let payload = response
-                .text()
+            let payload = read_json_body(response, &mut cancel, self.progress_timeout).await?;
+            return assemble_non_stream_response(&String::from_utf8_lossy(&payload), tx, &model)
                 .await
-                .map_err(|error| LlmError::Http(error.to_string()))?;
-            return assemble_non_stream_response(&payload, tx).await;
+                .map(|r| r.bind_reasoning(replay_route));
         }
 
         let mut stream = response.bytes_stream().eventsource();
@@ -360,36 +429,40 @@ impl DeepSeekClient {
         let mut reasoning = String::new();
         let mut tool_acc: BTreeMap<usize, AccumToolCall> = BTreeMap::new();
         let mut finish = FinishReason::Stop;
+        let mut terminal_choice = false;
+        let mut usage = ModelUsage::new(&model, LlmProtocol::ChatCompletions);
+        let mut progress = ModelProgress::new(self.progress_timeout);
 
         loop {
-            if let Some(c) = cancel.as_mut() {
-                if *c.borrow() {
-                    let _ = tx.send(LlmEvent::Error("cancelled".into())).await;
+            let next = tokio::select! {
+                biased;
+                _ = cancelled(&mut cancel) => {
+                    let _ = tx.try_send(LlmEvent::Error("cancelled".into()));
                     return Err(LlmError::Api("cancelled".into()));
                 }
-            }
-
-            let next = tokio::select! {
-                item = stream.next() => item,
-                _ = async {
-                    if let Some(c) = cancel.as_mut() {
-                        let _ = c.changed().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
-                    if cancel.as_ref().map(|c| *c.borrow()).unwrap_or(false) {
-                        let _ = tx.send(LlmEvent::Error("cancelled".into())).await;
-                        return Err(LlmError::Api("cancelled".into()));
-                    }
-                    continue;
+                error = progress.expired() => {
+                    if terminal_choice { break; }
+                    return Err(error);
                 }
+                item = stream.next() => item,
             };
 
             let Some(item) = next else {
-                break;
+                if terminal_choice {
+                    break;
+                }
+                return Err(LlmError::Http(
+                    "Chat Completions stream ended before a terminal event".into(),
+                ));
             };
-            let event = item.map_err(|e| LlmError::Http(e.to_string()))?;
+            let event = match item {
+                Err(eventsource_stream::EventStreamError::Transport(error))
+                    if terminal_choice && error.is_timeout() =>
+                {
+                    break
+                }
+                other => other.map_err(stream_error)?,
+            };
             if event.data.trim() == "[DONE]" {
                 break;
             }
@@ -397,24 +470,44 @@ impl DeepSeekClient {
                 Ok(c) => c,
                 Err(_) => continue,
             };
+            if let Some(choice) = chunk.choices.first() {
+                usage.observe(None, &choice.usage, &Value::Null);
+            }
+            usage.observe(chunk.model.as_deref(), &chunk.usage, &chunk.usage_metadata);
+            if chunk.error.is_some() || event.event == "error" {
+                return Err(LlmError::ResponseError(
+                    "Chat Completions API reported a failed response",
+                    Box::new(usage),
+                ));
+            }
             let Some(choice) = chunk.choices.first() else {
                 continue;
             };
             if let Some(delta) = &choice.delta {
                 if let Some(c) = &delta.content {
                     if !c.is_empty() {
+                        progress.advance();
                         text.push_str(c);
                         let _ = tx.send(LlmEvent::TextDelta(c.clone())).await;
                     }
                 }
                 if let Some(r) = &delta.reasoning_content {
                     if !r.is_empty() {
+                        progress.advance();
                         reasoning.push_str(r);
                         let _ = tx.send(LlmEvent::ReasoningDelta(r.clone())).await;
                     }
                 }
                 if let Some(calls) = &delta.tool_calls {
                     for call in calls {
+                        if call.id.as_ref().is_some_and(|id| !id.is_empty())
+                            || call.function.as_ref().is_some_and(|f| {
+                                f.name.as_ref().is_some_and(|s| !s.is_empty())
+                                    || f.arguments.as_ref().is_some_and(|s| !s.is_empty())
+                            })
+                        {
+                            progress.advance();
+                        }
                         let idx = call.index.unwrap_or(0);
                         let entry = tool_acc.entry(idx).or_default();
                         if let Some(id) = &call.id {
@@ -433,6 +526,13 @@ impl DeepSeekClient {
                 }
             }
             if let Some(reason) = &choice.finish_reason {
+                if !terminal_choice {
+                    // Some gateways leave the connection open for keepalives
+                    // even after finishing. Allow the normal usage trailer.
+                    progress =
+                        ModelProgress::new(self.progress_timeout.min(Duration::from_secs(15)));
+                }
+                terminal_choice = true;
                 finish = match reason.as_str() {
                     "stop" => FinishReason::Stop,
                     "tool_calls" => FinishReason::ToolCalls,
@@ -468,6 +568,8 @@ impl DeepSeekClient {
         let _ = tx.send(LlmEvent::Finished(finish.clone())).await;
 
         Ok(AssembledResponse {
+            usage,
+            replay_route: (!reasoning.is_empty()).then_some(replay_route),
             provider_items: None,
             text,
             reasoning: if reasoning.is_empty() {
@@ -493,17 +595,63 @@ impl DeepSeekClient {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedEndpoint {
-    api_key: String,
-    base_url: String,
-    model: String,
-    backend: LlmBackend,
-    extra_body: Option<Value>,
+fn fallback_config(primary: &LlmConfig, route: &LlmEndpoint) -> (LlmConfig, bool) {
+    let base_url = route.base_url.trim_end_matches('/');
+    let backend = route
+        .backend
+        .or_else(|| LlmBackend::infer_from_base_url(base_url))
+        .unwrap_or(LlmBackend::OpenAiCompatible);
+    let model = route.model.as_deref().unwrap_or(&primary.model);
+    let credential = route.api_key.clone().or_else(|| {
+        route
+            .api_key_env
+            .as_ref()
+            .and_then(|name| std::env::var(name).ok())
+    });
+    let own_credential = credential.is_some();
+    let endpoint = LlmConfig {
+        base_url: base_url.to_owned(),
+        model: model.into(),
+        backend,
+        model_family: None,
+        api_key: credential.unwrap_or_else(|| primary.api_key.clone()),
+        ..primary.clone()
+    };
+    let preference = route
+        .protocol
+        .or_else(|| crate::cache::explicit_url_protocol(base_url))
+        .or_else(|| (!primary.auto_protocol && !endpoint.is_kei_gpt()).then_some(primary.protocol));
+    let mut endpoint = endpoint.with_protocol(preference);
+    let mut inherited = if primary.protocol == endpoint.protocol {
+        endpoint.extra_body.take()
+    } else {
+        None
+    };
+    if primary.cache_family() != endpoint.cache_family() {
+        clear_route_overrides(&mut inherited);
+    }
+    endpoint.extra_body = merge_extra_values(inherited, route.extra_body.clone());
+    (endpoint, own_credential)
+}
+
+fn clear_route_overrides(extra: &mut Option<Value>) {
+    if let Some(map) = extra.as_mut().and_then(Value::as_object_mut) {
+        // A fallback opts into vendor-specific cache options in its own profile.
+        for key in [
+            "prompt_cache_key",
+            "prompt_cache_options",
+            "prompt_cache_retention",
+            "cache_control",
+            "stream_options",
+        ] {
+            map.remove(key);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RequestTuning {
+struct RequestTuning<'a> {
+    cache_scope: Option<&'a str>,
     thinking: bool,
     temperature: f32,
     max_tokens: u32,
@@ -516,8 +664,8 @@ struct RequestTuning {
 fn request_body(
     messages: &[ChatMessage],
     tools: &[ToolSpec],
-    endpoint: &ResolvedEndpoint,
-    tuning: RequestTuning,
+    endpoint: &LlmConfig,
+    tuning: RequestTuning<'_>,
     request_extra: Option<&Value>,
 ) -> Value {
     let mut body = json!({
@@ -527,6 +675,18 @@ fn request_body(
         "temperature": tuning.temperature,
         "max_tokens": tuning.max_tokens,
     });
+    let route = endpoint.replay_route();
+    if let Some(history) = body["messages"].as_array_mut() {
+        for (source, item) in messages.iter().zip(history) {
+            if source.reasoning_content.is_some()
+                && !source.can_replay_reasoning(&route, &endpoint.model)
+            {
+                if let Some(object) = item.as_object_mut() {
+                    object.remove("reasoning_content");
+                }
+            }
+        }
+    }
 
     if endpoint.backend.supports_deepseek_thinking_field() {
         body["thinking"] = if tuning.thinking {
@@ -546,6 +706,21 @@ fn request_body(
 
     merge_extra_body(&mut body, endpoint.extra_body.as_ref());
     merge_extra_body(&mut body, request_extra);
+    let family = crate::cache::route_family(
+        endpoint.backend,
+        &endpoint.base_url,
+        &endpoint.model,
+        endpoint.model_family,
+    );
+    crate::cache::apply(
+        &mut body,
+        LlmProtocol::ChatCompletions,
+        family,
+        tuning.cache_scope,
+        &endpoint.base_url,
+        &endpoint.model,
+        &endpoint.api_key,
+    );
     body
 }
 
@@ -598,14 +773,18 @@ fn merge_extra_values(base: Option<Value>, overlay: Option<Value>) -> Option<Val
 /// switches backends in one process. Explicitly opt in with
 /// `ARIS_LLM_SEND_API_KEY=1` when a local gateway intentionally requires auth.
 fn should_send_api_key(
-    endpoint: &ResolvedEndpoint,
+    endpoint: &LlmConfig,
     base_url: &str,
     send_local_api_key: bool,
+    own_credential: bool,
 ) -> bool {
     if endpoint.api_key.trim().is_empty() {
         return false;
     }
-    if endpoint.backend.requires_api_key() {
+    if own_credential
+        && endpoint.protocol == LlmProtocol::ChatCompletions
+        && endpoint.backend.requires_api_key()
+    {
         return true;
     }
     if send_local_api_key {
@@ -615,35 +794,56 @@ fn should_send_api_key(
 }
 
 fn is_loopback_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    let authority = lower
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(lower.as_str())
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, host)| host)
-        .unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
     };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => false,
+    }
 }
 
 async fn assemble_non_stream_response(
     payload: &str,
     tx: mpsc::Sender<LlmEvent>,
+    model: &str,
 ) -> Result<AssembledResponse, LlmError> {
     let response: CompletionResponse = serde_json::from_str(payload)
         .map_err(|error| LlmError::Api(format!("invalid non-stream completion: {error}")))?;
-    let Some(choice) = response.choices.into_iter().next() else {
-        return Err(LlmError::Api(
-            "non-stream completion contained no choices".into(),
+    let choice = response.choices.into_iter().next();
+    let mut usage = ModelUsage::new(model, LlmProtocol::ChatCompletions);
+    if let Some(choice) = &choice {
+        usage.observe(None, &choice.usage, &Value::Null);
+    }
+    usage.observe(
+        response.model.as_deref(),
+        &response.usage,
+        &response.usage_metadata,
+    );
+    if response.error.is_some() {
+        return Err(LlmError::ResponseError(
+            "Chat Completions API reported a failed response",
+            Box::new(usage),
+        ));
+    }
+    let Some(choice) = choice else {
+        return Err(LlmError::ResponseError(
+            "non-stream completion contained no choices",
+            Box::new(usage),
         ));
     };
     let message = choice.message.unwrap_or_default();
@@ -665,6 +865,8 @@ async fn assemble_non_stream_response(
     }
     let _ = tx.send(LlmEvent::Finished(finish_reason.clone())).await;
     Ok(AssembledResponse {
+        usage,
+        replay_route: None,
         provider_items: None,
         text,
         reasoning,
@@ -684,6 +886,7 @@ fn finish_reason(reason: Option<&str>) -> FinishReason {
 
 fn completion_url(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
+    let base = base.strip_suffix("/responses").unwrap_or(base);
     if base.ends_with("/chat/completions") {
         base.to_string()
     } else {
@@ -700,12 +903,20 @@ struct AccumToolCall {
 
 #[derive(Debug, Deserialize)]
 struct CompletionResponse {
+    error: Option<serde::de::IgnoredAny>,
+    model: Option<String>,
+    #[serde(default)]
+    usage: Value,
+    #[serde(default, rename = "usageMetadata")]
+    usage_metadata: Value,
     #[serde(default)]
     choices: Vec<CompletionChoice>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CompletionChoice {
+    #[serde(default)]
+    usage: Value,
     #[serde(default)]
     message: Option<CompletionMessage>,
     #[serde(default)]
@@ -727,6 +938,8 @@ struct CompletionMessage {
 
 #[derive(Debug, Clone)]
 pub struct AssembledResponse {
+    pub usage: ModelUsage,
+    pub replay_route: Option<String>,
     pub provider_items: Option<Vec<Value>>,
     pub text: String,
     pub reasoning: Option<String>,
@@ -735,6 +948,13 @@ pub struct AssembledResponse {
 }
 
 impl AssembledResponse {
+    fn bind_reasoning(mut self, route: String) -> Self {
+        if self.reasoning.is_some() || self.provider_items.is_some() {
+            self.replay_route = Some(route);
+        }
+        self
+    }
+
     pub fn as_assistant_message(&self) -> ChatMessage {
         ChatMessage {
             role: Role::Assistant,
@@ -752,6 +972,7 @@ impl AssembledResponse {
             },
             reasoning_content: self.reasoning.clone(),
             provider_items: self.provider_items.clone(),
+            replay_route: self.replay_route.clone(),
         }
     }
 
@@ -775,11 +996,20 @@ impl AssembledResponse {
 
 #[derive(Debug, Deserialize)]
 struct StreamChunk {
+    error: Option<serde::de::IgnoredAny>,
+    model: Option<String>,
+    #[serde(default)]
+    usage: Value,
+    #[serde(default, rename = "usageMetadata")]
+    usage_metadata: Value,
+    #[serde(default)]
     choices: Vec<StreamChoice>,
 }
 
 #[derive(Debug, Deserialize)]
 struct StreamChoice {
+    #[serde(default)]
+    usage: Value,
     delta: Option<StreamDelta>,
     finish_reason: Option<String>,
 }
@@ -796,7 +1026,7 @@ struct StreamDelta {
 mod tests {
     use super::{
         completion_url, is_loopback_url, merge_extra_values, request_body, should_send_api_key,
-        RequestTuning, ResolvedEndpoint,
+        RequestTuning,
     };
     use crate::types::{
         ChatMessage, FinishReason, LlmBackend, LlmConfig, LlmEndpoint, LlmEvent, ToolSpec,
@@ -817,7 +1047,7 @@ mod tests {
 
     #[test]
     fn extra_body_is_additive_and_reserved_fields_are_protected() {
-        let endpoint = ResolvedEndpoint {
+        let endpoint = LlmConfig {
             api_key: String::new(),
             base_url: "http://127.0.0.1:8080/v1".into(),
             model: "qwen2.5:14b".into(),
@@ -826,6 +1056,7 @@ mod tests {
                 "cache_prompt": true,
                 "model": "wrong-model"
             })),
+            ..Default::default()
         };
         let tool = ToolSpec {
             kind: "function".into(),
@@ -840,6 +1071,7 @@ mod tests {
             &[tool],
             &endpoint,
             RequestTuning {
+                cache_scope: None,
                 thinking: false,
                 temperature: 0.1,
                 max_tokens: 256,
@@ -855,6 +1087,74 @@ mod tests {
     }
 
     #[test]
+    fn switching_route_replays_visible_context_and_keeps_native_reasoning_on_its_source() {
+        for protocol in [
+            crate::LlmProtocol::Responses,
+            crate::LlmProtocol::ChatCompletions,
+        ] {
+            let route = LlmConfig {
+                model: "research-model".into(),
+                base_url: "https://gateway.test/v1".into(),
+                api_key: "fixture-A".into(),
+                protocol,
+                ..Default::default()
+            };
+            let mut answer = ChatMessage::assistant("document found");
+            answer.reasoning_content = Some("native-detail".into());
+            answer.provider_items = Some(vec![
+                json!({"type":"reasoning","encrypted_content":"native-detail"}),
+            ]);
+            answer.replay_route = Some(route.replay_route());
+            let history = [
+                ChatMessage::user("read this"),
+                answer,
+                ChatMessage::tool_result("tool-1", "shared receipt"),
+            ];
+            let wire = |config: &LlmConfig| {
+                match protocol {
+                    crate::LlmProtocol::Responses => {
+                        crate::responses::request_body(config, &history, &[], None)
+                    }
+                    crate::LlmProtocol::ChatCompletions => request_body(
+                        &history,
+                        &[],
+                        config,
+                        RequestTuning {
+                            cache_scope: None,
+                            thinking: true,
+                            temperature: 0.2,
+                            max_tokens: 1024,
+                            parallel_tool_calls: None,
+                        },
+                        None,
+                    ),
+                }
+                .to_string()
+            };
+            assert!(wire(&route).contains("native-detail"));
+            for other in [
+                LlmConfig {
+                    model: "writer".into(),
+                    ..route.clone()
+                },
+                LlmConfig {
+                    api_key: "fixture-B".into(),
+                    ..route.clone()
+                },
+                LlmConfig {
+                    base_url: "https://second.test/v1".into(),
+                    ..route.clone()
+                },
+            ] {
+                let request = wire(&other);
+                assert!(request.contains("document found") && request.contains("shared receipt"));
+                assert!(!request.contains("native-detail"));
+                assert!(!request.contains("replay_route"));
+            }
+        }
+    }
+
+    #[test]
     fn endpoint_extra_body_overlays_without_dropping_global_fields() {
         let merged = merge_extra_values(
             Some(json!({"cache_prompt": true, "top_k": 20})),
@@ -867,23 +1167,35 @@ mod tests {
 
     #[test]
     fn hosted_keys_are_not_sent_to_loopback_local_backends_by_default() {
-        let endpoint = ResolvedEndpoint {
+        let endpoint = LlmConfig {
             api_key: "secret".into(),
             base_url: "http://127.0.0.1:11434/v1".into(),
             model: "qwen".into(),
             backend: LlmBackend::Ollama,
             extra_body: None,
+            ..Default::default()
         };
         assert!(is_loopback_url(&endpoint.base_url));
-        if std::env::var("ARIS_LLM_SEND_API_KEY").is_err() {
-            assert!(!should_send_api_key(&endpoint, &endpoint.base_url, false));
-            assert!(should_send_api_key(&endpoint, &endpoint.base_url, true));
+        for url in [
+            "http://127.0.0.2:80/v1",
+            "http://127.255.42.1/v1",
+            "http://127.1/v1",
+            "http://[::1]/v1",
+            "http://[::ffff:127.0.0.2]/v1",
+            "http://LOCALHOST./v1",
+            "http://service.localhost/v1",
+            "http://0.0.0.0/v1",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+            assert!(!should_send_api_key(&endpoint, url, false, true));
+            assert!(should_send_api_key(&endpoint, url, true, false));
         }
-        let remote = ResolvedEndpoint {
+        assert!(!is_loopback_url("https://localhost.example.org/v1"));
+        let remote = LlmConfig {
             base_url: "https://llm.example/v1".into(),
             ..endpoint
         };
-        assert!(should_send_api_key(&remote, &remote.base_url, false));
+        assert!(should_send_api_key(&remote, &remote.base_url, false, false));
     }
 
     #[test]
@@ -891,6 +1203,7 @@ mod tests {
         let config = LlmConfig {
             fallbacks: vec![LlmEndpoint {
                 base_url: "http://127.0.0.1:11434/v1".into(),
+                protocol: None,
                 model: None,
                 backend: None,
                 api_key: None,
@@ -916,6 +1229,7 @@ mod tests {
             let _ = socket.read(&mut request).await.unwrap();
             let body = concat!(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"fallback-ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"prompt_tokens_details\":{\"cached_tokens\":96,\"cache_write_tokens\":40},\"completion_tokens\":2}}\n\n",
                 "data: [DONE]\n\n"
             );
             let response = format!(
@@ -931,7 +1245,8 @@ mod tests {
             backend: LlmBackend::OpenAiCompatible,
             fallbacks: vec![LlmEndpoint {
                 base_url: format!("http://{address}/v1"),
-                model: None,
+                protocol: None,
+                model: Some("fallback-model".into()),
                 backend: Some(LlmBackend::OpenAiCompatible),
                 api_key: None,
                 api_key_env: None,
@@ -945,19 +1260,142 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.text, "fallback-ok");
+        assert_eq!(result.usage.model, "fallback-model");
+        assert_eq!(result.usage.input_tokens, Some(150));
+        assert_eq!(result.usage.cache_read_tokens, Some(96));
+        assert_eq!(result.usage.cache_write_tokens, Some(40));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fallback_uses_its_own_protocol_family_and_usage() {
+        use crate::{LlmProtocol, LlmRequestOptions, ModelFamily};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        for (primary, fallback, backend, model) in [
+            (
+                LlmProtocol::Responses,
+                LlmProtocol::ChatCompletions,
+                LlmBackend::Kei,
+                "gemini-3.8-flash",
+            ),
+            (
+                LlmProtocol::ChatCompletions,
+                LlmProtocol::Responses,
+                LlmBackend::OpenAiCompatible,
+                "gpt-6.2-custom",
+            ),
+            (
+                LlmProtocol::ChatCompletions,
+                LlmProtocol::ChatCompletions,
+                LlmBackend::Kei,
+                "deepseek-chat",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}/v1", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for attempt in 0..2 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut headers = String::new();
+                    let mut length = None;
+                    loop {
+                        let mut line = String::new();
+                        assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((_, n)) =
+                            line.to_ascii_lowercase().split_once("content-length:")
+                        {
+                            length = Some(n.trim().parse::<usize>().unwrap());
+                        }
+                        headers.push_str(&line);
+                    }
+                    let mut buffer = vec![0; length.unwrap()];
+                    socket.read_exact(&mut buffer).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+                    if attempt == 0 {
+                        assert_eq!(request["prompt_cache_key"], "request-primary-only");
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    assert!(!headers.to_ascii_lowercase().contains("\r\nauthorization:"));
+                    assert!(request.get("prompt_cache_key").is_none(), "{request}");
+                    assert!(request.get("prompt_cache_retention").is_none());
+                    assert_eq!(request["model"], model);
+                    let payload = if fallback == LlmProtocol::ChatCompletions {
+                        assert!(headers.starts_with("POST /v1/chat/completions "));
+                        assert!(request["messages"].is_array() && request.get("input").is_none());
+                        assert_eq!(request["stream_options"]["include_usage"], true);
+                        json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+                            "usage":{"prompt_tokens":200,"prompt_tokens_details":{"cached_tokens":123}}})
+                    } else {
+                        assert!(headers.starts_with("POST /v1/responses "));
+                        assert!(request["input"].is_array() && request.get("messages").is_none());
+                        assert!(request.get("stream_options").is_none());
+                        assert_eq!(request["input"][0]["role"], "system");
+                        json!({"object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],
+                            "usage":{"input_tokens":200,"input_tokens_details":{"cached_tokens":123}}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",payload.len(),payload).as_bytes()).await.unwrap();
+                }
+            });
+            let mut route = LlmEndpoint::new(if fallback == LlmProtocol::ChatCompletions {
+                format!("{base}/chat/completions")
+            } else {
+                base.clone()
+            });
+            if fallback == LlmProtocol::Responses {
+                route.protocol = Some(fallback);
+            }
+            route.model = Some(model.into());
+            route.backend = Some(backend);
+            let client = super::DeepSeekClient::new(LlmConfig {
+                api_key: "local-test".into(), base_url:base, protocol:primary,
+                backend:LlmBackend::Kei, model:"private-deployment".into(), model_family:Some(ModelFamily::Gpt),
+                extra_body:Some(json!({"prompt_cache_key":"profile-primary-only","prompt_cache_retention":"24h"})),
+                fallbacks:vec![route], ..Default::default()
+            }).unwrap();
+            client.set_send_local_api_key(false);
+            let (tx, _rx) = tokio::sync::mpsc::channel(20);
+            let result = client
+                .stream_chat_cancellable_with_options(
+                    &[ChatMessage::system("persistent"), ChatMessage::user("go")],
+                    &[],
+                    tx,
+                    None,
+                    Some(LlmRequestOptions {
+                        cache_scope: Some("session-1".into()),
+                        extra_body: Some(json!({"prompt_cache_key":"request-primary-only"})),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.text, "ok");
+            assert_eq!(result.usage.model, model);
+            assert_eq!(result.usage.protocol, fallback);
+            assert_eq!(result.usage.cache_read_tokens, Some(123));
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
     async fn non_stream_json_response_is_projected_to_events() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let response = super::assemble_non_stream_response(
-            r#"{"choices":[{"message":{"content":"json-ok"},"finish_reason":"stop"}]}"#,
+            r#"{"model":"kimi","choices":[{"message":{"content":"json-ok"},"usage":{"cached_tokens":17},"finish_reason":"stop"}],"usage":{"prompt_tokens":24}}"#,
             tx,
+            "local",
         )
         .await
         .unwrap();
         assert_eq!(response.text, "json-ok");
+        assert_eq!(response.usage.model, "kimi");
+        assert_eq!(response.usage.cache_read_tokens, Some(17));
+        assert_eq!(response.usage.input_tokens, Some(24));
+        assert_eq!(response.usage.cache_write_tokens, None);
         assert!(matches!(rx.recv().await, Some(LlmEvent::TextDelta(text)) if text == "json-ok"));
         assert!(matches!(
             rx.recv().await,
@@ -1059,7 +1497,7 @@ mod tests {
             }]},"finish_reason":reason}]})
             .to_string();
             let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-            let response = super::assemble_non_stream_response(&payload, tx)
+            let response = super::assemble_non_stream_response(&payload, tx, "local")
                 .await
                 .unwrap();
             assert_eq!(response.parsed_tool_calls().unwrap().len(), 1);

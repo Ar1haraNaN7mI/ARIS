@@ -70,7 +70,15 @@ async fn cli_preserves_stream_final_message_and_native_exit_status_across_attemp
                 wait.await.unwrap();
             }
             let delta = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":text},"finish_reason":"stop"}]});
-            let body = format!("data: {delta}\n\ndata: [DONE]\n\n");
+            let usage = if text == "Ordinary answer." {
+                let receipt = json!({"choices":[], "model":"metered-fixture", "usage":{
+                    "prompt_tokens":200, "prompt_tokens_details":{"cached_tokens":160, "cache_write_tokens":32}
+                }});
+                format!("data: {receipt}\n\n")
+            } else {
+                String::new()
+            };
+            let body = format!("data: {delta}\n\n{usage}data: [DONE]\n\n");
             let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             io.get_mut().write_all(response.as_bytes()).await.unwrap();
         }
@@ -170,6 +178,28 @@ async fn cli_preserves_stream_final_message_and_native_exit_status_across_attemp
     );
     assert_eq!(fs::read_to_string(&last).unwrap(), "Ordinary answer.");
     server.await.unwrap();
+    let stats = cli(&workspace, &endpoint, &["cache-stats", "--json"]).await;
+    assert!(
+        stats.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stats.stderr)
+    );
+    let groups: Vec<Value> = serde_json::from_slice(&stats.stdout).unwrap();
+    let observed = groups
+        .iter()
+        .find(|r| r["model"] == "metered-fixture")
+        .unwrap();
+    assert_eq!(observed["requests"], 1);
+    assert_eq!(observed["measured_requests"], 1);
+    assert_eq!(observed["cache_hit_rate"], 0.8);
+    assert_eq!(observed["cache_write_tokens"], 32);
+    let unknown = groups
+        .iter()
+        .find(|r| r["model"] == "local-fixture")
+        .unwrap();
+    assert_eq!(unknown["requests"], 4);
+    assert!(unknown["cache_hit_rate"].is_null());
+    assert!(unknown["cache_read_tokens"].is_null());
     config["agent"]["max_steps_per_turn"] = 0.into();
     fs::write(
         workspace.join(".aris/config.toml"),

@@ -593,6 +593,7 @@ mod tests {
         });
         session.write().append(SessionEvent::AssistantMessage {
             provider_items: None,
+            replay_route: None,
             id: "assistant".into(),
             text: "完整回复".into(),
             reasoning: Some("reasoning".into()),

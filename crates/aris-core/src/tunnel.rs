@@ -602,6 +602,15 @@ fn has_pending_work(tunnel: &AgentTunnel) -> bool {
         .any(|message| needs_attention(tunnel, message))
 }
 
+/// Only actionable messages that earned a scheduler turn receive closeout time.
+pub(crate) fn pending_peer_turn(team: &Team, peer: &str) -> bool {
+    team.tunnels.iter().any(|tunnel| {
+        tunnel.messages.iter().any(|message| {
+            message.to == peer && message.resumed_at.is_some() && needs_attention(tunnel, message)
+        })
+    })
+}
+
 /// Ending an unattended request must leave the opposite participant's ongoing work usable.
 fn end_followups(tunnel: &mut AgentTunnel, messages: &[String], reason: &str) {
     if messages.is_empty() || tunnel.status != "open" {

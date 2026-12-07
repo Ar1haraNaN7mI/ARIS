@@ -1,5 +1,6 @@
 //! OpenAI Responses wire adapter for KEI gateways exposing /responses.
 //! This is an API-key transport, not a Codex CLI login/session implementation.
+use crate::transport::{cancelled, read_json_body, stream_error, ModelProgress};
 use crate::{
     AssembledResponse, ChatMessage, ContentPart, FinishReason, FunctionCallDelta, LlmConfig,
     LlmError, LlmEvent, LlmRequestOptions, Role, ToolCallDelta, ToolSpec,
@@ -20,15 +21,38 @@ pub(crate) fn response_url(base: &str) -> String {
     }
 }
 
-fn request_body(
+pub(crate) fn request_body(
     config: &LlmConfig,
     messages: &[ChatMessage],
     tools: &[ToolSpec],
     options: Option<&LlmRequestOptions>,
 ) -> Value {
+    let family = crate::cache::route_family(
+        config.backend,
+        &config.base_url,
+        &config.model,
+        config.model_family,
+    );
+    let modern_gpt = crate::cache::has_developer_cache_boundary(family, &config.model);
+    let transient_index = options
+        .and_then(|o| o.turn_context_index)
+        .filter(|_| crate::cache::is_gpt_at_least(family, &config.model, (6, 2)))
+        .filter(|&i| messages.get(i).is_some_and(|m| m.role == Role::User));
     let mut input = Vec::new();
-    for message in messages {
-        if let Some(items) = &message.provider_items {
+    let mut opening = true;
+    let mut developer_boundary = None;
+    let mut user_boundary = None;
+    let route = config.replay_route();
+    for (index, message) in messages.iter().enumerate() {
+        if Some(index) == transient_index {
+            continue;
+        }
+        opening &= message.role == Role::System;
+        if let Some(items) = message
+            .provider_items
+            .as_ref()
+            .filter(|_| message.can_replay_reasoning(&route, &config.model))
+        {
             input.extend(
                 items
                     .iter()
@@ -41,6 +65,7 @@ fn request_body(
             continue;
         }
         let role = match message.role {
+            Role::System if opening && modern_gpt => "developer",
             Role::System => "system",
             Role::User => "user",
             Role::Assistant => "assistant",
@@ -61,6 +86,13 @@ fn request_body(
             if message.role == Role::Assistant {
                 input.push(json!({"role":role,"content":message.text()}));
             } else {
+                if role == "developer" {
+                    developer_boundary = Some(input.len());
+                } else if role == "user"
+                    && Some(index) != options.and_then(|o| o.turn_context_index)
+                {
+                    user_boundary.get_or_insert(input.len());
+                }
                 input.push(json!({"role":role,"content":content}));
             }
         }
@@ -72,6 +104,11 @@ fn request_body(
     }
     let mut body = json!({"model":config.model,"input":input,"stream":true,"store":false,"include":["reasoning.encrypted_content"],
         "max_output_tokens":options.and_then(|o| o.max_tokens).unwrap_or(config.max_tokens)});
+    if let Some(index) = transient_index {
+        // GPT-6.2 processes request-local instructions after the reusable
+        // conversation. Never move the actual user's message or tool result.
+        body["instructions"] = json!(messages[index].text());
+    }
     // Reasoning deployments often reject temperature. The field is optional in
     // Responses, so send it only for profiles explicitly running without thinking.
     if !options.and_then(|o| o.thinking).unwrap_or(config.thinking) {
@@ -113,104 +150,59 @@ fn request_body(
             }
         }
     }
+    if config.auto_protocol && config.is_kei_gpt() {
+        crate::cache::normalize_auto_responses_fields(&mut body);
+    }
+    // The KEI Codex route rejects explicit breakpoints even on GPT-6.2 Sol.
+    if modern_gpt
+        && options.and_then(|o| o.cache_scope.as_ref()).is_some()
+        && config.backend != crate::LlmBackend::Kei
+        && reqwest::Url::parse(&config.base_url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("api.openai.com")
+                && url.port().is_none()
+        })
+        && body["prompt_cache_options"]["mode"] != "explicit"
+    {
+        for index in [developer_boundary, user_boundary].into_iter().flatten() {
+            if let Some(part) = body["input"][index]["content"]
+                .as_array_mut()
+                .and_then(|parts| parts.iter_mut().rfind(|part| part["type"] == "input_text"))
+            {
+                part["prompt_cache_breakpoint"] = json!({"mode":"explicit"});
+            }
+        }
+    }
+    crate::cache::apply(
+        &mut body,
+        crate::LlmProtocol::Responses,
+        family,
+        options.and_then(|o| o.cache_scope.as_deref()),
+        &config.base_url,
+        &config.model,
+        &config.api_key,
+    );
     body
 }
 
-async fn cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
-    if let Some(receiver) = cancel {
-        loop {
-            if *receiver.borrow() {
-                return;
-            }
-            if receiver.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }
-    } else {
-        std::future::pending::<()>().await;
-    }
-}
-
-pub(crate) async fn stream(
-    http: &reqwest::Client,
-    config: LlmConfig,
-    messages: &[ChatMessage],
-    tools: &[ToolSpec],
+pub(crate) async fn consume(
+    response: reqwest::Response,
+    model: String,
     tx: mpsc::Sender<LlmEvent>,
     mut cancel: Option<watch::Receiver<bool>>,
-    options: Option<LlmRequestOptions>,
-    send_local_key: bool,
+    progress_timeout: std::time::Duration,
 ) -> Result<AssembledResponse, LlmError> {
-    let mut candidates = vec![config.clone()];
-    for endpoint in &config.fallbacks {
-        let mut fallback = config.clone();
-        fallback.base_url = endpoint.base_url.clone();
-        fallback.model = endpoint
-            .model
-            .clone()
-            .unwrap_or_else(|| config.model.clone());
-        fallback.backend = endpoint.backend.unwrap_or(config.backend);
-        fallback.api_key = endpoint
-            .api_key
-            .clone()
-            .or_else(|| {
-                endpoint
-                    .api_key_env
-                    .as_deref()
-                    .and_then(|name| std::env::var(name).ok())
-            })
-            .unwrap_or_else(|| config.api_key.clone());
-        if endpoint.extra_body.is_some() {
-            fallback.extra_body = endpoint.extra_body.clone();
-        }
-        candidates.push(fallback);
-    }
-    let mut response = None;
-    let mut error = LlmError::Http("No Responses endpoint configured".into());
-    for candidate in candidates {
-        if candidate.backend.requires_api_key() && candidate.api_key.trim().is_empty() {
-            error = LlmError::MissingApiKey;
-            continue;
-        }
-        let url = response_url(&candidate.base_url);
-        let mut request =
-            http.post(&url)
-                .json(&request_body(&candidate, messages, tools, options.as_ref()));
-        let local = reqwest::Url::parse(&url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .is_some_and(|h| {
-                h == "localhost" || h == "::1" || h == "[::1]" || h.starts_with("127.")
-            });
-        if !candidate.api_key.is_empty() && (!local || send_local_key) {
-            request = request.bearer_auth(&candidate.api_key);
-        }
-        let sent = tokio::select! { result = request.send() => result, _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())) };
-        match sent {
-            Ok(value) if value.status().is_success() => {
-                response = Some(value);
-                break;
-            }
-            Ok(value) => {
-                error = LlmError::Api(format!("Responses endpoint returned {}", value.status()));
-            }
-            Err(value) => {
-                error = LlmError::Http(value.to_string());
-            }
-        }
-    }
-    let response = response.ok_or(error)?;
+    let mut usage = crate::ModelUsage::new(&model, crate::LlmProtocol::Responses);
     if response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("application/json"))
     {
-        let value: Value = tokio::select! {
-            value = response.json() => value.map_err(|e|LlmError::Api(e.to_string()))?,
-            _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into()))
-        };
-        let result = assemble(&value)?;
+        let body = read_json_body(response, &mut cancel, progress_timeout).await?;
+        let value: Value = serde_json::from_slice(&body)
+            .map_err(|error| LlmError::Api(format!("Invalid Responses JSON: {error}")))?;
+        let result = assemble(&value, usage)?;
         emit_complete(&result, &tx).await;
         return Ok(result);
     }
@@ -218,21 +210,49 @@ pub(crate) async fn stream(
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls: BTreeMap<usize, ToolCallDelta> = BTreeMap::new();
+    let mut progress = ModelProgress::new(progress_timeout);
     loop {
-        let next = tokio::select! { item=stream.next() => item, _=cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())) };
+        let next = tokio::select! {
+            biased;
+            _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
+            error = progress.expired() => return Err(error),
+            item = stream.next() => item,
+        };
         let Some(event) = next else {
             return Err(LlmError::Api(
                 "Responses stream ended before a terminal response event".into(),
             ));
         };
-        let event = event.map_err(|e| LlmError::Http(e.to_string()))?;
+        let event = event.map_err(stream_error)?;
         let value: Value = serde_json::from_str(&event.data)
             .map_err(|e| LlmError::Api(format!("Invalid Responses event: {e}")))?;
-        match value
+        let kind = value
             .get("type")
             .and_then(Value::as_str)
-            .unwrap_or(&event.event)
+            .unwrap_or(&event.event);
+        // Native tools can deliver typed progress (e.g. partial image data)
+        // even when they don't produce an assistant text delta.
+        if (kind.ends_with(".delta") && value["delta"].as_str().is_some_and(|s| !s.is_empty()))
+            || (kind.ends_with(".partial_image")
+                && value["partial_image_b64"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()))
+            || (matches!(
+                kind,
+                "response.output_item.added" | "response.output_item.done"
+            ) && value["item"].is_object())
         {
+            progress.advance();
+        }
+        match kind {
+            "response.created" | "response.in_progress" => {
+                let response = &value["response"];
+                usage.observe(
+                    response["model"].as_str(),
+                    &response["usage"],
+                    &response["usageMetadata"],
+                );
+            }
             "response.output_text.delta" => {
                 let delta = value["delta"].as_str().unwrap_or_default();
                 text.push_str(delta);
@@ -269,7 +289,7 @@ pub(crate) async fn stream(
                     .push_str(value["delta"].as_str().unwrap_or_default());
             }
             "response.completed" | "response.incomplete" => {
-                let mut result = assemble(&value["response"])?;
+                let mut result = assemble(&value["response"], usage)?;
                 if result.text.is_empty() {
                     result.text = text.clone();
                 }
@@ -280,7 +300,10 @@ pub(crate) async fn stream(
                     result.tool_calls = calls.into_values().collect();
                 }
                 if result.finish_reason == FinishReason::Length && !result.tool_calls.is_empty() {
-                    return Err(LlmError::IncompleteToolCalls(result.tool_calls));
+                    return Err(LlmError::IncompleteToolCalls(
+                        result.tool_calls,
+                        Box::new(result.usage),
+                    ));
                 }
                 if !result.tool_calls.is_empty() && result.finish_reason != FinishReason::Length {
                     result.finish_reason = FinishReason::ToolCalls;
@@ -297,9 +320,15 @@ pub(crate) async fn stream(
                 return Ok(result);
             }
             "response.failed" | "error" => {
-                return Err(LlmError::Api(
-                    "Responses API reported a failed response; inspect the gateway request log"
-                        .into(),
+                let response = value.get("response").unwrap_or(&value);
+                usage.observe(
+                    response["model"].as_str(),
+                    &response["usage"],
+                    &response["usageMetadata"],
+                );
+                return Err(LlmError::ResponseError(
+                    "Responses API reported a failed response; inspect the gateway request log",
+                    Box::new(usage),
                 ));
             }
             _ => {}
@@ -307,14 +336,24 @@ pub(crate) async fn stream(
     }
 }
 
-fn assemble(value: &Value) -> Result<AssembledResponse, LlmError> {
+fn assemble(value: &Value, mut usage: crate::ModelUsage) -> Result<AssembledResponse, LlmError> {
+    usage.observe(
+        value["model"].as_str(),
+        &value["usage"],
+        &value["usageMetadata"],
+    );
     if value.get("error").is_some_and(|v| !v.is_null()) || value["status"] == "failed" {
-        return Err(LlmError::Api("Responses API returned an error".into()));
+        return Err(LlmError::ResponseError(
+            "Responses API returned an error",
+            Box::new(usage),
+        ));
     }
-    let output = value
-        .get("output")
-        .and_then(Value::as_array)
-        .ok_or_else(|| LlmError::Api("Responses payload has no output array".into()))?;
+    let Some(output) = value.get("output").and_then(Value::as_array) else {
+        return Err(LlmError::ResponseError(
+            "Responses payload has no output array",
+            Box::new(usage),
+        ));
+    };
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
@@ -355,7 +394,7 @@ fn assemble(value: &Value) -> Result<AssembledResponse, LlmError> {
         FinishReason::Stop
     };
     if finish_reason == FinishReason::Length && !tool_calls.is_empty() {
-        return Err(LlmError::IncompleteToolCalls(tool_calls));
+        return Err(LlmError::IncompleteToolCalls(tool_calls, Box::new(usage)));
     }
     let provider_items: Vec<Value> = output
         .iter()
@@ -363,6 +402,8 @@ fn assemble(value: &Value) -> Result<AssembledResponse, LlmError> {
         .cloned()
         .collect();
     Ok(AssembledResponse {
+        usage,
+        replay_route: None,
         text,
         reasoning: if reasoning.is_empty() {
             None
@@ -433,6 +474,138 @@ mod tests {
         );
         assert!(body.get("temperature").is_none());
     }
+    #[test]
+    fn modern_gpt_preserves_the_initial_developer_cache_boundary_across_turns() {
+        let mut config = LlmConfig {
+            backend: crate::LlmBackend::Kei,
+            model: "gpt-6.2-sol".into(),
+            protocol: crate::LlmProtocol::Responses,
+            ..Default::default()
+        };
+        let options = LlmRequestOptions {
+            cache_scope: Some("same-session".into()),
+            ..Default::default()
+        };
+        let mut history = vec![
+            ChatMessage::system("persistent policy"),
+            ChatMessage::user("first"),
+        ];
+        let warm = request_body(&config, &history, &[], Some(&options));
+        history.push(ChatMessage::assistant("answer"));
+        history.push(ChatMessage::user("follow-up"));
+        let next = request_body(&config, &history, &[], Some(&options));
+        assert_eq!(warm["input"][0]["role"], "developer");
+        assert_eq!(warm["input"], json!(next["input"].as_array().unwrap()[..2]));
+        assert_eq!(next["prompt_cache_key"], warm["prompt_cache_key"]);
+        assert!(next["prompt_cache_key"].is_string());
+        assert!(next.get("instructions").is_none());
+        for name in ["gpt-4o", "gpt-5.5", "gemini-3.8-flash", "grok-4"] {
+            config.model = name.into();
+            assert_eq!(
+                request_body(&config, &history, &[], Some(&options))["input"][0]["role"],
+                "system"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_turn_guidance_keeps_the_original_question_in_the_reusable_history() {
+        let mut config = LlmConfig {
+            backend: crate::LlmBackend::Kei,
+            model: "gpt-6.2-sol".into(),
+            ..Default::default()
+        };
+        let original =
+            "ARIS context for the preceding request (routing, recalled notes and verification).";
+        let history = [
+            ChatMessage::system("persistent policy"),
+            ChatMessage::user(original),
+            ChatMessage::user("runtime notes"),
+        ];
+        let options = LlmRequestOptions {
+            turn_context_index: Some(2),
+            ..Default::default()
+        };
+        let body = request_body(&config, &history, &[], Some(&options));
+        assert_eq!(body["input"].as_array().unwrap().len(), 2);
+        assert_eq!(body["input"][1]["role"], "user");
+        assert_eq!(body["input"][1]["content"][0]["text"], original);
+        assert_eq!(body["instructions"], "runtime notes");
+
+        for model in ["gpt-5.6", "gemini-3.8-flash"] {
+            config.model = model.into();
+            let body = request_body(&config, &history, &[], Some(&options));
+            assert!(body.get("instructions").is_none());
+            assert_eq!(body["input"][2]["content"][0]["text"], "runtime notes");
+        }
+    }
+
+    #[test]
+    fn explicit_breakpoints_only_mark_reusable_text_on_direct_openai() {
+        let mut config = LlmConfig {
+            backend: crate::LlmBackend::OpenAiCompatible,
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-5.6".into(),
+            ..Default::default()
+        };
+        let history = [
+            ChatMessage::system("base"),
+            ChatMessage::system("policy"),
+            ChatMessage::user("transient routing instruction"),
+            ChatMessage::user("initial brief"),
+            ChatMessage::assistant("first answer"),
+            ChatMessage::user("follow-up"),
+        ];
+        let options = LlmRequestOptions {
+            cache_scope: Some("same conversation".into()),
+            turn_context_index: Some(2),
+            ..Default::default()
+        };
+        let first = request_body(&config, &history[..4], &[], Some(&options));
+        let warm = request_body(&config, &history, &[], Some(&options));
+        assert_eq!(
+            first["input"],
+            json!(warm["input"].as_array().unwrap()[..4])
+        );
+        let mode =
+            |i: usize| warm["input"][i]["content"][0]["prompt_cache_breakpoint"]["mode"].as_str();
+        assert_eq!(mode(1), Some("explicit"));
+        assert_eq!(mode(3), Some("explicit"));
+        for i in [0, 2, 5] {
+            assert_eq!(mode(i), None);
+        }
+        assert!(warm.get("prompt_cache_options").is_none());
+        for (backend, url, model) in [
+            (
+                crate::LlmBackend::Kei,
+                "https://kei-code.com/v1",
+                "gpt-6.2-sol",
+            ),
+            (
+                crate::LlmBackend::Kei,
+                "https://private.example/v1",
+                "gpt-6.2-sol",
+            ),
+            (
+                crate::LlmBackend::OpenAiCompatible,
+                "https://api.openai.com.example/v1",
+                "gpt-6.2-sol",
+            ),
+            (
+                crate::LlmBackend::OpenAiCompatible,
+                "https://api.openai.com/v1",
+                "gpt-5.5",
+            ),
+        ] {
+            config.backend = backend;
+            config.model = model.into();
+            config.base_url = url.into();
+            assert!(!request_body(&config, &history, &[], Some(&options))
+                .to_string()
+                .contains("prompt_cache_breakpoint"));
+        }
+    }
+
     #[tokio::test]
     async fn streams_real_http_function_calls() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -445,8 +618,9 @@ mod tests {
             let request = String::from_utf8_lossy(&request[..n]);
             assert!(request.starts_with("POST /v1/responses"));
             assert!(request.contains("upstream-test"));
-            let done = json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"call_a","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}]}});
-            let body = format!("data: {}\n\n", done);
+            let progress = json!({"type":"response.in_progress","response":{"model":"upstream-version","usage":{"input_tokens":150}}});
+            let done = json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":30}},"output":[{"type":"function_call","call_id":"call_a","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}]}});
+            let body = format!("data: {progress}\n\ndata: {done}\n\n");
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
         });
         let config = LlmConfig {
@@ -462,6 +636,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.parsed_tool_calls().unwrap()[0].1, "read_file");
+        assert_eq!(result.usage.model, "upstream-version");
+        assert_eq!(result.usage.cache_read_tokens, Some(100));
+        assert_eq!(result.usage.cache_write_tokens, Some(30));
+        assert_eq!(result.usage.input_tokens, Some(150));
         assert_eq!(result.finish_reason, FinishReason::ToolCalls);
         server.await.unwrap();
     }
@@ -472,7 +650,8 @@ mod tests {
             {"type":"reasoning","id":"rs_one","summary":[],"encrypted_content":"opaque-fixture"},
             {"type":"function_call","call_id":"call_one","name":"read_file","arguments":"{}"}
         ]});
-        let response = assemble(&output).unwrap();
+        let new_meter = || crate::ModelUsage::new("gpt", crate::LlmProtocol::Responses);
+        let response = assemble(&output, new_meter()).unwrap();
         let assistant = response.as_assistant_message();
         assert!(!serde_json::to_string(&assistant)
             .unwrap()
@@ -488,7 +667,7 @@ mod tests {
         assert_eq!(body["input"][2]["type"], "function_call_output");
         let mut incomplete = output;
         incomplete["status"] = json!("incomplete");
-        assert!(assemble(&incomplete).is_err());
+        assert!(assemble(&incomplete, new_meter()).is_err());
     }
 
     #[tokio::test]

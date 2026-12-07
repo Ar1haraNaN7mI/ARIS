@@ -60,7 +60,27 @@ $env:KEI_API_KEY = "你的 API Key"
 aris models
 ```
 
-在设置里为档案填写返回的精确 ID，并选择 `chat_completions` 或 `responses`。GPT/Codex 在这里指通过 KEI 调用的模型，不是托管 Codex CLI 订阅登录。模型是否支持工具、图像及对应协议，取决于实际通道。
+在设置里为档案填写 KEI 返回的模型 ID。新建档案默认自动选协议，导入档案沿用 KEI 提供的协议。在「API 协议」里也可以手动选 Chat Completions 或 Responses。工具和图像能力由实际模型通道决定。
+
+### 上下文缓存与用量
+
+继续同一个会话或泳道时，ARIS 会带上历史消息和工具结果。系统规则、角色说明和工具顺序保持稳定，每轮检索到的记忆与技能建议放在本轮上下文。切换模型时，新模型可以接着读原对话和工具回执，并在自己的通道上积累缓存。新产生的模型专属推理数据只在原模型、原接口和原凭据下回放。
+
+| 模型 | ARIS 的默认策略 |
+| --- | --- |
+| GPT / Codex | KEI 档案自动优先选 Responses。对支持开发者消息缓存的模型，稳定指令放在输入开头；GPT-6.2 及以后把本轮建议放在历史之后。会话使用固定路由键。显式选过 Chat 的档案可以在设置里改为自动。[OpenAI 缓存规则](https://developers.openai.com/api/docs/guides/prompt-caching) |
+| Grok | 同一泳道复用会话路由键，与稳定的消息前缀配合。[Grok 缓存路由](https://docs.grok.com/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits) |
+| Gemini | 使用模型的隐式上下文缓存。共享文档和历史在前，变化的提问在后。生效的输入长度门槛取决于模型。[Gemini 缓存说明](https://ai.google.dev/gemini-api/docs/caching) |
+| DeepSeek | 复用相同的历史前缀和对话边界，读取上游报告的命中与未命中 token。[DeepSeek 缓存规则](https://api-docs.deepseek.com/guides/kv_cache/) |
+| GLM / Kimi | 沿用两家的自动前缀缓存，并从其兼容接口的用量回执读取命中数。[GLM 缓存说明](https://docs.z.ai/guides/capabilities/cache) · [Kimi 缓存说明](https://platform.kimi.ai/docs/guide/context-caching) |
+
+在工作区执行 `aris cache-stats` 可按模型和协议查看用量。用 `aris cache-stats --session <会话ID> --json` 检查单个会话。命中率按上游同时提供两项计数的请求计算，即缓存读取 token 总和除以对应输入 token 总和。输出会列出可计算的请求数，缺少读数时显示「未报告」。首次请求、前缀变化、缓存过期和 KEI 上游路由都会影响实际结果。
+
+### 模型等待与协作收尾
+
+模型 HTTP 连接默认最多等待 30 秒，等待下一批响应字节默认 240 秒。持续输出的长回答可以继续生成。如果网关一直只发保活心跳，默认在 900 秒没有模型进展后退出。可用 `ARIS_LLM_READ_TIMEOUT_SECS` 和 `ARIS_LLM_PROGRESS_TIMEOUT_SECS` 分别调整这两种等待。`ARIS_PLAN_TIMEOUT_SECS` 和 `ARIS_ADMIN_TIMEOUT_SECS` 分别设置建队规划和管理员一轮派工的总秒数，默认分别为 300 和 600。
+
+管理员创建的团队在普通运行时限即将结束时收到需要答复或交付的协作，可以使用团队共享的一段收尾时间，最多 180 秒。通知类消息继续只记入泳道。
 
 ## CLI 工作流
 

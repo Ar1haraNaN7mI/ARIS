@@ -187,6 +187,7 @@ mod tests {
         let mut session = Session::new();
         session.append(crate::session::SessionEvent::AssistantMessage {
             provider_items: None,
+            replay_route: None,
             id: Uuid::new_v4().to_string(),
             text: "done".into(),
             reasoning: None,

@@ -1545,6 +1545,7 @@ mod tests {
             text: answer.into(),
             reasoning: None,
             provider_items: None,
+            replay_route: None,
             at: chrono::Utc::now(),
         });
         session.append(SessionEvent::TurnEnd {
@@ -2426,6 +2427,7 @@ mod tests {
             text: "已据新事实修订正文。".into(),
             reasoning: None,
             provider_items: None,
+            replay_route: None,
             at: chrono::Utc::now(),
         });
         let revised = observed_tunnels(&[], &[closed.clone()], &session, "writer", "turn-1");

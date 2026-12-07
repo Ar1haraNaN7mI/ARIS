@@ -1,42 +1,11 @@
 //! Provider profiles sharing the operator's KEI gateway and credentials.
 //! A family is a display/routing label; it never invents a provider model ID.
 use anyhow::{bail, ensure, Context, Result};
+pub use aris_llm::ModelFamily;
 use aris_llm::{LlmBackend, LlmConfig, LlmProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelFamily {
-    Deepseek,
-    Grok,
-    Gemini,
-    Gpt,
-    Glm,
-    Kimi,
-}
-
-impl ModelFamily {
-    pub const ALL: [Self; 6] = [
-        Self::Deepseek,
-        Self::Grok,
-        Self::Gemini,
-        Self::Gpt,
-        Self::Glm,
-        Self::Kimi,
-    ];
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Deepseek => "deepseek",
-            Self::Grok => "grok",
-            Self::Gemini => "gemini",
-            Self::Gpt => "gpt",
-            Self::Glm => "glm",
-            Self::Kimi => "kimi",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelProfileConfig {
@@ -47,8 +16,8 @@ pub struct ModelProfileConfig {
     /// Exact upstream identifier returned by KEI /models or supplied by the operator.
     #[serde(default)]
     pub model: String,
-    #[serde(default)]
-    pub protocol: LlmProtocol,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<LlmProtocol>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -75,7 +44,7 @@ impl ModelProfileConfig {
             name: family.id().into(),
             family,
             model: model.into(),
-            protocol: LlmProtocol::ChatCompletions,
+            protocol: None,
             base_url: None,
             api_key_env: None,
             thinking: None,
@@ -132,17 +101,20 @@ impl ModelProfileConfig {
             "KEI credentials are missing; set {key_env} or run aris config set-api-key <KEY>"
         );
         Ok(LlmConfig {
+            model_family: Some(self.family),
             api_key,
             base_url,
             model,
             backend: LlmBackend::Kei,
-            protocol: self.protocol,
+            protocol: Default::default(),
+            auto_protocol: false,
             thinking: self.thinking.unwrap_or(defaults.thinking),
             max_tokens: self.max_tokens.unwrap_or(defaults.max_tokens),
             temperature: self.temperature.unwrap_or(defaults.temperature),
             extra_body: self.extra_body.clone(),
             fallbacks: Vec::new(),
-        })
+        }
+        .with_protocol(self.protocol))
     }
 
     fn validate(&self) -> Result<()> {
@@ -385,7 +357,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("credentials.env"), "KEI_API_KEY=fixture-key\n").unwrap();
         let mut profile = ModelProfileConfig::new(ModelFamily::Gpt, "actual-upstream-id");
-        profile.protocol = LlmProtocol::Responses;
+        profile.protocol = Some(LlmProtocol::Responses);
         profile.base_url = Some("https://gateway.example/v1".into());
         let defaults = LlmConfig::default();
         let resolved = profile
@@ -393,6 +365,24 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.model, "actual-upstream-id");
         assert_eq!(resolved.protocol, LlmProtocol::Responses);
+        assert!(!resolved.auto_protocol);
+        profile.protocol = Some(LlmProtocol::ChatCompletions);
+        assert_eq!(
+            profile
+                .resolve(&KeiConfig::default(), &defaults, &dir)
+                .unwrap()
+                .protocol,
+            LlmProtocol::ChatCompletions
+        );
+        profile.protocol = None;
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert!(saved.get("protocol").is_none());
+        let restored: ModelProfileConfig = serde_json::from_value(saved).unwrap();
+        let automatic = restored
+            .resolve(&KeiConfig::default(), &defaults, &dir)
+            .unwrap();
+        assert!(automatic.auto_protocol);
+        assert_eq!(automatic.protocol, LlmProtocol::Responses);
         assert_eq!(resolved.api_key, "fixture-key");
         assert_ne!(defaults.model, resolved.model);
         std::fs::remove_file(dir.join("credentials.env")).unwrap();

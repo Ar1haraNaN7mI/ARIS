@@ -144,6 +144,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug, Clone)]
 enum Commands {
+    /// Show provider-reported prompt cache use in this workspace
+    CacheStats {
+        /// Report only this session
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect the latest post-task workflow review and its history.
     Reviewer {
         #[arg(long, group = "subject")]
@@ -796,6 +804,37 @@ async fn run(cli: Cli) -> Result<()> {
     let config_path = cli.config.clone();
 
     match cli.command.clone() {
+        Some(Commands::CacheStats { session, json }) => {
+            let config = load_app_config(&workspace, config_path.as_ref())?;
+            let stats = aris_core::model_usage::cache_stats(&config.resolve_outer_home()?, &workspace, session.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+            } else if stats.is_empty() {
+                println!("当前范围还没有模型用量回执。");
+            } else {
+                for row in stats {
+                    let count = |tokens: Option<u64>| {
+                        tokens
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "未报告".into())
+                    };
+                    let rate = row
+                        .cache_hit_rate
+                        .map(|r| {
+                            format!(
+                                "{:.1}%（{} / {} 已计量输入 token）",
+                                r * 100.0,
+                                row.measured_cache_read_tokens,
+                                row.measured_input_tokens
+                            )
+                        })
+                        .unwrap_or_else(|| "未报告".into());
+                    println!("{} ({})  输入 {}  缓存读取 {}  缓存写入 {}  命中率 {}  可计算 {}/{} 份模型回执",
+                        row.model, serde_json::to_value(row.protocol)?.as_str().unwrap_or_default(),
+                        count(row.input_tokens), count(row.cache_read_tokens), count(row.cache_write_tokens), rate, row.measured_requests, row.requests);
+                }
+            }
+        }
         Some(Commands::Reviewer {
             team,
             task,

@@ -750,6 +750,8 @@ fn compact_trace(value: &Value) -> Value {
 }
 
 async fn model_assessment(
+    runtime: &Runtime,
+    session: &str,
     config: aris_llm::LlmConfig,
     facts: &BTreeMap<String, Value>,
     history: Value,
@@ -773,14 +775,28 @@ Compare relevant prior edits with their measured outcomes. Lead with what happen
     ];
     let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let request = client.stream_chat(&messages, &[], tx);
+        let options = aris_llm::LlmRequestOptions {
+            cache_scope: Some(aris_llm::prompt_cache_scope(
+                &runtime.workspace_root,
+                "workflow-review",
+            )),
+            ..Default::default()
+        };
+        let request =
+            client.stream_chat_cancellable_with_options(&messages, &[], tx, None, Some(options));
         let drain = async { while rx.recv().await.is_some() {} };
         let (res, ()) = tokio::join!(request, drain);
         res
     })
     .await
     .context("review timed out")?
+    .inspect_err(|error| {
+        if let Some(usage) = error.usage() {
+            runtime.record_model_usage(usage, "reviewer", Some(session));
+        }
+    })
     .context("review model request failed")?;
+    runtime.record_model_usage(&response.usage, "reviewer", Some(session));
     ensure!(
         response.tool_calls.is_empty() && response.finish_reason != aris_llm::FinishReason::Length,
         "review response incomplete"
@@ -890,7 +906,14 @@ async fn analyse(runtime: &Runtime, sub: &Subject, input: &Evidence) -> Analysis
     let note = match model_config(runtime) {
         Ok(Some(config)) => {
             model = config.model.clone();
-            match model_assessment(config, &input.facts, history(runtime, &sub.subject_kind)).await
+            match model_assessment(
+                runtime,
+                &sub.session_id,
+                config,
+                &input.facts,
+                history(runtime, &sub.subject_kind),
+            )
+            .await
             {
                 Ok(assessment) => {
                     return Analysis {

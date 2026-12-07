@@ -154,6 +154,15 @@ async fn probe(runtime: &Runtime) -> RpcResult {
     )
     .await;
     drain.abort();
+    if let Ok(transport) = &result {
+        let usage = match transport {
+            Ok(response) => Some(&response.usage),
+            Err(error) => error.usage(),
+        };
+        if let Some(usage) = usage {
+            runtime.record_model_usage(usage, "connection-test", None);
+        }
+    }
     match result {
         Ok(Ok(response)) if !response.text.trim().is_empty() => Ok(
             json!({"ok":true,"latency_ms":started.elapsed().as_millis(),"message":"已收到当前模型的真实回复；未发送聊天记录。"}),
@@ -271,6 +280,11 @@ mod tests {
         let result = probe(&runtime).await.unwrap();
         assert_eq!(result["ok"], true);
         server.await.unwrap();
+        let stats =
+            aris_core::model_usage::cache_stats(&runtime.outer_home, &runtime.workspace_root, None)
+                .unwrap();
+        assert_eq!(stats[0].requests, 1);
+        assert_eq!(stats[0].measured_requests, 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

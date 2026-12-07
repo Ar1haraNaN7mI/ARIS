@@ -417,7 +417,7 @@ pub fn assess(
 pub(crate) fn apply(
     runtime: &Runtime,
     class: EditFailure,
-    messages: &mut [aris_llm::ChatMessage],
+    messages: &mut Vec<aris_llm::ChatMessage>,
 ) -> Result<bool> {
     if !runtime.config.learn.enabled || !runtime.settings.read().memory_inject {
         return Ok(false);
@@ -431,16 +431,8 @@ pub(crate) fn apply(
     if !read(&dir)?.rules.get(&class).is_some_and(|r| r.active) {
         return Ok(false);
     }
-    for m in messages {
-        if m.role == aris_llm::Role::System {
-            if let Some(aris_llm::ContentPart::Text(body)) = &mut m.content {
-                body.push('\n');
-                body.push_str(class.advice());
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    messages.push(aris_llm::ChatMessage::user(class.advice()));
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -593,13 +585,17 @@ mod tests {
             .remove(0)
         };
         let uses_hint = || {
-            let mut msg = [
+            let mut msg = vec![
                 aris_llm::ChatMessage::system("base"),
                 aris_llm::ChatMessage::user("question"),
             ];
             let used = apply(&f.runtime, EditFailure::MissingAnchor, &mut msg).unwrap();
-            assert_eq!(msg[0].text().contains("read_file"), used);
+            assert_eq!(msg[0].text(), "base");
             assert_eq!(msg[1].text(), "question");
+            assert_eq!(
+                msg.get(2).is_some_and(|m| m.text().contains("read_file")),
+                used
+            );
             used
         };
         assert_eq!(learn("turn", "1", "chat-a", true, true).status, "proposed");

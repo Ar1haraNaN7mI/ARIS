@@ -50,6 +50,8 @@ pub enum SessionEvent {
         reasoning: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_items: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay_route: Option<String>,
         at: DateTime<Utc>,
     },
     /// Live/UI fidelity only — stripped from durable disk snapshots.
@@ -299,8 +301,12 @@ impl Session {
     pub fn derive_messages(&self, system: &str) -> Vec<ChatMessage> {
         let mut messages = Vec::with_capacity(self.events.len().min(64) + 1);
         messages.push(ChatMessage::system(system));
+        let mut original_model = None;
         for event in &self.events {
             match event {
+                SessionEvent::TurnStart { model_id, .. } => {
+                    original_model = model_id.as_deref();
+                }
                 SessionEvent::UserMessage { text, .. } => {
                     messages.push(ChatMessage::user(text.clone()));
                 }
@@ -308,11 +314,17 @@ impl Session {
                     text,
                     reasoning,
                     provider_items,
+                    replay_route,
                     ..
                 } => {
                     let mut msg = ChatMessage::assistant(text.clone());
                     msg.reasoning_content = reasoning.clone();
                     msg.provider_items = provider_items.clone();
+                    if reasoning.is_some() || provider_items.is_some() {
+                        msg.replay_route = replay_route
+                            .clone()
+                            .or_else(|| original_model.map(|m| format!("model:{m}")));
+                    }
                     messages.push(msg);
                 }
                 SessionEvent::ToolCall {

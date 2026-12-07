@@ -69,15 +69,11 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 Some(Value::String(value)) if !value.is_empty() => Some(value.as_str()),
                 _ => anyhow::bail!("agent_id must be a nonempty string or null"),
             };
-            let team = if params.get("cascade").and_then(Value::as_bool) == Some(true) {
-                runtime
-                    .teams
-                    .message(id, agent, string(params, "message")?)?
-            } else {
-                runtime
-                    .teams
-                    .chat_message(id, agent, string(params, "message")?)?
-            };
+            let cascade = params.get("cascade").and_then(Value::as_bool) == Some(true);
+            let team = runtime
+                .teams
+                .submit_followup(id, agent, string(params, "message")?, cascade)
+                .await?;
             if matches!(team.status.as_str(), "running" | "cancelling") {
                 json!({"accepted":true,"team":team})
             } else {

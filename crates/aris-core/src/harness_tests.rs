@@ -93,6 +93,7 @@ async fn fixture_with_learning(
     let mut kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei).unwrap();
     let mut profile =
         crate::ModelProfileConfig::new(crate::ModelFamily::Gpt, "local-subagent-fixture");
+    profile.protocol = Some(aris_llm::LlmProtocol::ChatCompletions);
     profile.id = "native".into();
     profile.base_url = Some(format!("http://{address}/v1"));
     kei.profiles.push(profile.clone());
@@ -133,6 +134,57 @@ async fn settled(runtime: &Runtime, id: &str) -> Team {
 }
 
 #[tokio::test]
+async fn changing_turn_guidance_preserves_the_previous_question_in_the_wire_prefix() {
+    let (fixture, mut rx, server) = fixture().await;
+    let runtime = &fixture.runtime;
+    let agent = crate::AgentLoop::new(runtime.clone());
+    let session = runtime.sessions.create();
+    let mut requests = Vec::new();
+    for (question, routing) in [
+        ("Describe the receipts.", "receipt-index"),
+        ("Which one was first?", "date-index"),
+    ] {
+        runtime.prompt.write().set_section("skills", routing);
+        let (tx, mut events) = mpsc::channel(256);
+        let _handle = agent
+            .run_turn(session.clone(), question.into(), tx)
+            .await
+            .unwrap();
+        let data = request(&mut rx).await;
+        requests.push(data.body.clone());
+        data.reply
+            .send("The records are available.".into())
+            .unwrap();
+        while let Some(event) = events.recv().await {
+            if matches!(event, crate::AgentEvent::Done) {
+                break;
+            }
+        }
+    }
+    let first = requests[0]["messages"].as_array().unwrap();
+    let second = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(first[0], second[0]);
+    assert_eq!(first[1], second[1]);
+    assert_eq!(first[1]["content"], "Describe the receipts.");
+    assert!(first[2]["content"]
+        .as_str()
+        .unwrap()
+        .contains("receipt-index"));
+    assert!(second.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .contains("date-index"));
+    assert!(!second.iter().any(|m| m["content"]
+        .as_str()
+        .is_some_and(|s| s.contains("receipt-index"))));
+    assert!(second
+        .iter()
+        .any(|m| m["role"] == "assistant" && m["content"] == "The records are available."));
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+    server.abort();
+}
+
+#[tokio::test]
 async fn workflow_review_changes_the_next_native_teams_first_wave() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let runtime = &fixture.runtime;
@@ -166,6 +218,7 @@ async fn workflow_review_changes_the_next_native_teams_first_wave() {
                     max_parallel: 2,
                     max_runtime_secs: 300,
                     finalization_window_secs: 0,
+                    peer_closeout_secs: 0,
                 });
                 Ok(())
             })
@@ -302,10 +355,15 @@ async fn native_workers_parallel_dependencies_direct_continuation_and_child_canc
     first.reply.send("analysis first".into()).unwrap();
     second.reply.send("analysis second".into()).unwrap();
     let third = request(&mut rx).await;
-    let input = third.body["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap();
-    assert!(input.contains("analysis first") && input.contains("analysis second"));
+    assert!(third.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |message| message["content"].as_str().is_some_and(|input| input
+                .contains("analysis first")
+                && input.contains("analysis second"))
+        ));
     third.reply.send("synthesis".into()).unwrap();
     let completed = settled(&runtime, &team.id).await;
     assert_eq!(completed.status, "completed");
@@ -613,7 +671,7 @@ fn worker_tool_reply(request: Request, call_id: &str, name: &str, args: Value) {
         .unwrap();
 }
 
-async fn real_tunnel_roundtrip(dependent: bool) {
+async fn real_tunnel_roundtrip(dependent: bool, late_peer: bool) {
     let (fixture, mut rx, server) = fixture().await;
     let runtime = fixture.runtime.clone();
     let mut final_agent = worker("c", &["a", "b"]);
@@ -635,6 +693,26 @@ async fn real_tunnel_roundtrip(dependent: bool) {
         )
         .unwrap();
     let a_session = team.agents[0].session_id.clone();
+    if late_peer {
+        runtime
+            .teams
+            .mutate(&team.id, |t| {
+                t.execution_budget = Some(TeamExecutionBudget {
+                    agent_ids: t.agents.iter().map(|a| a.id.clone()).collect(),
+                    max_agent_runs: 6,
+                    max_steps_per_agent: 6,
+                    max_tool_calls_per_agent: 6,
+                    max_tokens_per_step: 4096,
+                    max_parallel: 2,
+                    max_runtime_secs: 4,
+                    finalization_window_secs: 0,
+                    peer_closeout_secs: 6,
+                });
+                Ok(())
+            })
+            .unwrap();
+    }
+    let started = tokio::time::Instant::now();
     runtime.teams.start(runtime.clone(), &team.id).unwrap();
     let first = request(&mut rx).await;
     let (a, held_b) = if dependent {
@@ -710,6 +788,11 @@ async fn real_tunnel_roundtrip(dependent: bool) {
         .to_string()
         .contains("Confirmed: the denominator is 25"));
     assert!(worker_packet(&resumed_a)["agent_id"] == "a");
+    if late_peer {
+        // The acknowledged reply is already with A. Finish past the shared
+        // ordinary cutoff and verify both A and its final writer can publish.
+        tokio::time::sleep_until(started + Duration::from_millis(4400)).await;
+    }
     resumed_a
         .reply
         .send("Final analysis corrected using the peer's denominator.".into())
@@ -765,12 +848,17 @@ async fn real_tunnel_roundtrip(dependent: bool) {
 
 #[tokio::test]
 async fn native_tunnel_parallel_peer_and_late_reply_resume_original_worker_once() {
-    real_tunnel_roundtrip(false).await;
+    real_tunnel_roundtrip(false, false).await;
 }
 
 #[tokio::test]
 async fn native_tunnel_delivers_to_a_dependency_that_has_not_started() {
-    real_tunnel_roundtrip(true).await;
+    real_tunnel_roundtrip(true, false).await;
+}
+
+#[tokio::test]
+async fn late_peer_and_final_writer_finish_within_one_closeout_reserve() {
+    real_tunnel_roundtrip(true, true).await;
 }
 
 #[tokio::test]
@@ -1399,10 +1487,14 @@ async fn reviewer_learns_edit_recovery_from_independent_chats_and_guides_a_real_
         worker_tool_reply(ask, "initial", "edit_file", edit("outdated text"));
         let next = request(&mut rx).await;
         assert_eq!(
-            next.body["messages"][0]["content"]
-                .as_str()
+            next.body["messages"]
+                .as_array()
                 .unwrap()
-                .contains("edit_file mismatch just observed"),
+                .iter()
+                .any(|m| m["role"] == "user"
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|v| v.contains("edit_file mismatch just observed"))),
             i == 3
         );
         assert!(next.body["messages"]

@@ -57,7 +57,12 @@ model = "qwen2.5:14b"
 ```
 
 也可以用 `ARIS_LLM_FALLBACK_BASE_URLS` 传入逗号分隔的地址。每个 fallback 默认
-复用主模型、凭据和协议；需要不同模型或 backend 时使用上面的 TOML 形式。
+复用主模型和凭据。可为备用端点设置 `protocol = "responses"` 或
+`protocol = "chat_completions"`，也可用完整接口路径指定协议。
+自动选择时，KEI 的 GPT / Codex 优先走 Responses。网关在开始生成前返回
+HTTP 404、405 或 501 时，ARIS 才会在同一端点改用 Chat Completions。
+其他家族默认使用 Chat Completions，若主配置固定了协议，备用端点可沿用该协议。
+每个备用端点使用自己模型对应的缓存策略。
 远端 fallback 不要把密钥直接写入配置，可设置 `api_key_env = "MY_PROVIDER_KEY"`。
 为避免把 DeepSeek/OpenAI 密钥误发给本机 Ollama/llama.cpp，loopback 地址默认不带
 `Authorization`；本地网关确实启用鉴权时再设置 `ARIS_LLM_SEND_API_KEY=1`。
