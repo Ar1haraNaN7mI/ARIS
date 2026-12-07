@@ -11,6 +11,7 @@ switch --disable-learning disables learning, memory generation and memory inject
 """
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -64,6 +65,7 @@ def receipt_totals(receipts):
     complete = len(known) == len(receipts)
     return dict(requests=len(receipts), measured_requests=len(known),
                 measured_input_tokens=total, measured_cache_read_tokens=read,
+                measured_uncached_input_tokens=total - read,
                 hit_rate=read / total if complete and total else None)
 
 
@@ -73,6 +75,35 @@ def summarize(turns):
     if any(not t["receipts"] for t in turns):
         stats["hit_rate"] = None
     return stats
+
+
+def check_review(reports, session_id, receipts, expect_review):
+    """Match this CLI turn's new, durable chat report to an actual model receipt."""
+    calls = [r for r in receipts if r["stage"] == "reviewer"]
+    if not expect_review:
+        if reports or calls:
+            raise ValueError("Unexpected review during foreground-only comparison")
+        return None
+    if len(reports) != 1:
+        raise ValueError(f"Expected one new chat review, found {len(reports)}")
+    review = reports[0]
+    if not session_id or review.get("session_id") != session_id:
+        raise ValueError("Unexpected session on chat review")
+    model = review.get("model")
+    if (review.get("status") != "completed" or review.get("model_note")
+            or not model or not (review.get("summary") or "").strip()):
+        raise ValueError("Missing completed model review")
+    # Each turn runs in its own CLI process in an isolated workspace. A sole reviewer
+    # receipt can name the provider's resolved model while the report names its alias.
+    matches = calls if len(calls) == 1 else [r for r in calls if r.get("model") == model]
+    if len(matches) != 1 or not measured(matches[0]) or not matches[0].get("model"):
+        raise ValueError("Missing or ambiguous reviewer usage for the completed report")
+    elapsed = (datetime.fromisoformat(review["finished_at"])
+               - datetime.fromisoformat(review["completed_at"])).total_seconds()
+    if elapsed < 0:
+        raise ValueError("Review finished before the turn ended")
+    return dict(id=review["id"], model=model, provider_model=matches[0]["model"],
+                turn_end_to_review_s=round(elapsed, 3))
 
 
 def sample(binary, model, directory, questions, args):
@@ -98,6 +129,8 @@ def sample(binary, model, directory, questions, args):
     cli = [binary, "--config", str(cfg), "--workspace", str(workspace), "--sandbox", "read-only", "--ask-for-approval", "never"]
     turns = []
     session_id, offset = None, 0
+    review_dir = workspace / ".aris/workflow-reviews"
+    seen_reports = set()
     for n, (row, prompt) in enumerate(zip(ROWS, questions), 1):
         answer_file = directory / f"answer-{n}.txt"
         command = ["exec"] if n == 1 else ["exec-resume", "--last"]
@@ -130,6 +163,14 @@ def sample(binary, model, directory, questions, args):
                 turn.setdefault("error", "Missing or unexpected foreground model on usage receipt")
             if args.disable_learning and len(chat) != len(turn["receipts"]):
                 turn.setdefault("error", "Unexpected background call during foreground-only comparison")
+            report_paths = set(review_dir.glob("*/result.json"))
+            reports = [json.loads(path.read_text(encoding="utf-8")) for path in report_paths - seen_reports]
+            seen_reports = report_paths
+            try:
+                turn["review"] = check_review([r for r in reports if r.get("subject_kind") == "chat"],
+                                              session_id, turn["receipts"], not args.disable_learning)
+            except ValueError as exc:
+                turn.setdefault("error", str(exc))
         except subprocess.TimeoutExpired:
             turn["error"] = "ARIS exceeded the per-turn timeout"
         except (OSError, KeyError, ValueError) as exc:
@@ -172,6 +213,20 @@ def offline_check(questions):
     del sessions[0]["turns"][0]["receipts"][0]["cache_read_tokens"]
     if gate(sessions, "followups", 0.9)["passed"]:
         raise ValueError("Missing usage must invalidate the gate")
+    report = dict(id="job", session_id="session", status="completed", model="review-model",
+                  summary="复核完成", completed_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:00:01Z")
+    receipt = dict(stage="reviewer", model="review-model", input_tokens=80, cache_read_tokens=0)
+    if check_review([report], "session", [receipt], True)["turn_end_to_review_s"] != 1:
+        raise ValueError("Incorrect turn-end to review duration")
+    resolved = check_review([report], "session", [dict(receipt, model="resolved-model")], True)
+    if resolved["model"] != "review-model" or resolved["provider_model"] != "resolved-model":
+        raise ValueError("Review model alias lost")
+    for reports, calls in [([], [receipt]), ([report], []), ([dict(report, model_note="fallback")], [receipt])]:
+        try:
+            check_review(reports, "session", calls, True)
+        except ValueError:
+            continue
+        raise ValueError("Missing or fallback review must invalidate the model comparison")
     return digest
 
 

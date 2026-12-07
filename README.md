@@ -96,7 +96,7 @@ aris models
 
 KEI 的 GPT 泳道还会在 `x-codex-turn-metadata` 中发送稳定的会话和线程标识，让 Codex RS 号池能识别连续请求。KEI 的渠道路由键和号池的会话标识承担不同职责。用量事件会保存 KEI 请求 ID、Responses 的响应 ID，以及网关实际返回的 `x-gateway-request-id` 和不同的 `x-request-id`。遇到某轮缓存突然降到零，可用这些编号分别核查 KEI 账单、号池选用的账号与上游请求。比较版本时应同时记录全程命中率、续问命中率和每次续问未由缓存读取的 token 数。冷启动在短会话里占比尤其高。
 
-`python scripts/benchmark_prompt_cache.py` 会离线校验固定台账和计分规则。设置环境变量 `KEI_API_KEY` 后，加 `--live --model gpt-6.2-sol --output cache.json` 会调用 KEI，在两个空白会话中各核对六笔订单。默认按含首轮和后台 reviewer 的全程 token 加权验收 90%；使用 `--disable-learning --gate followups` 可复测同一台账的前台续问。两种模式都会列出全程和续问结果，答案错误或缺少用量回执时验收失败。
+`python scripts/benchmark_prompt_cache.py` 会离线校验固定台账和计分规则。设置环境变量 `KEI_API_KEY` 后，加 `--live --model gpt-6.2-sol --output cache.json` 会调用 KEI，在两个空白会话中各核对六笔订单。默认以全程输入 token 加权验收 90%，计入首轮、续问和后台复盘。每轮核对答案、落盘的模型复盘报告和对应的用量回执，并记录从答复结束到复盘完成的秒数。报告按前台与复盘分别列出缓存读取量和未命中量。使用 `--disable-learning --gate followups` 可单独验收前台续问。
 
 ### 模型等待与协作收尾
 
