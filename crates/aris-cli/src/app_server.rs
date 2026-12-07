@@ -434,6 +434,9 @@ async fn handle_request(
     if let Some(result) = crate::workspace_settings::dispatch(&runtime, method, &params).await {
         return result;
     }
+    if method == "extensions/install" {
+        return crate::harness_extensions::install(&runtime, &params).await;
+    }
     if let Some(result) = crate::harness_extensions::dispatch(&runtime, method, &params) {
         return result;
     }

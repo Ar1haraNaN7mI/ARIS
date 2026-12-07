@@ -10,209 +10,18 @@ import {
   ReloadIcon,
   StopIcon,
 } from "@radix-ui/react-icons";
-import Markdown from "react-markdown";
+import { Message, Reasoning, ToolActivity, Transcript } from "./chat/ChatTranscript";
+import { MountedCatalog } from "./extensions/MountedCatalog";
 import { Emblem } from "./Emblem";
 import { SettingsCenter } from "./SettingsCenter";
 import { useUiPreferences, shouldSend } from "./uiPreferences";
 import { unlockNotificationAudio } from "./notifications";
 import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
-import type { Activity, Bootstrap, Profile, SessionEvent } from "./types";
+import type { Bootstrap, Profile } from "./types";
 
 const labelSession = (name: string | null, id: string) =>
   name || `会话 ${id.slice(0, 8)}`;
-function Reasoning({ text }: { text: string }) {
-  return <details className="reasoning"><summary>模型思考</summary><pre>{text}</pre></details>;
-}
-function ToolActivity({ item }: { item: Activity }) {
-  const [preferences] = useUiPreferences();
-  return (
-    <details key={String(preferences.showToolDetails)} className="tool-activity" open={preferences.showToolDetails || undefined}>
-      <summary>
-        <span
-          className={`activity-dot ${item.finished ? (item.ok ? "ok" : "failed") : "working"}`}
-        />
-        <span>{item.name}</span>
-        <small>
-          {item.finished ? (item.ok ? "完成" : "未成功") : "运行中"}
-        </small>
-        <ChevronRightIcon />
-      </summary>
-      {item.text && <pre>{item.text}</pre>}
-    </details>
-  );
-}
-function Message({ role, text }: { role: "user" | "assistant"; text: string }) {
-  return (
-    <article className={`message ${role}`}>
-      <div className="message-label">
-        {role === "user" ? "YOU" : "ARIS"}
-        <span>{role === "user" ? "任务输入" : "回复"}</span>
-      </div>
-      <div className="message-body">
-        {role === "assistant" ? (
-          <Markdown
-            components={{
-              a: (props) => (
-                <a {...props} target="_blank" rel="noreferrer noopener" />
-              ),
-            }}
-          >
-            {text}
-          </Markdown>
-        ) : (
-          <p>{text}</p>
-        )}
-      </div>
-    </article>
-  );
-}
-function Transcript({ events }: { events: SessionEvent[] }) {
-  const [preferences] = useUiPreferences();
-  const results = new Map(
-    events
-      .filter((event) => event.type === "tool_result")
-      .map((event) => [event.call_id, event]),
-  );
-  return (
-    <>
-      {events.map((event) => {
-        if (event.type === "user_message" || event.type === "assistant_message")
-          return (
-            <div key={event.id}>
-              {event.reasoning && preferences.showThinking && <Reasoning text={event.reasoning} />}
-              <Message role={event.type === "user_message" ? "user" : "assistant"} text={event.text || ""} />
-            </div>
-          );
-        if (event.type === "tool_call") {
-          const result = results.get(event.call_id);
-          return (
-            <ToolActivity
-              key={event.id}
-              item={{
-                id: event.id,
-                kind: "tool",
-                name: event.name,
-                text:
-                  result?.content || JSON.stringify(event.arguments, null, 2),
-                ok: result?.ok,
-                finished: !!result,
-              }}
-            />
-          );
-        }
-        if (event.type === "system_note")
-          return (
-            <details className="system-note" key={event.id}>
-              <summary>运行时记录</summary>
-              <pre>{event.text}</pre>
-            </details>
-          );
-        return null;
-      })}
-    </>
-  );
-}
-function Catalog({ data, onClose }: { data: Bootstrap; onClose: () => void }) {
-  const [tab, setTab] = useState<"skills" | "plugins">("skills");
-  const [search, setSearch] = useState("");
-  const skills = data.skills.filter((item) =>
-    `${item.name} ${item.description}`
-      .toLowerCase()
-      .includes(search.toLowerCase()),
-  );
-  const plugins = data.plugins.filter((item) =>
-    item.name.toLowerCase().includes(search.toLowerCase()),
-  );
-  return (
-    <aside className="catalog" aria-label="本机能力目录">
-      <div className="catalog-heading">
-        <div>
-          <span className="eyebrow">LOCAL REGISTRY</span>
-          <h2>已挂载能力</h2>
-        </div>
-        <button
-          className="icon-button"
-          onClick={onClose}
-          aria-label="关闭能力目录"
-        >
-          <Cross1Icon />
-        </button>
-      </div>
-      <div className="catalog-tabs" role="tablist" aria-label="能力类型">
-        <button
-          role="tab"
-          aria-selected={tab === "skills"}
-          onClick={() => setTab("skills")}
-        >
-          Skills <b>{data.skills.length}</b>
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "plugins"}
-          onClick={() => setTab("plugins")}
-        >
-          Plugins <b>{data.plugins.length}</b>
-        </button>
-      </div>
-      <input
-        className="catalog-search"
-        aria-label="搜索已挂载能力"
-        placeholder="搜索名称或说明…"
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
-      <div
-        className="catalog-list"
-        role="tabpanel"
-        aria-label={tab === "skills" ? "Skills" : "Plugins"}
-      >
-        {tab === "skills"
-          ? skills.map((item) => (
-              <details className="registry-item" key={item.source + item.name}>
-                <summary>
-                  <span className="registry-symbol">S</span>
-                  <span className="registry-name" title={item.name}>
-                    {item.name}
-                    <small>SKILL / LOADED</small>
-                  </span>
-                  <PlusIcon />
-                </summary>
-                <div className="registry-detail">
-                  <p>{item.description || "此能力未提供描述。"}</p>
-                  <code>{item.source}</code>
-                </div>
-              </details>
-            ))
-          : plugins.map((item) => (
-              <details className="registry-item" key={item.id}>
-                <summary>
-                  <span className="registry-symbol">P</span>
-                  <span className="registry-name">
-                    {item.name}
-                    <small>{item.tool_count} TOOLS / LOADED</small>
-                  </span>
-                  <PlusIcon />
-                </summary>
-                <div className="registry-detail">
-                  <code>{item.id}</code>
-                  <p>{item.tool_count} 个工具已挂载到当前运行时。</p>
-                </div>
-              </details>
-            ))}
-        {(tab === "skills" ? skills : plugins).length === 0 && (
-          <p className="subtle empty-list">
-            {search ? "没有匹配的能力。" : "当前没有已挂载项目。"}
-          </p>
-        )}
-      </div>
-      <div className="catalog-note">
-        <span className="status-dot" />
-        来自当前 Rust 运行时
-      </div>
-    </aside>
-  );
-}
 export function ChatWorkspace({
   onTeams,
   initialData,
@@ -228,6 +37,7 @@ export function ChatWorkspace({
   const [sidebar, setSidebar] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"plugins">();
   const [preferences] = useUiPreferences();
   const desktopReady = useRef(false);
   useEffect(() => {
@@ -365,7 +175,8 @@ export function ChatWorkspace({
             </span>
             <span className={`status-dot ${!data ? "offline" : ""}`} />
           </div>
-          <SettingsCenter harness={harness} open={settingsOpen} onOpenChange={setSettingsOpen} />
+          <SettingsCenter harness={harness} open={settingsOpen} requestedSection={settingsSection}
+            onOpenChange={(open) => { setSettingsOpen(open); if (!open) setSettingsSection(undefined); }} />
         </div>
       </aside>
       <div className="workspace">
@@ -493,7 +304,7 @@ export function ChatWorkspace({
                 正在读取会话档案…
               </p>
             )}
-            <Transcript events={events} />
+            <Transcript events={events} running={!!live?.running || snapshot?.state === "running"} />
             {live?.prompt &&
               !events.some(
                 (event) =>
@@ -507,7 +318,7 @@ export function ChatWorkspace({
               ) : item.kind === "reasoning" ? (
                 preferences.showThinking && <Reasoning key={item.id} text={item.text} />
               ) : (
-                <ToolActivity key={item.id} item={item} />
+                <ToolActivity key={item.id} item={item} running={live.running} />
               ),
             )}
             {live?.running && (
@@ -614,7 +425,11 @@ export function ChatWorkspace({
         </main>
       </div>
       {catalog && data && (
-        <Catalog data={data} onClose={() => setCatalog(false)} />
+        <MountedCatalog data={data} onClose={() => setCatalog(false)} onManage={() => {
+          setCatalog(false);
+          setSettingsSection("plugins");
+          setSettingsOpen(true);
+        }} />
       )}
       <div className="notification-stack" aria-live="polite">
         {harness.notices.map((notice) => <div className="harness-notice" key={notice.id}>

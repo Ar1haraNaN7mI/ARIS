@@ -48,3 +48,9 @@ aris-tui.workspace = true
 aris-desktop.workspace = true
 argon2 = "0.5.3"
 fs2 = "0.4"
+flate2 = "1"
+sha1 = "0.10"
+percent-encoding = "2"
+tar = "0.4"
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate"] }

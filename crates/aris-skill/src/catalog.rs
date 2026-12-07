@@ -180,6 +180,29 @@ impl SkillCatalog {
         if let Some(bundled) = bundled_root {
             roots.push((bundled.to_path_buf(), SkillSource::Bundled));
         }
+        // Each installed source owns one complete generation of skill directories.
+        // Hidden transaction directories never participate in discovery.
+        if let Ok(entries) = std::fs::read_dir(outer_home.join("skill-packages")) {
+            let mut packages = entries
+                .flatten()
+                .filter(|entry| {
+                    !entry.file_name().to_string_lossy().starts_with('.')
+                        && entry.file_type().is_ok_and(|ty| ty.is_dir())
+                })
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>();
+            packages.sort();
+            for package in packages {
+                if let Ok(generation) = std::fs::read_to_string(package.join("active")) {
+                    let generation = generation.trim();
+                    if generation.strip_prefix("gen-").is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }) {
+                        roots.push((package.join(generation), SkillSource::OuterHome));
+                    }
+                }
+            }
+        }
         self.discover_roots_observed(&roots, &mut observe);
     }
 

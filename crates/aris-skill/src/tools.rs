@@ -187,10 +187,11 @@ impl ToolHandler for SkillLoadTool {
             )
         };
         Ok(format!(
-            "# {}\n\n{}\n\n---\nSource: {:?}\nFormat: {:?}\nTags: {}\nExamples:\n{}{resources}\nInvocation: follow these instructions; use plugin.* tools only when this skill requires them. Prefer read_file for references/ before shell.",
+            "# {}\n\n{}\n\n---\nSource: {:?}\nSkill file: {}\nFormat: {:?}\nTags: {}\nExamples:\n{}{resources}\nResolve relative resources from the skill file's directory. Use read_file for text references and the registered plugin tools when the task calls for them.",
             record.summary.name,
             record.body,
             record.summary.source,
+            record.summary.path.display(),
             record.format,
             record.summary.tags.join(", "),
             record

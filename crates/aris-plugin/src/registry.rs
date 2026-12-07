@@ -1,4 +1,4 @@
-use crate::loader::{install_plugin_from_path, load_plugin_dir, plugin_skill_paths, LoadedPlugin};
+use crate::loader::{install_validated, load_plugin_dir, plugin_skill_paths, LoadedPlugin};
 use crate::meta::auto_tag_plugin;
 use crate::runtime::{HostBridge, PluginSandbox};
 use aris_skill::{SkillCatalog, SkillLoadEvent, SkillSource};
@@ -326,20 +326,57 @@ impl PluginRegistry {
     pub fn install_from_path(&self, src: &Path, dest_root: &Path) -> anyhow::Result<String> {
         let _lifecycle = self.lifecycle.lock();
         let loaded = load_plugin_dir(src)?;
-        self.validate_package(&loaded)?;
-        let dest = install_plugin_from_path(src, dest_root)?;
-        self.activation.set_enabled(&loaded.manifest.id, true)?;
+        let id = loaded.manifest.id;
+        let was_enabled = self.activation.enabled(&id);
+        install_validated(
+            src,
+            dest_root,
+            |candidate| self.validate_package(candidate),
+            |dest| {
+                self.activation.set_enabled(&id, true)?;
+                if let Err(error) = self.mount_dir(dest) {
+                    if !was_enabled {
+                        self.activation.set_enabled(&id, false)?;
+                    }
+                    return Err(error);
+                }
+                Ok(())
+            },
+        )?;
         if !self.watch_roots.read().contains(&dest_root.to_path_buf()) {
             self.watch_roots.write().insert(0, dest_root.to_path_buf());
         }
-        self.mount_dir(&dest)
+        Ok(id)
     }
 
     fn validate_package(&self, loaded: &LoadedPlugin) -> anyhow::Result<()> {
-        if let Some(script) = &loaded.entry_script {
-            self.sandbox.validate_script(script)?;
+        let mut names = std::collections::HashSet::new();
+        for tool in &loaded.manifest.tools {
+            if tool.name.trim().is_empty()
+                || !names.insert(&tool.name)
+                || !tool.parameters.is_object()
+            {
+                anyhow::bail!(
+                    "plugin {} has an invalid or duplicate tool declaration: {}",
+                    loaded.manifest.id,
+                    tool.name
+                );
+            }
         }
-        if !loaded.manifest.tools.is_empty() && loaded.entry_script.is_none() {
+        if loaded.manifest.tools.is_empty() && plugin_skill_paths(loaded).is_empty() {
+            anyhow::bail!("plugin {} exports no tools or skills", loaded.manifest.id);
+        }
+        let local_exports: Vec<_> = loaded
+            .manifest
+            .tools
+            .iter()
+            .filter(|tool| tool.mcp_server.is_none())
+            .cloned()
+            .collect();
+        if let Some(script) = &loaded.entry_script {
+            self.sandbox.validate_exports(script, &local_exports)?;
+        }
+        if !local_exports.is_empty() && loaded.entry_script.is_none() {
             anyhow::bail!("plugin declares tools but has no executable Rhai entry");
         }
         for declared in &loaded.manifest.skills {
@@ -690,6 +727,11 @@ impl PluginRegistry {
                 sandbox: self.sandbox.clone(),
                 plugin_root: plugin.root.clone(),
                 activation: self.activation.clone(),
+                remote: tool.mcp_server.as_ref().zip(tool.mcp_tool.as_ref()).map(
+                    |(server, remote)| {
+                        (plugin.manifest.mcp_servers[server].clone(), remote.clone())
+                    },
+                ),
             });
             self.tools.register(handler);
         }
@@ -716,6 +758,7 @@ struct PluginToolHandler {
     sandbox: Arc<PluginSandbox>,
     plugin_root: PathBuf,
     activation: Arc<aris_skill::activation::ActivationStore>,
+    remote: Option<(crate::McpServerConfig, String)>,
 }
 
 #[async_trait]
@@ -732,6 +775,14 @@ impl ToolHandler for PluginToolHandler {
             return Err(ToolError::Message(
                 "plugin is disabled in ARIS settings".into(),
             ));
+        }
+        if let Some((server, remote)) = &self.remote {
+            let mut cancel = ctx.cancel.clone();
+            return tokio::select! {
+                biased;
+                Ok(_) = cancel.wait_for(|cancelled| *cancelled) => Err(ToolError::Message("MCP call cancelled locally".into())),
+                result = crate::mcp_http::call_tool(server, remote, args) => result.map_err(ToolError::Other),
+            };
         }
         if self.script.trim().is_empty() {
             return Err(ToolError::Message(format!(
@@ -815,6 +866,49 @@ mod observed_tests {
                 .starts_with("aris-plugin-observed-"));
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_catalog_installs_and_restarts_offline_and_rejects_broken_bindings_before_replacement(
+    ) {
+        let fixture = Fixture::new();
+        let mut manifest = json!({
+            "id":"docs-pack","name":"Docs","version":"1",
+            "mcp_servers":{"docs":{"type":"http","url":"https://example.invalid/mcp"}},
+            "tools":[{"name":"docs.find","description":"Find docs","parameters":{"type":"object"},
+                      "mcp_server":"docs","mcp_tool":"find"}]
+        });
+        let path = fixture.write("source/plugin.json", &manifest.to_string());
+        let managed = fixture.0.join("plugins");
+        let meta = fixture.0.join("meta");
+        let tools = Arc::new(ToolRegistry::new());
+        let registry = PluginRegistry::new(tools.clone(), meta.clone());
+        registry
+            .install_from_path(path.parent().unwrap(), &managed)
+            .unwrap();
+        assert!(tools.get("plugin.docs-pack.docs.find").is_some());
+        manifest["tools"][0]["mcp_server"] = json!("missing");
+        std::fs::write(path.as_path(), manifest.to_string()).unwrap();
+        assert!(registry
+            .install_from_path(path.parent().unwrap(), &managed)
+            .is_err());
+        let restored = Arc::new(ToolRegistry::new());
+        PluginRegistry::new(restored.clone(), meta).discover_and_load(&[managed]);
+        let tool = restored.get("plugin.docs-pack.docs.find").unwrap();
+        let (_keep, cancel) = tokio::sync::watch::channel(true);
+        let ctx = ToolContext {
+            agent_id: "cancelled".into(),
+            cwd: fixture.0.clone(),
+            outer_home: fixture.0.clone(),
+            workspace_outer: fixture.0.clone(),
+            cancel,
+        };
+        assert!(tool
+            .call(json!({}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled locally"));
     }
 
     #[test]
@@ -902,13 +996,15 @@ mod observed_tests {
         let registry = PluginRegistry::new(Arc::new(ToolRegistry::new()), fixture.0.join("meta"));
         registry.install_from_path(&source, &managed).unwrap();
         let before = std::fs::read_to_string(managed.join("pack/main.rhai")).unwrap();
-        std::fs::write(source.join("main.rhai"), "fn broken( {").unwrap();
-        assert!(registry.install_from_path(&source, &managed).is_err());
-        assert_eq!(
-            std::fs::read_to_string(managed.join("pack/main.rhai")).unwrap(),
-            before
-        );
-        assert!(registry.tools.get("plugin.pack.echo").is_some());
+        for unusable in ["fn broken( {", "fn other(args) { args }", "fn echo() { 1 }"] {
+            std::fs::write(source.join("main.rhai"), unusable).unwrap();
+            assert!(registry.install_from_path(&source, &managed).is_err());
+            assert_eq!(
+                std::fs::read_to_string(managed.join("pack/main.rhai")).unwrap(),
+                before
+            );
+            assert!(registry.tools.get("plugin.pack.echo").is_some());
+        }
     }
 
     #[test]

@@ -7,6 +7,20 @@ use serde_json::Value;
 pub struct ModelUsage {
     pub model: String,
     pub protocol: LlmProtocol,
+    /// Receipt identifier supplied by the gateway, for matching a local
+    /// usage event to the provider's billing and routing log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// The returned HTTP x-gateway-request-id, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_request_id: Option<String>,
+    /// The returned HTTP x-request-id when distinct from request_id.
+    /// Its source depends on which intermediaries supplied or relayed the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_request_id: Option<String>,
+    /// The ID on the provider's Responses object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
     pub input_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
@@ -18,11 +32,33 @@ impl ModelUsage {
         Self {
             model: model.to_owned(),
             protocol,
+            request_id: None,
+            gateway_request_id: None,
+            upstream_request_id: None,
+            response_id: None,
             input_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
             output_tokens: None,
         }
+    }
+
+    pub(crate) fn with_request_id(mut self, headers: &reqwest::header::HeaderMap) -> Self {
+        let header_id =
+            |name: &'static str| {
+                headers.get(name)?.to_str().ok().filter(|value| {
+                    !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
+                })
+            };
+        let returned_id = header_id("x-request-id");
+        self.request_id = header_id("x-oneapi-request-id")
+            .or(returned_id)
+            .map(str::to_owned);
+        self.gateway_request_id = header_id("x-gateway-request-id").map(str::to_owned);
+        self.upstream_request_id = returned_id
+            .filter(|id| Some(*id) != self.request_id.as_deref())
+            .map(str::to_owned);
+        self
     }
 
     /// Gateways can send cumulative snapshots on several chunks or only on the
@@ -75,6 +111,42 @@ impl ModelUsage {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_receipt_prefers_gateway_id_and_reads_older_events() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-request-id", "upstream-1".parse().unwrap());
+        headers.insert("x-oneapi-request-id", "kei-1".parse().unwrap());
+        headers.insert("x-gateway-request-id", "gateway-1".parse().unwrap());
+        headers.insert("x-unrelated-header", "do-not-record".parse().unwrap());
+        let receipt = ModelUsage::new("gpt", LlmProtocol::Responses).with_request_id(&headers);
+        assert_eq!(receipt.request_id.as_deref(), Some("kei-1"));
+        assert_eq!(receipt.upstream_request_id.as_deref(), Some("upstream-1"));
+        assert_eq!(receipt.gateway_request_id.as_deref(), Some("gateway-1"));
+        assert!(!serde_json::to_string(&receipt)
+            .unwrap()
+            .contains("do-not-record"));
+        headers.insert("x-oneapi-request-id", "upstream-1".parse().unwrap());
+        assert!(receipt
+            .clone()
+            .with_request_id(&headers)
+            .upstream_request_id
+            .is_none());
+        headers.remove("x-oneapi-request-id");
+        let direct = receipt.with_request_id(&headers);
+        assert_eq!(direct.request_id.as_deref(), Some("upstream-1"));
+        assert!(direct.upstream_request_id.is_none());
+        assert_eq!(direct.gateway_request_id.as_deref(), Some("gateway-1"));
+        let legacy: ModelUsage = serde_json::from_value(
+            json!({"model":"gpt","protocol":"responses","input_tokens":4200}),
+        )
+        .unwrap();
+        assert!(legacy.request_id.is_none());
+        assert!(legacy.upstream_request_id.is_none());
+        assert!(legacy.gateway_request_id.is_none());
+        assert!(legacy.response_id.is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("_id"));
+    }
 
     #[test]
     fn reports_native_counters_and_preserves_partial_snapshots() {

@@ -1,0 +1,12 @@
+.tool-symbol { position:relative; flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; color:inherit; }
+.tool-symbol svg, .tool-activity summary .tool-symbol svg, .tool-activity[open] summary .tool-symbol svg { width:100%; height:100%; color:inherit; transform:none; }
+.tool-symbol i { position:absolute; right:-3px; bottom:-2px; min-width:8px; height:8px; border-radius:50%; background:var(--wt-bg, #fff); font:700 9px/8px system-ui,sans-serif; text-align:center; }
+.tool-symbol[data-tool-state=success] i { color:#187455; }
+.tool-symbol[data-tool-state=failed] i { color:#b84235; }
+.tool-symbol[data-tool-state=running] i { min-width:6px; height:6px; border:1.5px solid currentColor; border-right-color:transparent; animation:tool-symbol-turn .9s linear infinite; }
+.wt-marker .tool-symbol { background:var(--wt-bg); }
+.wt-tooltip strong { overflow-wrap:anywhere; }
+.tool-activity .tool-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tool-activity summary small { flex:none; }
+@keyframes tool-symbol-turn { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .tool-symbol[data-tool-state=running] i { animation:none; } }

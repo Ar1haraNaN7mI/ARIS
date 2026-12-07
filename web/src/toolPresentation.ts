@@ -1,0 +1,51 @@
+const tools = {
+  skill_load: ["skillLoad", "加载技能"], skill_search: ["skillSearch", "搜索技能"],
+  skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
+  plugin_search: ["pluginSearch", "搜索插件"], plugin_list: ["catalog", "插件目录"],
+  plugin_install: ["install", "安装插件"], plugin_reload: ["reload", "重载插件"], plugin_unload: ["unload", "卸载插件"],
+  read_file: ["fileRead", "读取文件"], write_file: ["fileWrite", "写入文件"], create_file: ["fileWrite", "创建文件"],
+  edit_file: ["edit", "编辑文件"], apply_patch: ["edit", "应用补丁"],
+  list_dir: ["folder", "列出目录"], glob: ["search", "匹配文件"], grep: ["search", "搜索文本"],
+  shell: ["terminal", "运行命令"], web_fetch: ["web", "获取网页"], web_crawl: ["crawl", "抓取网页"],
+  video_edit: ["video", "剪辑视频"], poster_render: ["image", "绘制海报"], image_generate: ["image", "生成图片"],
+  report_calculate: ["calculate", "核算数据"], computer_open: ["browser", "打开浏览器"],
+  computer_close: ["closePage", "关闭浏览器"], computer_tabs: ["tabs", "查看标签页"], computer_observe: ["screenshot", "观察页面"],
+} as const;
+
+const browserActions = {
+  navigate: ["web", "访问网址"], click: ["pointer", "点击"], double_click: ["doubleClick", "双击"],
+  move: ["move", "移动指针"], type: ["keyboard", "输入文字"], keypress: ["key", "按键"], scroll: ["scroll", "滚动"],
+  drag: ["drag", "拖动"], wait: ["wait", "等待页面"], new_page: ["newPage", "新建标签页"],
+  select_page: ["tabs", "切换标签页"], screenshot: ["screenshot", "截取页面"],
+} as const;
+export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0] | "pluginRun" | "tool";
+export type ToolView = { kind: ToolKind; glyph?: ToolKind; name: string; label: string; title: string };
+export type ToolState = "running" | "success" | "failed" | "returned" | "unconfirmed";
+export const toolStateLabels: Record<ToolState, string> = {
+  running: "执行中", success: "已完成", failed: "失败", returned: "已返回", unconfirmed: "未收到结果",
+};
+export function toolState(ok: boolean | undefined, returned: boolean, running: boolean): ToolState {
+  if (ok === true) return "success";
+  if (ok === false) return "failed";
+  return returned ? "returned" : running ? "running" : "unconfirmed";
+}
+
+export function presentTool(raw?: string, args?: unknown): ToolView {
+  const name = raw || "";
+  const fields = args && typeof args === "object" ? args as Record<string, unknown> : {};
+  const browserAction = name === "computer_act" && typeof fields.action === "string" && Object.hasOwn(browserActions, fields.action)
+    ? browserActions[fields.action as keyof typeof browserActions] : undefined;
+  const builtIn = browserAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
+  // Native plugin names use dots. Some OpenAI-compatible clients encode
+  // namespace separators as underscores. Catalog commands take precedence.
+  const plugin = !builtIn && /^plugin(?:\.|__?)(.+?)(?:\.|__?)(.+)$/.test(name);
+  const [kind, action] = builtIn ?? (plugin ? ["pluginRun", "运行插件"] :
+    name.startsWith("browser_") ? ["browser", "操作浏览器"] : ["tool", name || "工具调用"]);
+  const target = kind === "skillLoad" && typeof fields.name === "string" ? fields.name :
+    plugin ? name.replace(/^plugin(?:\.|__?)/, "") : kind === "browser" ? name : "";
+  const label = target ? `${action} · ${target}` : action;
+  const operation = name.split(/[._]+/).pop();
+  const glyph = plugin && operation === "calculate" ? "calculate" : plugin && operation === "search" ? "search" :
+    plugin && operation === "fetch" ? "web" : undefined;
+  return { kind, glyph, name, label, title: name && label !== name ? `${label} (${name})` : label };
+}

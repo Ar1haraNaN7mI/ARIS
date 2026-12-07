@@ -2748,6 +2748,22 @@ mod tests {
         // remains gated on the sender. A free slot does not bypass file leases.
         assert_eq!(selected(&t), ["helper"]);
         assert!(ready_wave(&t, &active)[0].cowork_only);
+        // An upstream analyst can ask a downstream editor for a brand choice
+        // before publishing the handoff on which the editor's main task depends.
+        let mut consulted = t.clone();
+        consulted.tunnels[0].messages[0].kind = "question".into();
+        assert_eq!(selected(&consulted), ["helper"]);
+        assert!(ready_wave(&consulted, &active)[0].cowork_only);
+        assert_eq!(
+            crate::tunnel::begin_side_turn(&mut consulted, "helper"),
+            ["invite"]
+        );
+        assert!(crate::tunnel::mark_started(&mut consulted, "helper", Utc::now(), true).is_empty());
+        assert!(crate::tunnel::begin_side_turn(&mut consulted, "helper").is_empty());
+        let mut notice = t.clone();
+        notice.tunnels[0].messages[0].kind = "message".into();
+        notice.tunnels[0].messages[0].expects_reply = false;
+        assert_eq!(selected(&notice), ["other"]);
         // A helper may ask for missing inputs and yield. The requested answer
         // can resume the side turn while the primary prerequisite is still busy.
         let mut missing = t.clone();

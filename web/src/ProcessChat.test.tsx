@@ -10,6 +10,26 @@ afterEach(cleanup);
 const agent = (id: string, deps: string[] = []): TeamAgent => ({ id, name: id, role: id, profile_id: "gpt", prompt: "", files: [], depends_on: deps, status: "completed", session_id: `session-${id}` });
 const makeTeam = (): Team => ({ id: "t", name: "Task", goal: "Initial request", created_at: at(0), status: "completed", agents: [agent("a"), agent("b")], files: [], events: [], handoffs: [], checkpoints: [], messages: [{ id: "m", text: "Follow up", at: at(2), queued: true }] });
 describe("Process conversation uses real chronological records", () => {
+  it("keeps skill and plugin identities and pairs parallel results with their original calls", () => {
+    const team = makeTeam();
+    team.status = "running"; team.agents[0].status = "running";
+    const plugin = "plugin.market-research.reconcile_source_documents";
+    const session: SessionResult = { session: { id: "session-a", name: "Research", events: [
+      { id: "s", at: at(1), type: "tool_call", call_id: "s1", name: "skill_load", arguments: { name: "fact-check" } },
+      { id: "p", at: at(2), type: "tool_call", call_id: "p1", name: plugin },
+      { id: "r", at: at(3), type: "tool_result", call_id: "p1", ok: false, content: "source unavailable" },
+    ] }, state: "running", task_id: null };
+    const view = render(<ProcessChat team={team} sessions={{ a: session }} profiles={[]} onSelectAgent={vi.fn()} />);
+    const skill = view.getByTitle(/fact-check.*skill_load/).closest("summary")!;
+    const pluginRow = view.getByTitle(new RegExp(plugin)).closest("summary")!;
+    expect(skill.querySelector('[data-tool-icon="skillLoad"][data-tool-state="running"]')).toBeTruthy();
+    expect(pluginRow.querySelector('[data-tool-icon="pluginRun"][data-tool-state="failed"]')).toBeTruthy();
+    session.session.events.push({ id: "sr", at: at(4), type: "tool_result", call_id: "s1", ok: true, content: "" });
+    view.rerender(<ProcessChat team={team} sessions={{ a: session }} profiles={[]} onSelectAgent={vi.fn()} />);
+    expect(view.container.querySelector(".lp-tool-step summary")).toBe(skill);
+    expect(skill.querySelector('[data-tool-icon="skillLoad"][data-tool-state="success"]')).toBeTruthy();
+    expect(skill.textContent).toContain("已完成");
+  });
   it("opens only the worker sessions confirmed in the administrator's creation receipt", () => {
     const team = makeTeam();
     team.admin = { session_id: "session-a", profile_id: "gpt", model_id: "gpt", family: "gpt", phase: "delegated", response: "" };

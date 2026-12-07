@@ -1,28 +1,50 @@
-.ext-settings { min-width: 0; }
+.ext-settings { min-width: 0; --ext-accent: #16617a; }
+:root[data-theme="dark"] .ext-settings { --ext-accent: #8ed4e6; }
 .ext-toolbar, .ext-tabs, .ext-actions, .ext-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ext-toolbar { justify-content: space-between; margin: 20px 0; }
-.ext-tabs [aria-pressed="true"] { background: var(--accent, #286b52); color: white; border-color: transparent; }
-.ext-install { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; margin-bottom: 24px; }
-.ext-install .sc-description { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.ext-tabs [aria-pressed="true"] { background: var(--sc-selected); color: var(--ext-accent); border-color: var(--ext-accent); }
+.ext-install { background: var(--sc-nav); padding: 16px; border: 1px solid var(--sc-line); border-radius: 9px; margin: 16px 0 24px; }
+.ext-install-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.ext-install-title { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; color: var(--ext-accent); }
+.ext-install .sc-primary { color: var(--sc-bg); background: var(--ext-accent); border-color: var(--ext-accent); }
+.ext-install p { font-size: 12px; margin: 9px 0 0; }
 .ext-install .sc-field { margin: 0; }
+.ext-install .sc-input, .ext-library .sc-input { min-width: 0; width: 100%; }
+.ext-revision { margin-top: 12px; font-size: 12px; }
+.ext-revision summary { cursor: pointer; }
+.ext-revision .sc-field { margin-top: 8px; }
+.ext-featured h3, .ext-library h3 { margin: 0; font-size: 14px; }
+.ext-featured article { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0 4px; }
+.ext-featured-copy { min-width: 0; }
+.ext-featured-copy strong { font-size: 14px; }
+.ext-featured-copy p { margin: 5px 0; color: var(--sc-muted); font-size: 13px; line-height: 1.6; }
+.ext-featured-copy a { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ext-accent); text-underline-offset: 3px; }
+.ext-featured-copy a svg { width: 12px; height: 12px; }
+.ext-library { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.ext-library .sc-input { max-width: 200px; }
 .ext-list { margin-top: 12px; }
 .ext-entry { padding: 19px 0; border-bottom: 1px solid var(--border, #e4e6e9); min-width: 0; }
 .ext-entry > p { font-size: 13px; line-height: 1.6; margin: 8px 0; }
 .ext-heading strong { font-size: 14px; overflow-wrap: anywhere; }
 .ext-heading > span { font-size: 11px; }
 .ext-state { margin-left: auto; padding: 3px 8px; border: 1px solid var(--border, #d8dee2); border-radius: 5px; }
-.ext-state.is-live { color: var(--accent, #286b52); }
-.ext-meta, .ext-path { color: var(--text-muted, #697278); }
+.ext-state.is-live { color: var(--ext-accent); }
+.ext-meta, .ext-path { color: var(--sc-muted); }
 .ext-path { display: block; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .ext-actions { margin-top: 14px; }
 .ext-entry details { margin-top: 10px; font-size: 12px; }
 .ext-entry summary { cursor: pointer; }
+.ext-entry ul { margin: 6px 0; padding-inline-start: 20px; line-height: 1.6; overflow-wrap: anywhere; }
 .ext-tool-names { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .ext-error { color: var(--danger, #b23e3e); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.ext-notice { color: var(--accent, #286b52); font-size: 13px; line-height: 1.5; }
+.ext-notice { color: var(--ext-accent); font-size: 13px; line-height: 1.5; }
 .ext-confirm { margin-top: 14px; padding: 12px; border: 1px solid var(--border, #d8dee2); border-radius: 8px; font-size: 13px; line-height: 1.6; }
 .ext-confirm .sc-button + .sc-button { margin-left: 8px; }
 .ext-document { margin-top: 20px; padding: 16px; border: 1px solid var(--border, #d8dee2); border-radius: 10px; }
 .ext-document .ext-heading { justify-content: space-between; }
 .ext-document pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 ui-monospace, monospace; }
-@media (max-width: 560px) { .ext-install { grid-template-columns: minmax(0, 1fr); } .ext-install > button { justify-self: start; } }
+@media (max-width: 560px) {
+  .ext-install-controls { grid-template-columns: minmax(0, 1fr); }
+  .ext-install-controls button { justify-self: start; }
+  .ext-library { flex-wrap: wrap; }
+}

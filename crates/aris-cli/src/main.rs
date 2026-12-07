@@ -2,6 +2,7 @@ mod app_server;
 mod cloud;
 mod computer_control;
 mod desktop_launch;
+mod extension_install;
 mod harness_extensions;
 mod harness_settings;
 mod kei_import;
@@ -620,6 +621,12 @@ enum FeaturesCmd {
 #[derive(Subcommand, Debug, Clone)]
 enum PluginCmd {
     List,
+    /// Install or update a GitHub, HTTPS archive, or local plugin
+    Install {
+        source: String,
+        #[arg(long = "ref")]
+        revision: Option<String>,
+    },
     Add {
         path: PathBuf,
     },
@@ -674,7 +681,15 @@ enum DebugCmd {
 #[derive(Subcommand, Debug, Clone)]
 enum SkillCmd {
     List,
-    Load { name: String },
+    /// Install or update skills from GitHub, an HTTPS archive, or a local directory
+    Install {
+        source: String,
+        #[arg(long = "ref")]
+        revision: Option<String>,
+    },
+    Load {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -806,7 +821,11 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command.clone() {
         Some(Commands::CacheStats { session, json }) => {
             let config = load_app_config(&workspace, config_path.as_ref())?;
-            let stats = aris_core::model_usage::cache_stats(&config.resolve_outer_home()?, &workspace, session.as_deref())?;
+            let stats = aris_core::model_usage::cache_stats(
+                &config.resolve_outer_home()?,
+                &workspace,
+                session.as_deref(),
+            )?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else if stats.is_empty() {
@@ -1592,6 +1611,19 @@ async fn run(cli: Cli) -> Result<()> {
             plugins.discover_and_load(&roots);
             let _ = &config;
             match action {
+                PluginCmd::Install { source, revision } => {
+                    let installed = extension_install::install(
+                        &source,
+                        extension_install::Kind::Plugin,
+                        revision.as_deref(),
+                        &outer_home,
+                        &workspace,
+                        plugins,
+                        skills,
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&installed)?);
+                }
                 PluginCmd::List => {
                     println!("{}", serde_json::to_string_pretty(&plugins.list())?);
                 }
@@ -1631,6 +1663,19 @@ async fn run(cli: Cli) -> Result<()> {
             seed_example_plugin(&workspace, &outer_home.join("plugins"))?;
             plugins.discover_and_load(&roots);
             match action {
+                SkillCmd::Install { source, revision } => {
+                    let installed = extension_install::install(
+                        &source,
+                        extension_install::Kind::Skill,
+                        revision.as_deref(),
+                        &outer_home,
+                        &workspace,
+                        plugins,
+                        skills,
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&installed)?);
+                }
                 SkillCmd::List => {
                     println!("{}", serde_json::to_string_pretty(&skills.list())?);
                 }

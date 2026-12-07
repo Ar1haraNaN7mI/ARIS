@@ -4,6 +4,7 @@
 mod cache;
 mod client;
 mod responses;
+mod tool_names;
 mod transport;
 mod types;
 mod usage;

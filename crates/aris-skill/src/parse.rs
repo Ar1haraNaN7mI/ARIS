@@ -8,12 +8,19 @@ use std::path::Path;
 struct Frontmatter {
     name: Option<String>,
     description: Option<String>,
-    #[serde(rename = "whenToUse")]
+    #[serde(rename = "whenToUse", alias = "when_to_use")]
     when_to_use: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default, rename = "allowed-tools")]
-    allowed_tools: Option<String>,
+    allowed_tools: Option<AllowedTools>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AllowedTools {
+    Text(String),
+    List(Vec<String>),
 }
 
 pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord> {
@@ -56,7 +63,11 @@ pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord>
     let resources = scan_resources(path);
     let mut tags = fm.tags;
     if let Some(allowed) = fm.allowed_tools {
-        for t in allowed.split_whitespace() {
+        let names = match allowed {
+            AllowedTools::Text(text) => text.split_whitespace().map(str::to_owned).collect(),
+            AllowedTools::List(names) => names,
+        };
+        for t in names {
             let tag = format!("tool:{t}");
             if !tags.contains(&tag) {
                 tags.push(tag);
@@ -102,13 +113,15 @@ fn list_rel(dir: &Path, sub: &str) -> Vec<String> {
         return vec![];
     }
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_file() {
-                if let Ok(rel) = p.strip_prefix(dir) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
+    for entry in walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .flatten()
+    {
+        if entry.file_type().is_file() {
+            if let Ok(rel) = entry.path().strip_prefix(dir) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -118,17 +131,30 @@ fn list_rel(dir: &Path, sub: &str) -> Vec<String> {
 
 fn split_frontmatter(text: &str) -> Result<(Frontmatter, String)> {
     let trimmed = text.trim_start_matches('\u{feff}');
-    if !trimmed.starts_with("---") {
+    if trimmed
+        .lines()
+        .next()
+        .is_none_or(|line| line.trim_end() != "---")
+    {
         return Ok((Frontmatter::default(), trimmed.to_string()));
     }
-    let rest = &trimmed[3..];
-    let Some(end) = rest.find("\n---") else {
-        return Ok((Frontmatter::default(), trimmed.to_string()));
-    };
-    let yaml = &rest[..end];
-    let body = rest[end + 4..].trim_start_matches('\n').to_string();
-    let fm: Frontmatter = serde_yaml::from_str(yaml).unwrap_or_default();
-    Ok((fm, body))
+    let mut lines = trimmed.split_inclusive('\n');
+    lines.next();
+    let mut yaml = String::new();
+    for line in lines.by_ref() {
+        if line.trim_end() == "---" {
+            let fm = serde_yaml::from_str(&yaml).context("invalid YAML in skill frontmatter")?;
+            return Ok((
+                fm,
+                lines
+                    .collect::<String>()
+                    .trim_start_matches(['\r', '\n'])
+                    .to_owned(),
+            ));
+        }
+        yaml.push_str(line);
+    }
+    bail!("unterminated skill frontmatter")
 }
 
 fn sanitize_name(raw: &str) -> String {

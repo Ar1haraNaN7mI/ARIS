@@ -2,7 +2,7 @@
 use super::{Team, TeamAgent};
 use serde_json::{json, Value};
 
-pub(crate) const WORKER_GUIDANCE: &str = "Use this brief. Later instructions take precedence. A text_ref names a brief field; summary_from names the source delivery. Use your own browser session and edit your owned paths. Coordinate via agent_tunnel. Return findings, sources and delivered paths in the user's language; honor requested artifact formats.";
+pub(crate) const WORKER_GUIDANCE: &str = "Use this brief. Later instructions take precedence. A text_ref names a brief field; summary_from names the source delivery. Use your own browser session and edit your owned paths. Coordinate via agent_tunnel. Once you have your findings, send the handoff and return them in this turn. Replies arrive automatically. A downstream owner's primary assignment starts after you finish. Return findings, sources and delivered paths in the user's language; honor requested artifact formats.";
 
 pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     let mut packet = json!({
@@ -38,7 +38,13 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
                     .is_none_or(|admin| peer.session_id != admin.session_id)
                 && (agent.delivery.is_some() || peer.subagent_id.is_some())
         })
-        .map(|peer| json!({"agent_id":peer.id, "name":peer.name, "role":peer.role}))
+        .map(|peer| {
+            let mut entry = json!({"agent_id":peer.id, "name":peer.name, "role":peer.role});
+            if !peer.depends_on.is_empty() {
+                entry["depends_on"] = json!(peer.depends_on);
+            }
+            entry
+        })
         .collect();
     if !peers.is_empty() {
         packet["available_peers"] = Value::Array(peers);
@@ -128,5 +134,5 @@ pub(super) fn cowork_prompt(agent: &TeamAgent, invitations: &[String]) -> String
     if !agent.files.is_empty() {
         packet["owned_output_files"] = json!(agent.files);
     }
-    format!("Handle only these co-work invitations in your lane. Read the peer transcript, accept and perform each contribution, then complete_work or decline_work with its invitation ID. Ask the requester for missing inputs with resume_on_reply when needed. Your primary assignment starts separately.\n{packet}")
+    format!("Handle the listed peer requests in your lane. Read the transcript. Answer a question with send and reply_to set to the question ID. For a co-work invitation, accept and perform the contribution, then complete_work or decline_work with its invitation ID. Ask for missing inputs with resume_on_reply when needed. Return after delivering your reply. Your primary assignment starts separately.\n{packet}")
 }

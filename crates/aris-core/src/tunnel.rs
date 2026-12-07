@@ -773,14 +773,16 @@ pub(crate) fn mark_started(
         for index in 0..tunnel.messages.len() {
             let message = &tunnel.messages[index];
             if message.to == agent_id
-                && message.kind == "cowork_invite"
+                && (message.kind == "cowork_invite" || (cowork_only && message.kind == "question"))
                 && message.started_at.is_none()
                 && needs_attention(tunnel, message)
                 && (message.delivered_at.is_none() || message.resumed_at.is_some())
             {
-                if let Ok(sent) = chrono::DateTime::parse_from_rfc3339(&message.at) {
-                    measurements
-                        .push((message.id.clone(), (at - sent.to_utc()).num_milliseconds()));
+                if message.kind == "cowork_invite" {
+                    if let Ok(sent) = chrono::DateTime::parse_from_rfc3339(&message.at) {
+                        measurements
+                            .push((message.id.clone(), (at - sent.to_utc()).num_milliseconds()));
+                    }
                 }
                 tunnel.messages[index].started_at = Some(at.to_rfc3339());
                 tunnel.messages[index].started_as =
@@ -803,7 +805,8 @@ pub(crate) fn pending_invite<'a>(team: &'a Team, agent_id: &str) -> Option<&'a T
     team.tunnels.iter().find_map(|tunnel| {
         tunnel.messages.iter().find(|message| {
             message.to == agent_id
-                && message.kind == "cowork_invite"
+                && (message.kind == "cowork_invite"
+                    || (message.kind == "question" && depends_on(team, agent_id, &message.from)))
                 && (message.started_at.is_none()
                     || (return_ready && message.started_as.as_deref() == Some("co_work")))
                 && needs_attention(tunnel, message)
@@ -841,13 +844,20 @@ pub(crate) fn begin_side_turn(team: &mut Team, peer: &str) -> Vec<String> {
     }
     let mut invites = Vec::new();
     let at = now();
+    let upstream_questions: std::collections::HashSet<_> = team
+        .tunnels
+        .iter()
+        .flat_map(|t| &t.messages)
+        .filter(|m| m.to == peer && m.kind == "question" && depends_on(team, peer, &m.from))
+        .map(|m| m.id.clone())
+        .collect();
     for tunnel in &mut team.tunnels {
         for i in 0..tunnel.messages.len() {
             let m = &tunnel.messages[i];
             if m.to != peer || !needs_attention(tunnel, m) {
                 continue;
             }
-            if m.kind == "cowork_invite" {
+            if m.kind == "cowork_invite" || upstream_questions.contains(&m.id) {
                 invites.push(m.id.clone());
                 tunnel.messages[i]
                     .resumed_at

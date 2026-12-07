@@ -62,6 +62,18 @@ fn score_one(
         score += 6.0;
         reasons.push("id-match".into());
     }
+    // Chinese and Japanese queries commonly put a whole sentence in one token.
+    for tag in &tags {
+        let phrase = normalize(tag);
+        if phrase.chars().count() >= 2
+            && !phrase.is_ascii()
+            && q.contains(&phrase)
+            && !tokens.contains(&phrase)
+        {
+            score += 2.5;
+            reasons.push(format!("tag:{tag}"));
+        }
+    }
     for t in tokens {
         if blob.contains(t) {
             score += 1.8;

@@ -1,3 +1,4 @@
+use crate::tool_names::ProviderTools;
 use crate::transport::{
     cancelled, configured_timeout, http_error, read_json_body, stream_error, ModelProgress,
 };
@@ -213,9 +214,24 @@ impl DeepSeekClient {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         tx: mpsc::Sender<LlmEvent>,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        options: Option<LlmRequestOptions>,
+    ) -> Result<AssembledResponse, LlmError> {
+        let names = ProviderTools::new(tools);
+        let history = names.history(messages);
+        self.stream_wire_chat(&history, &names, tx, cancel, options)
+            .await
+    }
+
+    async fn stream_wire_chat(
+        &self,
+        messages: &[ChatMessage],
+        names: &ProviderTools<'_>,
+        tx: mpsc::Sender<LlmEvent>,
         mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
         options: Option<LlmRequestOptions>,
     ) -> Result<AssembledResponse, LlmError> {
+        let tools = names.specs.as_ref();
         let config = self.config();
         if config.base_url.trim().is_empty() {
             return Err(LlmError::Api(
@@ -395,13 +411,22 @@ impl DeepSeekClient {
         })?;
 
         if protocol == LlmProtocol::Responses {
-            return crate::responses::consume(response, model, tx, cancel, self.progress_timeout)
-                .await
-                .map(|r| r.bind_reasoning(replay_route));
+            return crate::responses::consume(
+                response,
+                model,
+                names,
+                tx,
+                cancel,
+                self.progress_timeout,
+            )
+            .await
+            .map(|r| r.bind_reasoning(replay_route));
         }
         // A few OpenAI-compatible local servers ignore `stream=true` unless a
         // feature flag is enabled and return one JSON completion instead. It
         // is still safe to expose that response through the same event API.
+        let mut usage = ModelUsage::new(&model, LlmProtocol::ChatCompletions)
+            .with_request_id(response.headers());
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -419,9 +444,14 @@ impl DeepSeekClient {
                 return Err(LlmError::Api("cancelled".into()));
             }
             let payload = read_json_body(response, &mut cancel, self.progress_timeout).await?;
-            return assemble_non_stream_response(&String::from_utf8_lossy(&payload), tx, &model)
-                .await
-                .map(|r| r.bind_reasoning(replay_route));
+            return assemble_non_stream_response(
+                &String::from_utf8_lossy(&payload),
+                tx,
+                usage,
+                names,
+            )
+            .await
+            .map(|r| r.bind_reasoning(replay_route));
         }
 
         let mut stream = response.bytes_stream().eventsource();
@@ -430,7 +460,6 @@ impl DeepSeekClient {
         let mut tool_acc: BTreeMap<usize, AccumToolCall> = BTreeMap::new();
         let mut finish = FinishReason::Stop;
         let mut terminal_choice = false;
-        let mut usage = ModelUsage::new(&model, LlmProtocol::ChatCompletions);
         let mut progress = ModelProgress::new(self.progress_timeout);
 
         loop {
@@ -510,18 +539,31 @@ impl DeepSeekClient {
                         }
                         let idx = call.index.unwrap_or(0);
                         let entry = tool_acc.entry(idx).or_default();
+                        let mut visible = call.clone();
                         if let Some(id) = &call.id {
                             entry.id = id.clone();
                         }
-                        if let Some(func) = &call.function {
-                            if let Some(name) = &func.name {
-                                entry.name.push_str(name);
+                        if let Some(func) = &mut visible.function {
+                            if let Some(fragment) = func.name.as_deref().filter(|s| !s.is_empty()) {
+                                entry.name.push_str(fragment);
+                                if let Some(canonical) = names.canonical_name(&entry.name) {
+                                    func.name = Some(canonical.to_owned());
+                                    entry.name_pending = false;
+                                } else if names.is_alias_prefix(&entry.name) {
+                                    // Keep partial aliases out of the public stream. Argument
+                                    // slices and call IDs are still delivered immediately.
+                                    func.name = None;
+                                    entry.name_pending = true;
+                                } else if entry.name_pending {
+                                    func.name = Some(entry.name.clone());
+                                    entry.name_pending = false;
+                                }
                             }
                             if let Some(args) = &func.arguments {
                                 entry.arguments.push_str(args);
                             }
                         }
-                        let _ = tx.send(LlmEvent::ToolCallDelta(call.clone())).await;
+                        let _ = tx.send(LlmEvent::ToolCallDelta(visible)).await;
                     }
                 }
             }
@@ -542,7 +584,21 @@ impl DeepSeekClient {
             }
         }
 
-        let tool_calls: Vec<ToolCallDelta> = tool_acc
+        // An ordinary tool may have a complete name that is itself the prefix
+        // of a registered alias. Release that name without duplicating arguments.
+        for (index, acc) in tool_acc.iter().filter(|(_, acc)| acc.name_pending) {
+            let delta = ToolCallDelta {
+                index: Some(*index),
+                id: (!acc.id.is_empty()).then(|| acc.id.clone()),
+                function: Some(FunctionCallDelta {
+                    name: Some(acc.name.clone()),
+                    arguments: None,
+                }),
+                ..Default::default()
+            };
+            let _ = tx.send(LlmEvent::ToolCallDelta(delta)).await;
+        }
+        let mut tool_calls: Vec<ToolCallDelta> = tool_acc
             .into_iter()
             .map(|(index, acc)| ToolCallDelta {
                 index: Some(index),
@@ -558,6 +614,7 @@ impl DeepSeekClient {
                 }),
             })
             .collect();
+        names.restore(&mut tool_calls);
 
         // Tool bytes can be a valid JSON prefix even when generation was truncated.
         // Preserve the provider's failure reason so callers cannot dispatch it.
@@ -820,12 +877,12 @@ fn is_loopback_url(url: &str) -> bool {
 async fn assemble_non_stream_response(
     payload: &str,
     tx: mpsc::Sender<LlmEvent>,
-    model: &str,
+    mut usage: ModelUsage,
+    names: &ProviderTools<'_>,
 ) -> Result<AssembledResponse, LlmError> {
     let response: CompletionResponse = serde_json::from_str(payload)
         .map_err(|error| LlmError::Api(format!("invalid non-stream completion: {error}")))?;
     let choice = response.choices.into_iter().next();
-    let mut usage = ModelUsage::new(model, LlmProtocol::ChatCompletions);
     if let Some(choice) = &choice {
         usage.observe(None, &choice.usage, &Value::Null);
     }
@@ -855,7 +912,8 @@ async fn assemble_non_stream_response(
     if let Some(value) = &reasoning {
         let _ = tx.send(LlmEvent::ReasoningDelta(value.clone())).await;
     }
-    let tool_calls = message.tool_calls.unwrap_or_default();
+    let mut tool_calls = message.tool_calls.unwrap_or_default();
+    names.restore(&mut tool_calls);
     for call in &tool_calls {
         let _ = tx.send(LlmEvent::ToolCallDelta(call.clone())).await;
     }
@@ -898,6 +956,7 @@ fn completion_url(base_url: &str) -> String {
 struct AccumToolCall {
     id: String,
     name: String,
+    name_pending: bool,
     arguments: String,
 }
 
@@ -1387,7 +1446,8 @@ mod tests {
         let response = super::assemble_non_stream_response(
             r#"{"model":"kimi","choices":[{"message":{"content":"json-ok"},"usage":{"cached_tokens":17},"finish_reason":"stop"}],"usage":{"prompt_tokens":24}}"#,
             tx,
-            "local",
+            crate::ModelUsage::new("local", crate::LlmProtocol::ChatCompletions),
+            &crate::tool_names::ProviderTools::new(&[]),
         )
         .await
         .unwrap();
@@ -1497,9 +1557,15 @@ mod tests {
             }]},"finish_reason":reason}]})
             .to_string();
             let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-            let response = super::assemble_non_stream_response(&payload, tx, "local")
-                .await
-                .unwrap();
+            let meter = crate::ModelUsage::new("local", crate::LlmProtocol::ChatCompletions);
+            let response = super::assemble_non_stream_response(
+                &payload,
+                tx,
+                meter,
+                &crate::tool_names::ProviderTools::new(&[]),
+            )
+            .await
+            .unwrap();
             assert_eq!(response.parsed_tool_calls().unwrap().len(), 1);
             assert_eq!(response.finish_reason, expected);
             assert!(matches!(rx.recv().await, Some(LlmEvent::ToolCallDelta(_))));

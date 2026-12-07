@@ -2,6 +2,8 @@ import { memo, useEffect, useMemo, useRef, type CSSProperties } from "react";
 import Markdown from "react-markdown";
 import { FileTextIcon, PersonIcon } from "@radix-ui/react-icons";
 import { sessionTimeline } from "./AgentTranscript";
+import { ToolIcon } from "./ToolIcon";
+import { presentTool, toolState, toolStateLabels } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
@@ -120,13 +122,15 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       const file = result?.ok === true ? writtenFile(event) : undefined;
       const toolName = event.name || result?.name || "";
       const action = toolAction(toolName, event.arguments);
+      const tool = presentTool(toolName, event.arguments);
+      const state = toolState(result?.ok, !!result, live);
       const adminTool = team.admin && agent?.session_id === team.admin.session_id ? adminTools.get(toolName) : undefined;
       const recipients = adminTool ? recipientsFromReceipt(team, result) : [];
       return <div key={entry.id} {...attrs} className="lp-process-row" style={{ "--model-color": color, "--light-color": color } as CSSProperties}>
         <details className={`lp-tool-step ${live ? "running" : ""} ${result?.ok === false ? "failed" : ""}`}>
-          <summary>{live && <RunningBorder />}{action ? <CollaborationIcon action={action} /> : <span className={`lp-step-marker ${result?.ok === false ? "failed" : ""}`} />}
-            <strong title={toolName}>{adminTool || (action && actionLabels[action]) || toolName || "工具调用"}</strong><span className="lp-tool-owner">{agent?.name}</span>
-            <small>{live ? "执行中" : result ? result.ok === false ? "失败" : "已完成" : "未返回"}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>
+          <summary>{live && <RunningBorder />}<ToolIcon kind={tool.kind} glyph={tool.glyph} action={action} state={state} />
+            <strong title={tool.title}>{adminTool || (action && actionLabels[action]) || tool.label}</strong><span className="lp-tool-owner">{agent?.name}</span>
+            <small>{toolStateLabels[state]}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>
           </summary>
           <div className="lp-tool-body">
             {event.type === "tool_call" && <details open><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}

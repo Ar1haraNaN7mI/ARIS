@@ -41,6 +41,22 @@ cd ..
 cargo run -p aris-cli -- web --no-open
 ```
 
+## 下载技能与插件
+
+在工作台打开 **设置 → 插件与 Skills**，选择技能或插件。精选条目可以一键安装，也可以粘贴公开 GitHub 仓库或子目录链接、HTTPS ZIP/TGZ 包地址，或输入本机包目录。安装完成后能看到运行时登记的工具、附带技能和启用状态。在同一工作台继续发任务即可使用。
+
+技能采用 Agent Skills 的 `SKILL.md` 目录结构，可附带参考材料。ARIS 可读取 Claude、Codex 和 Gemini 扩展中可移植的技能包，原生插件可用 Rhai 导出带参数定义的可执行工具。需要额外宿主组件的包会在安装时列出未支持的组件。所有具备工具调用能力的模型共享已启用扩展，运行时依据任务描述、技能适用场景和插件标签推荐相关能力。点击泳道中的技能或插件图标，可以查看该次调用的名称、参数和结果。
+
+```powershell
+aris skill install https://github.com/anthropics/skills/tree/main/skills/brand-guidelines
+aris plugin install https://github.com/Ar1haraNaN7mI/ARIS/tree/main/examples/extensions/campaign-metrics
+aris plugin install https://github.com/MicrosoftDocs/mcp
+```
+
+例如，安装「投放指标」后，可以给智能体同一周期的花费、线索数、成交人数和收入，让它核算 CPL、CPA 与 ROAS。命令行支持 `--ref <commit>` 固定 GitHub 安装版本。[投放指标的清单、工具和技能](examples/extensions/campaign-metrics)
+
+Microsoft Docs 插件提供官方文档检索。ARIS 读取包内的 `.mcp.json` 或清单中的 `mcpServers`，向公开的 HTTPS Streamable HTTP 服务查询可用工具，将名称和参数定义保存到插件目录。重启后可以直接查看工具，实际调用时需要联网。Gemini 扩展使用 `httpUrl` 声明同一类服务。需要本地启动进程、OAuth、自定义鉴权头或宿主 hooks 的包，会在安装结果中指出具体组件。[Microsoft Docs 插件清单](https://github.com/MicrosoftDocs/mcp)
+
 ## KEI 模型导入
 
 在设置中点击 **从 KEIAPI 一键导入**：
@@ -64,7 +80,7 @@ aris models
 
 ### 上下文缓存与用量
 
-继续同一个会话或泳道时，ARIS 会带上历史消息和工具结果。系统规则、角色说明和工具顺序保持稳定，每轮检索到的记忆与技能建议放在本轮上下文。切换模型时，新模型可以接着读原对话和工具回执，并在自己的通道上积累缓存。新产生的模型专属推理数据只在原模型、原接口和原凭据下回放。
+继续同一个会话或泳道时，ARIS 会带上历史消息和工具结果。系统规则、角色说明和工具顺序保持稳定。每轮只发送匹配的技能名称和插件 ID，模型按需读取完整说明。检索到的记忆、用户偏好和验收命令保留原文。切换模型时，新模型可以接着读原对话和工具回执，并在自己的通道上积累缓存。新产生的模型专属推理数据只在原模型、原接口和原凭据下回放。
 
 | 模型 | ARIS 的默认策略 |
 | --- | --- |
@@ -75,6 +91,10 @@ aris models
 | GLM / Kimi | 沿用两家的自动前缀缓存，并从其兼容接口的用量回执读取命中数。[GLM 缓存说明](https://docs.z.ai/guides/capabilities/cache) · [Kimi 缓存说明](https://platform.kimi.ai/docs/guide/context-caching) |
 
 在工作区执行 `aris cache-stats` 可按模型和协议查看用量。用 `aris cache-stats --session <会话ID> --json` 检查单个会话。命中率按上游同时提供两项计数的请求计算，即缓存读取 token 总和除以对应输入 token 总和。输出会列出可计算的请求数，缺少读数时显示「未报告」。首次请求、前缀变化、缓存过期和 KEI 上游路由都会影响实际结果。
+
+KEI 的 GPT 泳道还会在 `x-codex-turn-metadata` 中发送稳定的会话和线程标识，让 Codex RS 号池能识别连续请求。KEI 的渠道路由键和号池的会话标识承担不同职责。用量事件会保存 KEI 请求 ID、Responses 的响应 ID，以及网关实际返回的 `x-gateway-request-id` 和不同的 `x-request-id`。遇到某轮缓存突然降到零，可用这些编号分别核查 KEI 账单、号池选用的账号与上游请求。比较版本时应同时记录全程命中率、续问命中率和每次续问未由缓存读取的 token 数。冷启动在短会话里占比尤其高。
+
+`python scripts/benchmark_prompt_cache.py` 会离线校验固定台账和计分规则。设置环境变量 `KEI_API_KEY` 后，加 `--live --model gpt-6.2-sol --output cache.json` 会调用 KEI，在两个空白会话中各核对六笔订单。默认按含首轮和后台 reviewer 的全程 token 加权验收 90%；使用 `--disable-learning --gate followups` 可复测同一台账的前台续问。两种模式都会列出全程和续问结果，答案错误或缺少用量回执时验收失败。
 
 ### 模型等待与协作收尾
 

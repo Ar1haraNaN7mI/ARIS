@@ -221,6 +221,24 @@ describe("role-owned workspace trajectory", () => {
     expect(headers(view.container)).toHaveLength(3);
   });
 
+  it("keeps the tool glyph and updates its accessible state on the same lane node", () => {
+    const { current } = fixture();
+    current.status = "running"; const agent = current.agents[0]; agent.status = "running";
+    const name = "plugin.collector.summarize_sources";
+    const calls = [event("p", "tool_call", 1, { name, call_id: "p" }), event("s", "tool_call", 2, { name: "skill_load", call_id: "s", arguments: { name: "report-polish" } })];
+    const renderLane = (rows: SessionEvent[]) => <WorkspaceTrajectory teams={[current]} activeTeamId={current.id} selectedAgentId={agent.id} profiles={profiles} sessions={{ [agent.id]: session(agent, rows) }} onSelectAgent={vi.fn()} />;
+    const view = render(renderLane(calls));
+    const node = view.getByRole("button", { name: /plugin\.collector\.summarize_sources.*执行中/ });
+    expect(node.querySelector('[data-tool-icon="pluginRun"][data-tool-state="running"]')).toBeTruthy();
+    const result = event("pr", "tool_result", 3, { call_id: "p", ok: false, content: "fixture error" });
+    view.rerender(renderLane([...calls, result]));
+    expect(view.getByRole("button", { name: /plugin\.collector\.summarize_sources.*失败/ })).toBe(node);
+    expect(node.querySelector('[data-tool-icon="pluginRun"][data-tool-state="failed"]')).toBeTruthy();
+    const skill = view.getByRole("button", { name: /report-polish.*执行中/ });
+    expect(skill.querySelector('[data-tool-icon="skillLoad"]')).toBeTruthy();
+    fireEvent.click(node);
+    expect(view.getByRole("region", { name: "节点详情" }).textContent).toContain("fixture error");
+  });
   it("renders legacy role-owned summaries without admin or session identity metadata", () => {
     const { archive } = fixture(); const select = vi.fn();
     archive.events = [{ at: at(1), agent_id: "cost", kind: "tool", message: "read_file" }, { at: at(2), agent_id: "cost", kind: "tool_finished", message: "read_file: completed" }];

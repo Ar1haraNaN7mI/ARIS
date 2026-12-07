@@ -3,6 +3,7 @@ import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
 import { actionLabels, messageAction, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { SessionEvent, SessionResult } from "./types";
+import { presentTool, type ToolView } from "./toolPresentation";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel";
@@ -11,7 +12,7 @@ export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
   kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel";
   tunnelId?: string; sentNodeId?: string; tunnelOrder?: number;
-  action?: CollaborationAction;
+  action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean;
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string;
   identity?: SessionModelIdentity;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
@@ -66,10 +67,11 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
       const node = pending.get(event.call_id)!;
       node.durationMs = Math.max(0, time(event.at) - time(node.at));
       node.at = event.at; node.eventId = event.id; node.revision = `${node.id}/result/${key(event.type, event.id, event.at)}`;
-      node.ok = event.ok; node.running = false; node.result = event.content;
+      node.ok = event.ok; node.running = false; node.result = event.content; node.toolReturned = true;
+      node.tool = presentTool(node.tool?.name || event.name, node.arguments);
       node.label = `${node.action ? actionLabels[node.action] : event.name || node.label}${event.ok === false ? " · 失败" : ""}`;
       const path = toolFile(node.arguments);
-      if (event.ok && path && ["write_file", "edit_file", "create_file"].includes(event.name || "")) { node.kind = "artifact"; node.label = path; }
+      if (event.ok && path && ["write_file", "edit_file", "create_file"].includes(node.tool.name)) { node.kind = "artifact"; node.label = path; }
       pending.delete(event.call_id);
       continue;
     }
@@ -83,7 +85,8 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
       at: event.at, kind, source: "session", eventId: event.id, anchorEventId: event.id, parentIds: [], parentKinds: {}, y: 0,
       identity: identities.get(event.id),
       label: event.type === "user_message" ? isAdmin ? compact(event.text || "消息") : "接收执行上下文" : kind === "reply" ? compact(event.text || "模型回复") : kind === "tool" ? toolLabel(event, event.ok) : compact(event.text || "运行记录"),
-      action, detail: event.text || event.name || "", arguments: event.arguments, result: event.content, ok: event.ok,
+      action, tool: kind === "tool" ? presentTool(event.name, event.arguments) : undefined, toolReturned: event.type === "tool_result",
+      detail: event.text || event.name || "", arguments: event.arguments, result: event.content, ok: event.ok,
       running: event.type === "tool_call" && agent.status === "running" && ["planning", "running", "cancelling"].includes(team.status),
     };
     nodes.push(node);
@@ -139,7 +142,8 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
   }
   const id = nodeId(team.id, "team", event.at, event.kind, event.agent_id || "", String(occurrence));
   return { id, revision: `${id}/${hash(event.message)}`, teamId: team.id, agentId: event.agent_id || undefined,
-    at: event.at, kind, action, tunnelId: channel?.id, label: compact(label), detail: event.message, source: "team", teamEventKind: event.kind, ok, parentIds: [], parentKinds: {}, y: 0 };
+    at: event.at, kind, action, tool: kind === "tool" ? presentTool(event.message.replace(/:\s*(completed|failed)$/, "")) : undefined,
+    toolReturned: event.kind === "tool_finished", tunnelId: channel?.id, label: compact(label), detail: event.message, source: "team", teamEventKind: event.kind, ok, parentIds: [], parentKinds: {}, y: 0 };
 }
 
 // Compare sub-millisecond server timestamps without treating a newer summary
@@ -309,17 +313,27 @@ export function newTraceNodes(lanes: TraceLane[], previous: Map<string, TraceHis
   const scope = historyScopes.get(previous);
   const visibleIds = new Set(lanes.map((lane) => lane.id));
   for (const [id, before] of previous) if (!visibleIds.has(id)) before.present = false;
-  const shared = scope || { baseline: lanes.reduce((latest, lane) => lane.nodes.reduce((value, node) => Math.max(value, time(node.at)), latest), 0) || Date.now() };
-  if (!scope) historyScopes.set(previous, shared);
+  let newestInView = 0;
   for (const lane of lanes) {
     const before = previous.get(lane.id);
-    const latest = lane.nodes.reduce((value, node) => Math.max(value, time(node.at)), 0);
     const reappearing = before?.present === false;
-    const baseline = reappearing ? Math.max(latest, before?.baseline || 0) : before?.baseline ?? before?.latest ?? shared.baseline;
-    if (scope && !reappearing) for (const node of lane.nodes) if (!before?.revisions.has(node.revision) && time(node.at) > baseline && node.agentId) added.push(node);
+    let baseline = before?.baseline ?? before?.latest ?? scope?.baseline;
     const revisions = before?.revisions || new Set<string>();
-    for (const node of lane.nodes) revisions.add(node.revision);
+    let latest = 0;
+    for (const node of lane.nodes) {
+      const timestamp = time(node.at);
+      latest = Math.max(latest, timestamp);
+      if (scope && !reappearing && baseline !== undefined && timestamp > baseline && node.agentId && !revisions.has(node.revision)) added.push(node);
+      revisions.add(node.revision);
+    }
+    if (reappearing) baseline = Math.max(latest, before?.baseline || 0);
+    newestInView = Math.max(newestInView, latest);
     previous.set(lane.id, { revisions, latest: Math.max(latest, before?.latest || 0), baseline, present: true });
+  }
+  if (!scope) {
+    const baseline = newestInView || Date.now();
+    historyScopes.set(previous, { baseline });
+    for (const lane of lanes) previous.get(lane.id)!.baseline ??= baseline;
   }
   return added;
 }

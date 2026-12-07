@@ -1,6 +1,7 @@
 //! Outer-layer plugin registry with Rhai sandbox and hot-reload.
 
 mod loader;
+mod mcp_http;
 mod meta;
 mod registry;
 pub mod router;
@@ -10,6 +11,7 @@ mod tools;
 pub use loader::{
     install_plugin_from_path, load_plugin_dir, plugin_skill_paths, PluginManifest, PluginToolDecl,
 };
+pub use mcp_http::{discover_mcp_tools, McpServerConfig};
 pub use meta::{auto_tag_plugin, PluginMeta};
 pub use registry::{PluginLoadEvent, PluginRegistry, RoutingSummary};
 pub use router::{prompt_topk_section, rank_plugins, RankedPlugin};

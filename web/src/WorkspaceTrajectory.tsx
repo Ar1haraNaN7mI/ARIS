@@ -4,6 +4,8 @@ import type { SessionResult } from "./types";
 import { statusLabels } from "./teamTypes";
 import { AgentGlyph } from "./AgentGlyph";
 import { CollaborationIcon } from "./CollaborationIcon";
+import { ToolIcon } from "./ToolIcon";
+import { toolState, toolStateLabels } from "./toolPresentation";
 import { actionLabels, messageAction, type CollaborationAction } from "./collaborationActions";
 import { newTraceNodes, projectWorkspaceTrace, traceLabels, type TraceHistory, type TraceKind, type TraceNode } from "./workspaceTrace";
 import { createLightLayer, type LightLayer } from "./vendor/lancer-light-ui/src/index";
@@ -13,6 +15,11 @@ import "./WorkspaceTrajectory.css";
 const clock = (at?: string) => { const date = at ? new Date(at) : undefined; return date && Number.isFinite(date.getTime()) ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"; };
 
 function eventTitle(node: TraceNode) {
+  if (node.tool) {
+    const name = node.action ? `${actionLabels[node.action]} (${node.tool.name})` : node.tool.title;
+    const state = node.source === "team" && !node.toolReturned ? "已调用" : toolStateLabels[toolState(node.ok, !!node.toolReturned, !!node.running)];
+    return `${name} · ${state}${node.kind === "artifact" ? ` · ${node.label}` : ""}`;
+  }
   const label = node.action ? actionLabels[node.action] : traceLabels[node.kind];
   return node.label.startsWith(label) ? node.label : `${label} · ${node.label}`;
 }
@@ -253,8 +260,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
             data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind}
             style={{ left: rail - 9, top: node.y - 10, width: left + columnWidth - rail + 2, "--lc": lane.color } as CSSProperties}
             aria-label={`${lane.agent.name} · ${eventTitle(node)}`} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
-            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}><TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} /></span>
-            <span className="wt-node-label"><span>{node.label}</span><small>{node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small></span>
+            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} />}</span>
+            <span className="wt-node-label"><span>{node.tool && !node.action && node.kind === "tool" && node.source === "session" ? node.tool.label : node.label}</span><small>{node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small></span>
           </button>))}
       </div>}
     </div>

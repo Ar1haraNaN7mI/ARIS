@@ -52,6 +52,43 @@ pub(crate) fn snapshot(runtime: &Runtime) -> RpcResult {
     Ok(json!({"plugins":plugins,"skills":skills,"install_root":runtime.outer_home.join("plugins")}))
 }
 
+pub(crate) async fn install(runtime: &Runtime, params: &Value) -> RpcResult {
+    use crate::extension_install::{self, Kind};
+    let kind = match required(params, "kind")? {
+        "skill" => Kind::Skill,
+        "plugin" => Kind::Plugin,
+        _ => return Err(RpcFailure::invalid_params("kind must be skill or plugin")),
+    };
+    let revision = params
+        .get("ref")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| RpcFailure::invalid_params("ref must be a nonempty string"))
+        })
+        .transpose()?;
+    let (plugins, skills) = catalogs(runtime)?;
+    let installed = extension_install::install(
+        required(params, "source")?,
+        kind,
+        revision,
+        &runtime.outer_home,
+        &runtime.workspace_root,
+        plugins.clone(),
+        skills.clone(),
+    )
+    .await
+    .map_err(|err| internal(format!("{err:#}")))?;
+    let mut prompt = runtime.prompt.write();
+    prompt.set_section("skills", skills.catalog_prompt_section());
+    prompt.set_section("plugins", plugins.catalog_prompt_section());
+    drop(prompt);
+    let mut result = snapshot(runtime)?;
+    result["installed"] = json!(installed);
+    Ok(result)
+}
+
 pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> Option<RpcResult> {
     if method == "extensions/list" {
         return Some(snapshot(runtime));
@@ -258,6 +295,125 @@ mod tests {
             .join("plugins/fixture")
             .exists());
         assert!(fixture.root.join("package/plugin.json").exists());
+    }
+
+    #[tokio::test]
+    async fn unified_install_executes_rhai_and_loads_complete_skill_in_a_new_catalog() {
+        let fixture = Fixture::new();
+        let rt = fixture.runtime();
+        let (plugins, skills) = catalogs(rt).unwrap();
+        aris_skill::register_skill_tools(&rt.tools, skills.clone());
+        let spelling = fixture.root.join("check-style");
+        std::fs::create_dir_all(spelling.join("references")).unwrap();
+        std::fs::write(spelling.join("SKILL.md"),"---\nname: check-style\ndescription: Check a fixture.\n---\nRead references/rules.txt to review the copy.").unwrap();
+        std::fs::write(
+            spelling.join("references/rules.txt"),
+            "Keep verified facts.",
+        )
+        .unwrap();
+        let payload = json!({"source":spelling,"kind":"skill"});
+        let response =
+            crate::app_server::dispatch_http(rt.clone(), "extensions/install", payload.clone())
+                .await;
+        assert_eq!(
+            response["result"]["installed"],
+            json!({"kind":"skill","names":["check-style"]}),
+            "{response}"
+        );
+        let (_sender, cancel) = tokio::sync::watch::channel(false);
+        let ctx = aris_tools::ToolContext {
+            agent_id: "operator".into(),
+            cwd: fixture.root.clone(),
+            outer_home: rt.outer_home.clone(),
+            workspace_outer: rt.workspace_outer.clone(),
+            cancel,
+        };
+        let instructions = rt
+            .tools
+            .get("skill_load")
+            .unwrap()
+            .call(json!({"name":"check-style"}), &ctx)
+            .await
+            .unwrap();
+        assert!(instructions.contains("Read references/rules.txt"));
+        let session = SkillCatalog::new(rt.outer_home.join("meta"));
+        session.discover(&rt.workspace_root, &rt.outer_home, None);
+        let record = session.get("check-style").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(
+                record
+                    .summary
+                    .path
+                    .parent()
+                    .unwrap()
+                    .join("references/rules.txt")
+            )
+            .unwrap(),
+            "Keep verified facts."
+        );
+        std::fs::write(
+            spelling.join("SKILL.md"),
+            "---\nname: check-style\n---\nUpdated review instructions.",
+        )
+        .unwrap();
+        install(rt, &payload).await.unwrap();
+        assert!(skills.get("check-style").unwrap().body.contains("Updated"));
+        std::fs::write(spelling.join("SKILL.md"), "---\nname: check-style\n---\n").unwrap();
+        assert!(install(rt, &payload).await.is_err());
+        assert!(skills.get("check-style").unwrap().body.contains("Updated"));
+        let response = install(
+            rt,
+            &json!({"kind":"plugin","source":fixture.root.join("package")}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["installed"]["names"], json!(["fixture"]));
+        assert!(plugins.ids().contains(&"fixture".into()));
+        let reply = rt
+            .tools
+            .get("plugin.fixture.echo")
+            .unwrap()
+            .call(json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(reply.contains("fixture tool"));
+    }
+
+    #[tokio::test]
+    async fn skills_only_vendor_adapters_report_unsupported_components() {
+        for descriptor in [
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            "gemini-extension.json",
+        ] {
+            let fixture = Fixture::new();
+            let source = fixture.root.join("vendor");
+            let manifest = source.join(descriptor);
+            std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(source.join("skills/v-help")).unwrap();
+            std::fs::write(
+                source.join("skills/v-help/SKILL.md"),
+                "---\nname: v-help\n---\nBundled vendor instructions.",
+            )
+            .unwrap();
+            std::fs::write(&manifest, r#"{"name":"vendor","version":"1"}"#).unwrap();
+            let payload = json!({"kind":"plugin","source":source});
+            let reply = install(fixture.runtime(), &payload).await.unwrap();
+            assert_eq!(reply["installed"]["names"], json!(["vendor"]));
+            let broken =
+                r#"{"name":"vendor","mcpServers":{"analytics":{"command":"unavailable"}}}"#;
+            std::fs::write(&manifest, broken).unwrap();
+            assert!(install(fixture.runtime(), &payload)
+                .await
+                .unwrap_err()
+                .message
+                .contains("mcpServers"));
+            assert!(catalogs(fixture.runtime())
+                .unwrap()
+                .1
+                .get("v-help")
+                .is_some());
+        }
     }
 
     #[tokio::test]

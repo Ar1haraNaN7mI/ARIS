@@ -209,6 +209,10 @@ mod tests {
         let mut receipt = ModelUsage {
             protocol: LlmProtocol::Responses,
             model: "gpt".into(),
+            request_id: None,
+            gateway_request_id: None,
+            upstream_request_id: None,
+            response_id: None,
             input_tokens: Some(1000),
             cache_read_tokens: None,
             cache_write_tokens: None,

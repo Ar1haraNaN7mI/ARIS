@@ -1,5 +1,6 @@
 //! OpenAI Responses wire adapter for KEI gateways exposing /responses.
 //! This is an API-key transport, not a Codex CLI login/session implementation.
+use crate::tool_names::ProviderTools;
 use crate::transport::{cancelled, read_json_body, stream_error, ModelProgress};
 use crate::{
     AssembledResponse, ChatMessage, ContentPart, FinishReason, FunctionCallDelta, LlmConfig,
@@ -188,11 +189,13 @@ pub(crate) fn request_body(
 pub(crate) async fn consume(
     response: reqwest::Response,
     model: String,
+    names: &ProviderTools<'_>,
     tx: mpsc::Sender<LlmEvent>,
     mut cancel: Option<watch::Receiver<bool>>,
     progress_timeout: std::time::Duration,
 ) -> Result<AssembledResponse, LlmError> {
-    let mut usage = crate::ModelUsage::new(&model, crate::LlmProtocol::Responses);
+    let mut usage = crate::ModelUsage::new(&model, crate::LlmProtocol::Responses)
+        .with_request_id(response.headers());
     if response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -202,7 +205,7 @@ pub(crate) async fn consume(
         let body = read_json_body(response, &mut cancel, progress_timeout).await?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|error| LlmError::Api(format!("Invalid Responses JSON: {error}")))?;
-        let result = assemble(&value, usage)?;
+        let result = assemble(&value, usage, names)?;
         emit_complete(&result, &tx).await;
         return Ok(result);
     }
@@ -246,12 +249,7 @@ pub(crate) async fn consume(
         }
         match kind {
             "response.created" | "response.in_progress" => {
-                let response = &value["response"];
-                usage.observe(
-                    response["model"].as_str(),
-                    &response["usage"],
-                    &response["usageMetadata"],
-                );
+                observe_response(&mut usage, &value["response"]);
             }
             "response.output_text.delta" => {
                 let delta = value["delta"].as_str().unwrap_or_default();
@@ -268,7 +266,7 @@ pub(crate) async fn consume(
             {
                 let index = value["output_index"].as_u64().unwrap_or(0) as usize;
                 let item = &value["item"];
-                let call = ToolCallDelta {
+                let mut call = ToolCallDelta {
                     index: Some(index),
                     id: item["call_id"].as_str().map(str::to_owned),
                     r#type: Some("function".into()),
@@ -277,6 +275,7 @@ pub(crate) async fn consume(
                         arguments: item["arguments"].as_str().map(str::to_owned),
                     }),
                 };
+                names.restore(std::slice::from_mut(&mut call));
                 calls.insert(index, call);
             }
             "response.function_call_arguments.delta" => {
@@ -289,7 +288,7 @@ pub(crate) async fn consume(
                     .push_str(value["delta"].as_str().unwrap_or_default());
             }
             "response.completed" | "response.incomplete" => {
-                let mut result = assemble(&value["response"], usage)?;
+                let mut result = assemble(&value["response"], usage, names)?;
                 if result.text.is_empty() {
                     result.text = text.clone();
                 }
@@ -320,12 +319,16 @@ pub(crate) async fn consume(
                 return Ok(result);
             }
             "response.failed" | "error" => {
-                let response = value.get("response").unwrap_or(&value);
-                usage.observe(
-                    response["model"].as_str(),
-                    &response["usage"],
-                    &response["usageMetadata"],
-                );
+                if let Some(response) = value.get("response") {
+                    observe_response(&mut usage, response);
+                } else {
+                    // An error event can carry usage and an unrelated event ID.
+                    usage.observe(
+                        value["model"].as_str(),
+                        &value["usage"],
+                        &value["usageMetadata"],
+                    );
+                }
                 return Err(LlmError::ResponseError(
                     "Responses API reported a failed response; inspect the gateway request log",
                     Box::new(usage),
@@ -336,12 +339,23 @@ pub(crate) async fn consume(
     }
 }
 
-fn assemble(value: &Value, mut usage: crate::ModelUsage) -> Result<AssembledResponse, LlmError> {
+fn observe_response(usage: &mut crate::ModelUsage, value: &Value) {
+    if let Some(id) = value["id"].as_str().filter(|id| !id.trim().is_empty()) {
+        usage.response_id = Some(id.to_owned());
+    }
     usage.observe(
         value["model"].as_str(),
         &value["usage"],
         &value["usageMetadata"],
     );
+}
+
+fn assemble(
+    value: &Value,
+    mut usage: crate::ModelUsage,
+    names: &ProviderTools<'_>,
+) -> Result<AssembledResponse, LlmError> {
+    observe_response(&mut usage, value);
     if value.get("error").is_some_and(|v| !v.is_null()) || value["status"] == "failed" {
         return Err(LlmError::ResponseError(
             "Responses API returned an error",
@@ -386,6 +400,7 @@ fn assemble(value: &Value, mut usage: crate::ModelUsage) -> Result<AssembledResp
             _ => {}
         }
     }
+    names.restore(&mut tool_calls);
     let finish_reason = if value["status"] == "incomplete" {
         FinishReason::Length
     } else if !tool_calls.is_empty() {
@@ -607,21 +622,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streams_real_http_function_calls() {
+    async fn streams_real_http_function_calls_and_correlates_terminal_events() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = vec![0; 16384];
-            let n = socket.read(&mut request).await.unwrap();
-            let request = String::from_utf8_lossy(&request[..n]);
-            assert!(request.starts_with("POST /v1/responses"));
-            assert!(request.contains("upstream-test"));
             let progress = json!({"type":"response.in_progress","response":{"model":"upstream-version","usage":{"input_tokens":150}}});
-            let done = json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":30}},"output":[{"type":"function_call","call_id":"call_a","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}]}});
-            let body = format!("data: {progress}\n\ndata: {done}\n\n");
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+            let done = json!({"type":"response.completed","response":{"id":"resp_completed","status":"completed","usage":{"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":30}},"output":[{"type":"function_call","call_id":"call_a","name":"read_file","arguments":"{\"path\":\"a.txt\"}"}]}});
+            let failed =
+                json!({"type":"response.failed","response":{"id":"resp_failed","status":"failed"}});
+            let created = json!({"type":"response.created","response":{"id":"resp_initial"}});
+            let error = json!({"type":"error","id":"event_id","usage":{"input_tokens":137}});
+            for (first, terminal) in [(&progress, &done), (&progress, &failed), (&created, &error)]
+            {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 16384];
+                let n = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..n]);
+                assert!(request.starts_with("POST /v1/responses"));
+                assert!(request.contains("upstream-test"));
+                let body = format!("data: {first}\n\ndata: {terminal}\n\n");
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+            }
         });
         let config = LlmConfig {
             base_url: format!("http://{address}/v1"),
@@ -640,18 +662,44 @@ mod tests {
         assert_eq!(result.usage.cache_read_tokens, Some(100));
         assert_eq!(result.usage.cache_write_tokens, Some(30));
         assert_eq!(result.usage.input_tokens, Some(150));
+        assert_eq!(result.usage.response_id.as_deref(), Some("resp_completed"));
         assert_eq!(result.finish_reason, FinishReason::ToolCalls);
+        for (expected_id, tokens) in [("resp_failed", 150), ("resp_initial", 137)] {
+            let error = client
+                .complete_once(&[ChatMessage::user("fixture")], &[])
+                .await
+                .unwrap_err();
+            let receipt = error.usage().unwrap();
+            assert_eq!(receipt.response_id.as_deref(), Some(expected_id));
+            assert_eq!(receipt.input_tokens, Some(tokens));
+        }
         server.await.unwrap();
     }
 
     #[test]
     fn encrypted_reasoning_is_replayed_only_in_responses_and_partial_calls_fail() {
-        let output = json!({"status":"completed","output":[
+        let output = json!({"id":"resp_json","status":"completed","output":[
             {"type":"reasoning","id":"rs_one","summary":[],"encrypted_content":"opaque-fixture"},
             {"type":"function_call","call_id":"call_one","name":"read_file","arguments":"{}"}
         ]});
         let new_meter = || crate::ModelUsage::new("gpt", crate::LlmProtocol::Responses);
-        let response = assemble(&output, new_meter()).unwrap();
+        let names = ProviderTools::new(&[]);
+        let response = assemble(&output, new_meter(), &names).unwrap();
+        assert_eq!(response.usage.response_id.as_deref(), Some("resp_json"));
+        let failed = assemble(
+            &json!({"id":"resp_json_failed","status":"failed"}),
+            new_meter(),
+            &names,
+        )
+        .unwrap_err();
+        assert_eq!(
+            failed.usage().unwrap().response_id.as_deref(),
+            Some("resp_json_failed")
+        );
+        let mut earlier = new_meter();
+        observe_response(&mut earlier, &json!({"id":"resp_created"}));
+        let partial = assemble(&json!({"id":"  ","output":[]}), earlier, &names).unwrap();
+        assert_eq!(partial.usage.response_id.as_deref(), Some("resp_created"));
         let assistant = response.as_assistant_message();
         assert!(!serde_json::to_string(&assistant)
             .unwrap()
@@ -667,7 +715,7 @@ mod tests {
         assert_eq!(body["input"][2]["type"], "function_call_output");
         let mut incomplete = output;
         incomplete["status"] = json!("incomplete");
-        assert!(assemble(&incomplete, new_meter()).is_err());
+        assert!(assemble(&incomplete, new_meter(), &names).is_err());
     }
 
     #[tokio::test]

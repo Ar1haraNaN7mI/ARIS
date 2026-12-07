@@ -59,13 +59,17 @@ describe("ARIS extension management", () => {
   });
 
   it("sends the selected local install path and reads actual skill instructions", async () => {
-    vi.mocked(api.rpc).mockImplementation(async (_token, method) => method === "skills/read" ? { name: "helper", content: "Actual ARIS instructions from disk." } : snapshot);
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "skills/read") return { name: "helper", content: "Actual ARIS instructions from disk." };
+      if (method === "extensions/install") return { ...snapshot, installed: { kind: "plugin", names: ["echo"] } };
+      return snapshot;
+    });
     render(<ExtensionSettings token="token" />);
-    const input = await screen.findByRole("textbox", { name: "从本机目录安装或更新" });
+    const input = await screen.findByRole("textbox", { name: "GitHub 链接或本机路径" });
     fireEvent.change(input, { target: { value: "C:/Packages/echo" } });
-    fireEvent.click(screen.getByRole("button", { name: "安装并加载" }));
-    await screen.findByText("插件已安装并加载。相同 ID 的安装会更新原插件。");
-    expect(api.rpc).toHaveBeenCalledWith("token", "plugins/install", { path: "C:/Packages/echo" });
+    fireEvent.click(screen.getByRole("button", { name: "安装插件" }));
+    await screen.findByText("已安装 · Echo（已加载）");
+    expect(api.rpc).toHaveBeenCalledWith("token", "extensions/install", { source: "C:/Packages/echo", kind: "plugin" });
     fireEvent.click(screen.getByRole("button", { name: "Skills (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "查看指令" }));
     expect(await screen.findByText("Actual ARIS instructions from disk.")).toBeTruthy();
@@ -78,5 +82,45 @@ describe("ARIS extension management", () => {
     await screen.findByText("Echo");
     expect(screen.queryByRole("button", { name: "卸载" })).toBeNull();
     expect(screen.getByRole("button", { name: "停用" })).toBeTruthy();
+  });
+
+  it("installs the featured skill in one click and reports the returned registry status", async () => {
+    const brand = { ...skill, name: "brand-guidelines", enabled: false, when_to_use: "Prepare a brand presentation" };
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => method === "extensions/install"
+      ? { ...snapshot, skills: [skill, brand], installed: { kind: "skill", names: [brand.name] } } : snapshot);
+    render(<ExtensionSettings token="token" initialTab="skills" />);
+    fireEvent.click(await screen.findByRole("button", { name: "一键安装Anthropic 品牌规范" }));
+    expect(api.rpc).toHaveBeenCalledWith("token", "extensions/install", { kind: "skill", source: "https://github.com/anthropics/skills/tree/main/skills/brand-guidelines" });
+    await screen.findByText("已安装 · brand-guidelines（已停用）");
+    expect(screen.queryByRole("button", { name: "一键安装Anthropic 品牌规范" })).toBeNull();
+    expect(screen.getByText("Prepare a brand presentation", { exact: false })).toBeTruthy();
+  });
+
+  it("sends the optional Git ref and surfaces a package missing from the runtime snapshot", async () => {
+    const url = "https://github.com/example/skills/tree/main/copy";
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => method === "extensions/install"
+      ? { ...snapshot, installed: { kind: "skill", names: ["copy"] } } : snapshot);
+    render(<ExtensionSettings token="token" initialTab="skills" />);
+    const source = await screen.findByRole("textbox", { name: "GitHub 链接或本机路径" });
+    fireEvent.change(source, { target: { value: url } });
+    fireEvent.click(screen.getByText("指定 Git 版本"));
+    fireEvent.change(screen.getByRole("textbox", { name: "分支、标签或提交" }), { target: { value: "v2.0" } });
+    fireEvent.click(screen.getByRole("button", { name: "安装技能" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("alert").textContent).toContain("运行时尚未登记技能 copy");
+    expect(api.rpc).toHaveBeenCalledWith("token", "extensions/install", { kind: "skill", source: url, ref: "v2.0" });
+    expect((source as HTMLInputElement).value).toBe(url);
+  });
+
+  it("uses the old local plugin method only if the service does not implement unified installation", async () => {
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "extensions/install") throw new api.ApiError("method not found: extensions/install", -32601);
+      return snapshot;
+    });
+    render(<ExtensionSettings token="token" />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "GitHub 链接或本机路径" }), { target: { value: "C:/Packages/echo" } });
+    fireEvent.click(screen.getByRole("button", { name: "安装插件" }));
+    await screen.findByText("扩展清单已刷新，请在下方核对已安装条目。");
+    expect(api.rpc).toHaveBeenCalledWith("token", "plugins/install", { path: "C:/Packages/echo" });
   });
 });

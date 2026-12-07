@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +16,8 @@ pub struct PluginManifest {
     pub entry: Option<String>,
     #[serde(default)]
     pub tools: Vec<PluginToolDecl>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, crate::McpServerConfig>,
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
@@ -32,6 +35,10 @@ pub struct PluginToolDecl {
     /// Rhai function name to invoke, defaults to `name`.
     #[serde(default)]
     pub rhai_fn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool: Option<String>,
 }
 
 fn default_params() -> serde_json::Value {
@@ -52,6 +59,10 @@ pub struct LoadedPlugin {
 
 pub fn load_plugin_dir(root: &Path) -> Result<LoadedPlugin> {
     let manifest_path = find_manifest(root)?;
+    let package_root = root.canonicalize()?;
+    if !manifest_path.canonicalize()?.starts_with(&package_root) {
+        bail!("plugin manifest resolves outside the package");
+    }
     let text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("read {}", manifest_path.display()))?;
     let manifest: PluginManifest =
@@ -69,7 +80,9 @@ pub fn load_plugin_dir(root: &Path) -> Result<LoadedPlugin> {
     if !is_valid_id(&manifest.id) {
         bail!("invalid plugin id: {}", manifest.id);
     }
-    for relative in manifest.entry.iter().chain(manifest.skills.iter()) {
+    crate::mcp_http::validate_declarations(&manifest)?;
+    let entry = manifest.entry.as_deref().unwrap_or("main.rhai");
+    for relative in std::iter::once(entry).chain(manifest.skills.iter().map(String::as_str)) {
         let path = Path::new(relative);
         if path.is_absolute()
             || path.components().any(|component| {
@@ -82,7 +95,7 @@ pub fn load_plugin_dir(root: &Path) -> Result<LoadedPlugin> {
             bail!("plugin entry and skill paths must stay inside the plugin directory: {relative}");
         }
         let resolved = root.join(path);
-        if resolved.exists() && !resolved.canonicalize()?.starts_with(root.canonicalize()?) {
+        if resolved.exists() && !resolved.canonicalize()?.starts_with(&package_root) {
             bail!("plugin resource resolves outside its directory: {relative}");
         }
     }
@@ -170,6 +183,9 @@ fn find_manifest(root: &Path) -> Result<PathBuf> {
 
 fn adapt_package_json(text: &str) -> Result<PluginManifest> {
     let value: serde_json::Value = serde_json::from_str(text)?;
+    if !value.get("aris").is_some_and(|v| v.is_object()) {
+        bail!("package.json needs an aris manifest declaring tools or skills");
+    }
     let name = value
         .get("name")
         .and_then(|v| v.as_str())
@@ -199,7 +215,9 @@ fn adapt_package_json(text: &str) -> Result<PluginManifest> {
                         .unwrap_or("adapted tool")
                         .to_string(),
                     parameters: t.get("parameters").cloned().unwrap_or_else(default_params),
-                    rhai_fn: None,
+                    rhai_fn: t.get("rhai_fn").and_then(|v| v.as_str()).map(String::from),
+                    mcp_server: None,
+                    mcp_tool: None,
                 });
             }
         }
@@ -217,8 +235,12 @@ fn adapt_package_json(text: &str) -> Result<PluginManifest> {
         name,
         version,
         description,
-        entry: None,
+        entry: value
+            .pointer("/aris/entry")
+            .and_then(|v| v.as_str())
+            .map(String::from),
         tools,
+        mcp_servers: BTreeMap::new(),
         skills,
         permissions: vec![],
         tags: vec!["adapted".into(), "deepseek-plugin".into()],
@@ -246,6 +268,15 @@ fn is_valid_id(id: &str) -> bool {
 
 /// Atomic install: copy to temp → validate → rename into place.
 pub fn install_plugin_from_path(src: &Path, dest_root: &Path) -> Result<PathBuf> {
+    install_validated(src, dest_root, |_| Ok(()), |_| Ok(()))
+}
+
+pub(crate) fn install_validated(
+    src: &Path,
+    dest_root: &Path,
+    validate: impl FnOnce(&LoadedPlugin) -> Result<()>,
+    activate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     let loaded = load_plugin_dir(src)?;
     fs::create_dir_all(dest_root)?;
     let source = src.canonicalize()?;
@@ -266,19 +297,21 @@ pub fn install_plugin_from_path(src: &Path, dest_root: &Path) -> Result<PathBuf>
     }
 
     // Validate staged copy before swapping.
-    let staged = load_plugin_dir(&staging)?;
-    if staged.manifest.id != loaded.manifest.id {
+    let check = load_plugin_dir(&staging).and_then(|staged| {
+        if staged.manifest.id != loaded.manifest.id {
+            bail!("staged plugin id mismatch");
+        }
+        validate(&staged)
+    });
+    if let Err(error) = check {
         let _ = fs::remove_dir_all(&staging);
-        bail!("staged plugin id mismatch");
+        return Err(error);
     }
 
     let dest = dest_root.join(&loaded.manifest.id);
     let backup = dest_root.join(format!(".backup-{}-{}", loaded.manifest.id, stamp));
 
     if dest.exists() {
-        if backup.exists() {
-            fs::remove_dir_all(&backup)?;
-        }
         fs::rename(&dest, &backup).with_context(|| {
             format!(
                 "backup existing plugin {} → {}",
@@ -290,9 +323,15 @@ pub fn install_plugin_from_path(src: &Path, dest_root: &Path) -> Result<PathBuf>
 
     match fs::rename(&staging, &dest) {
         Ok(()) => {
+            if let Err(error) = activate(&dest) {
+                fs::remove_dir_all(&dest)?;
+                if backup.exists() {
+                    fs::rename(&backup, &dest)
+                        .context("restore previous plugin after activation error")?;
+                }
+                return Err(error);
+            }
             let _ = fs::remove_dir_all(&backup);
-            // Final validate
-            let _ = load_plugin_dir(&dest)?;
             Ok(dest)
         }
         Err(e) => {

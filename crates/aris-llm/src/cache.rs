@@ -214,8 +214,13 @@ pub(crate) fn add_session_headers(
         })
     {
         let id = session_key(scope, &config.base_url, &config.model, &config.api_key).to_string();
-        // Codex uses session-id for upstream affinity. KEI's legacy pass list uses session_id.
-        request.header("session-id", &id).header("session_id", &id)
+        // KEI forwards turn metadata through its Responses affinity rule. Each ARIS
+        // lane owns one independent thread and session on this model route.
+        let metadata = json!({"session_id": id, "thread_id": id}).to_string();
+        request
+            .header("session-id", &id)
+            .header("session_id", &id)
+            .header("x-codex-turn-metadata", metadata)
     } else {
         request
     }

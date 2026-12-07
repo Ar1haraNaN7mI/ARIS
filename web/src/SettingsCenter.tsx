@@ -1,44 +1,25 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
-  type ComponentType,
-  type ReactNode,
   type FormEvent,
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArchiveIcon,
-  BarChartIcon,
-  BellIcon,
-  BoxIcon,
-  CheckIcon,
   ChevronRightIcon,
-  CodeIcon,
   Cross1Icon,
-  DesktopIcon,
   DownloadIcon,
-  FaceIcon,
   GearIcon,
-  GlobeIcon,
-  KeyboardIcon,
-  LockClosedIcon,
-  MagicWandIcon,
   MagnifyingGlassIcon,
-  PersonIcon,
-  PlayIcon,
   ReloadIcon,
-  RocketIcon,
-  SpeakerLoudIcon,
-  StackIcon,
-  SunIcon,
   TrashIcon,
 } from "@radix-ui/react-icons";
 import { Emblem } from "./Emblem";
 import { bootstrap, errorText, isAbort, post, rpc } from "./api";
 import { KeiSettings } from "./KeiSettings";
-import { ExtensionSettings } from "./ExtensionSettings";
-import { WorkspaceSettings } from "./WorkspaceSettings";
 import { AccessPasswordSettings } from "./AccessPasswordSettings";
 import { ComputerSettings } from "./ComputerSettings";
 import { acceptVisualProfile } from "./visualStyle";
@@ -49,7 +30,13 @@ import {
 } from "./uiPreferences";
 import type { useHarness } from "./useHarness";
 import type { Profile, SessionSummary } from "./types";
+import { categories } from "./settings/categories";
+import { Row, Section, Select, Toggle } from "./settings/Controls";
+import { AppearanceSettings, NotificationSettings, KeyboardSettings } from "./settings/WorkspacePreferences";
 import "./settings-center.css";
+
+const ExtensionSettings = lazy(() => import("./ExtensionSettings").then(({ ExtensionSettings }) => ({ default: ExtensionSettings })));
+const WorkspaceSettings = lazy(() => import("./WorkspaceSettings").then(({ WorkspaceSettings }) => ({ default: WorkspaceSettings })));
 
 type Characteristic = "default" | "more" | "less";
 type EditableSettings = {
@@ -124,234 +111,12 @@ type Memories = {
   experiments?: HarnessMemory[];
   proposals?: HarnessMemory[];
 };
-type Category = {
-  id: string;
-  label: string;
-  english: string;
-  icon: ComponentType<{ className?: string }>;
-  keywords: string;
-  group?: string;
-};
-const categories: Category[] = [
-  {
-    id: "general",
-    label: "通用",
-    english: "General",
-    icon: GearIcon,
-    keywords: "模型 默认 思考 语言",
-  },
-  {
-    id: "appearance",
-    label: "外观",
-    english: "Appearance",
-    icon: SunIcon,
-    keywords: "主题 深色 浅色 天青 颜色 字号 密度 动画 ARIS logo 图标",
-  },
-  {
-    id: "notifications",
-    label: "通知",
-    english: "Notifications",
-    icon: BellIcon,
-    keywords: "任务 完成 审批 提醒 声音 桌面",
-  },
-  {
-    id: "profile",
-    label: "个人资料",
-    english: "Profile",
-    icon: PersonIcon,
-    keywords: "用户名 名称 操作员 编号 身份 密码 访问 锁定",
-  },
-  {
-    id: "security",
-    label: "执行权限",
-    english: "Execution permissions",
-    icon: LockClosedIcon,
-    keywords: "批准 沙箱 权限 工具 安全 研究",
-  },
-  {
-    id: "model-service",
-    label: "模型服务",
-    english: "Model service",
-    icon: GlobeIcon,
-    keywords: "后端 API URL 地址 模型 密钥 凭据 连接 测试",
-  },
-  {
-    id: "archived",
-    label: "已归档聊天",
-    english: "Archived chats",
-    icon: ArchiveIcon,
-    keywords: "会话 恢复 删除 档案",
-  },
-  {
-    id: "storage",
-    label: "存储",
-    english: "Storage",
-    icon: StackIcon,
-    keywords: "空间 文件 记忆 字节 容量",
-  },
-  {
-    id: "personalization",
-    label: "个性化",
-    english: "Personalization",
-    icon: MagicWandIcon,
-    keywords:
-      "记忆 自定义 指令 风格 暖 热情 标题 列表 表情 warmth enthusiasm emoji",
-  },
-  {
-    id: "keyboard",
-    label: "键盘",
-    english: "Keyboard",
-    icon: KeyboardIcon,
-    keywords: "发送 快捷键 Enter",
-  },
-  {
-    id: "usage",
-    label: "用量",
-    english: "Usage",
-    icon: BarChartIcon,
-    keywords: "统计 token 会话 工具",
-  },
-  {
-    id: "data",
-    label: "数据控制",
-    english: "Data controls",
-    icon: BoxIcon,
-    keywords: "导出 删除 归档 会话 重命名 重置",
-  },
-  {
-    id: "plugins",
-    label: "插件与 Skills",
-    english: "Plugins and skills",
-    icon: GlobeIcon,
-    keywords: "skills 技能 扩展 安装 启用 停用 卸载",
-    group: "集成",
-  },
-  {
-    id: "workspace",
-    label: "本机工作区",
-    english: "Local workspace",
-    icon: DesktopIcon,
-    keywords: "目录 Git 分支 状态 修改 补丁 应用",
-    group: "开发工具",
-  },
-  {
-    id: "computer",
-    label: "智能体浏览器",
-    english: "Agent browsers",
-    icon: DesktopIcon,
-    keywords: "电脑 窗口 画面 截图 控件 鼠标 键盘 自动化 Windows",
-  },
-  {
-    id: "tasks",
-    label: "ARIS 任务",
-    english: "ARIS tasks",
-    icon: CodeIcon,
-    keywords: "执行 暂停 继续 取消 结果 本机",
-  },
-  {
-    id: "code-review",
-    label: "代码审查",
-    english: "Code Review",
-    icon: CheckIcon,
-    keywords: "Git 分支 修改 差异 diff 模型 检查",
-  },
-];
 const defaultCharacteristics = {
   warmth: "default",
   enthusiasm: "default",
   headers_lists: "default",
   emoji: "default",
 } as const;
-function Row({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: ReactNode;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="sc-row">
-      <div className="sc-row-copy">
-        <span className="sc-row-title">{title}</span>
-        {description && <p>{description}</p>}
-      </div>
-      {children && <div className="sc-row-control">{children}</div>}
-    </div>
-  );
-}
-function Toggle({
-  label,
-  checked,
-  onChange,
-  disabled = false,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-label={label}
-      aria-checked={checked}
-      disabled={disabled}
-      className="sc-switch"
-      onClick={() => onChange(!checked)}
-    >
-      <span />
-    </button>
-  );
-}
-function Select({
-  label,
-  value,
-  onChange,
-  options,
-  disabled = false,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: [string, string][];
-  disabled?: boolean;
-}) {
-  return (
-    <select
-      className="sc-select"
-      aria-label={label}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      disabled={disabled}
-    >
-      {options.map(([key, title]) => (
-        <option key={key} value={key}>
-          {title}
-        </option>
-      ))}
-    </select>
-  );
-}
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title?: string;
-  description?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="sc-section">
-      {title && <h3>{title}</h3>}
-      {description && <p className="sc-description">{description}</p>}
-      {children}
-    </section>
-  );
-}
 const bytes = (value: number | undefined) =>
   value == null
     ? "—"
@@ -377,15 +142,23 @@ export function SettingsCenter({
   harness,
   open,
   onOpenChange,
+  requestedSection,
 }: {
   harness: ReturnType<typeof useHarness>;
   open: boolean;
   onOpenChange: (value: boolean) => void;
+  requestedSection?: "plugins";
 }) {
   const { data, setData } = harness;
   const [ui, patchUi] = useUiPreferences();
   const [selected, setSelected] = useState("general");
   const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (open && requestedSection) {
+      setSelected(requestedSection);
+      setSearch("");
+    }
+  }, [open, requestedSection]);
   const [remote, setRemote] = useState<SettingsSnapshot>();
   const [draft, setDraft] = useState<EditableSettings>();
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -874,176 +647,9 @@ export function SettingsCenter({
           </>
         );
       case "appearance":
-        return (
-          <>
-            <Section>
-              <Row title="主题">
-                <Select
-                  label="主题"
-                  value={ui.theme}
-                  onChange={(theme) =>
-                    local({ theme: theme as UiPreferences["theme"] })
-                  }
-                  options={[
-                    ["system", "跟随系统"],
-                    ["light", "浅色"],
-                    ["dark", "深色"],
-                  ]}
-                />
-              </Row>
-              <Row title="强调色">
-                <div className="sc-colors" role="group" aria-label="强调色">
-                  {[
-                    ["#168ba8", "天青"],
-                    ["#0f8b8d", "青绿"],
-                    ["#7560c4", "紫色"],
-                    ["#c2743a", "琥珀"],
-                    ["#b85677", "玫瑰"],
-                    ["#61656a", "石墨"],
-                  ].map(([color, label]) => (
-                    <button
-                      key={color}
-                      className="sc-color"
-                      style={{ background: color }}
-                      aria-label={label}
-                      aria-pressed={ui.accent === color}
-                      onClick={() => local({ accent: color })}
-                    >
-                      {ui.accent === color && <CheckIcon />}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-              <Row title="界面密度">
-                <Select
-                  label="界面密度"
-                  value={ui.density}
-                  onChange={(density) =>
-                    local({ density: density as UiPreferences["density"] })
-                  }
-                  options={[
-                    ["comfortable", "舒适"],
-                    ["compact", "紧凑"],
-                  ]}
-                />
-              </Row>
-              <Row title="文字大小">
-                <Select
-                  label="文字大小"
-                  value={ui.fontSize}
-                  onChange={(fontSize) =>
-                    local({ fontSize: fontSize as UiPreferences["fontSize"] })
-                  }
-                  options={[
-                    ["small", "较小"],
-                    ["medium", "标准"],
-                    ["large", "较大"],
-                  ]}
-                />
-              </Row>
-              <Row title="减少动画">
-                <Select
-                  label="减少动画"
-                  value={ui.reducedMotion}
-                  onChange={(reducedMotion) =>
-                    local({
-                      reducedMotion:
-                        reducedMotion as UiPreferences["reducedMotion"],
-                    })
-                  }
-                  options={[
-                    ["system", "跟随系统"],
-                    ["reduce", "开启"],
-                  ]}
-                />
-              </Row>
-              <Row
-                title="显示模型思考"
-                description="仅展示模型返回的思考内容；没有返回时不生成额外内容。"
-              >
-                <Toggle
-                  label="显示模型思考"
-                  checked={ui.showThinking}
-                  onChange={(showThinking) => local({ showThinking })}
-                />
-              </Row>
-              <Row title="默认展开工具详情">
-                <Toggle
-                  label="默认展开工具详情"
-                  checked={ui.showToolDetails}
-                  onChange={(showToolDetails) => local({ showToolDetails })}
-                />
-              </Row>
-            </Section>
-            <div className="sc-appearance-preview">
-              <span className="sc-preview-avatar">
-                <Emblem size={24} />
-              </span>
-              <div>
-                <strong>ARIS Harness</strong>
-                <p>清晰、直接，专注于你的任务。</p>
-              </div>
-              <span className="sc-preview-chip">界面预览</span>
-            </div>
-          </>
-        );
+        return <AppearanceSettings ui={ui} local={local} />;
       case "notifications":
-        return (
-          <Section>
-            <Row title="任务完成提醒" description="任务结束时显示通知。">
-              <Toggle
-                label="任务完成提醒"
-                checked={ui.notifyOnCompletion}
-                onChange={(notifyOnCompletion) => local({ notifyOnCompletion })}
-              />
-            </Row>
-            <Row title="工具审批提醒" description="有工具等待授权时提醒你。">
-              <Toggle
-                label="工具审批提醒"
-                checked={ui.notifyOnApproval}
-                onChange={(notifyOnApproval) => local({ notifyOnApproval })}
-              />
-            </Row>
-            <Row title="通知提示音">
-              <Toggle
-                label="通知提示音"
-                checked={ui.notificationSound}
-                onChange={(notificationSound) => local({ notificationSound })}
-              />
-            </Row>
-            <Row
-              title="系统桌面通知"
-              description={
-                permission === "denied"
-                  ? "浏览器已阻止通知，可在浏览器网站权限中修改。"
-                  : permission === "unsupported"
-                    ? "当前浏览器不支持系统通知。"
-                    : "页面在后台且浏览器仍打开时提醒；关闭页面后不会推送。"
-              }
-            >
-              {permission === "granted" ? (
-                <Toggle
-                  label="系统桌面通知"
-                  checked={ui.desktopNotifications}
-                  onChange={(desktopNotifications) =>
-                    local({ desktopNotifications })
-                  }
-                />
-              ) : permission === "default" ? (
-                <button
-                  className="sc-button"
-                  onClick={() => void enableDesktopNotifications()}
-                >
-                  允许通知
-                </button>
-              ) : (
-                <span className="sc-value">
-                  {permission === "denied" ? "已阻止" : "不支持"}
-                </span>
-              )}
-            </Row>
-          </Section>
-        );
+        return <NotificationSettings ui={ui} local={local} permission={permission} enableDesktopNotifications={enableDesktopNotifications} />;
       case "profile":
         return (
           <>
@@ -1526,39 +1132,7 @@ export function SettingsCenter({
           </>
         );
       case "keyboard":
-        return (
-          <>
-            <Section>
-              <Row title="发送消息">
-                <Select
-                  label="发送消息快捷键"
-                  value={ui.sendKey}
-                  onChange={(sendKey) =>
-                    local({ sendKey: sendKey as UiPreferences["sendKey"] })
-                  }
-                  options={[
-                    ["enter", "Enter"],
-                    ["mod-enter", "Ctrl / ⌘ + Enter"],
-                  ]}
-                />
-              </Row>
-              <Row title="消息换行">
-                <kbd>Shift + Enter</kbd>
-              </Row>
-            </Section>
-            <Section title="工作台快捷键">
-              <Row title="打开设置">
-                <kbd>Ctrl / ⌘ + ,</kbd>
-              </Row>
-              <Row title="新建会话">
-                <kbd>Ctrl / ⌘ + Shift + O</kbd>
-              </Row>
-              <Row title="聚焦输入框">
-                <kbd>Ctrl / ⌘ + Shift + L</kbd>
-              </Row>
-            </Section>
-          </>
-        );
+        return <KeyboardSettings ui={ui} local={local} />;
       case "usage":
         return (
           <>
@@ -1839,7 +1413,7 @@ export function SettingsCenter({
                   正在读取本机设置…
                 </p>
               )}
-              {panel()}
+              <Suspense fallback={<p className="sc-loading" role="status">正在载入设置…</p>}>{panel()}</Suspense>
             </div>
             {(error || notice || busy) && (
               <div
