@@ -1,0 +1,726 @@
+[
+  {
+    "task": "mcp.file_organise",
+    "seed": 11,
+    "previous": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 9,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 5,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_list_directory"
+      ],
+      "model_receipts": 9,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 5,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_tree",
+        "fs_list_directory"
+      ],
+      "model_receipts": 17,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 29,
+    "previous": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 13,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file"
+      ],
+      "model_receipts": 17,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_tree"
+      ],
+      "model_receipts": 14,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 47,
+    "previous": {
+      "score": 0.3995,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 9,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_list_directory"
+      ],
+      "model_receipts": 11,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 11,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file"
+      ],
+      "model_receipts": 16,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 13,
+    "previous": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 6,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 13,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 31,
+    "previous": {
+      "score": 0.85,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.15,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 1,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 7,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.85,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.15,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 1,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 13,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage and tool.called events sampled during the official episode",
+        "input_sha256": "1da6060b6789b31136bf684068aad0efb03ba3081869d0c5887ff83444ba522f",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "list_dir"
+            ]
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file",
+              "grep"
+            ]
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file"
+            ]
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_close_issue"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_close_issue"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "write_file"
+            ]
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file"
+            ]
+          },
+          {
+            "step": 13,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 53,
+    "previous": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 7,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 6,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 17,
+    "previous": {
+      "score": 0.662,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        false,
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history",
+        "slack_search_messages"
+      ],
+      "model_receipts": 13,
+      "local_tool_calls": 8,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        false,
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history",
+        "slack_search_messages"
+      ],
+      "model_receipts": 11,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 37,
+    "previous": {
+      "score": 0.6582,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_list_channels",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 9,
+      "local_tool_calls": 6,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_list_channels",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 10,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 59,
+    "previous": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_search_messages",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 10,
+      "local_tool_calls": 6,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.662,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 9,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    }
+  }
+]

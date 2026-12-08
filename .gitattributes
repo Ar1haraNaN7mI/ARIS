@@ -10,3 +10,5 @@ docs/benchmarks/omnionix-mcp-rules-summary.json -text whitespace=cr-at-eol
 docs/benchmarks/omnionix-mcp-submission/f0be1cf2d98ecdfb.json -text whitespace=cr-at-eol
 docs/benchmarks/omnionix-mcp-worklist-summary.json -text whitespace=cr-at-eol
 docs/benchmarks/omnionix-mcp-submission/52111675fc75ee3c.json -text whitespace=cr-at-eol
+docs/benchmarks/omnionix-mcp-wait-summary.json -text whitespace=cr-at-eol
+docs/benchmarks/omnionix-mcp-submission/36d0864af12afbff.json -text whitespace=cr-at-eol
