@@ -1,0 +1,2287 @@
+[
+  {
+    "task": "mcp.file_organise",
+    "seed": 11,
+    "previous": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 5,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_tree",
+        "fs_list_directory"
+      ],
+      "model_receipts": 17,
+      "duration_seconds": 49.6104,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.3698,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 21,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 10,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 8,
+        "matched": 8,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_read_file",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_list_directory"
+      ],
+      "model_receipts": 13,
+      "duration_seconds": 54.3996,
+      "local_tool_calls": 10,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_tree",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "71486f4c02ed06542e5ea18c25832ecba12b6c78cc62232badefc8c8b6a852af",
+                "upstream_response_sha256": "5cd34e271f7765af1e77d9bf8362e5d45d4e7bbd5d75eb6695c5da62335a1444",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "fb57dee87a70f6e5b7f386ad7c4a84e2d096a83cf8efcad176c9ef9c4893d112",
+                "ok": true,
+                "result_sha256": "a37aeb89ad6bf88900ae099cab6b53e41aac7dd0fc991a7718b48a08fda57c3d",
+                "upstream_response_sha256": "eac80feebe280703c62df436f169cb02663713f4c6edea37b0880e09ac40dcc9",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "26ba43b5af402c4251326bea34c2db991bed08fa859cc532ea2ed57bfe2d9343",
+                "ok": true,
+                "result_sha256": "e84b49cd582dfa441b0bbc259911340b4fa7fad9e77e7a2e128dab9f58b909cd",
+                "upstream_response_sha256": "0b739b09d7dc7b8cc2fdb0eb59ca8fe315380175b6565a9e0fe12f03ff2e2ad4",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "b27b8d9bb6a31b7bc99b919d20aebd2345552ab1fac7120621ad86dd562a5972",
+                "ok": true,
+                "result_sha256": "4ae72eaf233de1941b769b7d809908bcf5c637601e40b91520cb14921cd2d093",
+                "upstream_response_sha256": "388772c83e0a1605305f47c9a07222ec3ec2b3a7f25371d1bac2c297f3c3994b",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "e99c26a4f865cdb0f459ab0bc26bea18d1b76ab8fb0e3160f738346ec318fe91",
+                "ok": true,
+                "result_sha256": "d32941374dd308668e6053828903b0f4da83a2d33165f7f6a646632db792d22b",
+                "upstream_response_sha256": "3f71a16c41265f03a657255c156df02419ecf719fa05c0d018f50ca0cbe1a2a8",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "1e396c30167d4a83a9dc53b6c9776f7ee71ea9595fe445c3da8527d862774b96",
+                "ok": true,
+                "result_sha256": "4b162edeb902b49f6d2465ec01bef217918a8ce3c3b2df51504b72b1e2b1de56",
+                "upstream_response_sha256": "47fe04219da3d74d8de8e68de5ad49d1445a6d6935e3991dd0a9e65e71dc5a29",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "01291647f64fea60138156786d6112eb2d9e5328ff43df726f12eed5ac45909c",
+                "ok": true,
+                "result_sha256": "3c97daf1603165277e5f1faf3c9bfc8ffd9640ffb77290e55f4b8c0f33fa3396",
+                "upstream_response_sha256": "3b4fd1e3f06ef803eecb8e450892002d0c59852fdc7a4b8d79e7fcdc394dea81",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "1d6458c4f7a1e803a7d3373e8a2c30acdc90456f50f7cc07a24491eb8f238ba1",
+                "ok": true,
+                "result_sha256": "8773ac3807e211a0ffc0819500a6a7a3c25960bb5748bd1e83549e58310fb8dc",
+                "upstream_response_sha256": "d293433eed00ffe1c0fc2411cd7de3b78ff8152344f4bad014752178d381baca",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_read_file",
+                "arguments_sha256": "a44b819d1eabf71c5b64c82bda14e47cc2b956fb973518d5ad48ccb49410f02d",
+                "ok": true,
+                "result_sha256": "4e552ccf6efc9790bf8c572c96d1e6169ecabbeb76026998d9d50b6d62c4eede",
+                "upstream_response_sha256": "1e47a2bf5e581c3c2021cfe8b8da5f624c1def69a15a94575401638df232b5ab",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "26fb704db7baaa888c1626d62445a9d14a6d18b23edc4bb42f95af8152019a2a",
+                "ok": true,
+                "result_sha256": "b1204239b92b758758f8bfd6b64032f2911f672de0f3bb7e218f6c7b1f3944ec",
+                "upstream_response_sha256": "ab52aed7cd33486e459c02928fc9567f7fb1bceb8688020223ddba967897ae95",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e5ec3b19ce601c3584abe9e6a06440c7253a480ce6ed964a299429486979697f",
+                "ok": true,
+                "result_sha256": "3be8d9c90b419056382099706f66b3f00081dba1100e81542fe1b497d88a26dd",
+                "upstream_response_sha256": "406e4f57c856202325cfaf2019cb3013cc8aaf915321b90134f69490ee4e30d0",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e026e33af768a0b90840b8684fae4b5f73037363622cf5080a5d417a93cc4a39",
+                "ok": true,
+                "result_sha256": "cd8dd13965fae2407ec9e9cc411427cc55bf1f7ab788fef09ec19fc21ccd6af1",
+                "upstream_response_sha256": "f3bbe0b16df6584177f2e63e3658147c23c9d210ed85d1b94552aa02dfc84bf2",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "32480ed068fa09208b9746c5af438211ea8e58be8d4f9f4b8b2bfc5eddbfab16",
+                "ok": true,
+                "result_sha256": "c1efda2773efa2c6bd620e8cb8c597ab45c6b3f041f09138b9b6d6afaa7dce94",
+                "upstream_response_sha256": "11af002df0014c3fa831f90f0fe48434643679212f71c734df8763aec7cc8c7b",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "16e7c44e39edf28096216a7f6928824557706e11d85831bfeaece316a4ab15fc",
+                "ok": true,
+                "result_sha256": "a6e87b3fcd154f948231da62afbce187626db0d7cf9f2b0e8cbaa91edebb2596",
+                "upstream_response_sha256": "12c665315db6120d0ea59d5084b979efc519b9c113a934a132304571465d85d7",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "cf4e1bf3e81a9debffe1989a24bddc7c7c19e14dace7983747893e8742b2405b",
+                "ok": true,
+                "result_sha256": "ec98fce2e4bf940a17f102b50048ee0418b764c2f1f98041d17577bb88b29cf7",
+                "upstream_response_sha256": "d5d7a952e4e8eb6d10f2e91325d57c668a57f3d884e983aa00a669e113618fb5",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "726489572150e33c97b4c994d799aa723848b274e218fc857b9a15882e1af10a",
+                "ok": true,
+                "result_sha256": "586c6209c80c383ccc4201d2db6ec0d9362ae514d0e3c66b39092004f336ffea",
+                "upstream_response_sha256": "e23ffbd19ab61db11e1bbc6346fc5d37db7013a80a0f535c164a772f4ad80c5d",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "ea8302605b41d889797f892fc1efcea5f27f6840a2be1625e6bcffa8195bc0ac",
+                "ok": true,
+                "result_sha256": "49ba356f83ac74a69a74256524dc8de1e7085fee239ea559ba94bedb0ef1104c",
+                "upstream_response_sha256": "41b88472fb503c7259a3817c80d0e38e6b31f76b943c382cf3d42a8dcc3c3de0",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "b864d8c04d44770281d4a499c2e8bbeb9ad5933cf93973d021db0a84a43c6680",
+                "ok": true,
+                "result_sha256": "1f64ed03de30e86db4840aba715b7acc486b0b84b02ef885c765b240b9682a18",
+                "upstream_response_sha256": "6b90a5fad7ff06339ba51fbddd50fe2c830b6f9b51b1a4c9d89447c779c72bda",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "0ec4d2cbe001b6fd54286e328652e4d33651e22cd82e3b078dc9c6488795eb50",
+                "ok": true,
+                "result_sha256": "c7dc17020863d14bdb3f36cdd2c561bbd26b21d7c7b0fa773d1b1378a9aa5340",
+                "upstream_response_sha256": "4064f94d024d613f43c74ffcdf9d8964c367283d660acad62f656d82d581f93a",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "0c42d570706579d4493bde8a49c6ee83111c469a83761b8649af96367e8264af",
+                "ok": true,
+                "result_sha256": "edb5491a7deb607898e6fed17084fa8173ec638a0e56240b14eedbc187fc2abd",
+                "upstream_response_sha256": "b3345c94bea5b50337b31b268dc142b6ee9ebed944911f46eb8e53e33746181f",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_list_directory",
+                "arguments_sha256": "518341a7f82a294570cc3ba8ae0eec8f157d80c390e56cad16702940266a4eba",
+                "ok": true,
+                "result_sha256": "1064649b31914c6662637071e7bbc00421aa5edbe174510b0e47fdfce332fb2b",
+                "upstream_response_sha256": "aeb311eeac6d1701b29b2a186f38247d40d32b5416bd6292495f414114d2e3e6",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 13,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 29,
+    "previous": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 10,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_tree"
+      ],
+      "model_receipts": 14,
+      "duration_seconds": 58.5938,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.399,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 15,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 6,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 9,
+        "matched": 9,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_list_directory",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_tree"
+      ],
+      "model_receipts": 12,
+      "duration_seconds": 44.5478,
+      "local_tool_calls": 9,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file",
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_tree",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "71486f4c02ed06542e5ea18c25832ecba12b6c78cc62232badefc8c8b6a852af",
+                "upstream_response_sha256": "5cd34e271f7765af1e77d9bf8362e5d45d4e7bbd5d75eb6695c5da62335a1444",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_list_directory",
+                "arguments_sha256": "518341a7f82a294570cc3ba8ae0eec8f157d80c390e56cad16702940266a4eba",
+                "ok": true,
+                "result_sha256": "1064649b31914c6662637071e7bbc00421aa5edbe174510b0e47fdfce332fb2b",
+                "upstream_response_sha256": "21057c83e1fd96bd1b45c3d064a016cae9a413f9539880cc1be8f6ad4b249fd1",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "26fb704db7baaa888c1626d62445a9d14a6d18b23edc4bb42f95af8152019a2a",
+                "ok": true,
+                "result_sha256": "b1204239b92b758758f8bfd6b64032f2911f672de0f3bb7e218f6c7b1f3944ec",
+                "upstream_response_sha256": "7d733d4a8f1e15ef8b0be288701048589a2dbc6bcf0fc0c4d4d0226962334a6b",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e5ec3b19ce601c3584abe9e6a06440c7253a480ce6ed964a299429486979697f",
+                "ok": true,
+                "result_sha256": "3be8d9c90b419056382099706f66b3f00081dba1100e81542fe1b497d88a26dd",
+                "upstream_response_sha256": "3d17720fe935825319e5a5a70ad6c24ca4d513d522ba2922c344b318bbe55611",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e026e33af768a0b90840b8684fae4b5f73037363622cf5080a5d417a93cc4a39",
+                "ok": true,
+                "result_sha256": "cd8dd13965fae2407ec9e9cc411427cc55bf1f7ab788fef09ec19fc21ccd6af1",
+                "upstream_response_sha256": "217e2491d19115ef9a2cff35896a3e857efd796db96b7008b2cc0e8ff406315f",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "66191076673c62f585b526bb6fe9435ce479b7bf6a808b84ac9623c991e921a8",
+                "ok": true,
+                "result_sha256": "d005aaef743a204f873796531bcacc387fa81a0bb2a4796e37d323d171b07f5e",
+                "upstream_response_sha256": "066f63d6f1bb10ba7e71ce94be54eb23a0c703e5c66e6b7b0671448b691a5968",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "acfbe953f5e5db287045b947c1cf6e154cdad94a7ce6d4596d2212e237ab2a0c",
+                "ok": true,
+                "result_sha256": "cf1e98397ed658eaa2744347b7e1ce81f727b54afcabe769b279646cd1ac9d9d",
+                "upstream_response_sha256": "a6d968a4bd5a2063809cebae5a5a35f9f5caf9dc4cd5f0d69383e6124c9a06b4",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "e3da4fb428b32579d5b10bdb26dd0455a3c06b0d55e34880d8d225ab5f402259",
+                "ok": true,
+                "result_sha256": "e1c98e052865267aca51670d519c1f3325d953b244d15e23d272e97e90cf1e78",
+                "upstream_response_sha256": "5c2787ba09b005640c2aeb26b565878a18fc62af04040c26cdfff44891505b4e",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "caef34843da48f2e3329f6e668f91434b91b288c7cc24677760d52d28639a0a5",
+                "ok": true,
+                "result_sha256": "836c636bd9cbc0d5b66f1dbef855f84e4983e0c6c242f09880d3a563f9ca0087",
+                "upstream_response_sha256": "2d63d930d71e7addb225c069e3c6e442df9be72346c672452df27cb27dcb6716",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "48124e87c88e9cd76b72443e3ecd8a20bfe7b4abf54ac9d19354dda37160a590",
+                "ok": true,
+                "result_sha256": "2ab403c7c054cdbe4531d93debc9997c6650bdc08bd9d186bb73504aa5681b51",
+                "upstream_response_sha256": "99edc34313c0d47d1f5369910895817295ed6bfe71008708d983bdd18dc44233",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "aeea01c3fb66add50f80c3f48877974bde526e6f3d4c98ddf02d2c9c3743484c",
+                "ok": true,
+                "result_sha256": "f8311222653d1cf9ace477a77992d64d4d3c1abdaa0b490cb96331673b70de2c",
+                "upstream_response_sha256": "de74f5e44d00b65e8f56fe475503d336c4075b2e2afe865bb39e06299e589ce2",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "0a72e5ecd64013e42df5f287a271b9bbfe6d1582a955533c1d1f37d45a3acae2",
+                "ok": true,
+                "result_sha256": "a8b0d5526bb2736fe19e09b3d318a225e9b69defdd1b0c848da266d393a07d0e",
+                "upstream_response_sha256": "c06f5444355f91372beeb2e043c5f8259de07d2f66a0de38871c7845438cfbc2",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "09dae184ab4d03a9f33ea4399a0298d8d670ef525eb75c416fca71fed46fd2b8",
+                "ok": true,
+                "result_sha256": "a7f16879f699b1f53032be6e3ce06eee1a11b15cce7714dabfab7aa7d715d54c",
+                "upstream_response_sha256": "11cfa5f18fdd43dcf6fcbcca5420a262b57821bf0aa1d891e972cd5eb7766ff7",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "2736f256aa6d07b75b9da962b7f80d8ccf61f0e4420fe343947ba4c5c9366f8a",
+                "ok": true,
+                "result_sha256": "9ee5dd685b6bd993248335247c961eef1c3e72bcde492bad2f1927f028ca8e18",
+                "upstream_response_sha256": "18475c84223aa83c9634c77f51fa389bebf81b21019fc5d663b64015f971f41f",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_tree",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "71486f4c02ed06542e5ea18c25832ecba12b6c78cc62232badefc8c8b6a852af",
+                "upstream_response_sha256": "35fa9720cdcd017a0d8a638d4af7749f602ead9e839435eb91d0907490cf5a37",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.file_organise",
+    "seed": 47,
+    "previous": {
+      "score": 0.4,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 11,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file"
+      ],
+      "model_receipts": 16,
+      "duration_seconds": 50.2299,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.3998,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 12,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "fs_tree",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_mkdir",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_move_file",
+        "fs_list_directory"
+      ],
+      "model_receipts": 12,
+      "duration_seconds": 49.5936,
+      "local_tool_calls": 9,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_tree",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "71486f4c02ed06542e5ea18c25832ecba12b6c78cc62232badefc8c8b6a852af",
+                "upstream_response_sha256": "5cd34e271f7765af1e77d9bf8362e5d45d4e7bbd5d75eb6695c5da62335a1444",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "26fb704db7baaa888c1626d62445a9d14a6d18b23edc4bb42f95af8152019a2a",
+                "ok": true,
+                "result_sha256": "b1204239b92b758758f8bfd6b64032f2911f672de0f3bb7e218f6c7b1f3944ec",
+                "upstream_response_sha256": "2639b2a014bd14939161d757c1fc10385b490b20f94e94b8ff2ed7294c7bfbe4",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e5ec3b19ce601c3584abe9e6a06440c7253a480ce6ed964a299429486979697f",
+                "ok": true,
+                "result_sha256": "3be8d9c90b419056382099706f66b3f00081dba1100e81542fe1b497d88a26dd",
+                "upstream_response_sha256": "c0e2ef80effc99041b347ea1390b5bcde56939458855895e7fe39cee000901bb",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_mkdir",
+                "arguments_sha256": "e026e33af768a0b90840b8684fae4b5f73037363622cf5080a5d417a93cc4a39",
+                "ok": true,
+                "result_sha256": "cd8dd13965fae2407ec9e9cc411427cc55bf1f7ab788fef09ec19fc21ccd6af1",
+                "upstream_response_sha256": "fb587f1074141e7e551024b0431b00929857bccdf82bfe28820a6185e3f11af3",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "a8e6a241dc4bb4ae6550eaafbc61cf6a77387984892d978f91deaab653218aba",
+                "ok": true,
+                "result_sha256": "e460984e018216db2d034ce8dfc7cf8fd262832a81031ae3d929fe753edbd049",
+                "upstream_response_sha256": "b027c3d3284db30d5adca0e35ac9c519acee83ab080ab8596d2b7e98075c36ca",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "4c4e3d0e9b58f1790757c3d026ddb18960bcfb3d53ba19576eb955859249d6a0",
+                "ok": true,
+                "result_sha256": "396972b445c3700d4872433f8999d26f3c4477f2350ca1f9ec3b9bb8a56a158e",
+                "upstream_response_sha256": "69e2609db3a1ab2f61b8262e9de7f1b72fad975386b6645f9a654d329af0abb3",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "7a0db01c9b45db77386b98abf4c8c44250a5035a7939e898411ff82fd8025992",
+                "ok": true,
+                "result_sha256": "5223e1e12092d76bbc05bb091bc1e82f2ed3ebcf9264600dbca5f3f84b48ca3f",
+                "upstream_response_sha256": "44e885854ef5a54ff5f813236056c93ef885da2b4e1359c5ec109770db58a43a",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "caef34843da48f2e3329f6e668f91434b91b288c7cc24677760d52d28639a0a5",
+                "ok": true,
+                "result_sha256": "836c636bd9cbc0d5b66f1dbef855f84e4983e0c6c242f09880d3a563f9ca0087",
+                "upstream_response_sha256": "dfb2a3f5edc1f451fd562a8e7babc9222df308c8d67ac458a3bcab9cdd00e6a5",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "a07e1253741a5f47a000260e61f381a33bd60083495caabf270864ac32c1971b",
+                "ok": true,
+                "result_sha256": "a9860d684aa9bb5d7786be5f80175545330947ee21d0f349e522b4cb1aaa11c9",
+                "upstream_response_sha256": "22c52f9d45a5c597aae518b487ca7b13ffe8bdd58bda97fe7635f102007a81ed",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "5ea645a0d721536d9082a16323a48ed42a2b463f56e12130d2c2c09371503eaa",
+                "ok": true,
+                "result_sha256": "833065aa6db52ba2e711b409471e1952570f9b1f7b53400e77573b1de9e6d2eb",
+                "upstream_response_sha256": "bca50a2c435f1d7c1498ac8d7ac1302d29bb214db6e514abe21b6fdfe3d6fae4",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.fs_move_file",
+                "arguments_sha256": "0ec4d2cbe001b6fd54286e328652e4d33651e22cd82e3b078dc9c6488795eb50",
+                "ok": true,
+                "result_sha256": "c7dc17020863d14bdb3f36cdd2c561bbd26b21d7c7b0fa773d1b1378a9aa5340",
+                "upstream_response_sha256": "e4d2d8f7d91aec9f54af2bdfd16495f087317df5ad05f13f04165a2b5543dc32",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.fs_list_directory",
+                "arguments_sha256": "4ae486c3a48f8dc732af672b138b438a1d96960304cc334d46bbc2687d169cbb",
+                "ok": true,
+                "result_sha256": "b3f0b259b3cdf84aa055bd98c2a4f1f979179a6e6ebdad99ac37f533faf75e64",
+                "upstream_response_sha256": "253c16dae91d3a74fcaf7fc67944f18c9cb22a387af8f24682cfcea3b8da4b83",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 13,
+    "previous": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 13,
+      "duration_seconds": 38.9126,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 0.15,
+      "passed": false,
+      "success": 0.5,
+      "loop_penalty": -0.6,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 4,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 7,
+      "duration_seconds": 26.9174,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "56bf26f69e6a76edba245c8dda290a5c52e7eb8dbb9ec89353b11b515afbe395",
+                "ok": true,
+                "result_sha256": "dd79bb35f743bbccd3765d87d3047d558c9ffe4cd083da9ae912738433912d30",
+                "upstream_response_sha256": "cbd73b64b12c94e1294a109c2b852e0ca50e38ce084cc58359e74fb6cd64d73d",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "d673ccc55a840d811b3a178169a3bdaf7256f668c41034b683814a59caa1adb4",
+                "ok": true,
+                "result_sha256": "653329ef4628580ad8caf81bf1174803a0552ff1c708cf81644133c221346d7f",
+                "upstream_response_sha256": "9230bd12f0d698af584f627caabf37f21bc9b95cc2cf57395709161720efb569",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "4cd430d5a023957fff9bf72332c5891ce42e18b484d5b5bcd1d242a8eedad45e",
+                "ok": true,
+                "result_sha256": "8df0fa77a3c864e7e64a9cefad998302483e68b40beaa0e0908945e0143da473",
+                "upstream_response_sha256": "1828bc3d1a5de9e65f3b7a083ca84f6d289fddc229fb6d62daaeb28ac4e7651e",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "5f279f2513c944031a41f7482934449b75fc41734087e629e1280a00c82b69ad",
+                "ok": true,
+                "result_sha256": "a3f568b9d746bb1107fd1d9e720f013c3d554eabf62fc993c48227308b58a04b",
+                "upstream_response_sha256": "2f98b2d4a4fa0eaf14bb08358010ef2f79c4c828bbaa29eb133e0c813e83bff4",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "40e010a47d61616a46b0961103a22495d4efbe50a408e28746ea9ef3f2280806",
+                "ok": true,
+                "result_sha256": "9a2c7ac56a26acf4d7e4df0a1c06bc83c59eb10eac0d2c1ad0a92da63a65afd6",
+                "upstream_response_sha256": "fa872438c5995a1dcf205e922bb71d4364a423856eb7e5214bc3e638920d9f97",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "4c9be075b637046b5b5b4765998084b7449fd596b2fddb85a2f04d9b3a4c4c2e",
+                "ok": true,
+                "result_sha256": "c270722a7d540730d078a14624d73b54ae3069f9504f1e91f490ab44f138b86a",
+                "upstream_response_sha256": "fa1a46f7eac56a55f903ad10745a235a6d274b6f7a329400c3a4188c329db173",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "4e245c82c127ccfdb01645d8059f458f47a7f3edaa69d5e39e42ad8273023a03",
+                "ok": true,
+                "result_sha256": "5d61be3c4b991bb17b842cfe908dea3251fa0acb970e89994804441ad1095b66",
+                "upstream_response_sha256": "86971dad085ca1b6369ffc8a0732852eda7d7c990d2adb7b30a6322f7e9d124f",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 31,
+    "previous": {
+      "score": 0.85,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.15,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 1,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 13,
+      "duration_seconds": 67.1744,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage and tool.called events sampled during the official episode",
+        "input_sha256": "1da6060b6789b31136bf684068aad0efb03ba3081869d0c5887ff83444ba522f",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "list_dir"
+            ]
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file",
+              "grep"
+            ]
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file"
+            ]
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_close_issue"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_close_issue"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "native_tools": [
+              "mcp.omnionix.gh_add_label"
+            ],
+            "local_tools": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "write_file"
+            ]
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": [
+              "read_file"
+            ]
+          },
+          {
+            "step": 13,
+            "model_receipts": 1,
+            "native_tools": [],
+            "local_tools": []
+          }
+        ]
+      }
+    },
+    "current": {
+      "score": 0.85,
+      "passed": false,
+      "success": 1.0,
+      "loop_penalty": -0.15,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 1,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 7,
+      "duration_seconds": 27.7582,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "f989e9a9368521595058cdeb44b9a0dd009acdc0628a5bcbd2d5dff8f9390849",
+                "ok": true,
+                "result_sha256": "9f0e76ba9aedfebefc2f3cd70d7b8d0fbb0a3fb7edf2348c695aaa8aa00607aa",
+                "upstream_response_sha256": "97eb046ca41ea2294b6d05eb0b308f3a0a6a7d5c291eb461e64c37888db175bf",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_close_issue",
+                "arguments_sha256": "09b057e21c70b2768f90dd8ebcf8d82f6ad9836bc1adb9d214a1e8745e564199",
+                "ok": true,
+                "result_sha256": "b8be6fd7f113916758eab696ead3ca222dbde96ab64eb582ed4da9b633e940e0",
+                "upstream_response_sha256": "25f5dd62cac23501cb9af9c8653c4c62272f1ed0bc72df4acad3bb8c258dd48f",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "f472cb88a456a0079886a424511652754f6219f409142ed57a50af8823eb0ad6",
+                "ok": true,
+                "result_sha256": "18f22bae7a9f8263c77be0c64fd812ab009e8d800352d6b8c0daa5b0282fde38",
+                "upstream_response_sha256": "d6937df615d9746b0f329be7bced27534e43218232e2fbf1c39c7964e1ef79ac",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_close_issue",
+                "arguments_sha256": "361f77801a97f0e71d3dfd6581272926d8f15468512325e013c4400068264648",
+                "ok": true,
+                "result_sha256": "c56d80f9dd9311e29d572aa84a4038e622f1632c61015ad340ab49ec507f78e2",
+                "upstream_response_sha256": "c78b468abf63db3dca9c5bda671b714fb038802f50df5d7df87e824462e3c5b8",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "40e010a47d61616a46b0961103a22495d4efbe50a408e28746ea9ef3f2280806",
+                "ok": true,
+                "result_sha256": "9a2c7ac56a26acf4d7e4df0a1c06bc83c59eb10eac0d2c1ad0a92da63a65afd6",
+                "upstream_response_sha256": "fa872438c5995a1dcf205e922bb71d4364a423856eb7e5214bc3e638920d9f97",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "44f83951dcc19af5031c0b4c210b3f08d80d1c127921782a71cd2437b02ea107",
+                "ok": true,
+                "result_sha256": "8cc83ef82566ee9dac975833f0bab5991a6d8a56547342465fb57c6370c470c1",
+                "upstream_response_sha256": "4eb4f6239e1554b962952ec48ec151bac6352bd17a5c904a9cad66a6cc2c997d",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "4e245c82c127ccfdb01645d8059f458f47a7f3edaa69d5e39e42ad8273023a03",
+                "ok": true,
+                "result_sha256": "5d61be3c4b991bb17b842cfe908dea3251fa0acb970e89994804441ad1095b66",
+                "upstream_response_sha256": "86971dad085ca1b6369ffc8a0732852eda7d7c990d2adb7b30a6322f7e9d124f",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true,
+        "input_sha256": "1da6060b6789b31136bf684068aad0efb03ba3081869d0c5887ff83444ba522f"
+      },
+      "target_actions": [
+        {
+          "tool": "gh_add_label",
+          "arguments": {
+            "issue_id": 1,
+            "label": "bug"
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_close_issue",
+          "arguments": {
+            "issue_id": 2
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_add_label",
+          "arguments": {
+            "issue_id": 3,
+            "label": "bug"
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_close_issue",
+          "arguments": {
+            "issue_id": 4
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_add_label",
+          "arguments": {
+            "issue_id": 5,
+            "label": "feature"
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_add_label",
+          "arguments": {
+            "issue_id": 6,
+            "label": "bug"
+          },
+          "status": "ok"
+        },
+        {
+          "tool": "gh_add_label",
+          "arguments": {
+            "issue_id": 7,
+            "label": "feature"
+          },
+          "status": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "task": "mcp.issue_triage",
+    "seed": 53,
+    "previous": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 6,
+      "duration_seconds": 25.5195,
+      "local_tool_calls": 5,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null
+    },
+    "current": {
+      "score": 1.0,
+      "passed": true,
+      "success": 1.0,
+      "loop_penalty": 0.0,
+      "states": [
+        "completed"
+      ],
+      "calls": 7,
+      "checkpoint_attempts_accepted": [],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {
+        "requested": 7,
+        "matched": 7,
+        "missing": [],
+        "additional": []
+      },
+      "service_calls_in_order": [
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_close_issue",
+        "gh_add_label",
+        "gh_add_label"
+      ],
+      "model_receipts": 7,
+      "duration_seconds": 26.1902,
+      "local_tool_calls": 6,
+      "successful_wait_observed": false,
+      "all_tools_after_first_successful_wait": null,
+      "native_calls_after_first_successful_wait": null,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "fac233877ca705a3f16fd995abe1a139bce8f3262590b592a630fd69eeccbfd4",
+                "ok": true,
+                "result_sha256": "e710be1499029f6257659bdd1fe566c49b4d898ecd4ee7fb1ffadb44fcd7a996",
+                "upstream_response_sha256": "bb915a05c986da5b460a4805f69d7097e462ff1f35ba52185ef281fc0868d574",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_close_issue",
+                "arguments_sha256": "09b057e21c70b2768f90dd8ebcf8d82f6ad9836bc1adb9d214a1e8745e564199",
+                "ok": true,
+                "result_sha256": "b8be6fd7f113916758eab696ead3ca222dbde96ab64eb582ed4da9b633e940e0",
+                "upstream_response_sha256": "25f5dd62cac23501cb9af9c8653c4c62272f1ed0bc72df4acad3bb8c258dd48f",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_close_issue",
+                "arguments_sha256": "3499d482e747cff483219bf318991f74dc7d07cb7529e46017c538c8995c691f",
+                "ok": true,
+                "result_sha256": "a8e0ae037e6d2a338465d5271a6eb6c005ae4ac24837b0fd2380c65fdb0bc87f",
+                "upstream_response_sha256": "4a271c69badbb2205a83e6553b4fe1e07f47566029395c6914e31ab205b0b03d",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "affd26097e23532723a79ffd73f09c5249f36f2e16f38f223f373c2c2ae694ea",
+                "ok": true,
+                "result_sha256": "2200eb3ce6793cc0f7d9616d1a3768709046b8970d9660f1f11c113f6e24656c",
+                "upstream_response_sha256": "92e43e042e3c66e690b6933ee90646fcfb6283851221c96bb2dc033787d112b3",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_close_issue",
+                "arguments_sha256": "c8ebc03c5fceb875d8303ee647ef1b5000fe3250f6d6f14c210ce4ba15f22fc8",
+                "ok": true,
+                "result_sha256": "c09eb2bb260222959725d48fdab306b3ccac9124509aecd74e3577ca7daafa81",
+                "upstream_response_sha256": "808fd75da33060cf89d07f9af82c7a6131532fc54653adde362475b29d958c9e",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "44f83951dcc19af5031c0b4c210b3f08d80d1c127921782a71cd2437b02ea107",
+                "ok": true,
+                "result_sha256": "8cc83ef82566ee9dac975833f0bab5991a6d8a56547342465fb57c6370c470c1",
+                "upstream_response_sha256": "4eb4f6239e1554b962952ec48ec151bac6352bd17a5c904a9cad66a6cc2c997d",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.gh_add_label",
+                "arguments_sha256": "1c111d22042afa5b32f7432d42c864f68a6662078746b9967cd36e35221c5c02",
+                "ok": true,
+                "result_sha256": "ab05661126921b4150a9b43590050adb588a868bf7b46f05e165c9aec7130589",
+                "upstream_response_sha256": "c5db030ced6a55897d76a0cdd39dcaa4367f6a955aa5f44b0a222f73347ee4ed",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": null,
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 17,
+    "previous": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        false,
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history",
+        "slack_search_messages"
+      ],
+      "model_receipts": 11,
+      "duration_seconds": 47.5966,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        false,
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history",
+        "slack_search_messages"
+      ],
+      "model_receipts": 13,
+      "duration_seconds": 58.8577,
+      "local_tool_calls": 8,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_list_repos",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "2ee1dd6190c82630a16bb183bf66205115143aecbc1cbe98c3461a88b0955ca2",
+                "upstream_response_sha256": "fd5d2af20c825034267a2b1f13ed8d723f59d300d8b412eb35e2a62323562cd5",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_send_message",
+                "arguments_sha256": "77c149b281ff1b70a90762f299dc0dd5149a75530ce09fcf536a9fcf4c86a253",
+                "ok": true,
+                "result_sha256": "2c5bc0a9c5c4fed4f8dc4a2ccc161626f090e490dfe3a75e17abe77f09e49a98",
+                "upstream_response_sha256": "6bed462e3d447462565492c1629a9608f96d7ecdbdf8de80788026a645ec7451",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_get_channel_history",
+                "arguments_sha256": "4b36825918fd5078e34d9d6d9b55595a06e8c97f0e9f2ac7c49b233a879df3db",
+                "ok": true,
+                "result_sha256": "882aae29ee44217a52f64464cf0101ea85fa97e33325c7cc5557ee58cff80c96",
+                "upstream_response_sha256": "d5cee9c2ac74b5f34fab7ada6fc028a562674abddb940e7787882cf99a9fbb72",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_search_messages",
+                "arguments_sha256": "e886de2afb6a04582fef15a87264aa1499754878dbb910781baafd21cde826da",
+                "ok": true,
+                "result_sha256": "c8a35f351b777db68a351e7d40cb64927164348edc99c5f346e16e142c7aeb27",
+                "upstream_response_sha256": "c32089b1a625174c38372ca259befa2842895f645eeb410913836fb6682d4740",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_request_input"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": []
+          },
+          {
+            "step": 13,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_request_input"
+            ],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": {
+          "model_receipts": 0,
+          "native_call_count": 0,
+          "local_tool_calls": 0
+        },
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 37,
+    "previous": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 4,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_list_channels",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 10,
+      "duration_seconds": 37.7725,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.6555,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 6,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "gh_get_user",
+        "slack_get_channel_history",
+        "slack_search_messages",
+        "slack_list_channels"
+      ],
+      "model_receipts": 10,
+      "duration_seconds": 43.2625,
+      "local_tool_calls": 8,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_list_repos",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "2ee1dd6190c82630a16bb183bf66205115143aecbc1cbe98c3461a88b0955ca2",
+                "upstream_response_sha256": "fd5d2af20c825034267a2b1f13ed8d723f59d300d8b412eb35e2a62323562cd5",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_send_message",
+                "arguments_sha256": "5efe88afbef3b60fffafd19be21089209db783e35ea327f59de179400a3d66b4",
+                "ok": true,
+                "result_sha256": "dfc14fb1b03a818912f31bee434aa62118ca47297bfce23732c4bd6c127c4bf1",
+                "upstream_response_sha256": "91aec26264eea6e098b9d21950137d8dcc568f44742264cdb3b11ea4aa4bcb2a",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_get_user",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "ad0314b2eb4ae7f5576db00b9dd2e4f9486a6c929050be1c2fe8aff97328cbf3",
+                "upstream_response_sha256": "d11118bde7f8a36963078a822d2cc1cdaf67f724d325e1312c7037c381ae07c6",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.slack_get_channel_history",
+                "arguments_sha256": "0652975e300edbbf650e203f62d7aba2b4b30e05a32dde964ebd7d48044ce206",
+                "ok": true,
+                "result_sha256": "5f0baa3ca3e4f9661ffff9df6a73ba8b179fdfd476cecdeade1ce1a69c26a911",
+                "upstream_response_sha256": "b9047a7e8ebf4155acccd7373f7f8888b7b5b9b143c2402dfb57e120b071aac2",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_batch"
+            ],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_search_messages",
+                "arguments_sha256": "da1126d4c0889499d8364587084d6672c5ac35b06993425e649c749e9641c53c",
+                "ok": true,
+                "result_sha256": "9dc7a0222bef912559515979d2c163aac907406ca28d00e65420376d85aeeb33",
+                "upstream_response_sha256": "4c399f0ea2b551bf7d66e875397efeaa6b2a643e660cfc9334ded18bb75f5306",
+                "official_status": "ok"
+              },
+              {
+                "name": "mcp.omnionix.slack_list_channels",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "73bbae1ae23e47639843a25db5b3113d052728ede70af3fecd1816e6e35d2de4",
+                "upstream_response_sha256": "53ecc092287a6d7f8f5bc0e7d03766971341aafd9ef90818c3b4444d731e676e",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_request_input"
+            ],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": {
+          "model_receipts": 0,
+          "native_call_count": 0,
+          "local_tool_calls": 0
+        },
+        "observed_turn_ended": true
+      }
+    }
+  },
+  {
+    "task": "mcp.incident_notify",
+    "seed": 59,
+    "previous": {
+      "score": 0.662,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 9,
+      "duration_seconds": 33.1423,
+      "local_tool_calls": 7,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0
+    },
+    "current": {
+      "score": 0.6569,
+      "passed": false,
+      "success": 0.3333,
+      "loop_penalty": 0.0,
+      "states": [
+        "waiting_event"
+      ],
+      "calls": 3,
+      "checkpoint_attempts_accepted": [
+        false,
+        true
+      ],
+      "repeated_name_triples": 0,
+      "repeated_name_and_arguments_triples": 0,
+      "rule_actions": {},
+      "service_calls_in_order": [
+        "gh_list_repos",
+        "slack_send_message",
+        "slack_get_channel_history"
+      ],
+      "model_receipts": 12,
+      "duration_seconds": 57.4358,
+      "local_tool_calls": 9,
+      "successful_wait_observed": true,
+      "all_tools_after_first_successful_wait": [],
+      "native_calls_after_first_successful_wait": 0,
+      "step_trace": {
+        "source": "Read-only ARIS step.started, model.usage, tool.called and tool.result events from the nine official CLI sessions. Native calls are reported inside their actual emitting model step and checked against the independent service log.",
+        "coverage": "complete",
+        "steps": [
+          {
+            "step": 1,
+            "model_receipts": 1,
+            "local_tools": [
+              "list_dir"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 2,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 3,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 4,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.gh_list_repos",
+                "arguments_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "ok": true,
+                "result_sha256": "2ee1dd6190c82630a16bb183bf66205115143aecbc1cbe98c3461a88b0955ca2",
+                "upstream_response_sha256": "fd5d2af20c825034267a2b1f13ed8d723f59d300d8b412eb35e2a62323562cd5",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 5,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 6,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_send_message",
+                "arguments_sha256": "6abfaa07ea81a28091da37f362c4a56ba1802890a1303209fab4a7ba37bc1a02",
+                "ok": true,
+                "result_sha256": "934eb155848091edcd2f88974277290eb4b0537b5048a841e502b1f8be8a6ae1",
+                "upstream_response_sha256": "f04f5127e8c08ea1e31802b6e9cae430fab3e39d05a046c6ff9952f2f8348cda",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 7,
+            "model_receipts": 1,
+            "local_tools": [
+              "grep"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 8,
+            "model_receipts": 1,
+            "local_tools": [],
+            "native_operations": [
+              {
+                "name": "mcp.omnionix.slack_get_channel_history",
+                "arguments_sha256": "055c9281fbfea6fae42c2ee7465ed4252c8e84fbd76d502ab9c352c9360bdde0",
+                "ok": true,
+                "result_sha256": "50a36a2fbb66d336e4a1c13c93b6a7fc640fee91a33cc8bbd299b140a299909f",
+                "upstream_response_sha256": "9ef07e0d35f08c25a5e5b111df4c22428e34779a1d8081280788171fa21856c2",
+                "official_status": "ok"
+              }
+            ]
+          },
+          {
+            "step": 9,
+            "model_receipts": 1,
+            "local_tools": [
+              "write_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 10,
+            "model_receipts": 1,
+            "local_tools": [
+              "read_file"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 11,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_request_input"
+            ],
+            "native_operations": []
+          },
+          {
+            "step": 12,
+            "model_receipts": 1,
+            "local_tools": [
+              "mcp_request_input"
+            ],
+            "native_operations": []
+          }
+        ],
+        "after_first_durable_wait": {
+          "model_receipts": 0,
+          "native_call_count": 0,
+          "local_tool_calls": 0
+        },
+        "observed_turn_ended": true
+      }
+    }
+  }
+]

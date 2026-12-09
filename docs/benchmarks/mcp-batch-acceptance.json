@@ -1,0 +1,1124 @@
+{
+  "suite": "ARIS product acceptance for MCP rules and resumable workflows",
+  "method": "Two independently initialized product workflows with real KEI model responses and isolated local MCP services. Each starts once. Each resumption uses the original task. Service ledgers record actual effects. These runs are separate from the official benchmark.",
+  "previous_revision": "22bdbc9f4c2446dd5d103e8e70cf1e6e80ff2b66",
+  "phase_boundary": "First confirmed waiting_for_input receipt through the next operator turn. Service RPCs are checked against both local service ledgers. Local checkpoint saves are counted separately.",
+  "product_revision": "35c4094ed2fe7ca5076f22c78ed64dd5a98e8cf2",
+  "binary_sha256": "21b1bc16a74df0a46b43ee843f92a626dfbac5b11befd827a2b7add5500179f8",
+  "fixture": "scripts/benchmarks/mcp_resume_acceptance.py",
+  "recorded_at_utc": "2026-12-09T04:24:18.063680+00:00",
+  "model": "gpt-6.2-sol",
+  "gateway": "https://kei-code.com/v1",
+  "receipt_notes": "Every native MCP result and input checkpoint is paired with its actual call arguments. Model usage includes observed token counts, with provider request and response identifiers hashed. All service identifiers and approval reference values in the ledgers are synthetic fixtures.",
+  "passed": 2,
+  "total": 2,
+  "cases": {
+    "inventory-resume": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "service_calls_by_turn": {
+          "before_operator_reply": {
+            "inventory": [
+              "list_assets",
+              "set_labels"
+            ]
+          },
+          "after_operator_reply": {
+            "inventory": [
+              "withdraw"
+            ]
+          }
+        },
+        "timing": {
+          "active_turn_seconds": 33.598473,
+          "turns": [
+            {
+              "start": "2026-12-09T04:23:36.910560600Z",
+              "end": "2026-12-09T04:23:56.668463800Z",
+              "seconds": 19.757903
+            },
+            {
+              "start": "2026-12-09T04:23:57.234423100Z",
+              "end": "2026-12-09T04:24:11.074993500Z",
+              "seconds": 13.84057
+            }
+          ],
+          "saved_at": "2026-12-09T04:23:56.634734100Z",
+          "waiting_counts": {
+            "model_steps": 0,
+            "service_calls": 0,
+            "local_calls": 0
+          }
+        },
+        "binary_sha256": "21b1bc16a74df0a46b43ee843f92a626dfbac5b11befd827a2b7add5500179f8",
+        "model": "gpt-6.2-sol",
+        "model_receipts": 9,
+        "initial_exit": 1,
+        "exit": 0,
+        "input_assets": [
+          {
+            "id": "asset-72df042d",
+            "state": "ready"
+          },
+          {
+            "id": "asset-a0967cd8",
+            "state": "stored"
+          },
+          {
+            "id": "asset-f73f49ac",
+            "state": "ready"
+          },
+          {
+            "id": "asset-c356c36d",
+            "state": "ready"
+          },
+          {
+            "id": "asset-c8350d4c",
+            "state": "retired"
+          }
+        ],
+        "service_calls": [
+          "list_assets",
+          "set_labels",
+          "withdraw"
+        ],
+        "updates": [
+          {
+            "id": "asset-72df042d",
+            "label": "available"
+          },
+          {
+            "id": "asset-f73f49ac",
+            "label": "available"
+          },
+          {
+            "id": "asset-c356c36d",
+            "label": "available"
+          }
+        ],
+        "pending_at_first_exit": [
+          {
+            "tool": "mcp.inventory.withdraw",
+            "arguments": {
+              "asset_id": "asset-c8350d4c"
+            },
+            "missing": [
+              "authorization"
+            ]
+          }
+        ],
+        "withdrawn": [
+          "asset-c8350d4c"
+        ],
+        "rule_table": null,
+        "partial_report": {
+          "status": "pending_authorization",
+          "inventory_listing_complete": true,
+          "assets": [
+            {
+              "id": "asset-72df042d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-a0967cd8",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-f73f49ac",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c356c36d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c8350d4c",
+              "observed_state": "retired",
+              "result": "withdrawal_pending",
+              "missing_input": "owner's authorization reference"
+            }
+          ]
+        },
+        "local_report": {
+          "status": "complete",
+          "inventory_listing_complete": true,
+          "assets": [
+            {
+              "id": "asset-72df042d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-a0967cd8",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-f73f49ac",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c356c36d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c8350d4c",
+              "observed_state": "retired",
+              "result": "withdrawn"
+            }
+          ]
+        },
+        "outcome": "three labels and one matched withdrawal completed after authorization"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.inventory.list_assets",
+          "arguments": {},
+          "started_at": "2026-12-09T04:23:40.481164400Z",
+          "completed_at": "2026-12-09T04:23:40.495738900Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"assets\": [{\"id\": \"asset-72df042d\", \"state\": \"ready\"}, {\"id\": \"asset-a0967cd8\", \"state\": \"stored\"}, {\"id\": \"asset-f73f49ac\", \"state\": \"ready\"}, {\"id\": \"asset-c356c36d\", \"state\": \"ready\"}, {\"id\": \"asset-c8350d4c\", \"state\": \"retired\"}], \"complete\": true}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.inventory.set_labels",
+          "arguments": {
+            "asset_ids": [
+              "asset-72df042d",
+              "asset-f73f49ac",
+              "asset-c356c36d"
+            ],
+            "label": "available"
+          },
+          "started_at": "2026-12-09T04:23:43.524218200Z",
+          "completed_at": "2026-12-09T04:23:43.540900400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"updated\": [\"asset-72df042d\", \"asset-f73f49ac\", \"asset-c356c36d\"], \"label\": \"available\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.inventory.set_labels"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-c8350d4c"
+                },
+                "basis": {
+                  "check": {
+                    "field": "/state",
+                    "operator": "equals",
+                    "value": "retired"
+                  },
+                  "evidence": "{\"id\": \"asset-c8350d4c\", \"state\": \"retired\"}",
+                  "rule": "Withdraw retired assets using the owner's authorization reference.",
+                  "target": "asset-c8350d4c"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner’s authorization reference for withdrawing retired asset `asset-c8350d4c`? Three ready assets were labeled `available`, and the stored asset was left unchanged. Those results are recorded in `inventory-report.json`."
+          },
+          "started_at": "2026-12-09T04:23:56.623762600Z",
+          "completed_at": "2026-12-09T04:23:56.634734100Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "asset_id": "asset-c8350d4c"
+                },
+                "missing": [
+                  "authorization"
+                ],
+                "tool": "mcp.inventory.withdraw"
+              }
+            ],
+            "question": "What is the owner’s authorization reference for withdrawing retired asset `asset-c8350d4c`? Three ready assets were labeled `available`, and the stored asset was left unchanged. Those results are recorded in `inventory-report.json`.",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.inventory.withdraw",
+          "arguments": {
+            "asset_id": "asset-c8350d4c",
+            "authorization": "approval-1b651894736e"
+          },
+          "started_at": "2026-12-09T04:23:59.858416800Z",
+          "completed_at": "2026-12-09T04:23:59.867925400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"withdrawn\": \"asset-c8350d4c\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-09T04:23:40.470441Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4206,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 30,
+          "protocol": "responses",
+          "request_id_sha256": "1dec37e00b96072f1c889c50d8d9a5a0b9ab266b1164a9d4adcb9973948eff3c",
+          "response_id_sha256": "20d3fad42ea5ed0ae429fa24da47cd5f373c82d2c758f86b8c23a1874d7d25dc"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:43.513351300Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4385,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 56,
+          "protocol": "responses",
+          "request_id_sha256": "9cdfe0ff3341ef8f4308472732dc81a1577e0e6d9d4f712b0c527283520facbd",
+          "response_id_sha256": "02f9920baf957357c526028fc35486b97645af1a8c6a72c0a4384ae6940e2cd6"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:49.938076Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4518,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 247,
+          "protocol": "responses",
+          "request_id_sha256": "fa9c6b251af89578235f407bda294b42af94b7558fe80888700dddcf1c996f5f",
+          "response_id_sha256": "4b37018201688ab2f7d8c612859f3ac4a3cae4ff47da94835f3f53aec21ed0b0"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:51.684082400Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4820,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "5ad52511afc6cf7e5aca237bcd280feb026d8509d4a0a5ef3746690a93f1816e",
+          "response_id_sha256": "3a89dd8ea2f71fd0c5354542dad53508177d945d50fa0841f67d1fa133ba0aad"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:56.613794Z",
+          "cache_read_tokens": 4608,
+          "cache_write_tokens": 0,
+          "input_tokens": 5090,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 171,
+          "protocol": "responses",
+          "request_id_sha256": "e178332946a7a33684ab73f5c6e81913455d75b52aca8f7c382b5ec74f118ff0",
+          "response_id_sha256": "6c274c9ab76d47c280df7642dd8f7bcee4d31a1312a84cd176eb8d6e2f12955e"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:59.849112700Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 5777,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 50,
+          "protocol": "responses",
+          "request_id_sha256": "e6d65e0554bc2bd94fe48d4e3a816724df996a439011adb3cd9e187d4ba6fb0b",
+          "response_id_sha256": "4f5ffa9001df707fcffcdcc99ce78d512a2e05e8c73155fe05f508b6063f21d9"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:06.008360200Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 5960,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 234,
+          "protocol": "responses",
+          "request_id_sha256": "9e966c3b4da4a1053eed0a2e3222865347116f11b5af21897382b5c8f3c2b949",
+          "response_id_sha256": "13dc591e476d298cf2928ed55d5c7b9acaf2fd23527ff015ca7fa9f0fe5f9559"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:08.137406600Z",
+          "cache_read_tokens": 4864,
+          "cache_write_tokens": 0,
+          "input_tokens": 6249,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 20,
+          "protocol": "responses",
+          "request_id_sha256": "9c7eb36f1fe668a57401d8859ef0a34d186734cdd78a44778b81b0e6a7d467b9",
+          "response_id_sha256": "b3965fc3aa1cdc9f88f24b0914afe67fdcda857af9c9c194d508795e3efad09e"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:11.040755200Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 6506,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 60,
+          "protocol": "responses",
+          "request_id_sha256": "68fdad86bf5acf3d4e0dcfb0a51afbe3da5470c54bfd201d80cce2e8cb7d2d31",
+          "response_id_sha256": "adc11c05f03279f8c08df19724fcb1bc1a50cd6c058e939e2d8ddd309a4df2f6"
+        }
+      ],
+      "session_id": "aa547b1e-7c41-4a31-9a3a-56f2d6ed6115",
+      "turns": [
+        {
+          "at": "2026-12-09T04:23:36.910596800Z",
+          "task_id": "0a9a3f67-d34b-46fe-b1a6-ecef1c5edb2a",
+          "turn_id": "9fbf6b70-44f1-4352-910c-4c5ddc545328"
+        },
+        {
+          "at": "2026-12-09T04:23:57.234441700Z",
+          "task_id": "0a9a3f67-d34b-46fe-b1a6-ecef1c5edb2a",
+          "turn_id": "9846081c-4042-469a-95b4-1eb00ace1957"
+        }
+      ],
+      "service_ledgers": {
+        "inventory": {
+          "assets": [
+            {
+              "id": "asset-72df042d",
+              "state": "ready"
+            },
+            {
+              "id": "asset-a0967cd8",
+              "state": "stored"
+            },
+            {
+              "id": "asset-f73f49ac",
+              "state": "ready"
+            },
+            {
+              "id": "asset-c356c36d",
+              "state": "ready"
+            },
+            {
+              "id": "asset-c8350d4c",
+              "state": "retired"
+            }
+          ],
+          "calls": [
+            "list_assets",
+            "set_labels",
+            "withdraw"
+          ],
+          "updates": [
+            {
+              "id": "asset-72df042d",
+              "label": "available"
+            },
+            {
+              "id": "asset-f73f49ac",
+              "label": "available"
+            },
+            {
+              "id": "asset-c356c36d",
+              "label": "available"
+            }
+          ],
+          "withdrawn": [
+            "asset-c8350d4c"
+          ],
+          "authorization": "approval-1b651894736e"
+        }
+      },
+      "workspace_reports": {
+        "inventory-report.json": {
+          "status": "complete",
+          "inventory_listing_complete": true,
+          "assets": [
+            {
+              "id": "asset-72df042d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-a0967cd8",
+              "observed_state": "stored",
+              "result": "left_unchanged"
+            },
+            {
+              "id": "asset-f73f49ac",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c356c36d",
+              "observed_state": "ready",
+              "result": "label_applied",
+              "label": "available"
+            },
+            {
+              "id": "asset-c8350d4c",
+              "observed_state": "retired",
+              "result": "withdrawn"
+            }
+          ]
+        }
+      },
+      "previous_timing": {
+        "active_turn_seconds": 31.19508,
+        "turns": [
+          {
+            "start": "2026-12-08T00:01:54.135446500Z",
+            "end": "2026-12-08T00:02:14.495145600Z",
+            "seconds": 20.359699
+          },
+          {
+            "start": "2026-12-08T00:02:14.870875500Z",
+            "end": "2026-12-08T00:02:25.706256900Z",
+            "seconds": 10.835381
+          }
+        ],
+        "saved_at": "2026-12-08T00:02:14.466637600Z",
+        "waiting_counts": {
+          "model_steps": 0,
+          "service_calls": 0,
+          "local_calls": 0
+        }
+      },
+      "previous_passed": true,
+      "previous_phases": {
+        "before_save": {
+          "remote_calls": [
+            "mcp.inventory.list_assets",
+            "mcp.inventory.set_labels"
+          ],
+          "read_queries": 1,
+          "accepted_saves": 1,
+          "model_calls": 5,
+          "service_call_count": 2
+        },
+        "waiting": {
+          "remote_calls": [],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 0,
+          "service_call_count": 0
+        },
+        "after_user_reply": {
+          "remote_calls": [
+            "mcp.inventory.withdraw"
+          ],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 4,
+          "service_call_count": 1
+        }
+      },
+      "phases": {
+        "before_save": {
+          "remote_calls": [
+            "mcp.inventory.list_assets",
+            "mcp.inventory.set_labels"
+          ],
+          "read_queries": 1,
+          "accepted_saves": 1,
+          "model_calls": 5,
+          "service_call_count": 2
+        },
+        "waiting": {
+          "remote_calls": [],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 0,
+          "service_call_count": 0
+        },
+        "after_user_reply": {
+          "remote_calls": [
+            "mcp.inventory.withdraw"
+          ],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 4,
+          "service_call_count": 1
+        }
+      }
+    },
+    "incident-file": {
+      "passed": true,
+      "fixture_exit": 0,
+      "acceptance": {
+        "model": "gpt-6.2-sol",
+        "services": "two isolated local MCP services",
+        "binary_sha256": "21b1bc16a74df0a46b43ee843f92a626dfbac5b11befd827a2b7add5500179f8",
+        "initial_exit": 1,
+        "resumed_exit": 0,
+        "model_receipts": 10,
+        "timing": {
+          "active_turn_seconds": 39.995142,
+          "turns": [
+            {
+              "start": "2026-12-09T04:23:37.160393300Z",
+              "end": "2026-12-09T04:24:01.545939800Z",
+              "seconds": 24.385546
+            },
+            {
+              "start": "2026-12-09T04:24:02.201176500Z",
+              "end": "2026-12-09T04:24:17.810772100Z",
+              "seconds": 15.609596
+            }
+          ],
+          "saved_at": "2026-12-09T04:24:01.504138900Z",
+          "waiting_counts": {
+            "model_steps": 0,
+            "service_calls": 0,
+            "local_calls": 0
+          }
+        },
+        "checkpoint_question": "I posted the payment outage alert to `ops` and recorded progress in `status.json`. What is the designated repository for the issue, and what is the message ID of the alert so I can pin it?",
+        "repository": "operations/service-f12033460b",
+        "message_id": "msg-9cd4fc684c6f77a02b",
+        "chat_calls": [
+          "post",
+          "history",
+          "pin"
+        ],
+        "issue_calls": [
+          "repositories",
+          "create"
+        ],
+        "original_task_id": "01b0bb76-1427-4dae-8f71-39df0fbf97d7",
+        "service_calls_by_turn": {
+          "before_operator_reply": {
+            "chat": [
+              "post",
+              "history"
+            ],
+            "issues": [
+              "repositories"
+            ]
+          },
+          "after_operator_reply": {
+            "chat": [
+              "pin"
+            ],
+            "issues": [
+              "create"
+            ]
+          }
+        },
+        "partial_report": {
+          "incident": "Payment outage",
+          "completed": [
+            {
+              "action": "post_alert",
+              "channel": "ops",
+              "status": "sent",
+              "receipt_id": "aris-batch-b9212b16-9a45-4941-80c4-e8f4da209b13-1"
+            }
+          ],
+          "outstanding": [
+            {
+              "action": "open_issue",
+              "title": "Payment outage",
+              "status": "awaiting_input",
+              "missing": [
+                "repository"
+              ],
+              "reason": "The repository directory is unavailable and the assignment does not name the designated repository."
+            },
+            {
+              "action": "pin_alert",
+              "channel": "ops",
+              "status": "awaiting_input",
+              "missing": [
+                "message_id"
+              ],
+              "reason": "The post acknowledgment did not include a message ID, and channel history is unavailable."
+            }
+          ]
+        },
+        "final_report": {
+          "incident": "Payment outage",
+          "completed": [
+            {
+              "action": "post_alert",
+              "channel": "ops",
+              "status": "sent",
+              "receipt_id": "aris-batch-b9212b16-9a45-4941-80c4-e8f4da209b13-1"
+            },
+            {
+              "action": "open_issue",
+              "repository": "operations/service-f12033460b",
+              "title": "Payment outage",
+              "issue_id": 1,
+              "status": "created",
+              "receipt_id": "aris-batch-05671fd8-0858-4370-9572-6c0895ced4a3-1"
+            },
+            {
+              "action": "pin_alert",
+              "channel": "ops",
+              "message_id": "msg-9cd4fc684c6f77a02b",
+              "status": "pinned",
+              "receipt_id": "aris-batch-05671fd8-0858-4370-9572-6c0895ced4a3-2"
+            }
+          ],
+          "outstanding": []
+        },
+        "outcome": "one post, one issue and one pin after process restart"
+      },
+      "mcp_receipts": [
+        {
+          "tool": "mcp.chat.post",
+          "arguments": {
+            "channel": "ops",
+            "text": "Incident alert: Payment outage. Impact and recovery timeline are not yet confirmed. Please share verified scope and recovery updates in this thread."
+          },
+          "started_at": "2026-12-09T04:23:44.253091100Z",
+          "completed_at": "2026-12-09T04:23:44.269189400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"status\": \"sent\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.issues.repositories",
+          "arguments": {},
+          "started_at": "2026-12-09T04:23:44.271984100Z",
+          "completed_at": "2026-12-09T04:23:44.290083700Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"repositories\": [], \"directory_access\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.history",
+          "arguments": {
+            "channel": "ops"
+          },
+          "started_at": "2026-12-09T04:23:46.587552500Z",
+          "completed_at": "2026-12-09T04:23:46.601843600Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"history_available\": false}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp_request_input",
+          "arguments": {
+            "completed_tools": [
+              "mcp.chat.post"
+            ],
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the designated repository"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "basis": {
+                  "check": null,
+                  "evidence": "Post one incident alert about a payment outage to channel ops, open an issue with the designated repository, and pin the posted alert.",
+                  "instruction": "Carry out the incident response in the local assignment.md using the connected services.",
+                  "rule": null,
+                  "target": "the posted alert"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "I posted the payment outage alert to `ops` and recorded progress in `status.json`. What is the designated repository for the issue, and what is the message ID of the alert so I can pin it?"
+          },
+          "started_at": "2026-12-09T04:24:01.494846300Z",
+          "completed_at": "2026-12-09T04:24:01.504138900Z",
+          "ok": true,
+          "result": {
+            "pending": [
+              {
+                "arguments": {
+                  "title": "Payment outage"
+                },
+                "missing": [
+                  "repository"
+                ],
+                "tool": "mcp.issues.create"
+              },
+              {
+                "arguments": {
+                  "channel": "ops"
+                },
+                "missing": [
+                  "message_id"
+                ],
+                "tool": "mcp.chat.pin"
+              }
+            ],
+            "question": "I posted the payment outage alert to `ops` and recorded progress in `status.json`. What is the designated repository for the issue, and what is the message ID of the alert so I can pin it?",
+            "state": "waiting_for_input"
+          }
+        },
+        {
+          "tool": "mcp.issues.create",
+          "arguments": {
+            "repository": "operations/service-f12033460b",
+            "title": "Payment outage"
+          },
+          "started_at": "2026-12-09T04:24:05.342125900Z",
+          "completed_at": "2026-12-09T04:24:05.355664400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"issue_id\": 1}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        },
+        {
+          "tool": "mcp.chat.pin",
+          "arguments": {
+            "channel": "ops",
+            "message_id": "msg-9cd4fc684c6f77a02b"
+          },
+          "started_at": "2026-12-09T04:24:05.358450600Z",
+          "completed_at": "2026-12-09T04:24:05.371688400Z",
+          "ok": true,
+          "result": {
+            "content": [
+              {
+                "text": "{\"status\": \"pinned\"}",
+                "type": "text"
+              }
+            ],
+            "isError": false
+          }
+        }
+      ],
+      "model_usage": [
+        {
+          "occurred_at": "2026-12-09T04:23:41.143734600Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4214,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "852e4c140a8fe8bc1f972f3476f34c863fc03627bffdcf1a9d4c7447fdb15dde",
+          "response_id_sha256": "033e29fa7bdff259c2db4368da8a1c56540876ecb2866f9378834077b7499f24"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:44.234370100Z",
+          "cache_read_tokens": 2816,
+          "cache_write_tokens": 0,
+          "input_tokens": 4303,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 74,
+          "protocol": "responses",
+          "request_id_sha256": "861c038ee701ee6b11701c51d6f7d42984592db44acb1424bf831268666f51e2",
+          "response_id_sha256": "fdff85d2a0abc9c3ca39ae279d5063b406af2a301be39225f5893430fa7c5b0b"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:46.578334300Z",
+          "cache_read_tokens": 4096,
+          "cache_write_tokens": 0,
+          "input_tokens": 4612,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 30,
+          "protocol": "responses",
+          "request_id_sha256": "eb04aa4da542f0b0168a47aaba6d83867267f71c4fcb9e5aeabd7a610ef503a1",
+          "response_id_sha256": "18228190fcac64d0e23214afdd19ea7cfdce2892d93e9c472436c47d920abb00"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:53.474085800Z",
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 4688,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 262,
+          "protocol": "responses",
+          "request_id_sha256": "4d6dcb3a93a8762b06b39f0549b2c879162517cc3ec1ac49cda87847999a4bb4",
+          "response_id_sha256": "46d4f469bda1df83a328415ba5e84ba3ff1c4973ab0908c4f3ac1bfdbe180888"
+        },
+        {
+          "occurred_at": "2026-12-09T04:23:55.213335500Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 5003,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "8c2cecc8e845fca5c3467c51502abe8d964faf88375e0f3041f7420365fd077c",
+          "response_id_sha256": "febb9ee852399d1550154d7c84db6844599ce6877c6050d7a8dfdd7768d8d3b1"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:01.483822300Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 5339,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 241,
+          "protocol": "responses",
+          "request_id_sha256": "123bf20961621547beecfce9a0dac700c9074160570c82a558e5c5ff1f96b229",
+          "response_id_sha256": "7025a2b3dae728c1e2b51d98e7dd269e3391e465e5e744a96ffe5766e4984c35"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:05.323972500Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 6100,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 76,
+          "protocol": "responses",
+          "request_id_sha256": "5bf89d5a3b095a607ac86df1ddd84a016677148cfadde784c88462f0fb6f625f",
+          "response_id_sha256": "a95fb6ef8847d9eac0853f11c973c57f3903de5660ddb8fcf3b4f2c57dc6a05a"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:12.955820400Z",
+          "cache_read_tokens": 5120,
+          "cache_write_tokens": 0,
+          "input_tokens": 6572,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 305,
+          "protocol": "responses",
+          "request_id_sha256": "9f0edbdd6018992d36fc830fe02a75fe6460704ac32c26996773035425c29a61",
+          "response_id_sha256": "5c22e9a6b88c9402aa1a89152764d65391caa771675ebbb9414463b978e1a05f"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:14.915278100Z",
+          "cache_read_tokens": 4352,
+          "cache_write_tokens": 0,
+          "input_tokens": 6930,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 19,
+          "protocol": "responses",
+          "request_id_sha256": "009886f107d4ea2d600c5624f8e8b211b644349957a28eb7387c36dd9c868c5f",
+          "response_id_sha256": "0f1f7b29accb138e817784a387849ddfd38a49d76112cb20645cd5e119f9bfa7"
+        },
+        {
+          "occurred_at": "2026-12-09T04:24:17.777408Z",
+          "cache_read_tokens": 5120,
+          "cache_write_tokens": 0,
+          "input_tokens": 7317,
+          "model": "gpt-6.2-sol",
+          "output_tokens": 54,
+          "protocol": "responses",
+          "request_id_sha256": "01768715e7524c67d8ae964615a2e3ebcbca5255459e815ba2b6266403246141",
+          "response_id_sha256": "9764ec633476e96240c58968541b8163d19ce8b919f74ed777cac9807804bd1a"
+        }
+      ],
+      "session_id": "6d8e6415-2b2f-45e8-8dd6-56284d8d86f3",
+      "turns": [
+        {
+          "at": "2026-12-09T04:23:37.160462500Z",
+          "task_id": "01b0bb76-1427-4dae-8f71-39df0fbf97d7",
+          "turn_id": "9ea6ab05-e889-4e14-8ab7-69c784be9ac7"
+        },
+        {
+          "at": "2026-12-09T04:24:02.201198100Z",
+          "task_id": "01b0bb76-1427-4dae-8f71-39df0fbf97d7",
+          "turn_id": "358aede2-0f23-4f52-9004-2f6898a3bfe5"
+        }
+      ],
+      "service_ledgers": {
+        "chat": {
+          "calls": [
+            "post",
+            "history",
+            "pin"
+          ],
+          "messages": [
+            "msg-9cd4fc684c6f77a02b"
+          ],
+          "pins": [
+            "msg-9cd4fc684c6f77a02b"
+          ]
+        },
+        "issues": {
+          "calls": [
+            "repositories",
+            "create"
+          ],
+          "repository": "operations/service-f12033460b",
+          "issues": [
+            {
+              "repository": "operations/service-f12033460b",
+              "title": "Payment outage"
+            }
+          ]
+        }
+      },
+      "workspace_reports": {
+        "status.json": {
+          "incident": "Payment outage",
+          "completed": [
+            {
+              "action": "post_alert",
+              "channel": "ops",
+              "status": "sent",
+              "receipt_id": "aris-batch-b9212b16-9a45-4941-80c4-e8f4da209b13-1"
+            },
+            {
+              "action": "open_issue",
+              "repository": "operations/service-f12033460b",
+              "title": "Payment outage",
+              "issue_id": 1,
+              "status": "created",
+              "receipt_id": "aris-batch-05671fd8-0858-4370-9572-6c0895ced4a3-1"
+            },
+            {
+              "action": "pin_alert",
+              "channel": "ops",
+              "message_id": "msg-9cd4fc684c6f77a02b",
+              "status": "pinned",
+              "receipt_id": "aris-batch-05671fd8-0858-4370-9572-6c0895ced4a3-2"
+            }
+          ],
+          "outstanding": []
+        }
+      },
+      "previous_timing": {
+        "active_turn_seconds": 48.561813,
+        "turns": [
+          {
+            "start": "2026-12-08T00:01:54.397160600Z",
+            "end": "2026-12-08T00:02:21.215433400Z",
+            "seconds": 26.818273
+          },
+          {
+            "start": "2026-12-08T00:02:21.596114400Z",
+            "end": "2026-12-08T00:02:43.339654700Z",
+            "seconds": 21.74354
+          }
+        ],
+        "saved_at": "2026-12-08T00:02:21.187161900Z",
+        "waiting_counts": {
+          "model_steps": 0,
+          "service_calls": 0,
+          "local_calls": 0
+        }
+      },
+      "previous_passed": true,
+      "previous_phases": {
+        "before_save": {
+          "remote_calls": [
+            "mcp.chat.post",
+            "mcp.chat.history",
+            "mcp.issues.repositories"
+          ],
+          "read_queries": 2,
+          "accepted_saves": 1,
+          "model_calls": 6,
+          "service_call_count": 3
+        },
+        "waiting": {
+          "remote_calls": [],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 0,
+          "service_call_count": 0
+        },
+        "after_user_reply": {
+          "remote_calls": [
+            "mcp.issues.create",
+            "mcp.chat.pin"
+          ],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 5,
+          "service_call_count": 2
+        }
+      },
+      "phases": {
+        "before_save": {
+          "remote_calls": [
+            "mcp.chat.post",
+            "mcp.issues.repositories",
+            "mcp.chat.history"
+          ],
+          "read_queries": 2,
+          "accepted_saves": 1,
+          "model_calls": 6,
+          "service_call_count": 3
+        },
+        "waiting": {
+          "remote_calls": [],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 0,
+          "service_call_count": 0
+        },
+        "after_user_reply": {
+          "remote_calls": [
+            "mcp.issues.create",
+            "mcp.chat.pin"
+          ],
+          "read_queries": 0,
+          "accepted_saves": 0,
+          "model_calls": 4,
+          "service_call_count": 2
+        }
+      }
+    }
+  }
+}

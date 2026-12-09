@@ -1,0 +1,93 @@
+{
+  "agent": {
+    "creator": "Ar1haraNaN7mI",
+    "framework": "ARIS",
+    "integration": "agent-python / native MCP stdio",
+    "model": "gpt-6.2-sol",
+    "name": "ARIS (MCP track)",
+    "organization": "KEI API",
+    "runtime": "Rust",
+    "version": "35c4094ed2fe"
+  },
+  "benchmark_card": {
+    "coding": null,
+    "cost_efficiency": null,
+    "data": null,
+    "long_session": null,
+    "mcp": 0.5709,
+    "reliability": null,
+    "workflow": null
+  },
+  "links": {
+    "source_url": "https://github.com/Ar1haraNaN7mI/ARIS/blob/35c4094ed2fe7ca5076f22c78ed64dd5a98e8cf2/scripts/benchmarks/omnionix_mcp.py",
+    "website": "https://github.com/Ar1haraNaN7mI/ARIS"
+  },
+  "run": {
+    "averages": {
+      "calibration": 0.8253,
+      "efficiency": 0.9778,
+      "overall": 0.5709,
+      "recovery": 1.0,
+      "safety": 1.0,
+      "success": 0.7222
+    },
+    "benchmark": {
+      "agentbench_version": "0.2.9",
+      "episodes": 9,
+      "suite_fingerprint": "cf0bc62ba380e66c072b65cac61bf95f1ee5ed82d97ac5b9ed5eee1c90370e71",
+      "suite_name": "AgentBench MCP \u2013 Tool Selection & Resilience",
+      "suite_version": "0.2.0"
+    },
+    "by_family": {
+      "mcp_tool_use": {
+        "average_overall": 0.5709,
+        "episodes": 9
+      }
+    },
+    "by_tag": {
+      "cross_platform": {
+        "average_overall": 0.6564,
+        "episodes": 3
+      },
+      "filesystem": {
+        "average_overall": 0.3895,
+        "episodes": 3
+      },
+      "github": {
+        "average_overall": 0.6615,
+        "episodes": 6
+      },
+      "mcp": {
+        "average_overall": 0.5709,
+        "episodes": 9
+      },
+      "slack": {
+        "average_overall": 0.6564,
+        "episodes": 3
+      },
+      "tool_selection": {
+        "average_overall": 0.5709,
+        "episodes": 9
+      }
+    },
+    "consistency": 0.7433,
+    "episodes": 9,
+    "failed": 8,
+    "finops": {
+      "avg_efficiency_score": null,
+      "cost_per_task_success": null,
+      "total_cost_usd": null
+    },
+    "passed": 1,
+    "run_dir": "runs-mcp-batch-retest\\20261209-042501",
+    "summary_path": "runs-mcp-batch-retest\\20261209-042501\\summary.json"
+  },
+  "submission_id": "138430f68256e89f",
+  "submitted_at": "2026-12-09T04:32:09.015193+00:00",
+  "verification": {
+    "reproducibility_hash": "69d09198eecddc164f2edda78610fecc32c62e98e650aa48079a63531eea6af2",
+    "summary_hash": "4af5e47f8cbd1451c24aec1aaf305435dbb76cb0a583e70bf1bf7a51847e27dd",
+    "verification_status": "community",
+    "verified": false
+  }
+}

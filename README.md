@@ -18,11 +18,11 @@
 
 BFCL 的两项成绩相差 12 题。这些题首步已调对函数，ARIS 在收到模拟工具回执后继续调用工具，直到用完本次设定的两步预算。[评测设置与复现命令](docs/benchmarks/README.md)
 
-**Omnionix AgentBench · MCP 工具选择与恢复。** ARIS `22bdbc9` 通过 KEI 调用 `gpt-6.2-sol`，在原九题取得 **1/9、加权均分 0.5750**。上版为 **1/9、0.5752**，更早的终端转发基线为 0.5368。两次通过的都是第 53 例。九题的实际服务调用从 64 次减至 63 次，模型请求从 89 次增至 109 次。九个工作区都交付了有效的结果文件。[逐题分数、调用次数与复现](docs/benchmarks/omnionix-mcp-wait.md) · [九份原始结果](docs/benchmarks/omnionix-mcp-wait-files.zip)
+**Omnionix AgentBench · MCP 工具选择与恢复。** 2026-12-09，ARIS `35c4094` 通过 KEI 调用 `gpt-6.2-sol`，原九题仍只通过第 53 例，加权均分从 **0.5750 降到 0.5709**。模型请求从 **109 降到 93**，总耗时从 **408.55 秒降到 388.96 秒**，服务调用从 **63 增到 82**。其中 17 次增量来自文件读取和目录操作。九题均交付有效结果文件。[逐题对比与复现](docs/benchmarks/omnionix-mcp-batch.md) · [九份原始结果](docs/benchmarks/omnionix-mcp-batch-files.zip)
 
-首次成功保存待办后，库存授权、跨服务通知两条真实补参流程都做到了 **等待期间 0 次工具调用、0 次模型请求**。库存全流程只查一次、批量贴标一次、补授权后撤回一次，服务调用从 4 次降至 3 次。跨服务全流程从 11 次降至 5 次，补参后直接建单、置顶。第 31 例用 7 次操作正确处理 7 个议题，官方按工具名三元组扣 0.15，得分仍为 0.8500。[补参服务账本和逐轮计数](docs/benchmarks/mcp-wait-acceptance.json) · [第 31 例逐步调用](docs/benchmarks/omnionix-mcp-wait-comparison.json)
+第 31 例的 7 项议题操作由 7 个派发回合合并为 1 个，服务仍按输入顺序执行，每项都有成功回执。整题从 67.17 秒降到 27.76 秒，官方仍按工具名序列扣 0.15 分。库存授权和跨服务通知两条真实补参流程均只保存一次，**等待期间模型、远端服务、本地工具调用均为 0**，补参后在原任务完成。[逐项回执](docs/benchmarks/omnionix-mcp-batch-comparison.json) · [补参账本与计时](docs/benchmarks/mcp-batch-acceptance.json)
 
-社区成绩 `36d0864af12afbff` 已通过上游工具本地校验。截至 2026-12-08，官方 PR #5 等待维护者处理，公开榜单尚未收录。[官方 PR #5](https://github.com/OmnionixAI/AgentBench/pull/5) · [官方评分汇总](docs/benchmarks/omnionix-mcp-wait-summary.json)
+社区成绩 `138430f68256e89f` 已通过上游工具本地校验。截至 2026-12-09，官方 PR #6 已提交，等待维护者处理。[官方 PR #6](https://github.com/OmnionixAI/AgentBench/pull/6) · [官方评分汇总](docs/benchmarks/omnionix-mcp-batch-summary.json) · [上一轮复测](docs/benchmarks/omnionix-mcp-wait.md)
 
 ## 工作方式
 
