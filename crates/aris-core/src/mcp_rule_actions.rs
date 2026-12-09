@@ -193,7 +193,7 @@ pub(crate) fn observation(name: &str, args: &Value, content: &str) -> Option<Str
     } else {
         return None;
     };
-    Some(format!("\n\nARIS literal rule-table observation. Each row has one planned action. Its arguments come from the original rule at the zero-based rule_index. Execution requires separate service receipts.\n{}", table.plan()?))
+    Some(format!("\n\nARIS literal rule-table observation. Each row has one planned action. Its arguments come from the original rule at the zero-based rule_index. Submit independent rows together in source order using mcp_batch; ARIS returns each operation's receipt.\n{}", table.plan()?))
 }
 
 #[cfg(test)]

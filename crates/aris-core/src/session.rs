@@ -322,7 +322,8 @@ impl Session {
         let mut messages = Vec::with_capacity(self.events.len().min(64) + 1);
         messages.push(ChatMessage::system(system));
         let mut original_model = None;
-        for event in &self.events {
+        let mut events = self.events.iter().peekable();
+        while let Some(event) = events.next() {
             match event {
                 SessionEvent::TurnStart { model_id, .. } => {
                     original_model = model_id.as_deref();
@@ -348,38 +349,37 @@ impl Session {
                     messages.push(msg);
                 }
                 SessionEvent::ToolCall {
+                    id,
                     call_id,
                     name,
                     arguments,
                     ..
                 } => {
-                    if let Some(last) = messages.last_mut() {
-                        if last.role == aris_llm::Role::Assistant {
-                            let mut calls = last.tool_calls.clone().unwrap_or_default();
-                            calls.push(aris_llm::ToolCallDelta {
-                                index: Some(calls.len()),
-                                id: Some(call_id.clone()),
-                                r#type: Some("function".into()),
-                                function: Some(aris_llm::FunctionCallDelta {
-                                    name: Some(name.clone()),
-                                    arguments: Some(arguments.to_string()),
-                                }),
-                            });
-                            last.tool_calls = Some(calls);
-                            continue;
-                        }
+                    if messages
+                        .last()
+                        .is_none_or(|m| m.role != aris_llm::Role::Assistant)
+                    {
+                        messages.push(ChatMessage::assistant(""));
                     }
-                    let mut msg = ChatMessage::assistant("");
-                    msg.tool_calls = Some(vec![aris_llm::ToolCallDelta {
-                        index: Some(0),
+                    let calls = messages
+                        .last_mut()
+                        .unwrap()
+                        .tool_calls
+                        .get_or_insert_with(Vec::new);
+                    calls.push(aris_llm::ToolCallDelta {
+                        index: Some(calls.len()),
                         id: Some(call_id.clone()),
                         r#type: Some("function".into()),
                         function: Some(aris_llm::FunctionCallDelta {
                             name: Some(name.clone()),
                             arguments: Some(arguments.to_string()),
                         }),
-                    }]);
-                    messages.push(msg);
+                    });
+                    if name == crate::mcp_batch::NAME {
+                        let content =
+                            crate::mcp_batch::replay_result(id, call_id, arguments, &mut events);
+                        messages.push(ChatMessage::tool_result(call_id.clone(), content));
+                    }
                 }
                 SessionEvent::ToolResult {
                     call_id, content, ..

@@ -88,6 +88,8 @@ aris mcp tools
 
 重启工作台或开始下一次 CLI 运行后，可以让智能体查找某次提交并解释改动。使用精简工具清单的模型可以按名称或关键词查找后续操作。右侧泳道用不同图标显示查找和调用，点击节点可查看参数和回执。启动配置保存在用户配置目录的 `mcp.toml`，服务以该目录为工作目录。`aris mcp remove git` 可移除该连接。
 
+处理清单时，智能体会优先选用服务提供的批量接口。对于参数齐全、彼此独立的单项操作，智能体可以在一次模型请求中通过 `mcp_batch` 提交整组。ARIS 按清单顺序执行，每项都保留目标、实参和服务回执。遇到错误即停，模型能看到已执行的结果和剩余清单。依赖上一项返回值的操作等回执到达后再派发。
+
 在 Git MCP 实测中，KEI 的 `gpt-6.2-sol` 先用 `git_log` 找到指定提交，再用 `git_show` 读出 `station.toml` 的改动。验收脚本用本地 Git 独立核对了提交 ID、文件名和修改前后的值。[验收记录](docs/benchmarks/mcp-git-acceptance.json) · [Git MCP 服务版本](https://pypi.org/project/mcp-server-git/2026.12.5/)
 
 要把本地文件列为验收条件，执行 `aris exec --require-file status.json "任务说明"`，多个路径可重复传入。ARIS 从工作区读回文件并检查 JSON，外部服务缺参时可先交阶段报告。工作台会在等待的对话里显示具体问题。CLI 会打印会话 ID，用 `aris exec-resume <会话ID> "补充信息"` 继续。恢复后会沿用原任务的交付要求。

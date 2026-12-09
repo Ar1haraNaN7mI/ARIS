@@ -9,7 +9,7 @@ pub(crate) struct ProviderTools<'a> {
     canonical: HashMap<String, &'a str>,
 }
 
-fn provider_alias(name: &str) -> Option<String> {
+pub fn provider_tool_alias(name: &str) -> Option<String> {
     let (namespace, path) = name.split_once('.')?;
     let prefix = match namespace {
         "plugin" => "ext",
@@ -36,7 +36,7 @@ impl<'a> ProviderTools<'a> {
         let mut specs: Cow<'_, [ToolSpec]> = Cow::Borrowed(tools);
         let mut canonical = HashMap::new();
         for (i, tool) in tools.iter().enumerate() {
-            if let Some(alias) = provider_alias(&tool.function.name) {
+            if let Some(alias) = provider_tool_alias(&tool.function.name) {
                 specs.to_mut()[i].function.name = alias.clone();
                 canonical.insert(alias, tool.function.name.as_str());
             }
@@ -55,7 +55,7 @@ impl<'a> ProviderTools<'a> {
                     .function
                     .as_ref()
                     .and_then(|f| f.name.as_deref())
-                    .and_then(provider_alias)
+                    .and_then(provider_tool_alias)
                 {
                     let target = &mut result.to_mut()[i].tool_calls.as_mut().unwrap()[j];
                     target.function.as_mut().unwrap().name = Some(alias);
@@ -120,7 +120,7 @@ mod tests {
         );
         assert_ne!(
             alias,
-            &provider_alias(&name.replace("广告", "每日")).unwrap()
+            &provider_tool_alias(&name.replace("广告", "每日")).unwrap()
         );
         let mut calls = vec![ToolCallDelta {
             function: Some(FunctionCallDelta {

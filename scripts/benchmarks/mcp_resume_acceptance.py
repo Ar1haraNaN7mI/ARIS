@@ -7,6 +7,7 @@ The worklist case supplies a rule table in the workspace and checks its exact ef
 """
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -152,6 +153,29 @@ def verify_wait_boundary(first_session):
     assert not any(e["type"] == "tool_call" for e in later), "Dispatched another tool after saving"
 
 
+def resumed_timing(session):
+    """Measure both CLI turns from the session clock and audit the gap after the first save."""
+    events = session["events"]
+    boundaries = [(i, e) for i, e in enumerate(events) if e["type"] in {"turn_start", "turn_end"}]
+    assert [e["type"] for _, e in boundaries] == ["turn_start", "turn_end"] * 2
+    turns = []
+    for (_, start), (_, end) in zip(boundaries[::2], boundaries[1::2]):
+        begin = datetime.fromisoformat(start["at"].replace("Z", "+00:00"))
+        finish = datetime.fromisoformat(end["at"].replace("Z", "+00:00"))
+        turns.append({"start": start["at"], "end": end["at"], "seconds": (finish - begin).total_seconds()})
+    reply_index = boundaries[2][0]
+    saved_index, = [i for i, e in enumerate(events[:reply_index])
+                    if e["type"] == "tool_result" and e["name"] == "mcp_request_input" and e["ok"]
+                    and json.loads(e["content"]).get("state") == "waiting_for_input"]
+    waiting = events[saved_index + 1:reply_index]
+    waiting_counts = {"model_steps": sum(e["type"] == "step_start" for e in waiting),
+                      "service_calls": sum(e["type"] == "tool_call" and e["name"].startswith("mcp.") for e in waiting),
+                      "local_calls": sum(e["type"] == "tool_call" and not e["name"].startswith("mcp.") for e in waiting)}
+    assert not any(waiting_counts.values()), f"Unexpected activity before the operator reply: {waiting_counts}"
+    return {"active_turn_seconds": round(sum(turn["seconds"] for turn in turns), 6), "turns": turns,
+            "saved_at": events[saved_index]["at"], "waiting_counts": waiting_counts}
+
+
 def ledger_turns(before_reply, after_resume):
     """Split each service's append-only log at the operator reply, including failed calls."""
     resumed = {}
@@ -209,6 +233,7 @@ def exercise(binary, case, *, use_brief=False):
     assert usage and set(usage) == {MODEL}
     return {"model": MODEL, "services": "two isolated local MCP services", "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
             "initial_exit": first.returncode, "resumed_exit": second.returncode, "model_receipts": len(usage),
+            "timing": resumed_timing(session),
             "checkpoint_question": checkpoint["question"], "repository": repository, "message_id": message_id,
             "chat_calls": state["calls"], "issue_calls": tracker["calls"], "original_task_id": checkpoint["task_id"],
             "service_calls_by_turn": ledger_turns(first_calls, {"chat": state["calls"], "issues": tracker["calls"]}),
@@ -270,7 +295,8 @@ def exercise_inventory(binary, case, needs_authorization, use_rule_table=False):
         outcome = "three labels and one withdrawal, with no additional label on the withdrawn asset"
     if needs_authorization:
         verify_wait_boundary(session)
-        call_phases = {"service_calls_by_turn": ledger_turns(first_calls, {"inventory": service["calls"]})}
+        call_phases = {"service_calls_by_turn": ledger_turns(first_calls, {"inventory": service["calls"]}),
+                       "timing": resumed_timing(read(session_path))}
         turn_tasks = [e["task_id"] for e in events if e["event_type"] == "turn.started"]
         assert turn_tasks == [waiting["task_id"], waiting["task_id"]]
     return {**call_phases, "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "model": MODEL,

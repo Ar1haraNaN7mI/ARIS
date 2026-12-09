@@ -1012,6 +1012,12 @@ async fn run_turn_inner(
                     definitions.push(required);
                 }
             }
+            if definitions
+                .iter()
+                .any(|d| crate::mcp_catalog::is_native(&d.name))
+            {
+                definitions.push(crate::mcp_batch::definition());
+            }
             // Registration may interleave plugin discovery across launches.
             // Preserve the selected tool set, canonicalize only its wire order.
             definitions.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1112,6 +1118,7 @@ async fn run_turn_inner(
             parallel_tool_calls: model_policy.parallel_tool_calls,
             extra_body: None,
         });
+        let sent_tools = tools_for_llm.clone();
         let llm_task = tokio::spawn(async move {
             let stream_cancel = cancel_for_llm.clone();
             let request = llm.stream_chat_cancellable_with_options(
@@ -1381,8 +1388,44 @@ async fn run_turn_inner(
         };
 
         let mut found_this_step = Vec::new();
-        for (call_id, name, args) in tool_calls {
-            tool_calls_used += 1;
+        let mut proposals = tool_calls
+            .into_iter()
+            .map(|(id, name, arguments)| ToolCall {
+                id,
+                name,
+                arguments,
+            });
+        let mut batch: Option<crate::mcp_batch::Batch> = None;
+        loop {
+            let mut local_result = None;
+            let mut is_member = false;
+            let call = if let Some(active) = batch.as_mut() {
+                if let Some(next) = active.next_call() {
+                    if *cancel_rx.borrow()
+                        || *pause_rx.borrow()
+                        || deadline.is_some_and(|at| Utc::now() >= at)
+                    {
+                        active.stop("Execution interrupted before the next operation.");
+                        continue;
+                    }
+                    is_member = true;
+                    next.clone()
+                } else {
+                    let finished = batch.take().unwrap();
+                    local_result = Some(finished.result());
+                    finished.parent
+                }
+            } else if let Some(call) = proposals.next() {
+                call
+            } else {
+                break;
+            };
+            let closing_batch = local_result.is_some();
+            let (call_id, name, args) =
+                (call.id.clone(), call.name.clone(), call.arguments.clone());
+            if name != crate::mcp_batch::NAME {
+                tool_calls_used += 1;
+            }
             if execution_limits.is_some_and(|limits| tool_calls_used > limits.2) {
                 let message =
                     "Admin tool-call budget exhausted; send a new instruction to continue";
@@ -1391,45 +1434,76 @@ async fn run_turn_inner(
                 review.finish(&lease, TaskState::Failed, RunState::Failed);
                 return Err(anyhow::anyhow!(message));
             }
-            if *cancel_rx.borrow() || *pause_rx.borrow() {
+            if !closing_batch && !is_member && (*cancel_rx.borrow() || *pause_rx.borrow()) {
                 break;
             }
-            if deadline.is_some_and(|at| Utc::now() >= at) {
+            if !closing_batch && !is_member && deadline.is_some_and(|at| Utc::now() >= at) {
                 record_task_feedback(&runtime, &task_id, &run_id, false, "goal deadline exceeded");
                 review.finish(&lease, TaskState::Failed, RunState::Failed);
                 return Err(anyhow::anyhow!("goal deadline exceeded"));
             }
-            session.write().append(SessionEvent::ToolCall {
-                id: Uuid::new_v4().to_string(),
-                call_id: call_id.clone(),
-                name: name.clone(),
-                arguments: args.clone(),
-                at: Utc::now(),
-            });
-            record_event(
+            let event_id = Uuid::new_v4().to_string();
+            if !closing_batch {
+                rule_observations.remove(&call_id);
+                session.write().append(SessionEvent::ToolCall {
+                    id: event_id.clone(),
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: args.clone(),
+                    at: Utc::now(),
+                });
+                record_event(
                 &runtime,
                 EventEnvelope::new(
                     "tool.called",
                     json!({"call_id": call_id.clone(), "name": name.clone(), "arguments": args.clone()}),
                 )
-                .with_source(EventSource::Model)
+                .with_source(if is_member { EventSource::Core } else { EventSource::Model })
                 .with_turn(turn_id.clone())
                 .with_step(step_id.clone()),
             Some(&task_id),
             Some(&run_id),
         );
-            let _ = event_tx
-                .send(AgentEvent::ToolStarted {
-                    name: name.clone(),
-                    call_id: call_id.clone(),
-                })
-                .await;
-
-            let call = ToolCall {
-                id: call_id.clone(),
-                name: name.clone(),
-                arguments: args.clone(),
-            };
+                let _ = event_tx
+                    .send(AgentEvent::ToolStarted {
+                        name: name.clone(),
+                        call_id: call_id.clone(),
+                    })
+                    .await;
+            }
+            if !closing_batch && name == crate::mcp_batch::NAME {
+                match crate::mcp_batch::Batch::prepare(
+                    &call,
+                    &event_id,
+                    &sent_tools,
+                    &runtime.tools,
+                ) {
+                    Ok(plan) => {
+                        if let Some(receipt) =
+                            crate::mcp_batch::previous_partial(&session.read().events, &plan)
+                        {
+                            local_result = Some(receipt);
+                        } else if execution_limits.is_some_and(|limits| {
+                            plan.len() > limits.2.saturating_sub(tool_calls_used)
+                        }) {
+                            local_result = Some(aris_tools::ToolResult::error(
+                                "Batch exceeds remaining tool budget. No operations ran.",
+                            ));
+                        } else {
+                            batch = Some(plan);
+                            continue;
+                        }
+                    }
+                    Err(err) => {
+                        local_result = Some(aris_tools::ToolResult::error(format!(
+                            "No operations ran: {err}"
+                        )))
+                    }
+                }
+            }
+            if is_member {
+                runtime.sessions.persist_now_result(&session)?;
+            }
             let perm = *runtime.permissions.read();
             let approval = runtime.settings.read().approval;
             // Required partial files must already exist and validate when we accept
@@ -1451,7 +1525,9 @@ async fn run_turn_inner(
             } else {
                 Vec::new()
             };
-            let tool_result = if !outstanding_outputs.is_empty() {
+            let tool_result = if let Some(result) = local_result {
+                result
+            } else if !outstanding_outputs.is_empty() {
                 aris_tools::ToolResult::error(format!(
                     "Write or repair these partial local deliverables with the existing service receipts, then submit the outstanding work together. No service lookup needs repeating.\n{}",
                     outstanding_outputs.join("\n")
@@ -1545,7 +1621,6 @@ async fn run_turn_inner(
             };
 
             let content = tool_result.content.clone();
-            rule_observations.remove(&call_id);
             rejected_wait.observe(&name, &args, tool_result.ok, &content);
             if tool_result.ok
                 && tool_specs.iter().any(|spec| {
@@ -1564,7 +1639,11 @@ async fn run_turn_inner(
                         Some(note)
                     };
                     if let Some(view) = view {
-                        rule_observations.insert(call_id.clone(), view);
+                        let id = batch.as_ref().map_or(&call_id, |b| &b.parent.id);
+                        rule_observations
+                            .entry(id.clone())
+                            .or_insert_with(String::new)
+                            .push_str(&view);
                     }
                 }
             }
@@ -1591,6 +1670,12 @@ async fn run_turn_inner(
                 content: content.clone(),
                 at: Utc::now(),
             });
+            if let Some(active) = batch.as_mut() {
+                active.record(&call, &tool_result);
+                runtime.sessions.persist_now_result(&session)?;
+            } else if closing_batch {
+                runtime.sessions.persist_now_result(&session)?;
+            }
             if output_check.is_some()
                 && tool_result.ok
                 && matches!(

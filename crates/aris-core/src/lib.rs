@@ -18,6 +18,7 @@ pub mod kei;
 pub mod learn;
 pub mod learn_tools;
 pub mod mcp;
+mod mcp_batch;
 mod mcp_catalog;
 pub mod mcp_continuation;
 mod mcp_rule_actions;

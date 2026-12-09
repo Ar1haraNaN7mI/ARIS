@@ -688,3 +688,234 @@ for line in sys.stdin:
     gateway.await.unwrap();
     fs::remove_dir_all(workspace).unwrap();
 }
+
+async fn batch_model_gateway(batches: Vec<Value>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let gateway = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for step in 0..=batches.len() {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            requests.push(read_request(&mut io).await);
+            let item = match batches.get(step) {
+                Some(batch) => json!({"type":"function_call","call_id":format!("batch-{step}"),
+                    "name":"mcp_batch","arguments":json!({"operations":batch}).to_string()}),
+                None => {
+                    json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ledger reconciled."}]})
+                }
+            };
+            let body =
+                json!({"id":format!("response-{step}"),"status":"completed","output":[item]})
+                    .to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            io.get_mut().write_all(response.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+    (endpoint, gateway)
+}
+
+#[tokio::test]
+async fn exec_batches_independent_native_operations_and_replays_only_the_provider_call() {
+    let workspace = std::env::temp_dir().join(format!("aris-batch-{}", uuid::Uuid::new_v4()));
+    let home = workspace.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir(workspace.join(".aris")).unwrap();
+    let mut config: toml::Value = include_str!("../../../config/default.toml")
+        .parse()
+        .unwrap();
+    config["learn"]["enabled"] = false.into();
+    config["llm"]
+        .as_table_mut()
+        .unwrap()
+        .insert("protocol".into(), "responses".into());
+    fs::write(
+        workspace.join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let service = home.join("ledger.py");
+    fs::write(&service, include_str!("fixtures/ordered_mcp_service.py")).unwrap();
+    let mut cfg = aris_core::McpConfig::default();
+    cfg.add_stdio(
+        "ledger",
+        if cfg!(windows) { "python" } else { "python3" },
+        vec![
+            "-I".into(),
+            "-u".into(),
+            service.to_string_lossy().into_owned(),
+        ],
+    );
+    aris_core::save_mcp(&home, &cfg).unwrap();
+    let operation = |tool: &str, record: &str| json!({"tool":tool,"arguments":{"record":record}});
+    let first = operation("mcp.ledger.stamp", "alpha");
+    let second = operation("mcp.ledger.seal", "bravo");
+    let third = operation("mcp.ledger.stamp", "charlie");
+    let stamp_alias = aris_llm::provider_tool_alias("mcp.ledger.stamp").unwrap();
+    let seal_alias = aris_llm::provider_tool_alias("mcp.ledger.seal").unwrap();
+    let (endpoint, gateway) = batch_model_gateway(vec![
+        json!([first, operation("mcp.ledger.unavailable", "delta")]),
+        json!([first, second, third]),
+        // A repeated partial proposal must not resend alpha.
+        json!([first, second, third]),
+        json!([
+            operation(&stamp_alias, "alpha"),
+            operation(&seal_alias, "bravo"),
+            operation(&stamp_alias, "charlie")
+        ]),
+        json!([second, third]),
+    ])
+    .await;
+    let out = cli(
+        &workspace,
+        &endpoint,
+        &[
+            "--ask-for-approval",
+            "never",
+            "exec",
+            "Process three independent ledger records, checking service receipts.",
+        ],
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = gateway.await.unwrap();
+    let tools = requests[0]["tools"].as_array().unwrap();
+    for name in ["mcp_batch", &stamp_alias, &seal_alias] {
+        assert!(tools.iter().any(|t| t["name"] == name), "{name}");
+    }
+    for (step, request) in requests.iter().enumerate().skip(1) {
+        let history: Vec<_> = request["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item["type"].as_str(),
+                    Some("function_call" | "function_call_output")
+                )
+            })
+            .collect();
+        assert_eq!(history.len(), 2 * step, "{history:?}");
+        for (n, pair) in history.chunks_exact(2).enumerate() {
+            assert_eq!(pair[0]["type"], "function_call");
+            assert_eq!(pair[0]["name"], "mcp_batch");
+            assert_eq!(pair[0]["call_id"], format!("batch-{n}"));
+            assert_eq!(pair[1]["type"], "function_call_output");
+            assert_eq!(pair[1]["call_id"], pair[0]["call_id"]);
+        }
+        let output = history.last().unwrap()["output"].as_str().unwrap();
+        if step == 1 {
+            assert!(output.contains("unavailable"), "{output}");
+            continue;
+        }
+        let report: Value = serde_json::from_str(output).unwrap();
+        let receipts = report["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(
+            report["replayed"].as_bool().unwrap_or(false),
+            matches!(step, 3 | 4)
+        );
+        let complete = step == 5;
+        let expected = if complete {
+            [(&second, "sent-3-bravo"), (&third, "sent-4-charlie")]
+        } else {
+            [(&first, "sent-1-alpha"), (&second, "held-2-bravo")]
+        };
+        for (i, receipt) in receipts.iter().enumerate() {
+            let (operation, ack) = expected[i];
+            assert_eq!(receipt["index"], i + 1);
+            assert_eq!(receipt["tool"], operation["tool"]);
+            assert_eq!(receipt["arguments"], operation["arguments"]);
+            assert_eq!(receipt["ok"], complete || i == 0);
+            assert!(
+                receipt["content"].as_str().unwrap().contains(ack),
+                "{report}"
+            );
+        }
+        if complete {
+            assert_eq!(report["unexecuted"], json!([]));
+        } else {
+            assert_eq!(
+                report["unexecuted"],
+                json!([{"index":3,"tool":"mcp.ledger.stamp","arguments":{"record":"charlie"}}])
+            );
+        }
+    }
+    let physical_calls: Vec<Value> = fs::read_to_string(home.join("service-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(
+        json!(physical_calls),
+        json!([
+            ["stamp", "alpha"],
+            ["seal", "bravo"],
+            ["seal", "bravo"],
+            ["stamp", "charlie"]
+        ])
+    );
+    let path = fs::read_dir(home.join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let session: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let native: Vec<_> = session["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("mcp.ledger."))
+        })
+        .collect();
+    assert_eq!(native.len(), physical_calls.len() * 2, "{native:?}");
+    for (n, events) in native.chunks_exact(2).enumerate() {
+        assert_eq!(events[0]["type"], "tool_call");
+        assert_eq!(events[0]["arguments"]["record"], physical_calls[n][1]);
+        assert_eq!(events[1]["type"], "tool_result");
+        assert_eq!(events[0]["call_id"], events[1]["call_id"]);
+        assert_eq!(events[1]["ok"], n != 1);
+    }
+
+    let ledger = fs::read(home.join("service-calls.jsonl")).unwrap();
+    let (endpoint, gateway) = batch_model_gateway(vec![json!([first, third])]).await;
+    let read_only = cli(
+        &workspace,
+        &endpoint,
+        &[
+            "--permissions",
+            "read-only",
+            "--ask-for-approval",
+            "never",
+            "exec",
+            "Process the ledger in read-only mode.",
+        ],
+    )
+    .await;
+    assert!(
+        read_only.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read_only.stderr)
+    );
+    let requests = gateway.await.unwrap();
+    let denied = requests[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap();
+    assert!(
+        denied["output"].as_str().unwrap().contains("read-only"),
+        "{denied}"
+    );
+    assert_eq!(fs::read(home.join("service-calls.jsonl")).unwrap(), ledger);
+    fs::remove_dir_all(workspace).unwrap();
+}

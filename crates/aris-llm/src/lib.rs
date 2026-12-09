@@ -5,6 +5,7 @@ mod cache;
 mod client;
 mod responses;
 mod tool_names;
+pub use tool_names::provider_tool_alias;
 mod transport;
 mod types;
 mod usage;
