@@ -1525,6 +1525,7 @@ async fn run_turn_inner(
             } else {
                 Vec::new()
             };
+            let mut approval_interruption = None;
             let tool_result = if let Some(result) = local_result {
                 result
             } else if !outstanding_outputs.is_empty() {
@@ -1584,7 +1585,16 @@ async fn run_turn_inner(
                                 TaskState::Running,
                                 RunState::Running,
                             );
-                            if !allowed {
+                            // A pause, cancellation or deadline can arrive while
+                            // approval is pending, before the service sees the call.
+                            if *cancel_rx.borrow()
+                                || *pause_rx.borrow()
+                                || deadline.is_some_and(|at| Utc::now() >= at)
+                            {
+                                let reason = "Execution interrupted during approval; this operation was not dispatched.";
+                                approval_interruption = Some(reason);
+                                aris_tools::ToolResult::error(reason)
+                            } else if !allowed {
                                 let reason = format!(
                                     "tool `{name}` denied by user (approval policy {})",
                                     approval.label()
@@ -1671,7 +1681,11 @@ async fn run_turn_inner(
                 at: Utc::now(),
             });
             if let Some(active) = batch.as_mut() {
-                active.record(&call, &tool_result);
+                if let Some(reason) = approval_interruption {
+                    active.stop(reason);
+                } else {
+                    active.record(&call, &tool_result);
+                }
                 runtime.sessions.persist_now_result(&session)?;
             } else if closing_batch {
                 runtime.sessions.persist_now_result(&session)?;

@@ -19,21 +19,26 @@ async fn read_request(io: &mut BufReader<tokio::net::TcpStream>) -> Value {
     serde_json::from_slice(&body).unwrap()
 }
 
+fn cli_command(workspace: &Path, endpoint: &str, args: &[&str]) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_aris"));
+    command
+        .current_dir(workspace)
+        .env("ARIS_HOME", workspace.join("home"))
+        .env("KEI_BASE_URL", endpoint)
+        .env("KEI_API_KEY", "loopback-only")
+        .env("ARIS_LLM_BACKEND", "kei")
+        .env("ARIS_LLM_FALLBACK_BASE_URLS", "")
+        .env("ARIS_MODEL", "local-fixture")
+        .env("NO_PROXY", "127.0.0.1")
+        .args(args)
+        .kill_on_drop(true);
+    command
+}
+
 async fn cli(workspace: &Path, endpoint: &str, args: &[&str]) -> Output {
     tokio::time::timeout(
         Duration::from_secs(45),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_aris"))
-            .current_dir(workspace)
-            .env("ARIS_HOME", workspace.join("home"))
-            .env("KEI_BASE_URL", endpoint)
-            .env("KEI_API_KEY", "loopback-only")
-            .env("ARIS_LLM_BACKEND", "kei")
-            .env("ARIS_LLM_FALLBACK_BASE_URLS", "")
-            .env("ARIS_MODEL", "local-fixture")
-            .env("NO_PROXY", "127.0.0.1")
-            .args(args)
-            .kill_on_drop(true)
-            .output(),
+        cli_command(workspace, endpoint, args).output(),
     )
     .await
     .unwrap()
@@ -917,5 +922,122 @@ async fn exec_batches_independent_native_operations_and_replays_only_the_provide
         "{denied}"
     );
     assert_eq!(fs::read(home.join("service-calls.jsonl")).unwrap(), ledger);
+
+    let (endpoint, gateway) = batch_model_gateway(vec![json!([first, third])]).await;
+    let paused = tokio::time::timeout(
+        Duration::from_secs(30),
+        pause_batch_on_approval(&workspace, &endpoint),
+    )
+    .await
+    .unwrap();
+    assert_eq!(paused["receipts"], json!([]));
+    assert_eq!(paused["unexecuted"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read(home.join("service-calls.jsonl")).unwrap(), ledger);
+    assert!(
+        !gateway.is_finished(),
+        "a paused run issued another model request"
+    );
+    gateway.abort();
     fs::remove_dir_all(workspace).unwrap();
+}
+
+async fn pause_batch_on_approval(workspace: &Path, endpoint: &str) -> Value {
+    use std::process::Stdio;
+    let mut child = cli_command(
+        workspace,
+        endpoint,
+        &[
+            "--permissions",
+            "auto",
+            "--ask-for-approval",
+            "on-request",
+            "app-server",
+        ],
+    )
+    .env_remove("ARIS_APP_SERVER_TOKEN")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    async fn rpc(
+        input: &mut tokio::process::ChildStdin,
+        output: &mut BufReader<tokio::process::ChildStdout>,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let frame = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        input
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).await.unwrap() > 0, "{method}");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+    let mut sequence = rpc(&mut input, &mut output, "events/read_after", json!({})).await
+        ["latest_sequence"]
+        .as_u64()
+        .unwrap();
+    let turn = rpc(
+        &mut input,
+        &mut output,
+        "agent/turn",
+        json!({"prompt":"Stamp both ledger records after approval."}),
+    )
+    .await;
+    let mut approved = false;
+    'turn: loop {
+        let update = rpc(
+            &mut input,
+            &mut output,
+            "events/wait",
+            json!({"sequence":sequence,"timeout_ms":1000}),
+        )
+        .await;
+        for event in update["events"].as_array().unwrap() {
+            sequence = event["sequence"].as_u64().unwrap();
+            if event["event_type"] == "approval.requested" {
+                assert!(!approved, "a later item requested approval after pause");
+                assert_eq!(event["payload"]["name"], "mcp.ledger.stamp");
+                let result = rpc(
+                    &mut input,
+                    &mut output,
+                    "tasks/pause",
+                    json!({"id":event["task_id"]}),
+                )
+                .await;
+                assert_eq!(result["requested"], true);
+                rpc(
+                    &mut input,
+                    &mut output,
+                    "approvals/resolve",
+                    json!({"request_id":event["payload"]["request_id"],"allow":true}),
+                )
+                .await;
+                approved = true;
+            } else if event["event_type"] == "agent.done" {
+                break 'turn;
+            }
+        }
+    }
+    assert!(approved);
+    drop(input);
+    assert!(child.wait().await.unwrap().success());
+    let session_file = format!("{}.json", turn["session_id"].as_str().unwrap());
+    let session: Value = serde_json::from_slice(
+        &fs::read(workspace.join("home/sessions").join(session_file)).unwrap(),
+    )
+    .unwrap();
+    let event = session["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "tool_result" && e["name"] == "mcp_batch")
+        .unwrap();
+    assert_eq!(event["ok"], false);
+    serde_json::from_str(event["content"].as_str().unwrap()).unwrap()
 }
