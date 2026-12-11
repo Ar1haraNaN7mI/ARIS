@@ -28,13 +28,28 @@ pub fn parse_skill_file(path: &Path, source: SkillSource) -> Result<SkillRecord>
 }
 
 pub fn parse_installable_skill(path: &Path, source: SkillSource) -> Result<SkillRecord> {
-    parse_record(path, source, true)
+    let record = parse_record(path, source, true)?;
+    anyhow::ensure!(
+        record.summary.name != crate::scientific_workflow::NAME,
+        "{} is a required built-in skill",
+        record.summary.name
+    );
+    Ok(record)
 }
 
 fn parse_record(path: &Path, source: SkillSource, strict: bool) -> Result<SkillRecord> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("read skill {}", path.display()))?;
-    let (fm, body) = split_frontmatter(&text, strict)?;
+    parse_text(path, source, strict, &text)
+}
+
+pub(crate) fn parse_text(
+    path: &Path,
+    source: SkillSource,
+    strict: bool,
+    text: &str,
+) -> Result<SkillRecord> {
+    let (fm, body) = split_frontmatter(text, strict)?;
     let dir_name = path
         .parent()
         .and_then(|p| p.file_name())

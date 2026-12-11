@@ -43,7 +43,7 @@ impl SystemPromptBuilder {
         sections.insert(
             "tools".into(),
             "Tool routing (efficient):\n\
-             1) Load a relevant suggested skill by name with skill_load; use skill_search/skill_recommend to discover others.\n\
+             1) Load a relevant suggested skill by name with skill_load; use skill_search/skill_recommend to discover others. When a task or a message from another agent calls for scientific work, load scientific-workflow before proceeding if its full text is not already in context.\n\
              2) plugin_search → plugin.<id>.<tool>\n\
              3) Code navigation: project_checks locates test/build commands and their working directories; grep, glob, read_file(offset/limit), list_dir locate implementations and callers\n\
              4) Edits: edit_file for a unique anchor, apply_patch for Codex or SEARCH/REPLACE hunks\n\

@@ -35,6 +35,10 @@ mod review_intents;
 pub mod reviewer_policy;
 pub mod reviewer_rules;
 pub mod scheduler;
+mod scientific_workflow;
+pub use scientific_workflow::{
+    append_scientific_workflow, is_context_followup, load_scientific_workflow,
+};
 mod session;
 pub mod settings;
 pub mod sim;

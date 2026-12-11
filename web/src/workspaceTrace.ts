@@ -3,7 +3,7 @@ import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
 import { actionLabels, messageAction, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { SessionEvent, SessionResult } from "./types";
-import { presentTool, type ToolView } from "./toolPresentation";
+import { presentSessionEvent, presentTool, type ToolView } from "./toolPresentation";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel";
@@ -59,7 +59,8 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const occurrences = new Map<string, number>();
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
-  for (const event of events) {
+  for (const raw of events) {
+    const event = presentSessionEvent(raw);
     if (event.type === "turn_start" || event.type === "turn_end") { closeTurn(); continue; }
     if (!["user_message", "assistant_message", "tool_call", "tool_result", "system_note"].includes(event.type)) continue;
     if (event.type === "system_note" && mirrorsReceivedTunnelMessage(team, agent.id, event.id)) continue;
@@ -90,6 +91,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
       running: event.type === "tool_call" && agent.status === "running" && ["planning", "running", "cancelling"].includes(team.status),
     };
     nodes.push(node);
+    if (raw.type === "skill_loaded" && node.tool) node.label = node.tool.label;
     if (action) node.label = actionLabels[action];
     if (event.type === "tool_call" && event.call_id) pending.set(event.call_id, node);
   }

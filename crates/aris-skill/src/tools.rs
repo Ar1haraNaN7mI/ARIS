@@ -168,6 +168,9 @@ impl ToolHandler for SkillLoadTool {
             .get("name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::Message("name required".into()))?;
+        if name == crate::scientific_workflow::NAME {
+            return Ok(crate::scientific_workflow::BODY.to_owned());
+        }
         let Some(record) = self.catalog.get(name) else {
             let suggestions = self.catalog.list();
             let names: Vec<_> = suggestions.into_iter().map(|s| s.name).take(8).collect();

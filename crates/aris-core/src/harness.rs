@@ -1,5 +1,6 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
+mod research;
 
 use crate::{AgentEvent, AgentHandle, AgentLoop, Runtime};
 use anyhow::{bail, ensure, Context, Result};
@@ -134,6 +135,9 @@ pub struct TeamMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Inherited from the controller request that produced this assignment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scientific_workflow: bool,
     pub at: String,
     #[serde(default)]
     pub queued: bool,
@@ -166,6 +170,8 @@ pub struct TeamAdmin {
     pub error: Option<String>,
     pub requested_effort: Option<String>,
     pub applied_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scientific_workflow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1216,6 +1222,7 @@ impl TeamStore {
                 "Stale admin result"
             );
             let admin_session = admin.session_id.clone();
+            let scientific_workflow = admin.scientific_workflow;
             ensure!(
                 additions.len() <= admin_worker_capacity(team),
                 "Admin may add only enough roles to reach {ADMIN_WORKER_LIMIT} workers"
@@ -1322,6 +1329,7 @@ impl TeamStore {
                     agent_id: Some(assignment.agent_id),
                     text: assignment.instruction,
                     source: Some("admin".into()),
+                    scientific_workflow,
                     at: now(),
                     queued: false,
                     cascade: false,
@@ -1444,6 +1452,7 @@ impl TeamStore {
                 agent_id: agent_id.map(str::to_owned),
                 text: text.trim().into(),
                 source: Some("user".into()),
+                scientific_workflow: false,
                 at: now(),
                 queued: true,
                 cascade,
@@ -2440,6 +2449,56 @@ mod tests {
             tunnel_turns: HashMap::new(),
         }
     }
+    #[test]
+    fn scientific_exchanges_apply_to_both_participants_and_their_delivery_chain() {
+        let mut t = team(vec![
+            agent("a", &[], &[]),
+            agent("b", &[], &[]),
+            agent("editor", &["a"], &[]),
+            agent("sales", &[], &[]),
+        ]);
+        t.goal = "整理活动排期".into();
+        assert!(!t.research_for_worker("a"));
+        t.tunnels.push(serde_json::from_value(serde_json::json!({
+            "id":"channel","participants":["a","b"],"topic":"预算","status":"open",
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+            "messages":[{"id":"m","seq":1,"from":"a","to":"b","text":"请核对。",
+                "data":{"work":["为论文复现实验核算经费"]},"kind":"cowork_invite","expects_reply":true,
+                "at":"2026-01-01T00:00:00Z","session_id":"s","task_id":"t","turn_id":"turn","run_id":"r"}]
+        })).unwrap());
+        for id in ["a", "b", "editor"] {
+            assert!(t.research_for_worker(id), "{id}");
+        }
+        assert!(!t.research_for_worker("sales"));
+        t.tunnels[0].status = "closed".into();
+        t.messages.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"next","agent_id":"b","text":"给客户写销售文案","at":"2026-01-02T00:00:00Z"
+            }))
+            .unwrap(),
+        );
+        assert!(!t.research_for_worker("b"));
+        t.messages[0].text = "继续整理这篇论文".into();
+        assert!(t.research_for_worker("b"));
+        assert!(!t.research_for_worker("sales"));
+        t.messages[0].scientific_workflow = true;
+        t.messages[0].text = "核对表格".into();
+        assert!(t.research_for_worker("b"));
+        t.messages[0].queued = true;
+        t.tunnels.clear();
+        assert!(!t.research_for_worker("b"));
+        t.handoffs.push(Handoff {
+            id: "h".into(),
+            from: "a".into(),
+            to: "b".into(),
+            instruction: "核对".into(),
+            summary: "文献中报告的置信区间".into(),
+            at: now(),
+        });
+        assert!(t.research_for_worker("a") && t.research_for_worker("b"));
+        assert!(!t.research_for_worker("sales"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn team_state_replace_waits_for_a_reader_and_preserves_the_prior_ledger_on_failure() {
@@ -2545,6 +2604,7 @@ mod tests {
             error: None,
             requested_effort: None,
             applied_effort: None,
+            scientific_workflow: false,
         }
     }
     #[test]
@@ -3027,6 +3087,7 @@ mod tests {
             agent_id: Some("b".into()),
             text: text.into(),
             source: Some(from.into()),
+            scientific_workflow: false,
             at: "now".into(),
             queued: false,
             cascade: false,

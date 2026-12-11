@@ -227,7 +227,10 @@ describe("role-owned workspace trajectory", () => {
     const name = "plugin.collector.summarize_sources";
     const calls = [event("p", "tool_call", 1, { name, call_id: "p" }), event("s", "tool_call", 2, { name: "skill_load", call_id: "s", arguments: { name: "report-polish" } })];
     const renderLane = (rows: SessionEvent[]) => <WorkspaceTrajectory teams={[current]} activeTeamId={current.id} selectedAgentId={agent.id} profiles={profiles} sessions={{ [agent.id]: session(agent, rows) }} onSelectAgent={vi.fn()} />;
-    const view = render(renderLane(calls));
+    const automatic = event("research", "skill_loaded", 1, { name: "scientific-workflow" });
+    const view = render(renderLane([automatic, ...calls]));
+    const loaded = view.getByRole("button", { name: /scientific-workflow.*已完成/ });
+    expect(loaded.querySelector('[data-tool-icon="skillLoad"][data-tool-state="success"]')).toBeTruthy();
     const native = event("m", "tool_call", 3, { name: "mcp.catalog.get_item", call_id: "m" });
     view.rerender(renderLane([...calls, native]));
     expect(view.getByRole("button", { name: /mcp\.catalog\.get_item.*执行中/ }).querySelector('[data-tool-icon="mcpRun"]')).toBeTruthy();

@@ -411,6 +411,7 @@ fn session_result(
         cwd,
         events,
         pending_mcp,
+        ..
     } = &*session;
     let snapshot = json!({
         "schema_version":schema_version, "id":id, "name":name, "archived":archived,

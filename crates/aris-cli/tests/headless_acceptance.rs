@@ -46,6 +46,123 @@ async fn cli(workspace: &Path, endpoint: &str, args: &[&str]) -> Output {
 }
 
 #[tokio::test]
+async fn scientific_workflow_reaches_the_first_model_request_and_survives_cli_resume() {
+    let original = include_str!(
+        "../../../outer/bundled-skills/scientific-workflow/references/科研工作流提示词模板.md"
+    );
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(".aris")).unwrap();
+    let mut config: toml::Value = include_str!("../../../config/default.toml")
+        .parse()
+        .unwrap();
+    config["learn"]["enabled"] = false.into();
+    fs::write(
+        root.path().join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut copies = Vec::new();
+        for _ in 0..5 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            let body = read_request(&mut io).await;
+            let occurrences: usize = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|message| message["content"].as_str())
+                .map(|text| text.matches(original).count())
+                .sum();
+            copies.push(occurrences);
+            let body = json!({"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}).to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            io.get_mut().write_all(response.as_bytes()).await.unwrap();
+        }
+        copies
+    });
+    for args in [
+        &["exec", "为门店做竞品调研，总结奶茶的促销方式。"][..],
+        &["exec", "为科研论文设计消融实验并说明基线选择。"],
+        &["exec-resume", "--last", "继续，把上一项细化。"],
+        &["exec-resume", "--last", "换个话题，帮我想三个咖啡店名。"],
+        &["exec", "给我写个简短的生日祝福。"],
+    ] {
+        let result = cli(root.path(), &endpoint, args).await;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(server.await.unwrap(), [0, 1, 1, 0, 0]);
+    let log = fs::read_to_string(root.path().join("home/events/events.jsonl")).unwrap();
+    let loads: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| {
+            event["event_type"] == "skill.loaded"
+                && event["payload"]["name"] == "scientific-workflow"
+        })
+        .collect();
+    assert_eq!(loads.len(), 2);
+    assert!(loads[0]["payload"]["session_id"].is_string());
+    assert_eq!(
+        loads[0]["payload"]["session_id"],
+        loads[1]["payload"]["session_id"]
+    );
+    assert!(loads.iter().all(|e| e["source"] == "core"
+        && e["turn_id"].is_string()
+        && e["task_id"].is_string()
+        && e["run_id"].is_string()));
+    assert_ne!(loads[0]["turn_id"], loads[1]["turn_id"]);
+
+    // Codex profiles use the Responses adapter, which serializes system
+    // instructions into typed input items at the developer cache boundary.
+    config["llm"]
+        .as_table_mut()
+        .unwrap()
+        .insert("protocol".into(), "responses".into());
+    fs::write(
+        root.path().join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let (endpoint, gateway) = batch_model_gateway(vec![]).await;
+    let output = tokio::time::timeout(
+        Duration::from_secs(45),
+        cli_command(
+            root.path(),
+            &endpoint,
+            &["exec", "Review this research paper."],
+        )
+        .env("ARIS_MODEL", "gpt-6.2-sol")
+        .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = gateway.await.unwrap();
+    let copies: usize = requests[0]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "developer" || message["role"] == "system")
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .filter_map(|part| part["text"].as_str())
+        .map(|text| text.matches(original).count())
+        .sum();
+    assert_eq!(copies, 1);
+}
+
+#[tokio::test]
 async fn cli_preserves_stream_final_message_and_native_exit_status_across_attempts() {
     let workspace =
         std::env::temp_dir().join(format!("aris-cli-acceptance-{}", uuid::Uuid::new_v4()));

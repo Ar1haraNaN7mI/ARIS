@@ -236,6 +236,7 @@ fn session_facts(
     let mut calls = 0usize;
     let mut outputs = 0usize;
     let mut final_reply = None;
+    let mut scientific_workflow = false;
     for e in &session.events {
         let at = e.occurred_at();
         if window.is_some_and(|(start, end)| at < start || at > end) {
@@ -247,6 +248,7 @@ fn session_facts(
         if !included {
             continue;
         }
+        scientific_workflow |= e.loaded_scientific_workflow();
         match e {
             SessionEvent::TurnStart { id, model_id, .. } => {
                 turns.push(json!({"id":id,"model":model_id,"at":at}))
@@ -277,7 +279,11 @@ fn session_facts(
         }
     }
     let recovery = crate::reviewer_rules::observations(&session.events, turn, window);
-    json!({"available":true,"turns":turns,"steps":steps,"tool_calls":calls,"tool_results":rows,"assistant_outputs":outputs,"last_public_reply":final_reply,"recovery_observations":recovery})
+    let mut facts = json!({"available":true,"turns":turns,"steps":steps,"tool_calls":calls,"tool_results":rows,"assistant_outputs":outputs,"last_public_reply":final_reply,"recovery_observations":recovery});
+    if scientific_workflow {
+        facts["scientific_workflow"] = json!(true);
+    }
+    facts
 }
 
 pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
@@ -324,6 +330,7 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
     }
     let mut facts = BTreeMap::new();
     facts.insert("workflow".into(), json!({"kind":"team","outcome":outcome,"goal":team.goal,"created_at":team.created_at,"ended_at":ended,"max_parallel":team.execution_budget.as_ref().map(|b|b.max_parallel)}));
+    let mut scientific_workflow = team.scientific_goal();
     // An instruction or receipt may be persisted just before the first high-level event.
     let start = match previous {
         Some(i) => team.events[i]
@@ -363,6 +370,7 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
     );
     if let Some(admin) = &team.admin {
         if span.iter().any(|e| e.kind.starts_with("admin_")) {
+            scientific_workflow |= admin.scientific_workflow;
             facts.insert("admin".into(),json!({"model":admin.model_id,"phase":admin.phase,"effort":admin.applied_effort,"response":admin.response,"trace":trace(&admin.session_id)}));
         }
     }
@@ -411,6 +419,7 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
             || session["steps"].as_u64().unwrap_or(0) > 0;
         roster.push(json!({"id":a.id,"name":a.name,"participated":observed}));
         if observed {
+            scientific_workflow |= team.research_for_worker(&a.id);
             let completed = lane_events
                 .rfind(|e| {
                     matches!(
@@ -423,6 +432,9 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
         }
     }
     facts.insert("roster".into(), json!(roster));
+    if scientific_workflow {
+        facts.get_mut("workflow").unwrap()["scientific_workflow"] = json!(true);
+    }
     for a in &mut graph.agents {
         a.output.clear();
         a.prompt.clear();
@@ -764,6 +776,7 @@ fn compact_trace(value: &Value) -> Value {
 fn review_messages(
     facts: &BTreeMap<String, Value>,
     history: Vec<Value>,
+    skill: Option<&str>,
 ) -> Result<[aris_llm::ChatMessage; 2]> {
     use aris_llm::ChatMessage;
     // Struct field order keeps shared, chronological evaluations ahead of the changing run.
@@ -781,7 +794,10 @@ Return one JSON object with these fields:
 - scheduling_candidate: null, "roster_order", "longest_dependency_chain", "most_direct_dependents", or a new priority rule such as {"weighted":{"chain":2,"fanout":1}}. Weights are integers from 0 to 255. For a team, propose an alternative when the observed graph and timing justify a test. Native replay evaluates the candidate.
 - proposal: null or {evidence, description, prediction, evaluation}. A proposal explains a specific harness or operating rule change, states a falsifiable prediction and describes a reproducible test.
 Compare relevant prior measurements, including regressions. They come from other runs. Use null for a proposal without evidence of a specific improvement. Lead with what happened. When a decision needs more evidence, name the measurement and how to collect it."#;
-    let prompt = format!("{instructions}\n\n{}", crate::WRITING_GUIDANCE);
+    let mut prompt = format!("{instructions}\n\n{}", crate::WRITING_GUIDANCE);
+    if let Some(body) = skill {
+        crate::append_scientific_workflow(&mut prompt, body);
+    }
     Ok([
         ChatMessage::system(prompt),
         ChatMessage::user(serde_json::to_string(&ReviewInput {
@@ -789,6 +805,30 @@ Compare relevant prior measurements, including regressions. They come from other
             observations: compact_trace(&json!(facts)),
         })?),
     ])
+}
+
+fn scientific_review(facts: &BTreeMap<String, Value>) -> bool {
+    let workflow = facts.get("workflow");
+    workflow.is_some_and(|v| {
+        v["scientific_workflow"] == true
+            || v["goal"]
+                .as_str()
+                .is_some_and(aris_skill::scientific_workflow::matches)
+    }) || facts
+        .get("request")
+        .and_then(Value::as_str)
+        .is_some_and(aris_skill::scientific_workflow::matches)
+        || facts
+            .get("turn")
+            .is_some_and(|t| t["scientific_workflow"] == true)
+        || facts
+            .get("attempts")
+            .and_then(Value::as_array)
+            .is_some_and(|attempts| {
+                attempts
+                    .iter()
+                    .any(|r| r["trace"]["scientific_workflow"] == true)
+            })
 }
 
 async fn model_assessment(
@@ -799,7 +839,14 @@ async fn model_assessment(
     history: Vec<Value>,
 ) -> Result<Assessment> {
     let client = aris_llm::OpenAiCompatibleClient::new(config)?;
-    let messages = review_messages(facts, history)?;
+    let skill = scientific_review(facts).then(|| {
+        let context = crate::AgentEventContext {
+            session_id: (!session.is_empty()).then(|| session.into()),
+            ..Default::default()
+        };
+        crate::load_scientific_workflow(runtime, &context)
+    });
+    let messages = review_messages(facts, history, skill)?;
     let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let options = aris_llm::LlmRequestOptions {
@@ -1427,6 +1474,31 @@ mod tests {
     }
 
     #[test]
+    fn scientific_review_uses_the_actual_turn_scope_with_the_original_reference() {
+        let mut facts =
+            BTreeMap::from([("workflow".into(), json!({"goal":"Estimate the budget"}))]);
+        assert!(!scientific_review(&facts));
+        facts.insert("turn".into(), json!({"scientific_workflow":true}));
+        assert!(scientific_review(&facts));
+        let messages = review_messages(
+            &facts,
+            Vec::new(),
+            Some(aris_skill::scientific_workflow::BODY),
+        )
+        .unwrap();
+        assert_eq!(
+            messages[0]
+                .text()
+                .matches(aris_skill::scientific_workflow::BODY)
+                .count(),
+            1
+        );
+        facts.remove("turn");
+        facts.insert("request".into(), json!("请复盘科研方案的执行"));
+        assert!(scientific_review(&facts));
+    }
+
+    #[test]
     fn measured_history_precedes_the_current_run_and_keeps_counterexamples() {
         let fixture = RuntimeFixture::new(crate::SessionSettings::default(), true);
         let rt = &fixture.runtime;
@@ -1479,7 +1551,7 @@ mod tests {
         assert_eq!(h[1]["context"]["execution_models"][0], "worker");
         let messages = |goal: &str| {
             let facts = BTreeMap::from([("workflow".into(), json!({"goal":goal}))]);
-            review_messages(&facts, h.clone()).unwrap()
+            review_messages(&facts, h.clone(), None).unwrap()
         };
         let first = messages("first goal");
         let next = messages("next goal");

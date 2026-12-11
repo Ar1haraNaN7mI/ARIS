@@ -971,6 +971,18 @@ async fn late_peer_and_final_writer_finish_within_one_closeout_reserve() {
 
 #[tokio::test]
 async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknowledgment() {
+    let original = include_str!(
+        "../../../outer/bundled-skills/scientific-workflow/references/科研工作流提示词模板.md"
+    );
+    let workflow_copies = |request: &Request| -> usize {
+        request.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .map(|content| content.matches(original).count())
+            .sum()
+    };
     let (fixture, mut requests, server) = fixture().await;
     let runtime = fixture.runtime.clone();
     runtime
@@ -995,16 +1007,16 @@ async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknow
         )
         .unwrap();
     runtime.teams.start(runtime.clone(), &team.id).unwrap();
-    request(&mut requests)
-        .await
-        .reply
-        .send("Base budget checked.".into())
-        .unwrap();
+    let initial = request(&mut requests).await;
+    assert_eq!(workflow_copies(&initial), 0);
+    initial.reply.send("Base budget checked.".into()).unwrap();
+    let requester = request(&mut requests).await;
+    assert_eq!(workflow_copies(&requester), 0);
     tool_reply(
-        request(&mut requests).await,
+        requester,
         "invite",
         json!({
-            "action":"invite","to":"finance","topic":"Cash reserve","text":"Calculate the reserve for six seats at 299 each."
+            "action":"invite","to":"finance","topic":"科研实验经费","text":"Calculate the reserve for six seats at 299 each."
         }),
     );
     // Keep the inviter's actual HTTP request open. With the old wave barrier
@@ -1016,6 +1028,10 @@ async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknow
     } else {
         (second, first)
     };
+    // Both models get the original document as soon as this ordinary team's
+    // exchange turns to scientific work, including the sender's next step.
+    assert_eq!(workflow_copies(&helper), 1);
+    assert_eq!(workflow_copies(&held_inviter), 1);
     let saved = runtime.teams.get(&team.id).unwrap();
     let tunnel = &saved.tunnels[0];
     let invite = &tunnel.messages[0].id;
@@ -1053,6 +1069,7 @@ async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknow
     );
     let calculated = request(&mut requests).await;
     assert!(calculated.body["messages"].to_string().contains("1794"));
+    assert_eq!(workflow_copies(&calculated), 1);
     tool_reply(
         calculated,
         "return-work",
@@ -1464,7 +1481,7 @@ async fn clearing_memory_while_reviewer_waits_keeps_report_without_relearning() 
             runtime,
             TeamSpec {
                 name: "clear during review".into(),
-                goal: "rank dependencies".into(),
+                goal: "rank dependencies of a scientific workflow".into(),
                 agents: vec![
                     worker("a", &[]),
                     worker("b", &[]),
@@ -1518,6 +1535,14 @@ async fn clearing_memory_while_reviewer_waits_keeps_report_without_relearning() 
         .as_str()
         .unwrap()
         .contains("ARIS post-task workflow reviewer"));
+    assert_eq!(
+        pending.body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .matches(aris_skill::scientific_workflow::BODY)
+            .count(),
+        1
+    );
     let separate = Runtime::bootstrap(
         runtime.config.clone(),
         runtime.workspace_root.clone(),

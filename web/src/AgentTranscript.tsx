@@ -3,6 +3,7 @@ import Markdown from "react-markdown";
 import type { SessionEvent } from "./types";
 import type { Team, TeamAgent } from "./teamTypes";
 import { useAgentSession } from "./useAgentSession";
+import { presentSessionEvent } from "./toolPresentation";
 
 type TimelineItem =
   | { kind: "message" | "note"; event: SessionEvent }
@@ -14,7 +15,8 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
   const finishTurn = () => { for (const tool of pending.values()) tool.turnEnded = true; pending.clear(); };
-  for (const event of events) {
+  for (const raw of events) {
+    const event = presentSessionEvent(raw);
     if (event.type === "turn_start" || event.type === "turn_end") { finishTurn(); continue; }
     if (event.type === "user_message" || event.type === "assistant_message") {
       items.push({ kind: "message", event });

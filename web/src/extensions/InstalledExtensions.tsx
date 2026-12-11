@@ -12,7 +12,8 @@ export function SkillRow({ skill, busy, read, toggle }: {
     <p className="ext-meta">{sourceLabels[skill.source] ?? skill.source}</p><code className="ext-path">{skill.path}</code>
     <div className="ext-actions">
       <button className="sc-button" disabled={busy} onClick={read}>查看指令</button>
-      <button className="sc-button" disabled={busy} onClick={toggle}>{skill.enabled ? "停用" : "启用"}</button>
+      {skill.required ? <span className="ext-meta">科研任务自动加载</span> :
+        <button className="sc-button" disabled={busy} onClick={toggle}>{skill.enabled ? "停用" : "启用"}</button>}
     </div>
   </article>;
 }

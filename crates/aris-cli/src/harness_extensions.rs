@@ -41,8 +41,10 @@ pub(crate) fn snapshot(runtime: &Runtime) -> RpcResult {
         .map_err(internal)?
         .into_iter()
         .map(|(summary, enabled)| {
+            let required = summary.name == aris_skill::scientific_workflow::NAME;
             let mut item = serde_json::to_value(summary).expect("skill summary serializes");
             item["enabled"] = json!(enabled);
+            item["required"] = json!(required);
             item
         })
         .collect::<Vec<_>>();

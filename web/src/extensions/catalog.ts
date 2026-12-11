@@ -24,6 +24,7 @@ export interface SkillEntry {
   path: string;
   source: string;
   enabled: boolean;
+  required?: boolean;
 }
 
 export interface ExtensionSnapshot {

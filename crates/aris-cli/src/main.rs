@@ -1703,7 +1703,11 @@ async fn run(cli: Cli) -> Result<()> {
                     let Some(rec) = skills.get(&name) else {
                         anyhow::bail!("skill not found: {name}");
                     };
-                    println!("{}", rec.body);
+                    if name == aris_skill::scientific_workflow::NAME {
+                        std::io::stdout().lock().write_all(rec.body.as_bytes())?;
+                    } else {
+                        println!("{}", rec.body);
+                    }
                 }
             }
         }

@@ -96,6 +96,7 @@ use std::time::SystemTime;
 
 use crate::meta::load_or_create_meta;
 use crate::parse::parse_skill_file;
+use crate::scientific_workflow;
 
 struct CachedBody {
     mtime: SystemTime,
@@ -172,9 +173,11 @@ impl SkillCatalog {
         let distribution = installed.filter(|path| path.is_dir()).unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outer/bundled-skills")
         });
-        if distribution.is_dir()
-            && bundled_root.and_then(|p| p.canonicalize().ok()) != distribution.canonicalize().ok()
-        {
+        let same_distribution = bundled_root
+            .and_then(|p| p.canonicalize().ok())
+            .zip(distribution.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b);
+        if !same_distribution {
             roots.push((distribution, SkillSource::Bundled));
         }
         if let Some(bundled) = bundled_root {
@@ -216,6 +219,16 @@ impl SkillCatalog {
             scan_skill_root(root, source.clone(), &mut found, observe);
         }
 
+        // This base skill also ships inside the executable. Discovery from a
+        // workspace, installed package or older assets cannot replace its text.
+        if let Some((root, _)) = roots.iter().find(|(_, s)| *s == SkillSource::Bundled) {
+            let required = scientific_workflow::record(root);
+            found.retain(|r| {
+                r.summary.name != scientific_workflow::NAME
+                    || r.summary.path != required.summary.path
+            });
+            found.push(required);
+        }
         let mut map = HashMap::new();
         let mut skipped = Vec::new();
         // Preserve the original later-root-wins precedence. Directory entries
@@ -290,6 +303,9 @@ impl SkillCatalog {
                 return Err(error);
             }
         };
+        if record.summary.name == scientific_workflow::NAME {
+            anyhow::bail!("{} is a required built-in skill", scientific_workflow::NAME)
+        }
         report_frontmatter_diagnostic(&record, &mut observe);
         let name = record.summary.name.clone();
         let loaded = SkillLoadEvent::from_record(&record, SkillLoadStatus::Loaded, None);
@@ -319,7 +335,10 @@ impl SkillCatalog {
             .records
             .read()
             .values()
-            .filter(|record| self.activation.enabled(&record.summary.name))
+            .filter(|record| {
+                record.summary.name == scientific_workflow::NAME
+                    || self.activation.enabled(&record.summary.name)
+            })
             .map(|r| r.summary.clone())
             .collect();
         list.sort_by(|a, b| a.name.cmp(&b.name));
@@ -340,7 +359,7 @@ impl SkillCatalog {
     }
 
     pub fn get(&self, name: &str) -> Option<SkillRecord> {
-        if !self.activation.enabled(name) {
+        if name != scientific_workflow::NAME && !self.activation.enabled(name) {
             return None;
         }
         self.inspect(name)
@@ -351,6 +370,9 @@ impl SkillCatalog {
         let records = self.records.read();
         let base = records.get(name).cloned()?;
         drop(records);
+        if name == scientific_workflow::NAME {
+            return Some(base);
+        }
 
         // Refresh body from disk if mtime changed (progressive disclosure cache).
         let path = base.summary.path.clone();
@@ -419,7 +441,8 @@ impl SkillCatalog {
             .map(|record| {
                 (
                     record.summary.clone(),
-                    !disabled.contains(&record.summary.name),
+                    record.summary.name == scientific_workflow::NAME
+                        || !disabled.contains(&record.summary.name),
                 )
             })
             .collect::<Vec<_>>();
@@ -428,6 +451,10 @@ impl SkillCatalog {
     }
 
     pub fn set_enabled(&self, name: &str, enabled: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            name != scientific_workflow::NAME || enabled,
+            "{name} is required for scientific work"
+        );
         if !self.records.read().contains_key(name) {
             anyhow::bail!("unknown skill: {name}")
         }
@@ -446,7 +473,10 @@ impl SkillCatalog {
         }
         let names = records
             .iter()
-            .filter(|(_, record)| record.summary.path.starts_with(root))
+            .filter(|(_, record)| {
+                record.summary.name != scientific_workflow::NAME
+                    && record.summary.path.starts_with(root)
+            })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         for name in names {
@@ -685,6 +715,35 @@ mod observed_tests {
         restarted.set_enabled("review", true).unwrap();
         assert!(restarted.get("review").is_some());
         assert_eq!(restarted.list().len(), 1);
+    }
+
+    #[test]
+    fn embedded_research_skill_survives_missing_assets_shadow_attempts_and_old_settings() {
+        let fixture = Fixture::new();
+        let name = scientific_workflow::NAME;
+        let impostor = fixture.write(
+            "user/override.md",
+            &format!("---\nname: {name}\n---\nOther text"),
+        );
+        fixture.write("meta/skills-disabled.json", &format!("[\"{name}\"]"));
+        let catalog = SkillCatalog::new(fixture.0.join("meta"));
+        catalog.discover_roots_observed(
+            &[
+                (fixture.0.join("missing"), SkillSource::Bundled),
+                (fixture.0.join("user"), SkillSource::OuterHome),
+            ],
+            &mut |_| {},
+        );
+        assert!(catalog.set_enabled(name, false).is_err());
+        assert!(catalog.mount_path(&impostor, SkillSource::Plugin).is_err());
+        assert!(SkillCatalog::validate_path(&impostor).is_err());
+        assert_eq!(catalog.get(name).unwrap().body, scientific_workflow::BODY);
+        assert!(catalog.list().iter().any(|s| s.name == name));
+        assert!(catalog
+            .management_list()
+            .unwrap()
+            .iter()
+            .any(|(s, enabled)| s.name == name && *enabled));
     }
 
     #[test]

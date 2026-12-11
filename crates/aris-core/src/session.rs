@@ -39,6 +39,13 @@ pub enum SessionEvent {
         turn_id: String,
         at: DateTime<Utc>,
     },
+    /// Runtime-loaded skill, kept out of model-authored tool-call history.
+    SkillLoaded {
+        id: String,
+        turn_id: String,
+        name: String,
+        at: DateTime<Utc>,
+    },
     UserMessage {
         id: String,
         text: String,
@@ -88,12 +95,25 @@ pub enum SessionEvent {
 }
 
 impl SessionEvent {
+    pub(crate) fn loaded_scientific_workflow(&self) -> bool {
+        match self {
+            Self::SkillLoaded { name, .. } => name == aris_skill::scientific_workflow::NAME,
+            Self::ToolResult {
+                name,
+                ok: true,
+                content,
+                ..
+            } => name == "skill_load" && content == aris_skill::scientific_workflow::BODY,
+            _ => false,
+        }
+    }
     fn id(&self) -> &str {
         match self {
             Self::TurnStart { id, .. }
             | Self::TurnEnd { id, .. }
             | Self::StepStart { id, .. }
             | Self::StepEnd { id, .. }
+            | Self::SkillLoaded { id, .. }
             | Self::UserMessage { id, .. }
             | Self::AssistantMessage { id, .. }
             | Self::AssistantChunk { id, .. }
@@ -117,6 +137,7 @@ impl SessionEvent {
             | SessionEvent::TurnEnd { at, .. }
             | SessionEvent::StepStart { at, .. }
             | SessionEvent::StepEnd { at, .. }
+            | SessionEvent::SkillLoaded { at, .. }
             | SessionEvent::UserMessage { at, .. }
             | SessionEvent::AssistantMessage { at, .. }
             | SessionEvent::AssistantChunk { at, .. }
@@ -147,6 +168,9 @@ pub struct Session {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_mcp: Option<crate::mcp_continuation::Continuation>,
+    /// Scientific subject of the prefix removed by explicit transcript compaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compacted_scientific: bool,
     pub events: Vec<SessionEvent>,
 }
 
@@ -210,6 +234,7 @@ impl Session {
             personality: None,
             cwd: None,
             pending_mcp: None,
+            compacted_scientific: false,
             events: Vec::new(),
         }
     }
@@ -225,6 +250,7 @@ impl Session {
             personality: None,
             cwd: None,
             pending_mcp: None,
+            compacted_scientific: false,
             events: Vec::new(),
         }
     }
@@ -242,6 +268,24 @@ impl Session {
 
     pub fn append(&mut self, event: SessionEvent) {
         self.events.push(event);
+    }
+
+    pub(crate) fn scientific_context(&self, events: &[SessionEvent]) -> bool {
+        for event in events.iter().rev() {
+            match event {
+                e if e.loaded_scientific_workflow() => return true,
+                SessionEvent::UserMessage { text, .. } => {
+                    if aris_skill::scientific_workflow::matches(text) {
+                        return true;
+                    }
+                    if !crate::is_context_followup(text) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.compacted_scientific
     }
 
     pub fn last_activity_at(&self) -> Option<DateTime<Utc>> {
@@ -268,6 +312,7 @@ impl Session {
         let keep = keep_last.max(8);
         if self.events.len() > keep {
             let drain = self.events.len() - keep;
+            self.compacted_scientific = self.scientific_context(&self.events[..drain]);
             self.events.drain(0..drain);
         }
         let note = format!(
@@ -297,6 +342,7 @@ impl Session {
             personality: self.personality.clone(),
             cwd: self.cwd.clone(),
             pending_mcp: None,
+            compacted_scientific: self.compacted_scientific,
             events: self.events.clone(),
         }
     }
@@ -382,9 +428,24 @@ impl Session {
                     }
                 }
                 SessionEvent::ToolResult {
-                    call_id, content, ..
+                    call_id,
+                    name,
+                    ok,
+                    content,
+                    ..
                 } => {
-                    messages.push(ChatMessage::tool_result(call_id.clone(), content.clone()));
+                    // A model can select the pinned skill even if the initial task
+                    // text missed automatic routing. Its complete body is carried
+                    // in the system message, independent of history/tool budgets.
+                    let output = if *ok
+                        && name == "skill_load"
+                        && content == aris_skill::scientific_workflow::BODY
+                    {
+                        "Loaded scientific-workflow.".to_owned()
+                    } else {
+                        content.clone()
+                    };
+                    messages.push(ChatMessage::tool_result(call_id.clone(), output));
                 }
                 _ => {}
             }
@@ -550,6 +611,9 @@ impl Session {
                     lines.push(format!("← {name} [{status}] {preview}"));
                 }
                 SessionEvent::SystemNote { text, .. } => lines.push(format!("! {text}")),
+                SessionEvent::SkillLoaded { name, .. } => {
+                    lines.push(format!("Loaded skill: {name}"))
+                }
                 _ => {}
             }
         }
@@ -571,6 +635,7 @@ impl Session {
             personality: self.personality.clone(),
             cwd: self.cwd.clone(),
             pending_mcp: self.pending_mcp.clone(),
+            compacted_scientific: self.compacted_scientific,
             events: self
                 .events
                 .iter()
@@ -1063,6 +1128,69 @@ mod tests {
         });
         let session: Session = serde_json::from_value(value).expect("legacy session");
         assert_eq!(session.schema_version, SESSION_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn scientific_context_survives_compaction_and_restart_then_changes_subject() {
+        let user = |text: &str| SessionEvent::UserMessage {
+            id: Uuid::new_v4().to_string(),
+            text: text.into(),
+            at: Utc::now(),
+        };
+        let mut session = Session::new();
+        // Sessions saved before the feature had only the operator's natural-language request.
+        session.append(user("请比较两种消融实验的设计"));
+        session.append(user("继续"));
+        assert!(session.scientific_context(&session.events));
+        for _ in 0..9 {
+            session.append(SessionEvent::SystemNote {
+                id: Uuid::new_v4().to_string(),
+                text: "progress".into(),
+                at: Utc::now(),
+            });
+        }
+        session.compact(8);
+        let fixture = ManagementFixture::new();
+        let path = fixture.0.join("research.json");
+        session.save_json(&path).unwrap();
+        let mut session = Session::load_json(&path).unwrap();
+        session.append(user("Please continue."));
+        assert!(session.scientific_context(&session.events));
+        session.append(user("Write a product launch announcement"));
+        assert!(!session.scientific_context(&session.events));
+        let (fork, _) = session.fork_from_last_user().unwrap();
+        assert!(fork.scientific_context(&fork.events));
+    }
+
+    #[test]
+    fn explicitly_selected_research_skill_is_durable_but_has_one_copy_in_model_context() {
+        let mut session = Session::new();
+        session.append(SessionEvent::ToolResult {
+            id: "result".into(),
+            call_id: "manual".into(),
+            name: "skill_load".into(),
+            ok: true,
+            content: aris_skill::scientific_workflow::BODY.into(),
+            at: Utc::now(),
+        });
+        assert!(session.scientific_context(&session.events));
+        let mut system = String::new();
+        crate::append_scientific_workflow(&mut system, aris_skill::scientific_workflow::BODY);
+        let messages = session.derive_messages_with_budget(&system, Some(8), Some(24), false);
+        assert_eq!(
+            messages[0]
+                .text()
+                .matches(aris_skill::scientific_workflow::BODY)
+                .count(),
+            1
+        );
+        assert!(messages
+            .iter()
+            .skip(1)
+            .all(|m| !m.text().contains(aris_skill::scientific_workflow::BODY)));
+        assert!(
+            matches!(&session.events[0], SessionEvent::ToolResult {content, ..} if content == aris_skill::scientific_workflow::BODY)
+        );
     }
 
     #[test]

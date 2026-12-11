@@ -4,6 +4,7 @@ mod catalog;
 mod meta;
 mod parse;
 pub mod router;
+pub mod scientific_workflow;
 mod tools;
 
 pub use catalog::{

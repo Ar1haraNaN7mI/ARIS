@@ -203,6 +203,7 @@ struct TurnModelIdentity {
     profile_id: Option<String>,
     model_id: Option<String>,
     family: Option<String>,
+    scientific_role: bool,
 }
 
 impl AgentLoop {
@@ -386,6 +387,10 @@ impl AgentLoop {
                 .profile
                 .as_ref()
                 .map(|profile| profile.family.id().into()),
+            scientific_role: self.profile.as_ref().is_some_and(|p| {
+                aris_skill::scientific_workflow::matches(&p.name)
+                    || aris_skill::scientific_workflow::matches(&p.instructions)
+            }),
         };
         let turn_llm = Arc::new(aris_llm::OpenAiCompatibleClient::new(llm_config)?);
         turn_llm.set_send_local_api_key(self.runtime.llm.sends_local_api_key());
@@ -828,7 +833,17 @@ async fn run_turn_inner(
     let mut wait_correction = None;
     let mut public_reply_draft: Option<String> = None;
     let mut private_tool_notes: Vec<String> = Vec::new();
-    let (system, turn_context) = turn_prompt.render_for_turn();
+    let (mut system, turn_context) = turn_prompt.render_for_turn();
+    let mut needs_scientific = model_identity.scientific_role
+        || (!team_worker
+            && (task_goal
+                .as_ref()
+                .is_some_and(|g| aris_skill::scientific_workflow::matches(&g.outcome))
+                || {
+                    let s = session.read();
+                    s.scientific_context(&s.events)
+                }));
+    let mut scientific_loaded = false;
     let mut indexed_messages = HashMap::new();
     let mut rule_observations = HashMap::<String, String>::new();
     let mut tool_calls_used = 0usize;
@@ -912,7 +927,28 @@ async fn run_turn_inner(
                 .cloned()
                 .map(aris_llm::ChatMessage::assistant),
         );
-        if let Some(context) = crate::tunnel::context(&runtime, &task_id, &mut messages)? {
+        let (inbox, scientific_lane) = crate::tunnel::context(&runtime, &task_id, &mut messages)?;
+        if !scientific_loaded && (needs_scientific || scientific_lane) {
+            let context = AgentEventContext {
+                session_id: Some(session_id.clone()),
+                task_id: Some(task_id.clone()),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                step_id: Some(step_id.clone()),
+            };
+            let body = crate::load_scientific_workflow(&runtime, &context);
+            crate::append_scientific_workflow(&mut system, body);
+            messages[0] = aris_llm::ChatMessage::system(&system);
+            session.write().append(SessionEvent::SkillLoaded {
+                id: Uuid::new_v4().to_string(),
+                turn_id: turn_id.clone(),
+                name: aris_skill::scientific_workflow::NAME.into(),
+                at: Utc::now(),
+            });
+            runtime.sessions.mark_dirty(&session);
+            scientific_loaded = true;
+        }
+        if let Some(context) = inbox {
             messages.push(aris_llm::ChatMessage::user(context));
         }
         if let Some(checkpoint) = &session.read().pending_mcp {
@@ -1631,6 +1667,12 @@ async fn run_turn_inner(
             };
 
             let content = tool_result.content.clone();
+            if tool_result.ok
+                && name == "skill_load"
+                && args["name"].as_str() == Some(aris_skill::scientific_workflow::NAME)
+            {
+                needs_scientific = true;
+            }
             rejected_wait.observe(&name, &args, tool_result.ok, &content);
             if tool_result.ok
                 && tool_specs.iter().any(|spec| {

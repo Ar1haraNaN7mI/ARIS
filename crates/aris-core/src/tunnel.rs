@@ -28,6 +28,9 @@ pub struct TunnelMessage {
     pub from: String,
     pub to: String,
     pub text: String,
+    /// Scope of the sender's actual model turn, retained for terse peer requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scientific_workflow: bool,
     /// Native JSON shared with the peer. Text remains the human transcript.
     #[serde(
         flatten,
@@ -113,6 +116,7 @@ struct Actor {
     task_id: String,
     run_id: String,
     turn_id: String,
+    scientific_workflow: bool,
 }
 
 fn actor(runtime: &Runtime, session_id: &str) -> Result<Actor> {
@@ -143,13 +147,14 @@ fn actor(runtime: &Runtime, session_id: &str) -> Result<Actor> {
         .latest_run_for_task(&task.id)
         .context("Worker run missing")?;
     let session = runtime.sessions.get_or_load(session_id)?;
-    let turn_id = session
-        .read()
+    let session = session.read();
+    let (start, turn_id) = session
         .events
         .iter()
+        .enumerate()
         .rev()
-        .find_map(|event| match event {
-            SessionEvent::TurnStart { id, .. } => Some(id.clone()),
+        .find_map(|(index, event)| match event {
+            SessionEvent::TurnStart { id, .. } => Some((index, id.clone())),
             _ => None,
         })
         .context("Worker turn missing")?;
@@ -160,6 +165,9 @@ fn actor(runtime: &Runtime, session_id: &str) -> Result<Actor> {
         task_id: task.id,
         run_id: run.id,
         turn_id,
+        scientific_workflow: session.events[start..]
+            .iter()
+            .any(SessionEvent::loaded_scientific_workflow),
     })
 }
 
@@ -198,6 +206,7 @@ fn append(
         from: actor.agent_id.clone(),
         to: peer,
         text: body.text,
+        scientific_workflow: actor.scientific_workflow,
         data: body.data,
         kind: kind.into(),
         proposal_id: if kind == "accept" {
@@ -638,17 +647,19 @@ pub(crate) fn context(
     runtime: &Runtime,
     task_id: &str,
     history: &mut [aris_llm::ChatMessage],
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, bool)> {
     let Some(owner) = runtime.tasks.task(task_id).and_then(|task| task.owner) else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let team = runtime.teams.get(&owner.team_id)?;
+    // Both the skill decision and the inbox must reflect the same peer messages.
+    let research = team.research_for_worker(&owner.agent_id);
     if !team
         .tunnels
         .iter()
         .any(|t| t.participants.contains(&owner.agent_id))
     {
-        return Ok(None);
+        return Ok((None, research));
     }
     let agent = team
         .agents
@@ -682,7 +693,7 @@ pub(crate) fn context(
         })
         .collect();
     if relevant.is_empty() {
-        return Ok(None);
+        return Ok((None, research));
     }
     let unread: Vec<_> = relevant
         .iter()
@@ -735,7 +746,10 @@ pub(crate) fn context(
         .into_iter()
         .filter_map(|tunnel| wire::inbox(tunnel, &owner.agent_id, &visible))
         .collect();
-    Ok((!inbox.is_empty()).then(|| json!({"peer_inbox":inbox}).to_string()))
+    Ok((
+        (!inbox.is_empty()).then(|| json!({"peer_inbox":inbox}).to_string()),
+        research,
+    ))
 }
 
 pub(crate) fn has_unread_request_or_result(runtime: &Runtime, task_id: &str) -> Result<bool> {
@@ -1109,6 +1123,7 @@ mod tests {
             task_id: format!("task-{id}"),
             run_id: format!("run-{id}"),
             turn_id: format!("turn-{id}"),
+            scientific_workflow: false,
         }
     }
 

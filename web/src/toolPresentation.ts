@@ -1,3 +1,13 @@
+import type { SessionEvent } from "./types";
+
+// The runtime loads required skills before a model request. Reuse the completed
+// skill presentation while retaining the real event's identity and timestamp.
+export function presentSessionEvent(event: SessionEvent): SessionEvent {
+  if (event.type !== "skill_loaded") return event;
+  return { ...event, type: "tool_result", name: "skill_load", arguments: { name: event.name },
+    ok: true, content: `本轮模型上下文已载入完整技能：${event.name}` };
+}
+
 const tools = {
   skill_load: ["skillLoad", "加载技能"], skill_search: ["skillSearch", "搜索技能"],
   skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
