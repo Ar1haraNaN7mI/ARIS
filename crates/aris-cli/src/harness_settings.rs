@@ -57,7 +57,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "sessions/archive" | "sessions/unarchive" | "sessions/delete" | "sessions/rename" => {
             mutate_session(runtime, method, params)
         }
-        "sessions/archive_all" | "sessions/delete_all" => mutate_all(runtime, method),
+        "sessions/archive_all" | "sessions/delete_all" => mutate_all(runtime, method, params),
         "sessions/export" => export_sessions(runtime, params),
         _ => return None,
     })
@@ -272,8 +272,35 @@ fn mutate_session(runtime: &Arc<Runtime>, method: &str, params: &Value) -> RpcRe
     }
 }
 
-fn mutate_all(runtime: &Arc<Runtime>, method: &str) -> RpcResult {
+fn selected_session_ids(
+    runtime: &Runtime,
+    params: &Value,
+) -> std::result::Result<Vec<String>, RpcFailure> {
     let ids = runtime.sessions.try_list_ids().map_err(internal)?;
+    match params.get("scope").and_then(Value::as_str) {
+        None if params.get("scope").is_none() => Ok(ids),
+        Some("global") => Ok(ids),
+        Some("project") => {
+            let mut selected = Vec::new();
+            for id in ids {
+                let session = runtime.sessions.get_or_load(&id).map_err(internal)?;
+                if runtime.session_in_project(&session.read())
+                    && !runtime.tasks.is_team_session(&id)
+                    && !runtime.teams.owns_session(&id).map_err(internal)?
+                {
+                    selected.push(id);
+                }
+            }
+            Ok(selected)
+        }
+        _ => Err(RpcFailure::invalid_params(
+            "scope must be project or global",
+        )),
+    }
+}
+
+fn mutate_all(runtime: &Arc<Runtime>, method: &str, params: &Value) -> RpcResult {
+    let ids = selected_session_ids(runtime, params)?;
     // Reserve and validate the whole selection before the first disk mutation.
     let _guards = ids
         .iter()
@@ -300,7 +327,7 @@ fn mutate_all(runtime: &Arc<Runtime>, method: &str) -> RpcResult {
 
 fn export_sessions(runtime: &Runtime, params: &Value) -> RpcResult {
     let ids = match params.get("id") {
-        None | Some(Value::Null) => runtime.sessions.try_list_ids().map_err(internal)?,
+        None | Some(Value::Null) => selected_session_ids(runtime, params)?,
         Some(Value::String(id)) if !id.trim().is_empty() => {
             vec![resolve_session(runtime, id)?.read().id.clone()]
         }
@@ -577,6 +604,34 @@ mod tests {
         assert!(fixture
             .call("memory/delete", json!({"id":"missing","kind":"invalid"}))
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn project_bulk_operations_leave_other_projects_and_legacy_transcripts_alone() {
+        let fixture = Fixture::new();
+        let runtime = fixture.runtime();
+        let here = runtime.sessions.create().read().id.clone();
+        let foreign = tempfile::tempdir().unwrap();
+        let other = runtime.sessions.insert(Session {
+            cwd: Some(foreign.path().to_string_lossy().into_owned()),
+            ..Session::new()
+        });
+        let legacy = runtime.sessions.insert(Session::new());
+        let scope = json!({"scope":"project"});
+        let export = fixture.call("sessions/export", scope.clone()).unwrap();
+        assert_eq!(export["session_count"], 1);
+        assert!(export.to_string().contains(&here));
+        assert!(!export.to_string().contains(&other.read().id));
+        let archived = fixture.call("sessions/archive_all", scope.clone()).unwrap();
+        assert_eq!(archived["ids"], json!([here]));
+        let deleted = fixture.call("sessions/delete_all", scope).unwrap();
+        assert_eq!(deleted["ids"], json!([here]));
+        assert!(!other.read().archived);
+        assert!(runtime.sessions.get_or_load(&legacy.read().id).is_ok());
+        assert_eq!(
+            fixture.call("sessions/export", json!({})).unwrap()["session_count"],
+            2
+        );
     }
 
     #[tokio::test]

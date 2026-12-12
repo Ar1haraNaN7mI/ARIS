@@ -110,6 +110,305 @@ fn worker(id: &str, deps: &[&str]) -> TeamAgent {
     serde_json::from_value(json!({"id":id,"name":id,"role":"analyst","profile_id":"native","prompt":format!("Answer as {id}"),"depends_on":deps})).unwrap()
 }
 
+fn start_short_admin_dispatch(runtime: &Arc<Runtime>, workers: Vec<TeamAgent>) -> Team {
+    admin_dispatch_with_limits(runtime, workers, 12, 32)
+}
+
+fn admin_dispatch_with_limits(
+    runtime: &Arc<Runtime>,
+    workers: Vec<TeamAgent>,
+    steps: usize,
+    tools: usize,
+) -> Team {
+    let team = runtime
+        .teams
+        .create(
+            runtime,
+            TeamSpec {
+                name: "Admin window test".into(),
+                goal: "Review the evidence".into(),
+                agents: workers,
+                files: vec![],
+            },
+        )
+        .unwrap();
+    let (team, lease) = runtime
+        .teams
+        .reserve_admin(
+            &team.id,
+            super::tests::admin("controller"),
+            runtime.teams.run_lock(&team.id).unwrap(),
+        )
+        .unwrap();
+    let assignments = team
+        .agents
+        .iter()
+        .map(|a| AdminAssignment {
+            agent_id: a.id.clone(),
+            instruction: a.prompt.clone(),
+        })
+        .collect();
+    let team = runtime
+        .teams
+        .finish_admin(
+            runtime,
+            &team.id,
+            "capacity-request",
+            "Review and deliver",
+            vec![],
+            assignments,
+        )
+        .unwrap();
+    assert_eq!(
+        team.execution_budget.as_ref().unwrap().max_runtime_secs,
+        900
+    );
+    runtime
+        .teams
+        .mutate(&team.id, |t| {
+            let budget = t.execution_budget.as_mut().unwrap();
+            budget.max_runtime_secs = 1;
+            budget.max_steps_per_agent = steps;
+            budget.max_tool_calls_per_agent = tools;
+            Ok(())
+        })
+        .unwrap();
+    runtime
+        .teams
+        .start_reserved(runtime.clone(), &team.id, lease)
+        .unwrap()
+}
+
+fn file_tools(runtime: &Runtime) {
+    let guard = aris_fs::PathGuard::new(aris_fs::PathGuardConfig {
+        workspace_root: runtime.workspace_root.clone(),
+        workspace_outer: runtime.workspace_outer.clone(),
+        outer_home: runtime.outer_home.clone(),
+        deny_core_writes: true,
+        deny_patterns: vec![],
+    })
+    .unwrap();
+    crate::register_builtin_tools(&runtime.tools, Arc::new(aris_fs::FsService::new(guard)));
+}
+
+#[tokio::test]
+async fn productive_admin_role_continues_step_or_tool_quota_in_the_same_native_turn() {
+    for (steps, tools, renewals) in [(2, 8, 1), (8, 1, 2)] {
+        let (fixture, mut rx, server) = fixture().await;
+        let runtime = &fixture.runtime;
+        runtime.settings.write().approval = crate::ApprovalPolicy::Never;
+        file_tools(runtime);
+        fs::write(
+            runtime.workspace_root.join("source.md"),
+            "Original research",
+        )
+        .unwrap();
+        let team = admin_dispatch_with_limits(runtime, vec![worker("a", &[])], steps, tools);
+        let r = request(&mut rx).await;
+        let first = runtime.teams.get(&team.id).unwrap().agents[0].clone();
+        worker_tool_reply(r, "read", "read_file", json!({"path":"source.md"}));
+        let r = request(&mut rx).await;
+        worker_tool_reply(
+            r,
+            "write",
+            "write_file",
+            json!({"path":"result.md","content":"Verified once"}),
+        );
+        let r = request(&mut rx).await;
+        worker_tool_reply(r, "check", "read_file", json!({"path":"result.md"}));
+        let r = request(&mut rx).await;
+        assert!(r.body["messages"].to_string().contains("Verified once"));
+        r.reply.send("Verified and delivered.".into()).unwrap();
+        let end = settled(runtime, &team.id).await;
+        assert_eq!(end.status, "completed");
+        assert_eq!(
+            end.events
+                .iter()
+                .filter(|e| e.kind == "worker_continued")
+                .count(),
+            renewals
+        );
+        assert_eq!(
+            end.events
+                .iter()
+                .filter(|e| e.kind == "agent_started")
+                .count(),
+            1
+        );
+        assert_eq!(
+            end.events
+                .iter()
+                .filter(|e| e.kind == "tool_finished" && e.message == "write_file: completed")
+                .count(),
+            1
+        );
+        assert_eq!(end.agents[0].task_id, first.task_id);
+        assert_eq!(end.agents[0].run_id, first.run_id);
+        let s = runtime.sessions.get_or_load(&first.session_id).unwrap();
+        assert_eq!(
+            s.read()
+                .events
+                .iter()
+                .filter(|e| matches!(e, crate::SessionEvent::TurnStart { .. }))
+                .count(),
+            1
+        );
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn repeated_or_failing_tools_cannot_replenish_admin_quota() {
+    for (file, expected_steps, grants) in [("source.md", 4, 1), ("absent.md", 2, 0)] {
+        let (fixture, mut rx, server) = fixture().await;
+        let runtime = &fixture.runtime;
+        runtime.settings.write().approval = crate::ApprovalPolicy::Never;
+        file_tools(runtime);
+        fs::write(runtime.workspace_root.join("source.md"), "Constant").unwrap();
+        let team = admin_dispatch_with_limits(runtime, vec![worker("a", &[])], 2, 20);
+        for i in 0..expected_steps {
+            let req = request(&mut rx).await;
+            worker_tool_reply(
+                req,
+                &format!("repeat-{i}"),
+                "read_file",
+                json!({"path":file}),
+            );
+        }
+        let end = settled(runtime, &team.id).await;
+        assert_eq!(end.status, "failed");
+        assert_eq!(
+            end.events
+                .iter()
+                .filter(|e| e.kind == "worker_continued")
+                .count(),
+            grants
+        );
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn admin_window_renews_in_flight_without_replaying_tunnel_or_model_request() {
+    let (fixture, mut rx, server) = fixture().await;
+    let runtime = &fixture.runtime;
+    let start = start_short_admin_dispatch(runtime, vec![worker("a", &[]), worker("b", &["a"])]);
+    let a = request(&mut rx).await;
+    tool_reply(
+        a,
+        "handoff-once",
+        json!({
+            "action":"send", "to":"b", "topic":"evidence", "text":"Check row 37.", "expects_reply":false
+        }),
+    );
+    let pending = request(&mut rx).await;
+    let before = runtime.teams.get(&start.id).unwrap();
+    assert_eq!(before.tunnels[0].messages.len(), 1);
+    let original = &before.agents[0];
+    assert!(original.run_id.is_some());
+    let after = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let t = runtime.teams.get(&start.id).unwrap();
+            if t.events
+                .iter()
+                .filter(|e| e.kind == "admin_continued")
+                .count()
+                >= 2
+            {
+                break t;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let current = &after.agents[0];
+    assert_eq!(current.status, "running");
+    assert_eq!(current.session_id, original.session_id);
+    assert_eq!(current.task_id, original.task_id);
+    assert_eq!(current.run_id, original.run_id);
+    assert_eq!(after.tunnels[0].id, before.tunnels[0].id);
+    assert_eq!(after.tunnels[0].status, "open");
+    assert_eq!(after.tunnels[0].messages.len(), 1);
+    assert!(rx.try_recv().is_err());
+    pending.reply.send("Evidence supplied.".into()).unwrap();
+    let b = request(&mut rx).await;
+    assert_eq!(worker_packet(&b)["agent_id"], "b");
+    b.reply.send("Row 37 verified.".into()).unwrap();
+    let end = settled(runtime, &start.id).await;
+    assert_eq!(end.status, "completed");
+    assert!(end
+        .messages
+        .iter()
+        .all(|m| m.source.as_deref() != Some("user")));
+    assert_eq!(end.tunnels[0].messages.len(), 1);
+    assert_eq!(
+        end.events
+            .iter()
+            .filter(|e| e.kind == "agent_started")
+            .count(),
+        2
+    );
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn admin_window_preserves_pending_approval_and_explicit_cancel() {
+    let (fixture, mut rx, server) = fixture().await;
+    let runtime = &fixture.runtime;
+    runtime.settings.write().approval = crate::ApprovalPolicy::OnRequest;
+    let guard = aris_fs::PathGuard::new(aris_fs::PathGuardConfig {
+        workspace_root: runtime.workspace_root.clone(),
+        workspace_outer: runtime.workspace_outer.clone(),
+        outer_home: runtime.outer_home.clone(),
+        deny_core_writes: true,
+        deny_patterns: vec![],
+    })
+    .unwrap();
+    crate::register_builtin_tools(&runtime.tools, Arc::new(aris_fs::FsService::new(guard)));
+    let team = start_short_admin_dispatch(runtime, vec![worker("a", &[])]);
+    let held = request(&mut rx).await;
+    worker_tool_reply(
+        held,
+        "write-once",
+        "write_file",
+        json!({"path":"approved.txt","content":"one"}),
+    );
+    let approval = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(p) = runtime.approvals.pending().pop() {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(rx.try_recv().is_err());
+    assert!(!runtime.workspace_root.join("approved.txt").exists());
+    assert_eq!(
+        runtime.approvals.pending()[0].request_id,
+        approval.request_id
+    );
+    assert!(runtime.approvals.resolve(&approval.request_id, true));
+    let pending = request(&mut rx).await;
+    assert_eq!(
+        fs::read_to_string(runtime.workspace_root.join("approved.txt")).unwrap(),
+        "one"
+    );
+    runtime.teams.cancel(&team.id).unwrap();
+    let end = settled(runtime, &team.id).await;
+    assert_eq!(end.status, "cancelled");
+    assert_eq!(end.agents[0].status, "cancelled");
+    assert!(rx.try_recv().is_err());
+    drop(pending);
+    server.abort();
+}
+
 async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
     tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
         .await

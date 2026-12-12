@@ -22,6 +22,7 @@ toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 dirs.workspace = true
+dunce = "1"
 aris-llm.workspace = true
 aris-protocol.workspace = true
 aris-tools.workspace = true

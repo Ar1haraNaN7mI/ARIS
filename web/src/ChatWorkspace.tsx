@@ -20,6 +20,7 @@ import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
+import { composerDraftKey, readDraft, saveDraft } from "./workspaceConversations";
 
 const labelSession = (name: string | null, id: string) =>
   name || `会话 ${id.slice(0, 8)}`;
@@ -34,7 +35,13 @@ export function ChatWorkspace({
 }) {
   const harness = useHarness(initialData, latestProfile);
   const { data, sessions, currentId, snapshot, live } = harness;
-  const [draft, setDraft] = useState("");
+  const draftKey = composerDraftKey(data?.workspace ?? initialData?.workspace, "chat", currentId) ?? "";
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = drafts[draftKey] ?? readDraft(draftKey);
+  function setDraft(text: string) {
+    saveDraft(draftKey, text);
+    setDrafts((previous) => ({ ...previous, [draftKey]: text }));
+  }
   const [sidebar, setSidebar] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -93,8 +100,11 @@ export function ChatWorkspace({
   async function submit(event: FormEvent) {
     event.preventDefault();
     const sent = draft;
-    if (await harness.send(sent))
-      setDraft((previous) => (previous === sent ? "" : previous));
+    if (await harness.send(sent)) {
+      if (readDraft(draftKey) === sent) saveDraft(draftKey, "");
+      setDrafts((previous) => previous[draftKey] === sent || previous[draftKey] === undefined
+        ? { ...previous, [draftKey]: "" } : previous);
+    }
   }
   const currentApprovals = harness.approvals.filter(
     (item) => item.task_id === (live?.taskId || snapshot?.task_id),

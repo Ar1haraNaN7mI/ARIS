@@ -1,6 +1,8 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
 mod research;
+mod time_window;
+pub(crate) mod work_budget;
 
 use crate::{AgentEvent, AgentHandle, AgentLoop, Runtime};
 use anyhow::{bail, ensure, Context, Result};
@@ -182,12 +184,13 @@ pub struct TeamExecutionBudget {
     pub max_tool_calls_per_agent: usize,
     pub max_tokens_per_step: u32,
     pub max_parallel: usize,
+    /// Renewable scheduling window for admin dispatches. Explicit execution
+    /// budgets without an admin controller retain their fixed deadline.
     pub max_runtime_secs: u64,
-    /// Minimum time from the first eligible publication turn. Older budgets
-    /// keep their original shared deadline.
+    /// Optional publication reserve for fixed-deadline dispatches.
     #[serde(default)]
     pub finalization_window_secs: u64,
-    /// One shared reserve for actionable peer work at the end of a dispatch.
+    /// Optional peer reserve for fixed-deadline dispatches.
     #[serde(default)]
     pub peer_closeout_secs: u64,
 }
@@ -1336,23 +1339,11 @@ impl TeamStore {
                 });
             }
             let delegated = !selected.is_empty();
-            let final_owner = team.agents.iter().find(|a| {
-                selected.contains(&a.id)
-                    && a.delivery == Some(crate::synthesis::DeliveryKind::Final)
-            });
-            let compiling_delivery = selected.len() > 1 && final_owner.is_some();
-            let finalization_window_secs = match final_owner {
-                Some(writer)
-                    if crate::synthesis::ancestors(team, writer)?
-                        .iter()
-                        .filter(|source| source.session_id != admin_session)
-                        .count()
-                        >= 2 =>
-                {
-                    FINALIZATION_WINDOW_SECS
-                }
-                _ => 0,
-            };
+            let compiling_delivery = selected.len() > 1
+                && team.agents.iter().any(|a| {
+                    selected.contains(&a.id)
+                        && a.delivery == Some(crate::synthesis::DeliveryKind::Final)
+                });
             let max_agent_runs = selected.len() + crate::tunnel::MAX_FOLLOWUPS;
             team.dispatch_agent_ids = None;
             team.execution_budget = delegated.then(|| TeamExecutionBudget {
@@ -1362,9 +1353,9 @@ impl TeamStore {
                 max_tool_calls_per_agent: if compiling_delivery { 40 } else { 32 },
                 max_tokens_per_step: 4096,
                 max_parallel: 3,
-                max_runtime_secs: 900,
-                finalization_window_secs,
-                peer_closeout_secs: PEER_CLOSEOUT_SECS,
+                max_runtime_secs: u64::from(runtime.config.agent.admin_window_secs.get()),
+                finalization_window_secs: 0,
+                peer_closeout_secs: 0,
             });
             let admin = team.admin.as_mut().unwrap();
             admin.phase = if delegated { "delegated" } else { "answered" }.into();
@@ -1614,6 +1605,12 @@ impl TeamStore {
         scheduling: crate::reviewer_policy::SchedulingPolicy,
     ) -> Result<Team> {
         let started = Instant::now();
+        let initial = self.read(id)?;
+        let mut admin_window = initial
+            .execution_budget
+            .as_ref()
+            .filter(|_| initial.admin.is_some())
+            .map(|budget| time_window::AdminWindow::new(started, budget.max_runtime_secs));
         let mut publication_deadline = None;
         let mut peer_closeout = None;
         let mut deferred_primaries = HashSet::new();
@@ -1749,45 +1746,102 @@ impl TeamStore {
                 return Ok(terminal);
             }
             let wave_started = Instant::now();
+            if let Some(window) = admin_window.as_mut().filter(|w| wave_started >= w.next) {
+                let waiting = team
+                    .agents
+                    .iter()
+                    .filter(|a| in_flight.contains(&a.id))
+                    .filter(|a| {
+                        a.task_id
+                            .as_ref()
+                            .and_then(|id| runtime.tasks.task(id))
+                            .is_some_and(|task| task.state == TaskState::WaitingApproval)
+                    })
+                    .count();
+                let tool_timeout = in_flight
+                    .iter()
+                    .filter_map(|agent_id| {
+                        let event = team.events.iter().rev().find(|event| {
+                            event.agent_id.as_ref() == Some(agent_id)
+                                && matches!(
+                                    event.kind.as_str(),
+                                    "agent_started" | "tool" | "tool_finished"
+                                )
+                        })?;
+                        if event.kind != "tool" {
+                            return None;
+                        }
+                        let seconds = runtime
+                            .tools
+                            .get(&event.message)
+                            .and_then(|tool| tool.definition().metadata.timeout_secs)
+                            .unwrap_or(runtime.config.agent.tool_timeout_secs);
+                        Some(Duration::from_secs(seconds.saturating_add(1)))
+                    })
+                    .max()
+                    .unwrap_or_default();
+                let number = window.advance(
+                    wave_started,
+                    waiting > 0,
+                    tool_timeout.max(runtime.llm.watchdog_grace()),
+                )?;
+                if !ready.is_empty() || waiting < in_flight.len() {
+                    self.mutate(id, |t| {
+                        if t.status == "running" {
+                            Self::event(t, None, "admin_continued", &format!(
+                                "Admin continued in window {number}; {} active lanes retain their sessions and in-flight work",
+                                in_flight.len()
+                            ));
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
             let mut dispatch = Vec::new();
             let mut expired = Vec::new();
             for turn in ready {
                 let agent = &turn.agent;
-                let deadline = team.execution_budget.as_ref().map(|budget| {
-                    let base = started + Duration::from_secs(budget.max_runtime_secs);
-                    let has_peer_work =
-                        turn.cowork_only || crate::tunnel::pending_peer_turn(&team, &agent.id);
-                    let cutoff = budget.peer_cutoff(started);
-                    // An actual late collaboration may also delay its final writer.
-                    // All collaborators share one fixed cutoff across every follow-up.
-                    if has_peer_work
-                        && cutoff > base
-                        && wave_started < cutoff
-                        && wave_started
-                            + Duration::from_secs(budget.peer_closeout_secs.min(PEER_CLOSEOUT_SECS))
-                            >= base
-                    {
-                        peer_closeout = Some(cutoff);
-                    }
-                    let ordinary = if turn.cowork_only {
-                        base
-                    } else {
-                        budget.role_deadline(
-                            started,
-                            wave_started,
-                            agent,
-                            &mut publication_deadline,
-                            peer_closeout,
-                        )
-                    };
-                    // A lane that answered early still owes its primary output.
-                    // Its prerequisite may finish inside this same closeout.
-                    if has_peer_work || deferred_primaries.contains(&agent.id) {
-                        ordinary.max(peer_closeout.unwrap_or(ordinary))
-                    } else {
-                        ordinary
-                    }
-                });
+                let deadline = team
+                    .execution_budget
+                    .as_ref()
+                    .filter(|_| admin_window.is_none())
+                    .map(|budget| {
+                        let base = started + Duration::from_secs(budget.max_runtime_secs);
+                        let has_peer_work =
+                            turn.cowork_only || crate::tunnel::pending_peer_turn(&team, &agent.id);
+                        let cutoff = budget.peer_cutoff(started);
+                        // An actual late collaboration may also delay its final writer.
+                        // All collaborators share one fixed cutoff across every follow-up.
+                        if has_peer_work
+                            && cutoff > base
+                            && wave_started < cutoff
+                            && wave_started
+                                + Duration::from_secs(
+                                    budget.peer_closeout_secs.min(PEER_CLOSEOUT_SECS),
+                                )
+                                >= base
+                        {
+                            peer_closeout = Some(cutoff);
+                        }
+                        let ordinary = if turn.cowork_only {
+                            base
+                        } else {
+                            budget.role_deadline(
+                                started,
+                                wave_started,
+                                agent,
+                                &mut publication_deadline,
+                                peer_closeout,
+                            )
+                        };
+                        // A lane that answered early still owes its primary output.
+                        // Its prerequisite may finish inside this same closeout.
+                        if has_peer_work || deferred_primaries.contains(&agent.id) {
+                            ordinary.max(peer_closeout.unwrap_or(ordinary))
+                        } else {
+                            ordinary
+                        }
+                    });
                 if deadline.is_some_and(|limit| wave_started >= limit) {
                     expired.push(turn.agent.id);
                 } else {
@@ -1834,14 +1888,18 @@ impl TeamStore {
                 let store = self.clone();
                 let runtime = runtime.clone();
                 let id = id.to_owned();
+                let progress = admin_window.as_ref().map(|window| window.progress.clone());
                 running.spawn(async move {
                     (
                         worker_id,
-                        store.run_agent(runtime, &id, turn, deadline, review).await,
+                        store
+                            .run_agent(runtime, &id, turn, deadline, review, progress)
+                            .await,
                     )
                 });
             }
             if !running.is_empty() {
+                let window_end = admin_window.as_ref().map(|w| w.next);
                 tokio::select! {
                     Some(joined) = running.join_next() => {
                         let (worker_id, result) = joined?;
@@ -1850,8 +1908,16 @@ impl TeamStore {
                             run.handles.remove(&worker_id);
                         }
                         result?;
+                        if let Some(window) = &admin_window {
+                            *window.progress.lock() = Instant::now();
+                        }
                     }
                     _ = wakeup.notified() => {}
+                    _ = async {
+                        if let Some(end) = window_end {
+                            tokio::time::sleep_until(end.into()).await;
+                        }
+                    }, if window_end.is_some() => {}
                 }
             }
         }
@@ -1863,6 +1929,7 @@ impl TeamStore {
         turn: LaneTurn,
         deadline: Option<std::time::Instant>,
         final_review: bool,
+        progress: Option<Arc<Mutex<Instant>>>,
     ) -> Result<()> {
         let LaneTurn { agent, cowork_only } = turn;
         let lane_started = Instant::now();
@@ -1974,6 +2041,14 @@ impl TeamStore {
                         continue;
                     }
                 };
+                if let Some(progress) = &progress {
+                    let activity = match &event {
+                        AgentEvent::TextDelta(text) | AgentEvent::ReasoningDelta(text) => !text.is_empty(),
+                        AgentEvent::TurnStarted(_) | AgentEvent::ToolStarted { .. } | AgentEvent::ToolFinished { .. } => true,
+                        _ => false,
+                    };
+                    if activity { *progress.lock() = Instant::now(); }
+                }
                 match event {
                     AgentEvent::TurnStarted(_) => {
                         let run_id = runtime
@@ -2592,7 +2667,7 @@ mod tests {
         fs::set_permissions(&target, writable).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
-    fn admin(session_id: &str) -> TeamAdmin {
+    pub(super) fn admin(session_id: &str) -> TeamAdmin {
         TeamAdmin {
             request_id: "capacity-request".into(),
             session_id: session_id.into(),
@@ -2607,6 +2682,21 @@ mod tests {
             scientific_workflow: false,
         }
     }
+    #[test]
+    fn peer_turns_share_role_grants_until_a_new_dispatch() {
+        let mut t = team(vec![agent("a", &[], &[]), agent("b", &[], &[])]);
+        TeamStore::event(&mut t, None, "started", "");
+        TeamStore::event(&mut t, Some("a"), "worker_continued", "");
+        TeamStore::event(&mut t, None, "admin_continued", "");
+        TeamStore::event(&mut t, Some("a"), "agent_started", "follow-up");
+        assert_eq!(work_budget::remaining_renewals(&t, "a"), 1);
+        TeamStore::event(&mut t, Some("a"), "worker_continued", "");
+        assert_eq!(work_budget::remaining_renewals(&t, "a"), 0);
+        assert_eq!(work_budget::remaining_renewals(&t, "b"), 2);
+        TeamStore::event(&mut t, None, "started", "");
+        assert_eq!(work_budget::remaining_renewals(&t, "a"), 2);
+    }
+
     #[test]
     fn publication_clock_is_bounded_and_isolated_from_other_workers() {
         let legacy = serde_json::json!({
@@ -2678,17 +2768,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_allocates_finalization_only_for_distinct_source_workers() {
+    async fn admin_publication_uses_the_same_renewable_window_at_each_dependency_depth() {
         let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
         let runtime = &fixture.runtime;
-        for (upstream, delivery, expected) in [
-            (vec![], Some(crate::synthesis::DeliveryKind::Final), 0),
-            (
-                vec!["source"],
-                Some(crate::synthesis::DeliveryKind::Final),
-                480,
-            ),
-            (vec!["source"], None, 0),
+        for (upstream, delivery) in [
+            (vec![], Some(crate::synthesis::DeliveryKind::Final)),
+            (vec!["source"], Some(crate::synthesis::DeliveryKind::Final)),
+            (vec!["source"], None),
         ] {
             let mut source = agent("source", &[], &[]);
             source.status = "completed".into();
@@ -2714,9 +2800,11 @@ mod tests {
                     }],
                 )
                 .unwrap();
+            let budget = result.execution_budget.unwrap();
+            assert_eq!(budget.max_runtime_secs, 900);
             assert_eq!(
-                result.execution_budget.unwrap().finalization_window_secs,
-                expected
+                (budget.finalization_window_secs, budget.peer_closeout_secs),
+                (0, 0)
             );
         }
     }

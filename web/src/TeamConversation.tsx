@@ -1,15 +1,16 @@
+import { readDraft, saveDraft } from "./workspaceConversations";
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon } from "@radix-ui/react-icons";
 import { type Team, type TeamAgent } from "./teamTypes";
 import type { SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
 
-export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, newChat = false, initialText = "", recipientLabel = "整个团队" }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string }) {
-  const [text, setText] = useState(initialText);
+export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队" }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string }) {
+  const [text, setText] = useState(() => readDraft(draftKey) || initialText);
   const [filesOpen, setFilesOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const changeText = (next: string) => { setText(next); onDraftChange?.(next); };
+  const changeText = (next: string) => { setText(next); saveDraft(draftKey, next); onDraftChange?.(next); };
   const submit = async () => {
     if (!text.trim() || busy || sending) return;
     setFilesOpen(false);
@@ -42,6 +43,8 @@ export function formatTime(at: string) { return new Date(at).toLocaleTimeString(
 export function flowEventLabel(event: Team["events"][number]) {
   if (event.kind === "created") return "建立共享工作区";
   if (event.kind === "started") return "开始一轮协作，按依赖调度子流程";
+  if (event.kind === "admin_continued") return "原会话自动续办，继续当前分工";
+  if (event.kind === "worker_continued") return "原泳道自动续办，接着上一步工作";
   if (event.kind === "agent_started") return "开始执行";
   if (event.kind === "agent_finished") return event.message.includes("completed") ? "执行完成，已交付结果" : event.message.includes("cancelled") ? "已停止执行" : "执行失败";
   if (event.kind === "finished") return event.message.includes("All agents completed") ? "所有子流程已完成" : "流程因错误停止";

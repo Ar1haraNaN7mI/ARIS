@@ -659,6 +659,14 @@ mod tests {
             .unwrap();
         assert_eq!(result.parsed_tool_calls().unwrap()[0].1, "read_file");
         assert_eq!(result.usage.model, "upstream-version");
+        assert_eq!(
+            result.usage.requested_model.as_deref(),
+            Some("upstream-test")
+        );
+        assert_eq!(
+            result.usage.reported_model.as_deref(),
+            Some("upstream-version")
+        );
         assert_eq!(result.usage.cache_read_tokens, Some(100));
         assert_eq!(result.usage.cache_write_tokens, Some(30));
         assert_eq!(result.usage.input_tokens, Some(150));

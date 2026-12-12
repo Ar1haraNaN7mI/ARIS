@@ -259,6 +259,7 @@ impl AgentLoop {
         user_text: String,
         event_tx: mpsc::Sender<AgentEvent>,
     ) -> anyhow::Result<AgentHandle> {
+        self.runtime.check_chat_workspace(&session)?;
         anyhow::ensure!(
             !self.runtime.tasks.is_team_session(&session.read().id)
                 && !self.runtime.teams.owns_session(&session.read().id)?,
@@ -763,7 +764,7 @@ async fn run_turn_inner(
         .and_then(|goal| goal.max_steps)
         .map(|steps| steps.min(usize::MAX as u64) as usize)
         .unwrap_or(runtime.config.agent.max_steps_per_turn);
-    let max_steps = model_policy
+    let mut max_steps = model_policy
         .max_steps
         .map(|limit| max_steps.min(limit))
         .unwrap_or(max_steps)
@@ -779,8 +780,13 @@ async fn run_turn_inner(
     let owner = runtime.tasks.task(&task_id).and_then(|task| task.owner);
     let team_worker = owner.is_some();
     let mut requested_commands = Vec::new();
-    if let Some(owner) = owner {
+    let mut available_renewals = 0;
+    if let Some(ref owner) = owner {
         let team = runtime.teams.get(&owner.team_id)?;
+        if team.admin.is_some() && execution_limits.is_some() {
+            available_renewals =
+                crate::harness::work_budget::remaining_renewals(&team, &owner.agent_id);
+        }
         let worker = team
             .agents
             .iter()
@@ -849,7 +855,29 @@ async fn run_turn_inner(
     let mut tool_calls_used = 0usize;
     let mut recovery_failures = std::collections::BTreeSet::new();
 
-    for _step in 0..max_steps {
+    let step_slice = max_steps;
+    let tool_slice = execution_limits.map_or(usize::MAX, |limits| limits.2);
+    let mut tool_limit = tool_slice;
+    let mut receipts = crate::harness::work_budget::WorkReceipts::default();
+    let renewable = available_renewals > 0;
+    // A goal's explicit step limit and the small-model policy remain hard.
+    let absolute_steps =
+        if renewable && execution_limits.is_some_and(|limits| step_slice == limits.0) {
+            step_slice
+                .saturating_mul(1 + available_renewals)
+                .min(
+                    task_goal
+                        .as_ref()
+                        .and_then(|goal| goal.max_steps)
+                        .unwrap_or(u64::MAX)
+                        .min(usize::MAX as u64) as usize,
+                )
+                .min(model_policy.max_steps.unwrap_or(usize::MAX))
+                .min(10_000)
+        } else {
+            step_slice
+        };
+    for _step in 0..absolute_steps {
         if *cancel_rx.borrow() || *pause_rx.borrow() {
             break;
         }
@@ -867,6 +895,15 @@ async fn run_turn_inner(
             return Err(anyhow::anyhow!("goal deadline exceeded"));
         }
 
+        if _step >= max_steps {
+            if !receipts.renew(&runtime.teams, owner.as_ref(), &task_id, "step")? {
+                break;
+            }
+            max_steps = (max_steps + step_slice).min(absolute_steps);
+            tool_limit = tool_limit.saturating_add(tool_slice);
+        }
+        let has_next_step =
+            _step + 1 < max_steps || (_step + 1 < absolute_steps && receipts.fresh() > 0);
         let step_id = Uuid::new_v4().to_string();
         session.write().append(SessionEvent::StepStart {
             id: step_id.clone(),
@@ -965,12 +1002,15 @@ async fn run_turn_inner(
         }
         if team_worker && _step > 0 {
             let mut state = serde_json::Map::new();
+            if receipts.take_notice() {
+                state.insert("continuation".into(), json!("Continue unfinished work in this session. Reuse successful tool receipts and delivered messages; verify the remaining outputs and conclude."));
+            }
             if documents_ready {
                 state.insert("documents_ready".into(), json!(true));
             }
-            if let Some((_, _, limit)) = execution_limits {
+            if execution_limits.is_some() {
                 let steps = max_steps - _step;
-                let calls = limit.saturating_sub(tool_calls_used);
+                let calls = tool_limit.saturating_sub(tool_calls_used);
                 if steps <= 4 || calls <= 6 {
                     state.insert(
                         "budget_left".into(),
@@ -1068,7 +1108,7 @@ async fn run_turn_inner(
         // An additional tool call on the final permitted step would have no
         // model response to consume its result. Close with the real documents
         // once their writes have been verified, including any open questions.
-        let last_delivery_step = _step + 1 == max_steps
+        let last_delivery_step = !has_next_step
             && (documents_ready
                 || (team_worker && !cowork_only && output_check.is_none() && tool_calls_used > 0));
         let tools_for_llm = if last_delivery_step {
@@ -1274,7 +1314,7 @@ async fn run_turn_inner(
                 }
             }
         } else if let Some(draft) = draft {
-            if public_reply_draft.is_some() || _step + 1 >= max_steps {
+            if public_reply_draft.is_some() || !has_next_step {
                 let reason = "智能体返回了内部数据，尚未生成面向读者的最终答复。";
                 record_task_feedback(&runtime, &task_id, &run_id, false, reason);
                 review.finish(&lease, TaskState::Failed, RunState::Failed);
@@ -1320,17 +1360,16 @@ async fn run_turn_inner(
         );
 
         if !needs_tools {
-            let peer_arrived = _step + 1 < max_steps
-                && crate::tunnel::has_unread_request_or_result(&runtime, &task_id)?;
+            let peer_arrived =
+                has_next_step && crate::tunnel::has_unread_request_or_result(&runtime, &task_id)?;
             missing_files = match &output_check {
                 Some(check) => check.missing(&session.read())?,
                 None => vec![],
             };
-            let repair =
-                !missing_files.is_empty() && !requested_correction && _step + 1 < max_steps;
+            let repair = !missing_files.is_empty() && !requested_correction && has_next_step;
             let mut retry_wait = false;
             if let Some(error) = rejected_wait.error() {
-                if rejected_wait.reminded || _step + 1 >= max_steps {
+                if rejected_wait.reminded || !has_next_step {
                     let reason = format!(
                         "Unresolved MCP work: the request for input was not saved. {error}"
                     );
@@ -1359,7 +1398,7 @@ async fn run_turn_inner(
             let mut retry_command_check = false;
             if (!command_criteria.is_empty() || !required_paths.is_empty())
                 && !requested_command_correction
-                && _step + 1 < max_steps
+                && has_next_step
             {
                 let missing: Vec<_> =
                     crate::coding_checks::checks(&command_criteria, &session.read())
@@ -1459,19 +1498,28 @@ async fn run_turn_inner(
             let closing_batch = local_result.is_some();
             let (call_id, name, args) =
                 (call.id.clone(), call.name.clone(), call.arguments.clone());
+            if !closing_batch && !is_member && (*cancel_rx.borrow() || *pause_rx.borrow()) {
+                break;
+            }
             if name != crate::mcp_batch::NAME {
                 tool_calls_used += 1;
             }
-            if execution_limits.is_some_and(|limits| tool_calls_used > limits.2) {
+            if renewable
+                && tool_calls_used > tool_limit
+                && !*cancel_rx.borrow()
+                && !*pause_rx.borrow()
+                && receipts.renew(&runtime.teams, owner.as_ref(), &task_id, "tool-call")?
+            {
+                tool_limit = tool_limit.saturating_add(tool_slice);
+                max_steps = max_steps.saturating_add(step_slice).min(absolute_steps);
+            }
+            if tool_calls_used > tool_limit {
                 let message =
                     "Admin tool-call budget exhausted; send a new instruction to continue";
                 runtime.sessions.persist_now(&session);
                 record_task_feedback(&runtime, &task_id, &run_id, false, message);
                 review.finish(&lease, TaskState::Failed, RunState::Failed);
                 return Err(anyhow::anyhow!(message));
-            }
-            if !closing_batch && !is_member && (*cancel_rx.borrow() || *pause_rx.borrow()) {
-                break;
             }
             if !closing_batch && !is_member && deadline.is_some_and(|at| Utc::now() >= at) {
                 record_task_feedback(&runtime, &task_id, &run_id, false, "goal deadline exceeded");
@@ -1519,15 +1567,30 @@ async fn run_turn_inner(
                             crate::mcp_batch::previous_partial(&session.read().events, &plan)
                         {
                             local_result = Some(receipt);
-                        } else if execution_limits.is_some_and(|limits| {
-                            plan.len() > limits.2.saturating_sub(tool_calls_used)
-                        }) {
-                            local_result = Some(aris_tools::ToolResult::error(
-                                "Batch exceeds remaining tool budget. No operations ran.",
-                            ));
                         } else {
-                            batch = Some(plan);
-                            continue;
+                            let remaining = tool_limit.saturating_sub(tool_calls_used);
+                            if plan.len() > remaining
+                                && renewable
+                                && plan.len() <= remaining.saturating_add(tool_slice)
+                                && receipts.renew(
+                                    &runtime.teams,
+                                    owner.as_ref(),
+                                    &task_id,
+                                    "tool-batch",
+                                )?
+                            {
+                                tool_limit = tool_limit.saturating_add(tool_slice);
+                                max_steps =
+                                    max_steps.saturating_add(step_slice).min(absolute_steps);
+                            }
+                            if plan.len() > tool_limit.saturating_sub(tool_calls_used) {
+                                local_result = Some(aris_tools::ToolResult::error(
+                                    "Batch exceeds remaining tool budget. No operations ran.",
+                                ));
+                            } else {
+                                batch = Some(plan);
+                                continue;
+                            }
                         }
                     }
                     Err(err) => {
@@ -1674,6 +1737,9 @@ async fn run_turn_inner(
                 needs_scientific = true;
             }
             rejected_wait.observe(&name, &args, tool_result.ok, &content);
+            if renewable && tool_result.ok && !closing_batch {
+                receipts.observe(&name, &args);
+            }
             if tool_result.ok
                 && tool_specs.iter().any(|spec| {
                     crate::mcp_catalog::is_native(&spec.function.name)

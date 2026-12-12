@@ -703,6 +703,7 @@ fn trim_messages_by_chars(mut messages: Vec<ChatMessage>, max_chars: usize) -> V
 pub struct SessionStore {
     sessions: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
     dir: Option<PathBuf>,
+    workspace: Option<PathBuf>,
     dirty: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
     flush_scheduled: AtomicBool,
     // Serialize durable writes with management operations so a delayed flush
@@ -721,6 +722,7 @@ impl SessionStore {
         Self {
             sessions: RwLock::new(HashMap::new()),
             dir: None,
+            workspace: None,
             dirty: RwLock::new(HashMap::new()),
             flush_scheduled: AtomicBool::new(false),
             io_lock: parking_lot::Mutex::new(()),
@@ -732,18 +734,26 @@ impl SessionStore {
         Self {
             sessions: RwLock::new(HashMap::new()),
             dir: Some(dir),
+            workspace: None,
             dirty: RwLock::new(HashMap::new()),
             flush_scheduled: AtomicBool::new(false),
             io_lock: parking_lot::Mutex::new(()),
         }
     }
 
+    pub(crate) fn for_workspace(dir: PathBuf, workspace: PathBuf) -> Self {
+        let mut store = Self::with_dir(dir);
+        store.workspace = Some(workspace);
+        store
+    }
+
     pub fn create(&self) -> Arc<RwLock<Session>> {
-        let session = Arc::new(RwLock::new(Session::new()));
-        let id = session.read().id.clone();
-        self.sessions.write().insert(id, session.clone());
-        self.persist_now(&session);
-        session
+        let mut session = Session::new();
+        session.cwd = self
+            .workspace
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        self.insert(session)
     }
 
     /// Insert an already-built session (e.g. fork) into the store.
@@ -919,25 +929,49 @@ impl SessionStore {
     }
 
     pub fn list_summaries(&self, include_archived: bool) -> Vec<(String, String, bool)> {
+        self.matching_summaries(include_archived, false, |_| true)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn matching_summaries(
+        &self,
+        include_archived: bool,
+        strict: bool,
+        include: impl Fn(&Session) -> bool,
+    ) -> anyhow::Result<Vec<(String, String, bool)>> {
         let mut out: Vec<(DateTime<Utc>, String, String, bool)> = Vec::new();
-        for id in self.list_ids() {
-            if let Ok(s) = self.get_or_load(&id) {
-                let snap = s.read();
-                if snap.archived && !include_archived {
-                    continue;
-                }
-                out.push((
-                    snap.last_activity_at().unwrap_or_else(Utc::now),
-                    snap.id.clone(),
-                    snap.display_name(),
-                    snap.archived,
-                ));
+        let ids = if strict {
+            self.try_list_ids()?
+        } else {
+            self.list_ids()
+        };
+        for id in ids {
+            let s = match self.get_or_load(&id) {
+                Ok(s) => s,
+                Err(e) if strict => return Err(e.context(format!("read saved chat {id}"))),
+                Err(_) => continue,
+            };
+            let snap = s.read();
+            if (snap.archived && !include_archived) || !include(&snap) {
+                continue;
             }
+            out.push((
+                snap.last_activity_at()
+                    .or_else(|| {
+                        let path = self.dir.as_ref()?.join(format!("{id}.json"));
+                        Some(DateTime::from(path.metadata().ok()?.modified().ok()?))
+                    })
+                    .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+                snap.id.clone(),
+                snap.display_name(),
+                snap.archived,
+            ));
         }
         out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        out.into_iter()
+        Ok(out
+            .into_iter()
             .map(|(_, id, name, archived)| (id, name, archived))
-            .collect()
+            .collect())
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> anyhow::Result<()> {
@@ -948,6 +982,22 @@ impl SessionStore {
     pub fn rename(&self, id: &str, name: &str) -> anyhow::Result<()> {
         let session = self.resolve(id)?;
         self.commit_change(&session, |snapshot| snapshot.rename(name))
+    }
+
+    pub(crate) fn bind_legacy_chat(
+        &self,
+        session: &Arc<RwLock<Session>>,
+        root: &Path,
+    ) -> anyhow::Result<()> {
+        self.commit_change(session, |snapshot| {
+            if snapshot
+                .cwd
+                .as_deref()
+                .is_none_or(|p| !Path::new(p).is_absolute())
+            {
+                snapshot.cwd = Some(root.to_string_lossy().into_owned());
+            }
+        })
     }
 
     fn commit_change(

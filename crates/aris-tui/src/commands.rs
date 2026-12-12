@@ -849,36 +849,45 @@ pub fn handle_slash(ctx: &mut SlashCtx<'_>, text: &str) -> SlashEffect {
             SlashEffect::SwitchSession(session)
         }
         "/resume" => {
-            let ids = ctx.runtime.sessions.list_ids();
             if rest.is_empty() || rest == "list" {
-                if ids.is_empty() {
-                    push_sys(ctx, "resume", "no saved sessions");
+                let chats = match ctx.runtime.project_chats(false) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        push_err(ctx, "resume", error.to_string());
+                        return SlashEffect::None;
+                    }
+                };
+                if chats.is_empty() {
+                    push_sys(ctx, "resume", "no saved chats in this project");
                 } else {
-                    let listing = ids
+                    let listing = chats
                         .iter()
                         .rev()
                         .take(20)
-                        .map(|id| format!("  {id}"))
+                        .map(|(id, title, _)| format!("  {id}  {title}"))
                         .collect::<Vec<_>>()
                         .join("\n");
                     push_sys(
                         ctx,
                         "resume",
                         format!(
-                            "sessions (newest last):\n{listing}\nusage: /resume <id> | /resume --last"
+                            "project chats (newest first):\n{listing}\nusage: /resume <id> | /resume --last"
                         ),
                     );
                 }
                 return SlashEffect::None;
             }
-            let target = if rest == "--last" || rest == "last" {
-                ids.last().cloned()
+            let query = if matches!(rest, "--last" | "last") {
+                None
             } else {
-                let prefix = rest.to_string();
-                ids.iter()
-                    .find(|id| id.starts_with(&prefix) || id == &&prefix)
-                    .cloned()
-                    .or(Some(prefix))
+                Some(rest)
+            };
+            let target = match ctx.runtime.project_chat_id(query) {
+                Ok(id) => id,
+                Err(error) => {
+                    push_err(ctx, "resume", error.to_string());
+                    return SlashEffect::None;
+                }
             };
             let Some(id) = target else {
                 push_err(ctx, "resume", "no session to resume");

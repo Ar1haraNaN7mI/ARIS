@@ -46,6 +46,252 @@ async fn cli(workspace: &Path, endpoint: &str, args: &[&str]) -> Output {
 }
 
 #[tokio::test]
+async fn project_chat_survives_restarts_and_keeps_other_project_history_out() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut received = Vec::new();
+        for _ in 0..5 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            let request = read_request(&mut io).await;
+            let history: Vec<String> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .filter_map(|m| m["content"].as_str())
+                // ARIS appends its skill catalogue as a separate request-context item.
+                .filter(|s| !s.starts_with("ARIS context for this request:"))
+                .map(String::from)
+                .collect();
+            received.push(history);
+            let body=json!({"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}).to_string();
+            io.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        received
+    });
+    for name in ["draft A", "draft B"] {
+        let out = cli(
+            root.path(),
+            &endpoint,
+            &["project", "create", name, "--json"],
+        )
+        .await;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entry: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(entry["name"], name);
+        let dir = root.path().join(name).join(".aris");
+        fs::create_dir_all(&dir).unwrap();
+        let mut config: toml::Value = include_str!("../../../config/default.toml")
+            .parse()
+            .unwrap();
+        config["learn"]["enabled"] = false.into();
+        fs::write(dir.join("config.toml"), toml::to_string(&config).unwrap()).unwrap();
+    }
+    let result = cli(root.path(), &endpoint, &["project", "list", "--json"]).await;
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&result.stdout)
+            .unwrap()
+            .len(),
+        2
+    );
+    for args in [
+        &["-C", "draft A", "chat", "alpha initial note"][..],
+        &["-C", "draft B", "chat", "private beta note"],
+        &["-C", "draft A", "chat", "alpha second question"],
+        &["-C", "draft A", "chat", "--new", "independent third note"],
+        &[
+            "-C",
+            "draft A",
+            "chat",
+            "--session",
+            "alpha initial note",
+            "selected fourth question",
+        ],
+    ] {
+        let result = cli(root.path(), &endpoint, args).await;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let wire = server.await.unwrap();
+    assert_eq!(wire[0], ["alpha initial note"]);
+    assert_eq!(wire[1], ["private beta note"]);
+    assert_eq!(wire[2], ["alpha initial note", "alpha second question"]);
+    assert_eq!(wire[3], ["independent third note"]);
+    assert_eq!(
+        wire[4],
+        [
+            "alpha initial note",
+            "alpha second question",
+            "selected fourth question"
+        ]
+    );
+    let rows = cli(
+        root.path(),
+        &endpoint,
+        &["-C", "draft B", "session", "list"],
+    )
+    .await;
+    let rows = String::from_utf8(rows.stdout).unwrap();
+    assert!(rows.contains("private beta note"));
+    assert!(!rows.contains("alpha initial note"));
+    let beta = rows.lines().next().unwrap().split('\t').next().unwrap();
+    let wrong = cli(
+        root.path(),
+        &endpoint,
+        &["-C", "draft A", "chat", "--session", beta, "wrong project"],
+    )
+    .await;
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("not found in this project"));
+
+    let sessions = root.path().join("home/sessions");
+    let before = fs::read_dir(&sessions).unwrap().count();
+    let broken = sessions.join(format!("{}.json", uuid::Uuid::new_v4()));
+    fs::write(&broken, "{").unwrap();
+    let failed = cli(
+        root.path(),
+        &endpoint,
+        &["-C", "draft A", "chat", "resume safely"],
+    )
+    .await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("read saved chat"));
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), before + 1);
+    fs::remove_file(broken).unwrap();
+    let mut no_key = cli_command(
+        root.path(),
+        &endpoint,
+        &["-C", "draft A", "chat", "--new", "start without key"],
+    );
+    for key in [
+        "ARIS_API_KEY",
+        "KEI_API_KEY",
+        "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ] {
+        no_key.env_remove(key);
+    }
+    let failed = no_key.output().await.unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), before);
+}
+
+#[tokio::test]
+async fn team_admin_last_resumes_the_same_project_controller_across_processes() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join(".aris")).unwrap();
+    let mut config: toml::Value = include_str!("../../../config/default.toml")
+        .parse()
+        .unwrap();
+    // Only the controller is under test here. The post-task reviewer uses its own model request.
+    config["learn"]["enabled"] = false.into();
+    fs::write(
+        root.path().join(".aris/config.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut profile =
+        aris_core::ModelProfileConfig::new(aris_core::ModelFamily::Gpt, "fixture-model");
+    profile.protocol = Some(aris_llm::LlmProtocol::ChatCompletions);
+    profile.base_url = Some(endpoint.clone());
+    aris_core::save_kei_config(
+        &root.path().join("home"),
+        &aris_core::KeiConfig {
+            profiles: vec![profile],
+            base_url: endpoint.clone(),
+            api_key_env: "KEI_API_KEY".into(),
+        },
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            requests.push(read_request(&mut io).await);
+            let content = json!({"mode":"answer","response":"Recorded test answer."}).to_string();
+            let body=json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}).to_string();
+            io.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        requests
+    });
+    let blank = cli(
+        root.path(),
+        &endpoint,
+        &["team", "admin", "--last", "missing conversation"],
+    )
+    .await;
+    assert!(!blank.status.success());
+    assert!(String::from_utf8_lossy(&blank.stderr).contains("no teams in this project"));
+    let first = cli(
+        root.path(),
+        &endpoint,
+        &[
+            "team",
+            "admin",
+            "project alpha first question",
+            "--output",
+            "json",
+        ],
+    )
+    .await;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = cli(
+        root.path(),
+        &endpoint,
+        &[
+            "team",
+            "admin",
+            "--last",
+            "--existing-roles-only",
+            "project alpha follow-up",
+            "--output",
+            "json",
+        ],
+    )
+    .await;
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let a: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let b: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert!(a["team"]["id"].is_string());
+    assert_eq!(a["team"]["id"], b["team"]["id"]);
+    assert!(a["team"]["admin"]["session_id"].is_string());
+    assert_eq!(
+        a["team"]["admin"]["session_id"],
+        b["team"]["admin"]["session_id"]
+    );
+    let wire = server.await.unwrap();
+    let body = wire[1]["messages"].to_string();
+    for expected in [
+        "project alpha first question",
+        "Recorded test answer.",
+        "project alpha follow-up",
+    ] {
+        assert!(body.contains(expected), "{expected}");
+    }
+}
+
+#[tokio::test]
 async fn scientific_workflow_reaches_the_first_model_request_and_survives_cli_resume() {
     let original = include_str!(
         "../../../outer/bundled-skills/scientific-workflow/references/科研工作流提示词模板.md"

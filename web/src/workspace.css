@@ -305,3 +305,4 @@
 .lp-final .message-body table { display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:.93em; }
 .lp-final .message-body td,.lp-final .message-body th { padding:.45em .7em; vertical-align:top; border:1px solid #d7e5e9; }
 .lp-final .message-body th { background:#edf6f8; text-align:left; }
+.aw-brand .lp-project-name { max-width: 15ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

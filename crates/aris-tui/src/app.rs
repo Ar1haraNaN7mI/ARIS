@@ -123,7 +123,9 @@ pub async fn run_tui(runtime: Arc<Runtime>, opts: TuiOptions) -> Result<()> {
     let sidebar = settings.sidebar.unwrap_or(opts.sidebar);
 
     let session = if let Some(id) = &opts.session_id {
-        runtime.sessions.get_or_load(id)?
+        let chat = runtime.sessions.get_or_load(id)?;
+        runtime.check_chat_workspace(&chat)?;
+        chat
     } else {
         runtime.sessions.create()
     };

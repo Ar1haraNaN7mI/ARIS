@@ -14,13 +14,36 @@ vi.mock("./WorkspaceTrajectory", () => ({ WorkspaceTrajectory: () => null }));
 const worker: TeamAgent = { id: "research", name: "Research", profile_id: "astra", role: "research", prompt: "", files: [], depends_on: [], status: "completed", session_id: "worker-session" };
 const base: Team = { id: "t", name: "Question", goal: "Original", created_at: "2026-11-19T00:00:00Z", status: "completed", agents: [worker], files: [], handoffs: [], events: [], checkpoints: [] };
 beforeEach(() => {
+  localStorage.clear();
   vi.mocked(rpc).mockResolvedValue({ templates: [] });
   mocks.harness.mockReturnValue({ data: { token: "test", workspace: "/workspace" } });
   mocks.admin.mockResolvedValue(base); mocks.message.mockResolvedValue(base);
   mocks.state = { teams: [base], team: base, config: { configured: true, profiles: [{ id: "astra", name: "Astra", model: "actual-astra", family: "gpt" }] }, select: mocks.select,
     admin: mocks.admin, message: mocks.message, run: mocks.run, create: mocks.create, loading: false, busy: false, error: "" };
 });
+it("restores the selected worker and its unsent message in the same project", async () => {
+  const first = render(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.click(first.container.querySelector(".lp-session-row")!);
+  fireEvent.change(screen.getByLabelText("发送给 Research"), { target: { value: "Check table 5 again" } });
+  first.unmount();
+  render(<TeamWorkspace onChat={vi.fn()} />);
+  const composer = await screen.findByLabelText("发送给 Research");
+  expect((composer as HTMLTextAreaElement).value).toBe("Check table 5 again");
+  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
+});
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("restores the main conversation when its controller is stored separately from workers", async () => {
+  const team: Team = { ...base, admin: {
+    session_id: "admin-session", profile_id: "astra", model_id: "actual-astra", family: "gpt", phase: "delegated", response: "Review assigned",
+  } };
+  mocks.state = { ...mocks.state, team, teams: [team] };
+  const first = render(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.click(first.container.querySelector(".lp-session-row")!);
+  first.unmount();
+  const second = render(<TeamWorkspace onChat={vi.fn()} />);
+  await waitFor(() => expect(second.container.querySelector(".lp-session-row.selected")?.textContent).toContain("主会话"));
+});
 it("loads the whole team's review after completion while keeping the role conversation available", async () => {
   const review = { id: "r", status: "completed", summary: "已复核任务的派工与交付。", findings: [], changes: [] };
   vi.mocked(rpc).mockImplementation(async (_token, method) => method === "reviewer/get" ? { review } : { templates: [] });

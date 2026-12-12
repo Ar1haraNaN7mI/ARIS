@@ -64,6 +64,9 @@ pub struct GuardSection {
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentSection {
     pub max_steps_per_turn: usize,
+    /// Length of a renewable admin dispatch window, independent of model timeouts.
+    #[serde(default = "default_admin_window_secs")]
+    pub admin_window_secs: std::num::NonZeroU32,
     pub tool_timeout_secs: u64,
     pub tool_result_max_chars: usize,
     /// Durable worker heartbeat cadence for long-running runs.
@@ -102,6 +105,9 @@ pub struct AgentSection {
 
 fn default_skill_prompt_k() -> usize {
     4
+}
+fn default_admin_window_secs() -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(900).unwrap()
 }
 fn default_plugin_prompt_k() -> usize {
     3
@@ -268,6 +274,7 @@ impl AppConfig {
             },
             agent: AgentSection {
                 max_steps_per_turn: 24,
+                admin_window_secs: default_admin_window_secs(),
                 tool_timeout_secs: 120,
                 tool_result_max_chars: 16000,
                 worker_heartbeat_secs: 15,

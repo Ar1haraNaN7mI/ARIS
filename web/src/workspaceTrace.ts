@@ -109,6 +109,8 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
     case "admin_started": kind = "start"; label = "ARIS · 正在处理"; break;
     case "admin_answered": kind = "complete"; label = "ARIS · 已回复"; break;
     case "admin_delegated": kind = "merge"; action = "dispatch"; label = "ARIS · 已安排协作"; break;
+    case "admin_continued": kind = "note"; label = "ARIS · 原会话自动续办"; break;
+    case "worker_continued": kind = "note"; label = `${agent?.name || "智能体"} · 原泳道自动续办`; break;
     case "admin_failed": kind = "error"; label = "ARIS · 未完成"; break;
     case "admin_cancelled": kind = "cancelled"; label = "ARIS · 已停止"; break;
     case "admin_stopped": kind = "note"; label = "ARIS · 处理已停止"; break;

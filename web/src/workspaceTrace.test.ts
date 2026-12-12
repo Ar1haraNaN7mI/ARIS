@@ -92,6 +92,22 @@ describe("one real role per trajectory lane", () => {
     expect(d.nodes[2].parentIds).toEqual([d.nodes[1].id, b.nodes[3].id]);
     expect(Object.values(d.nodes[2].parentKinds)).toEqual(["sequence", "dependency"]);
   });
+  it("keeps each automatic continuation on the conversation that owns it", () => {
+    const value = team();
+    value.admin = { session_id: "admin-session", profile_id: "gpt", model_id: "admin-model", family: "gpt", phase: "answered", response: "" };
+    value.events = [
+      { at: at(1), kind: "admin_continued", message: "Continued current team window" },
+      { at: at(2), kind: "agent_started", agent_id: "a", message: "Started" },
+      { at: at(3), kind: "worker_continued", agent_id: "a", message: "Continued after tool receipt" },
+    ];
+    const result = projectWorkspaceTrace([value]);
+    const host = result.lanes.find((lane) => lane.kind === "admin")!;
+    expect(host.nodes.map((node) => node.label)).toEqual(["ARIS · 原会话自动续办"]);
+    const worker = role(result, "a");
+    expect(worker.nodes[1].label).toContain("原泳道自动续办");
+    expect(worker.nodes[1].parentIds).toEqual([worker.nodes[0].id]);
+    expect(role(result, "b").nodes).toHaveLength(0);
+  });
   it("represents explicit handoffs separately from declared dependencies", () => {
     const value = team(); value.events = [{ at: at(2), agent_id: "a", kind: "agent_finished", message: "a: completed" }, { at: at(3.01), agent_id: "b", kind: "handoff", message: "a → b: Verify this" }];
     value.handoffs = [{ id: "h", from: "a", to: "b", instruction: "Verify this", summary: "Actual source snapshot", at: at(3) }];

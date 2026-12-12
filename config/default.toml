@@ -61,6 +61,8 @@ deny_patterns = [
 
 [agent]
 max_steps_per_turn = 24
+# Active admin dispatches renew in place at this interval.
+admin_window_secs = 900
 tool_timeout_secs = 120
 tool_result_max_chars = 16000
 worker_heartbeat_secs = 15

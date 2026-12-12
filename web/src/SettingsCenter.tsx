@@ -398,7 +398,7 @@ export function SettingsCenter({
         filename: string;
         content: string;
         mime: string;
-      }>(data.token, "sessions/export", { format, ...(id ? { id } : {}) });
+      }>(data.token, "sessions/export", { format, scope: "project", ...(id ? { id } : {}) });
       if (!isCurrent()) return;
       const url = URL.createObjectURL(
         new Blob([result.content], {
@@ -1218,7 +1218,7 @@ export function SettingsCenter({
                 </button>
               </Row>
               <Row
-                title="归档所有聊天"
+                title="归档本项目的普通对话"
                 description="从会话侧栏隐藏，记录仍保留。"
               >
                 <button
@@ -1226,9 +1226,10 @@ export function SettingsCenter({
                   disabled={blocked}
                   onClick={() =>
                     confirmAction(
-                      "归档所有会话？",
+                      "归档当前项目的所有普通对话？",
                       "会话记录仍会保留，可在已归档聊天中恢复。",
                       "sessions/archive_all",
+                      { scope: "project" },
                     )
                   }
                 >
@@ -1236,7 +1237,7 @@ export function SettingsCenter({
                 </button>
               </Row>
               <Row
-                title="删除所有聊天"
+                title="删除本项目的普通对话"
                 description="删除会话快照，保留追加式审计事件和工作区文件。"
               >
                 <button
@@ -1244,9 +1245,10 @@ export function SettingsCenter({
                   disabled={blocked}
                   onClick={() =>
                     confirmAction(
-                      "删除所有会话？",
-                      "所有聊天快照将被永久删除，无法恢复。追加式审计事件和工作区文件仍会保留。",
+                      "删除当前项目的所有普通对话？",
+                      "将永久删除当前项目的普通对话快照。工作区文件和审计记录会保留。",
                       "sessions/delete_all",
+                      { scope: "project" },
                     )
                   }
                 >
@@ -1254,7 +1256,7 @@ export function SettingsCenter({
                 </button>
               </Row>
               <Row
-                title="导出数据"
+                title="导出本项目的普通对话"
                 description="下载会话快照，不包含配置或凭据。"
               >
                 <div className="sc-actions">

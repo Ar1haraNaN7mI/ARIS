@@ -5,7 +5,16 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelUsage {
+    /// Effective name for existing consumers: last provider-reported name, or the
+    /// request name when the provider omits it.
     pub model: String,
+    /// Model sent on the HTTP attempt that produced this receipt, including fallback routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// Last nonempty model field actually observed on the response. Old receipts
+    /// only had an effective name, so their request/response provenance stays unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_model: Option<String>,
     pub protocol: LlmProtocol,
     /// Receipt identifier supplied by the gateway, for matching a local
     /// usage event to the provider's billing and routing log.
@@ -31,6 +40,8 @@ impl ModelUsage {
     pub(crate) fn new(model: &str, protocol: LlmProtocol) -> Self {
         Self {
             model: model.to_owned(),
+            requested_model: Some(model.to_owned()),
+            reported_model: None,
             protocol,
             request_id: None,
             gateway_request_id: None,
@@ -64,8 +75,13 @@ impl ModelUsage {
     /// Gateways can send cumulative snapshots on several chunks or only on the
     /// empty-choices trailer. Updating individual counters avoids double counting.
     pub(crate) fn observe(&mut self, model: Option<&str>, usage: &Value, gemini: &Value) {
-        if let Some(name) = model.filter(|m| !m.is_empty() && *m != self.model) {
-            self.model = name.to_owned();
+        if let Some(name) =
+            model.filter(|m| !m.is_empty() && self.reported_model.as_deref() != Some(*m))
+        {
+            self.reported_model = Some(name.to_owned());
+            if self.model != name {
+                name.clone_into(&mut self.model);
+            }
         }
         if usage.is_null() && gemini.is_null() {
             return;
@@ -145,7 +161,25 @@ mod tests {
         assert!(legacy.upstream_request_id.is_none());
         assert!(legacy.gateway_request_id.is_none());
         assert!(legacy.response_id.is_none());
+        assert!(legacy.requested_model.is_none());
+        assert!(legacy.reported_model.is_none());
         assert!(!serde_json::to_string(&legacy).unwrap().contains("_id"));
+    }
+
+    #[test]
+    fn model_labels_keep_the_wire_request_and_only_observed_response_names() {
+        let mut meter = ModelUsage::new("requested-alias", LlmProtocol::ChatCompletions);
+        meter.observe(None, &json!({"prompt_tokens":10}), &Value::Null);
+        assert_eq!(meter.model, "requested-alias");
+        assert_eq!(meter.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(meter.reported_model, None);
+        meter.observe(Some("requested-alias"), &Value::Null, &Value::Null);
+        assert_eq!(meter.reported_model.as_deref(), Some("requested-alias"));
+        meter.observe(Some("upstream-label"), &Value::Null, &Value::Null);
+        meter.observe(Some(""), &json!({"completion_tokens":1}), &Value::Null);
+        assert_eq!(meter.model, "upstream-label");
+        assert_eq!(meter.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(meter.reported_model.as_deref(), Some("upstream-label"));
     }
 
     #[test]

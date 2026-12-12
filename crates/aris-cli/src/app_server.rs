@@ -358,8 +358,11 @@ pub(crate) async fn dispatch_http(runtime: Arc<Runtime>, method: &str, params: V
 
 pub(crate) fn session_summaries(runtime: &Runtime, all: bool) -> Vec<Value> {
     runtime
-        .sessions
-        .list_summaries(all)
+        .project_chats(all)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error,"failed to list chats for this workspace");
+            Vec::new()
+        })
         .into_iter()
         .rev()
         .filter_map(|(id, name, archived)| {
@@ -387,10 +390,14 @@ pub(crate) fn resolve_session(
             "session must be an id, id prefix or name, not a path",
         ));
     }
-    runtime
+    let session = runtime
         .sessions
         .resolve(query)
-        .map_err(|error| RpcFailure::invalid_params(error.to_string()))
+        .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
+    runtime
+        .check_chat_workspace(&session)
+        .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
+    Ok(session)
 }
 
 fn session_result(
@@ -536,11 +543,7 @@ async fn handle_request(
                 }
             };
             let session = runtime.sessions.create();
-            {
-                let mut snapshot = session.write();
-                snapshot.name = name;
-                snapshot.cwd = Some(runtime.workspace_root.to_string_lossy().into_owned());
-            }
+            session.write().name = name;
             runtime
                 .sessions
                 .persist_now_result(&session)

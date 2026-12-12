@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 pub struct DeepSeekClient {
     http: Client,
+    read_timeout: Duration,
     progress_timeout: Duration,
     config: RwLock<LlmConfig>,
     send_local_api_key: RwLock<Option<bool>>,
@@ -64,6 +65,7 @@ impl DeepSeekClient {
             .map_err(|error| LlmError::Http(error.to_string()))?;
         Ok(Self {
             http,
+            read_timeout,
             progress_timeout,
             config: RwLock::new(config),
             send_local_api_key: RwLock::new(None),
@@ -72,6 +74,12 @@ impl DeepSeekClient {
 
     pub fn config(&self) -> LlmConfig {
         self.config.read().clone()
+    }
+
+    /// Allow the transport's first response and stream-progress watchdogs to
+    /// report their own failure before a controller declares the dispatch idle.
+    pub fn watchdog_grace(&self) -> Duration {
+        self.read_timeout + self.progress_timeout + Duration::from_secs(30)
     }
 
     pub fn has_api_key(&self) -> bool {
@@ -1320,6 +1328,10 @@ mod tests {
             .unwrap();
         assert_eq!(result.text, "fallback-ok");
         assert_eq!(result.usage.model, "fallback-model");
+        assert_eq!(
+            result.usage.requested_model.as_deref(),
+            Some("fallback-model")
+        );
         assert_eq!(result.usage.input_tokens, Some(150));
         assert_eq!(result.usage.cache_read_tokens, Some(96));
         assert_eq!(result.usage.cache_write_tokens, Some(40));
@@ -1453,6 +1465,8 @@ mod tests {
         .unwrap();
         assert_eq!(response.text, "json-ok");
         assert_eq!(response.usage.model, "kimi");
+        assert_eq!(response.usage.requested_model.as_deref(), Some("local"));
+        assert_eq!(response.usage.reported_model.as_deref(), Some("kimi"));
         assert_eq!(response.usage.cache_read_tokens, Some(17));
         assert_eq!(response.usage.input_tokens, Some(24));
         assert_eq!(response.usage.cache_write_tokens, None);

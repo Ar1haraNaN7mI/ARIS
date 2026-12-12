@@ -29,32 +29,36 @@ impl Runtime {
     }
 }
 
-/// Read a bounded snapshot of the append-only log without starting a runtime,
-/// taking the writer lock, repairing the file, or loading unrelated payloads.
-pub fn cache_stats(
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ProviderReceipt {
+    pub workspace: PathBuf,
+    pub session_id: Option<String>,
+    pub stage: Option<String>,
+    pub usage: ModelUsage,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TimedReceipt {
+    pub occurred_at: Option<String>,
+    pub payload: ProviderReceipt,
+}
+
+/// Read a bounded, read-only snapshot, skipping unrelated events and an
+/// unfinished final record from a concurrent writer.
+fn visit_receipts(
     outer_home: &Path,
     workspace: &Path,
     session: Option<&str>,
-) -> Result<Vec<ModelCacheStats>> {
+    mut visit: impl FnMut(TimedReceipt),
+) -> Result<()> {
     #[derive(Deserialize)]
     struct Header<'a> {
         event_type: &'a str,
     }
-    #[derive(Deserialize)]
-    struct Receipt {
-        payload: Sample,
-    }
-    #[derive(Deserialize)]
-    struct Sample {
-        workspace: PathBuf,
-        session_id: Option<String>,
-        usage: ModelUsage,
-    }
-
     let log = outer_home.join("events/events.jsonl");
     let file = match File::open(&log) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).with_context(|| format!("open {}", log.display())),
     };
     let limit = file.metadata()?.len();
@@ -62,7 +66,6 @@ pub fn cache_stats(
     let workspace = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_owned());
-    let mut groups = BTreeMap::new();
     let mut line = Vec::new();
     let mut number = 0;
     loop {
@@ -85,19 +88,42 @@ pub fn cache_stats(
         if header.event_type != EVENT_TYPE {
             continue;
         }
-        let receipt: Receipt = serde_json::from_slice(&line)
+        let receipt: TimedReceipt = serde_json::from_slice(&line)
             .with_context(|| format!("invalid model usage at {}:{number}", log.display()))?;
-        let row = receipt.payload;
+        let row = &receipt.payload;
         if row.workspace != workspace
             || session.is_some_and(|id| row.session_id.as_deref() != Some(id))
         {
             continue;
         }
+        visit(receipt);
+    }
+    Ok(())
+}
+
+pub fn receipts(
+    outer_home: &Path,
+    workspace: &Path,
+    session: Option<&str>,
+) -> Result<Vec<TimedReceipt>> {
+    let mut rows = Vec::new();
+    visit_receipts(outer_home, workspace, session, |receipt| rows.push(receipt))?;
+    Ok(rows)
+}
+
+pub fn cache_stats(
+    outer_home: &Path,
+    workspace: &Path,
+    session: Option<&str>,
+) -> Result<Vec<ModelCacheStats>> {
+    let mut groups = BTreeMap::new();
+    visit_receipts(outer_home, workspace, session, |receipt| {
+        let row = receipt.payload;
         let group = groups
             .entry((row.usage.model.clone(), row.usage.protocol))
             .or_insert_with(|| ModelCacheStats::new(&row.usage));
         group.add(&row.usage);
-    }
+    })?;
     Ok(groups.into_values().collect())
 }
 
@@ -195,6 +221,13 @@ mod tests {
             let stats = cache_stats(&root, &workspace, Some("s1")).unwrap();
             assert_eq!(stats[0].requests, 2);
             assert_eq!(stats[0].cache_hit_rate, Some(0.4));
+            let rows = receipts(&root, &workspace, Some("s1")).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows
+                .iter()
+                .all(|row| row.payload.usage.requested_model.is_none()
+                    && row.payload.usage.reported_model.is_none()
+                    && row.payload.session_id.as_deref() == Some("s1")));
             assert_eq!(std::fs::read(&log).unwrap(), bytes.as_bytes());
         }
         let corrupt = format!("{complete}\n{{bad}}\n");
@@ -209,6 +242,8 @@ mod tests {
         let mut receipt = ModelUsage {
             protocol: LlmProtocol::Responses,
             model: "gpt".into(),
+            requested_model: Some("gpt".into()),
+            reported_model: Some("gpt".into()),
             request_id: None,
             gateway_request_id: None,
             upstream_request_id: None,

@@ -9,6 +9,7 @@ mod kei_import;
 mod local_mcp;
 mod mcp_server;
 mod model_service;
+mod project_command;
 mod sim_optimizer;
 mod team_output;
 mod team_planner;
@@ -21,7 +22,7 @@ mod workspace_settings;
 
 use cloud::CloudProvider;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use aris_core::{
     api_key_status, check_command, clear_api_key, load_features, load_mcp, load_policy_file,
     load_settings, merge_policies, register_builtin_tools, register_learn_tools,
@@ -56,6 +57,9 @@ ARIS is a general-purpose multi-agent harness with KEI model profiles and shared
   aris \"fix bugs\"     TUI and auto-send prompt
   aris exec <prompt>   one-shot / CI run  (alias: e)
   aris exec-resume     resume session non-interactively
+  aris project create <dir>    create or register a project
+  aris project open <dir>      open its latest chat in the TUI
+  aris chat [message]          continue this project's chat (--new to start another)
   aris resume --last   continue last session
   aris doctor          local diagnostics
   aris login           save API key
@@ -146,9 +150,34 @@ struct Cli {
 
 #[derive(Subcommand, Debug, Clone)]
 enum Commands {
+    /// Create, list or open a project directory
+    Project {
+        #[command(subcommand)]
+        action: project_command::ProjectCmd,
+    },
+    /// Continue this project's chat (interactive without a message)
+    Chat {
+        message: Option<String>,
+        /// Start a separate conversation in this project
+        #[arg(long, conflicts_with = "session")]
+        new: bool,
+        /// Continue a particular project chat by id, unique prefix or title
+        #[arg(long)]
+        session: Option<String>,
+        /// Emit NDJSON for a non-interactive message
+        #[arg(long, requires = "message")]
+        json: bool,
+    },
     /// Show provider-reported prompt cache use in this workspace
     CacheStats {
         /// Report only this session
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect the requested and returned model identifiers for each provider receipt
+    Receipts {
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -417,13 +446,16 @@ enum TeamCmd {
     Admin {
         message: String,
         /// Continue an existing team, preserving its configured roles
-        #[arg(long)]
+        #[arg(long, group = "existing_team")]
         id: Option<String>,
+        /// Continue the team most recently addressed in this project
+        #[arg(long, group = "existing_team", conflicts_with = "id")]
+        last: bool,
         /// Pin the admin to a configured KEI model profile
         #[arg(long)]
         profile: Option<String>,
         /// Use only the roles already configured for this team
-        #[arg(long, requires = "id")]
+        #[arg(long, requires = "existing_team")]
         existing_roles_only: bool,
         #[arg(long, value_enum)]
         output: Option<team_output::Format>,
@@ -535,6 +567,9 @@ enum SessionCmd {
     List {
         #[arg(long)]
         all: bool,
+        /// List the global session archive, including legacy and team sessions
+        #[arg(long)]
+        all_projects: bool,
     },
     Show {
         id: String,
@@ -826,6 +861,42 @@ async fn run(cli: Cli) -> Result<()> {
     let config_path = cli.config.clone();
 
     match cli.command.clone() {
+        Some(Commands::Project { action }) => {
+            project_command::run(&cli, &workspace, action).await?;
+        }
+        Some(Commands::Chat {
+            message,
+            new,
+            session,
+            json,
+        }) => {
+            project_command::chat(&cli, &workspace, message, new, session.as_deref(), json).await?;
+        }
+        Some(Commands::Receipts { session, json }) => {
+            let config = load_app_config(&workspace, config_path.as_ref())?;
+            let rows = aris_core::model_usage::receipts(
+                &config.resolve_outer_home()?,
+                &workspace,
+                session.as_deref(),
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else if rows.is_empty() {
+                println!("当前项目没有匹配的模型回执。");
+            } else {
+                println!("时间\t请求模型\t返回模型\t请求 ID");
+                for row in rows {
+                    let usage = row.payload.usage;
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        row.occurred_at.as_deref().unwrap_or("—"),
+                        usage.requested_model.as_deref().unwrap_or("未记录"),
+                        usage.reported_model.as_deref().unwrap_or("未报告"),
+                        usage.request_id.as_deref().unwrap_or("—")
+                    );
+                }
+            }
+        }
         Some(Commands::CacheStats { session, json }) => {
             let config = load_app_config(&workspace, config_path.as_ref())?;
             let stats = aris_core::model_usage::cache_stats(
@@ -995,16 +1066,10 @@ async fn run(cli: Cli) -> Result<()> {
             let boot = boot_foreground(&workspace, config_path.as_ref()).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             require_api_key(&boot.runtime)?;
-            let store = &boot.runtime.sessions;
-            let session_id = if last || id.is_none() {
-                store
-                    .latest_active_id()
-                    .or_else(|| store.latest_id())
-                    .ok_or_else(|| anyhow::anyhow!("no sessions to resume. Start with: aris"))?
-            } else {
-                let q = id.as_deref().unwrap_or("");
-                store.resolve(q)?.read().id.clone()
-            };
+            let session_id = boot
+                .runtime
+                .project_chat_id(if last { None } else { id.as_deref() })?
+                .context("no chats in this project. Start with: aris chat")?;
             run_headless(
                 boot.runtime,
                 prompt,
@@ -1020,15 +1085,10 @@ async fn run(cli: Cli) -> Result<()> {
             let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
             let store = &boot.runtime.sessions;
-            let source_id = if last || id.is_none() {
-                store
-                    .latest_active_id()
-                    .or_else(|| store.latest_id())
-                    .ok_or_else(|| anyhow::anyhow!("no sessions to fork. Start with: aris"))?
-            } else {
-                let q = id.as_deref().unwrap_or("");
-                store.resolve(q)?.read().id.clone()
-            };
+            let source_id = boot
+                .runtime
+                .project_chat_id(if last { None } else { id.as_deref() })?
+                .context("no chats in this project. Start with: aris chat")?;
             let forked = store.resolve(&source_id)?.read().fork_clone();
             let session = store.insert(forked);
             let session_id = session.read().id.clone();
@@ -1471,27 +1531,18 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Commands::Resume { id, last, all }) => {
             let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
             apply_cli_overrides(&boot.runtime, &cli)?;
-            let store = &boot.runtime.sessions;
-            let ids = store.list_ids();
             if all {
-                for sid in &ids {
-                    println!("{sid}");
+                for (id, title, _) in boot.runtime.project_chats(true)?.into_iter().rev() {
+                    println!("{id}\t{title}");
                 }
                 return Ok(());
             }
-            let session_id = if last || id.is_none() {
-                store.latest_id().or_else(|| ids.last().cloned())
-            } else {
-                let prefix = id.as_deref().unwrap_or("");
-                ids.iter()
-                    .find(|s| s.as_str() == prefix || s.starts_with(prefix))
-                    .cloned()
-                    .or_else(|| id.clone())
-            };
+            let session_id =
+                boot.runtime
+                    .project_chat_id(if last { None } else { id.as_deref() })?;
             let Some(session_id) = session_id else {
                 anyhow::bail!("no sessions to resume. Start with: aris");
             };
-            let _ = store.get_or_load(&session_id)?;
             let has_key = llm_ready(&boot.runtime);
             let opts = TuiOptions {
                 model: boot.runtime.llm.config().model.clone(),
@@ -1712,12 +1763,21 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Some(Commands::Session { action }) => {
-            let (_config, outer_home, _workspace_outer) =
+            let (_config, outer_home, workspace_outer) =
                 load_paths(&workspace, config_path.as_ref())?;
             let store = aris_core::SessionStore::with_dir(outer_home.join("sessions"));
             match action {
-                SessionCmd::List { all } => {
-                    for (id, name, archived) in store.list_summaries(all) {
+                SessionCmd::List { all, all_projects } => {
+                    let rows = if all_projects {
+                        store.list_summaries(all)
+                    } else {
+                        let teams = aris_core::harness::TeamStore::open(
+                            workspace_outer.join("teams"),
+                            workspace.clone(),
+                        )?;
+                        aris_core::projects::list_chats(&store, &teams, &workspace, all)?
+                    };
+                    for (id, name, archived) in rows.into_iter().rev() {
                         let flag = if archived { " [archived]" } else { "" };
                         println!("{id}\t{name}{flag}");
                     }
@@ -2799,14 +2859,22 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Admin {
             message,
             id,
+            last,
             profile,
             existing_roles_only,
             ..
-        } => (
-            "teams/admin",
-            json!({"message":message,"id":id,"profile_id":profile,"allow_new_roles":!existing_roles_only}),
-            true,
-        ),
+        } => {
+            let id = if last {
+                Some(project_command::last_team(&runtime)?)
+            } else {
+                id
+            };
+            (
+                "teams/admin",
+                json!({"message":message,"id":id,"profile_id":profile,"allow_new_roles":!existing_roles_only}),
+                true,
+            )
+        }
         TeamCmd::Plan {
             goal, profile, run, ..
         } => ("teams/plan", json!({"goal":goal,"profile_id":profile}), run),

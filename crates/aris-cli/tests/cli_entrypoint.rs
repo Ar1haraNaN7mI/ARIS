@@ -7,6 +7,13 @@ fn help_completion_and_conflicts_work_in_the_real_entrypoint() {
     for (arguments, expected_status, expected_text) in [
         (vec!["--help"], 0, "Usage:"),
         (vec!["team", "--help"], 0, "handoff"),
+        (vec!["project", "--help"], 0, "create"),
+        (vec!["chat", "--help"], 0, "--new"),
+        (
+            vec!["team", "admin", "--last", "--id", "some-team", "hello"],
+            2,
+            "cannot be used",
+        ),
         (vec!["models", "--help"], 0, "model"),
         (vec!["web", "--help"], 0, "--assets"),
         (vec!["computer", "--help"], 0, "session"),
