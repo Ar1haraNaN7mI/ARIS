@@ -30,6 +30,25 @@ async function openTimeline() {
   fireEvent.click(await screen.findByText("时间线", { selector: "button:enabled" }));
 }
 
+it("finds the original session and agent even when a user-saved decision only names the team", async () => {
+  const decision = { ...created, actor: { ...agent, kind: "user", evidence }, entry: { ...created.entry, source: "user" } };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [edited, decision, legacy] });
+  render(panel);
+  await openTimeline();
+  expect(await screen.findByText("旧版记录")).toBeTruthy();
+  const search = screen.getByLabelText("搜索记忆历史");
+  for (const value of [agent.session_name, agent.agent_name]) {
+    fireEvent.change(search, { target: { value } });
+    const result = within(screen.getByRole("listitem"));
+    expect(result.getByText(created.entry.title)).toBeTruthy();
+    expect(result.getByText(/用户保存 · 双方确认的决定 · 供应商筛选 · 品牌升级/)).toBeTruthy();
+  }
+  fireEvent.click(screen.getByText("创建"));
+  expect(screen.getByText(agent.session_id).parentElement?.textContent).toContain(agent.session_name);
+  expect(screen.getByText(agent.agent_id).parentElement?.textContent).toContain(agent.agent_name);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("finds a decision by participant and verifies the original proposal and acceptance in one thread", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
   const row = { ...created, actor: { ...agent, kind: "user", evidence } };
@@ -182,6 +201,10 @@ it("shows who changed the title and content, rolls back in one click and keeps a
     created.entry.title, edited.entry.title, created.entry.content, edited.entry.content,
   ]);
   expect(changes[2].querySelector("mark")?.textContent).toBe("天青");
+  expect(within(items[1]).getByText(created.entry.title)).toBeTruthy();
+  expect(within(items[1]).getByText("回滚到 v1").title).toContain(created.entry.title);
+  fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: agent.session_name } });
+  expect(screen.getByRole("listitem")).toBe(items[1]);
   fireEvent.click(within(items[1]).getByText("创建"));
   expect(screen.getByText("chat-2")).toBeTruthy();
   expect(screen.getByText("team-7")).toBeTruthy();
@@ -189,6 +212,7 @@ it("shows who changed the title and content, rolls back in one click and keeps a
   fireEvent.click(screen.getByText("回滚到 v1"));
   expect(await screen.findByText("回滚至 v1")).toBeTruthy();
   expect(screen.getByText("回滚到 v2")).toBeTruthy();
+  expect(within(screen.getAllByRole("listitem")[1]).getByText(edited.entry.title)).toBeTruthy();
   expect(screen.getAllByRole("listitem")).toHaveLength(3);
   expect(rpc).toHaveBeenNthCalledWith(3, "current", "projectMemory/rollback", {
     id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
@@ -196,6 +220,39 @@ it("shows who changed the title and content, rolls back in one click and keeps a
   fireEvent.click(screen.getByRole("button", { name: "返回项目记忆" }));
   expect(screen.getByText("主题色")).toBeTruthy();
   expect(screen.queryByText("品牌色")).toBeNull();
+});
+
+it("compares a filtered creation with today's version and highlights only separated edits", async () => {
+  const oldest = { ...created, entry: { ...created.entry, content: "每周二核对渠道📊，每月汇总到甲组。" } };
+  const current = { ...edited, entry: { ...edited.entry, content: "每周五核对渠道📊，每月汇总到乙组。" } };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [legacy, current, oldest] });
+  render(panel);
+  await openTimeline();
+  await screen.findByText("创建");
+  fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: "每周二" } });
+  fireEvent.click(screen.getByText("创建"));
+  fireEvent.click(screen.getByRole("button", { name: "与当前版本 v2 对比" }));
+  const old = screen.getByText("内容 · v1").nextElementSibling!;
+  const latest = screen.getByText("内容 · v2").nextElementSibling!;
+  expect(old.textContent).toBe(oldest.entry.content);
+  expect(latest.textContent).toBe(current.entry.content);
+  expect(Array.from(old.querySelectorAll("mark"), node => node.textContent)).toEqual(["二", "甲"]);
+  expect(Array.from(latest.querySelectorAll("mark"), node => node.textContent)).toEqual(["五", "乙"]);
+  fireEvent.click(screen.getByRole("button", { name: "返回 v1 详情" }));
+  expect(screen.getByText("本版内容").nextElementSibling?.textContent).toBe(oldest.entry.content);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("retains full originals on wholesale rewrites and does not compare a deleted head as current text", async () => {
+  const oldest = { ...created, entry: { ...created.entry, content: "约定😀" + "甲".repeat(4096) + "尾注" } };
+  const rewrite = { ...edited, entry: { ...edited.entry, content: "约定😀" + "乙".repeat(8192) + "尾注" } };
+  vi.mocked(rpc).mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [deleted, rewrite, oldest] });
+  render(panel);
+  await openTimeline();
+  fireEvent.click(await screen.findByText("修改标题、内容、归属"));
+  expect(screen.queryByRole("button", { name: /与当前版本/ })).toBeNull();
+  expect(screen.getByText("内容 · 修改前").nextElementSibling?.textContent).toBe(oldest.entry.content);
+  expect(screen.getByText("内容 · 修改后").nextElementSibling?.textContent).toBe(rewrite.entry.content);
 });
 
 it("compares any earlier live version of the same note and follows successive rollbacks to the original exchange", async () => {
@@ -214,6 +271,7 @@ it("compares any earlier live version of the same note and follows successive ro
   fireEvent.click(await screen.findByText("回滚至 v4"));
   const select = screen.getByLabelText("选择对比版本") as HTMLSelectElement;
   expect(Array.from(select.options, option => option.value)).toEqual(["4", "2", "1"]);
+  expect(select.options[1].textContent).toContain(edited.entry.title);
   expect(screen.getByText(/内容来自 v1/).textContent).toContain("供应商筛选");
   expect(screen.getByRole("button", { name: "查看协作原文" })).toBeTruthy();
   fireEvent.change(select, { target: { value: "2" } });

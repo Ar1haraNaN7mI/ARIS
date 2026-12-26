@@ -11,6 +11,7 @@
   overflow-wrap: anywhere;
 }
 .mt-origin strong { font-size: 14px; }
+.mt-detail .mt-compare-current { font-size: 12px; margin-bottom: 8px; color: var(--pm-accent); }
 .mt-compare {
   display: flex;
   align-items: center;

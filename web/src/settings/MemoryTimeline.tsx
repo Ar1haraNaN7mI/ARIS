@@ -1,4 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { diffChars } from "diff";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
   ChatBubbleIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
@@ -91,24 +92,38 @@ function changes(row: Revision, before?: Revision) {
   return fields.length ? "修改" + fields.join("、") : "修改";
 }
 
-// Compare only the opened version. Strip common ends by code point to keep
-// the cost linear in text length while displaying both complete originals.
-function Difference({ field, before, after, versions }: {
-  field: string; before: string; after: string; versions?: [number, number];
-}) {
+// Bound the work of aligning scattered edits, never the text displayed.
+// A wholesale rewrite still gets both complete texts and their common ends.
+function highlightEdits(before: string, after: string) {
+  const edits = diffChars(before, after, { maxEditLength: 512, timeout: 48 });
+  if (edits) {
+    return {
+      oldText: edits.map(({ added, removed, value }, index) =>
+        added ? null : removed ? <mark key={index}>{value}</mark> : value),
+      newText: edits.map(({ added, removed, value }, index) =>
+        removed ? null : added ? <mark key={index}>{value}</mark> : value),
+    };
+  }
   const a = Array.from(before);
   const b = Array.from(after);
   let start = 0, end = 0;
   const limit = Math.min(a.length, b.length);
   while (start < limit && a[start] === b[start]) start++;
   while (end < limit - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  const highlighted = (chars: string[]) => <>
+  const highlight = (chars: string[]) => <>
     {chars.slice(0, start).join("")}<mark>{chars.slice(start, chars.length - end).join("")}</mark>
     {chars.slice(chars.length - end).join("")}
   </>;
+  return { oldText: highlight(a), newText: highlight(b) };
+}
+
+function Difference({ field, before, after, versions }: {
+  field: string; before: string; after: string; versions?: [number, number];
+}) {
+  const { oldText, newText } = useMemo(() => highlightEdits(before, after), [before, after]);
   return <div className="mt-difference">
-    <div><small>{field} · {versions ? "v" + versions[0] : "修改前"}</small><p>{highlighted(a)}</p></div>
-    <div><small>{field} · {versions ? "v" + versions[1] : "修改后"}</small><p>{highlighted(b)}</p></div>
+    <div><small>{field} · {versions ? "v" + versions[0] : "修改前"}</small><p>{oldText}</p></div>
+    <div><small>{field} · {versions ? "v" + versions[1] : "修改后"}</small><p>{newText}</p></div>
   </div>;
 }
 
@@ -149,6 +164,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
 }) {
   const { entry } = row;
   const [compare, setCompare] = useState<number>();
+  const [compareCurrent, setCompareCurrent] = useState(false);
   const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
     item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
   const source = useMemo(() => contentOrigin(row, earlier), [row, earlier]);
@@ -156,25 +172,34 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
   const { evidence } = actor;
   const target = sourceTarget(actor);
   const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
-  const previous = base?.entry;
-  const versions: [number, number] | undefined = base && base !== before ? [base.version, row.version] : undefined;
+  const head = history.find(item => item.entry.id === entry.id);
+  const current = head && head !== row && head.action !== "deleted" && row.action !== "deleted" ? head : undefined;
+  const compared = compareCurrent && current;
+  const previous = compared ? entry : base?.entry;
+  const next = compared ? compared.entry : entry;
+  const versions: [number, number] | undefined = compared ? [row.version, compared.version]
+    : base && base !== before ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(actor)}</p>}
-    {base && earlier.length > 1 && <label className="mt-compare">
+    {current && <button type="button" className="sc-button mt-compare-current" disabled={busy}
+      aria-pressed={!!compared} onClick={() => setCompareCurrent(!compared)}>
+      {compared ? "返回 v" + row.version + " 详情" : "与当前版本 v" + current.version + " 对比"}
+    </button>}
+    {!compared && base && earlier.length > 1 && <label className="mt-compare">
       与 v{row.version} 对比
       <select aria-label="选择对比版本" value={base.version} disabled={busy}
         onChange={event => setCompare(Number(event.currentTarget.value))}>
         {earlier.map(item => <option key={item.version} value={item.version}>
-          v{item.version} · {actions[item.action].label} · {byline(item.actor)}
+          v{item.version} · {item.entry.title} · {actions[item.action].label} · {byline(item.actor)}
         </option>)}
       </select>
     </label>}
-    {versions && previous?.title === entry.title && previous.content === entry.content &&
+    {versions && previous?.title === next.title && previous.content === next.content &&
       <p>v{versions[0]} 和 v{versions[1]} 的标题与正文相同。</p>}
-    {previous && previous.title !== entry.title &&
-      <Difference field="标题" before={previous.title} after={entry.title} versions={versions} />}
-    {previous && previous.content !== entry.content
-      ? <Difference field="内容" before={previous.content} after={entry.content} versions={versions} />
+    {previous && previous.title !== next.title &&
+      <Difference field="标题" before={previous.title} after={next.title} versions={versions} />}
+    {previous && previous.content !== next.content
+      ? <Difference field="内容" before={previous.content} after={next.content} versions={versions} />
       : <div className="mt-text"><small>{row.action === "deleted" ? "删除前的内容" : "本版内容"}</small>
           <p>{row.action === "deleted" ? before?.entry.content || entry.content : entry.content}</p></div>}
     {before?.entry.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
@@ -228,8 +253,10 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     if (!term) return versions;
-    return versions?.filter(row => [row.entry.title, row.entry.content, byline(row.actor), row.actor.session_id,
-      row.actor.agent_id, row.actor.team_id, row.actor.evidence?.from_name, row.actor.evidence?.to_name,
+    // A team byline can omit the session name and the recipient of a user save.
+    return versions?.filter(row => [row.entry.title, row.entry.content, byline(row.actor),
+      row.actor.session_id, row.actor.session_name, row.actor.agent_id, row.actor.agent_name,
+      row.actor.team_id, row.actor.team_name, row.actor.evidence?.from_name, row.actor.evidence?.to_name,
       row.actor.evidence?.tunnel_id, row.actor.evidence?.message_id, row.actor.evidence?.related_id]
       .some(value => value?.toLocaleLowerCase().includes(term)));
   }, [versions, query]);
@@ -345,7 +372,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
       <strong>{latest.get(origin.entry.id)?.entry.title}</strong>
       <span>{origin.action === "legacy" ? "最早可查" : "创建于"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
     </div>}
-    {!id && <div className="pm-toolbar">
+    {!reference && (!id || (versions?.length ?? 0) > 1) && <div className="pm-toolbar">
       <label>
         <MagnifyingGlassIcon />
         <input className="sc-input" type="search" aria-label="搜索记忆历史" placeholder="搜索标题、内容、会话或智能体" value={query}
@@ -380,12 +407,12 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>
-              {(!id || reference) && <b>{row.entry.title}</b>}
+              {(!id || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
               <span>{byline(row.actor)}</span>
               <Timestamp value={row.entry.updated_at} />
             </button>
             {!reference && !current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
-              title="恢复本版标题和内容，保留全部历史" onClick={() => void load({ method: "rollback", row })}>
+              title={`恢复「${row.entry.title}」的标题和内容，保留全部历史`} onClick={() => void load({ method: "rollback", row })}>
               <CounterClockwiseClockIcon />回滚到 v{row.version}
             </button>}
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
