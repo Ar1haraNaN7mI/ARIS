@@ -7,6 +7,7 @@ import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { ProjectQueue } from "./RefreshQueue";
 import "./project-memory.css";
 
 export type Entry = {
@@ -243,6 +244,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           {" · "}{(generate ?? snapshot.generate) ? "自动保存已开启" : "自动保存已关闭"}
         </>}
       </p>
+      <ProjectQueue token={token} workspace={workspace} titles={snapshot?.entries}
+        blocked={!!pending || !!remove || !!draft}>
       {error && <div className="pm-error" role="alert">
         <span>{error}</span>
         <button type="button" className="sc-button" onClick={() => refresh()}>刷新列表</button>
@@ -361,6 +364,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           })}
         </div>
       </>}
+      </ProjectQueue>
     </section>
   );
 }

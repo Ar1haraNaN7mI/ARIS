@@ -34,7 +34,7 @@ fn count(value: Option<u64>) -> String {
     value.map_or_else(|| "未知".into(), |v| v.to_string())
 }
 
-fn usd(value: f64) -> String {
+pub(crate) fn usd(value: f64) -> String {
     if value > 0. && value < 1e-8 {
         return "<$0.00000001".into();
     }
@@ -152,6 +152,12 @@ fn render(report: &Report) -> String {
         lines.push(
             "仅折算全部请求都匹配的角色。日志额度可能来自订阅，钱包扣款请查看 KEI 账单。".into(),
         )
+    }
+    if let (Some(memory), Some(first)) = (&report.memory_id, report.teams.first()) {
+        lines.push(format!(
+            "\n保存预估  aris team estimate --memory {memory} --json > plan.json\n选择团队  aris team queue --plan plan.json --team {}\n可重复使用 --team，或用 --all 选择文件中的全部团队。",
+            first.team_id
+        ));
     }
     lines.join("\n")
 }

@@ -34,7 +34,7 @@ pub struct MemoryLane {
     pub status: String,
 }
 
-fn timestamp(at: chrono::DateTime<chrono::Utc>) -> String {
+pub(super) fn timestamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
 }
 
@@ -167,7 +167,7 @@ pub(super) fn annotate(
     format!("{:x}", digest.finalize())
 }
 
-fn summarize(team: &Team, preview: &Impact, id: &str) -> Result<Option<MemoryTeam>> {
+pub(super) fn summarize(team: &Team, preview: &Impact, id: &str) -> Result<Option<MemoryTeam>> {
     let direct: HashMap<_, _> = preview
         .lanes
         .iter()

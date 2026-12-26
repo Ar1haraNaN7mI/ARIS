@@ -437,9 +437,7 @@ impl TeamStore {
         file.lock_exclusive()?;
         Ok(file)
     }
-    fn artifact_leases(&self, team: &Team) -> Result<Vec<File>> {
-        let directory = self.root.join("file-leases");
-        fs::create_dir_all(&directory)?;
+    pub(crate) fn artifact_names(team: &Team) -> Vec<String> {
         let mut names = team
             .files
             .iter()
@@ -447,8 +445,13 @@ impl TeamStore {
             .collect::<Vec<_>>();
         names.sort();
         names.dedup();
+        names
+    }
+    fn artifact_leases(&self, team: &Team) -> Result<Vec<File>> {
+        let directory = self.root.join("file-leases");
+        fs::create_dir_all(&directory)?;
         let mut leases = vec![];
-        for name in names {
+        for name in Self::artifact_names(team) {
             let hash = format!("{:x}", Sha256::digest(name.as_bytes()));
             let file = OpenOptions::new()
                 .create(true)
@@ -1654,13 +1657,26 @@ impl TeamStore {
         id: &str,
         revision: &str,
     ) -> Result<Team> {
+        Ok(self.refresh_tracked(runtime, id, revision)?.0)
+    }
+
+    /// Observe this exact controller, even if a new turn starts immediately
+    /// after it finishes. The receiver is signalled after releasing all leases.
+    pub(crate) fn refresh_tracked(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        id: &str,
+        revision: &str,
+    ) -> Result<(Team, tokio::sync::oneshot::Receiver<String>)> {
         ensure!(
             revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "请重新检查交付变化"
         );
         self.ensure_workspace(&runtime, &self.read(id)?)?;
         let lease = self.run_lock(id)?;
-        self.start_with_preview(runtime, id, lease.into(), Some(revision))
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let team = self.start_with_preview(runtime, id, lease.into(), Some(revision), Some(tx))?;
+        Ok((team, rx))
     }
 
     fn stage_refresh(
@@ -1706,7 +1722,7 @@ impl TeamStore {
         id: &str,
         lease: impl Into<Arc<File>>,
     ) -> Result<Team> {
-        self.start_with_preview(runtime, id, lease.into(), None)
+        self.start_with_preview(runtime, id, lease.into(), None, None)
     }
     fn start_with_preview(
         self: &Arc<Self>,
@@ -1714,6 +1730,7 @@ impl TeamStore {
         id: &str,
         lease: Arc<File>,
         revision: Option<&str>,
+        done: Option<tokio::sync::oneshot::Sender<String>>,
     ) -> Result<Team> {
         let mut team = if revision.is_some() {
             self.read(id)?
@@ -1844,6 +1861,10 @@ impl TeamStore {
                     })
                 }
             };
+            let status = terminal
+                .as_ref()
+                .map(|t| t.status.clone())
+                .unwrap_or_else(|_| "failed".into());
             match terminal {
                 Ok(team) if team.status != "waiting_input" => runtime.review_team_completion(&team),
                 Ok(_) => {}
@@ -1852,6 +1873,9 @@ impl TeamStore {
             store.active_runs.lock().remove(&id);
             drop(file_leases);
             drop(lease);
+            if let Some(done) = done {
+                let _ = done.send(status);
+            }
         });
         Ok(team)
     }

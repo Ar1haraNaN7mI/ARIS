@@ -1,0 +1,66 @@
+.rq-status, .rq-selection {
+  --rq-accent: var(--pm-accent, #146d82);
+  --rq-line: var(--sc-line, #dbe8ed);
+  font-size: 12px;
+  line-height: 1.6;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.rq-status { margin: 0 0 10px; color: var(--sc-muted, #52717f); }
+.rq-line, .rq-toggle, .rq-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; }
+.rq-line { justify-content: space-between; }
+.rq-status .rq-toggle {
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--rq-accent);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+.rq-toggle svg { width: 14px; height: 14px; }
+.rq-toggle[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.rq-status strong { font-weight: 550; color: var(--sc-text, #294b58); }
+.rq-status .sc-button { min-height: 25px; font-size: 12px; padding: 4px 8px; }
+.rq-body, .rq-selection-body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--rq-accent) 6%, transparent);
+  border-radius: 7px;
+}
+.rq-list { overflow: auto; scrollbar-width: thin; max-height: min(28dvh, 260px); margin-block: 5px; }
+.rq-item { border-top: 1px solid var(--rq-line); padding: 6px 0; }
+.rq-item strong { flex: 1 1 120px; }
+.rq-item [data-state] { color: var(--rq-accent); }
+.rq-item [data-state=failed], .rq-item [data-state=waiting_input], .rq-warning { color: var(--pm-alert, #85531f); }
+.rq-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; }
+.rq-option > input { margin: 7px 0 0; width: 15px; height: 15px; accent-color: var(--rq-accent); cursor: pointer; }
+.rq-option summary small { font-size: 11px; font-weight: 400; }
+.rq-selection-body strong { display: block; }
+.rq-options { margin-block: 6px; }
+.rq-options label { display: grid; gap: 3px; min-width: 0; flex: 1 1 90px; }
+.rq-options label:last-child { flex: 2 1 130px; }
+.rq-options :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  font: inherit;
+  border-radius: 5px;
+  border: 1px solid var(--rq-line);
+  color: var(--sc-text, #294b58);
+  background: var(--sc-field, white);
+}
+.rq-selection .rq-start {
+  margin-top: 7px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: white;
+  background: #116f85;
+}
+.rq-selection .rq-start:disabled { cursor: not-allowed; }
+:is(.rq-status, .rq-selection) :is(button, select, input):focus-visible {
+  outline: 2px solid var(--rq-accent);
+  outline-offset: 1px;
+}

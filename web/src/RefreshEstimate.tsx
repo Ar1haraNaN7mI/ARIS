@@ -1,7 +1,9 @@
 import { BarChartIcon, ChevronRightIcon, ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
 import { matchesDeliveryRoles } from "./settings/MemoryNavigation";
+import { ProjectQueue, QueueContext, upperPrice } from "./settings/RefreshQueue";
+import { QueueSelection } from "./settings/QueueSelection";
 import "./refresh-estimate.css";
 
 type Role = { agent_id: string; session_id: string };
@@ -60,7 +62,7 @@ const usd = (n: number) => n > 0 && n < 1e-8 ? "<$0.00000001" : dollars.format(n
 const tokens = (n: number | null) => n == null ? "未知" : n.toLocaleString("zh-CN");
 function price({ low_usd: low, high_usd: high }: Usage) {
   if (low == null || high == null) return "未计价";
-  return low === high ? usd(low) : usd(low) + " – " + usd(high);
+  return low === high ? upperPrice(high) : usd(low) + " – " + upperPrice(high);
 }
 const subtotal = (n: number, total: number) => n > 0 && n < total ? "小计 " : "";
 
@@ -108,33 +110,33 @@ function RoleEstimate({ lane }: { lane: Lane }) {
   </details>;
 }
 
-function Results({ value }: { value: Estimate }) {
+function Results({ value, pending }: { value: Estimate; pending: boolean }) {
   return <>
     {value.incomplete && <div className="re-warning">部分记录无法读取，以下仅统计已查到的数据。</div>}
     {value.pricing === "unavailable" && <div className="re-warning">KEI 公开价暂不可用，可先查看上次用量。</div>}
     {!!value.skipped_teams && <div>已跳过 {value.skipped_teams} 个团队</div>}
     {!value.teams.length ? <div>当前没有可更新的团队，请重新核对交付。</div> : <>
       <Summary totals={value.totals} billing={value.with_billing} />
-      {value.teams.map(team => {
-        const rows = team.lanes.map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />);
-        if (!value.memory_id) return rows;
-        return <details key={team.team_id} className="re-team" open={value.teams.length === 1}>
+      {value.memory_id && value.latest_updated_at ? <QueueSelection
+        memory_id={value.memory_id} latest_updated_at={value.latest_updated_at} teams={value.teams} pending={pending}>
+        {team => <details className="re-team" open={value.teams.length === 1}>
           <summary>
             <ChevronRightIcon aria-hidden="true" />
             <span>{team.name || team.team_id} · {team.totals.roles} 个角色</span>
+            <small>上次调用 {team.totals.calls} 次</small>
             <strong>{subtotal(team.totals.priced_roles, team.totals.roles)}{price(team.totals)}</strong>
           </summary>
           <div className="re-body">
             {value.teams.length > 1 && <Summary totals={team.totals} billing={value.with_billing} />}
-            {rows}
+            {team.lanes.map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
           </div>
-        </details>;
-      })}
+        </details>}
+      </QueueSelection> : value.teams[0].lanes.map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
       <div className="re-note">
         按各角色上次交付的用量和本轮模型估算，未计入 Admin 和复盘。区间受 KEI 公开分组价格和缓存命中情况影响。
         {value.teams.some(team => team.lanes.some(lane => lane.pricing === "request")) &&
           "按次计费时，下限按调用次数计算，上限计入上次重试。"}
-        {value.memory_id && "每个团队按全部待更新角色计算，可能包含其他改动。请在团队内分别确认更新。"}
+        {value.memory_id && "每个团队按全部待更新角色计算，可能包含其他改动。"}
         {value.with_billing && "仅折算全部请求都匹配的角色。日志额度可能来自订阅，钱包扣款请查看 KEI 账单。"}
         <time dateTime={value.generated_at}>{new Date(value.generated_at).toLocaleString("zh-CN")}</time>
       </div>
@@ -144,7 +146,11 @@ function Results({ value }: { value: Estimate }) {
 
 export function RefreshEstimate(props: Props) {
   const { token, workspace, target, teams } = props;
-  return <Panel key={JSON.stringify([token, workspace, target, teams])} {...props} />;
+  const queue = useContext(QueueContext);
+  const panel = <Panel key={JSON.stringify([token, workspace, target, teams])} {...props} />;
+  // A memory opened through an answer may be outside the project settings.
+  return "memory_id" in target && !queue
+    ? <ProjectQueue token={token} workspace={workspace}>{panel}</ProjectQueue> : panel;
 }
 
 function Panel(props: Props) {
@@ -163,6 +169,7 @@ function Panel(props: Props) {
     const controller = new AbortController();
     const { signal } = controller;
     request.current = controller;
+    if (!billing) setValue(undefined);
     setPending(billing ? "billing" : "pricing");
     setError("");
     try {
@@ -202,7 +209,7 @@ function Panel(props: Props) {
     {error && <div className="re-warning" role="alert">{error}</div>}
     {pending && <div role="status">{pending === "billing" ? "正在核对上次用量…" : "正在核对用量与公开价…"}</div>}
     {value && <>
-      <Results value={value} />
+      <Results value={value} pending={!!pending} />
       {checkable === 0 && hasKeiRequests && <div className="re-billing re-note">上次回执缺少可核对的 KEI 请求编号。</div>}
       {checkable > 0 && (!value.with_billing || value.totals.matched_attempts < checkable) && <div className="re-billing">
         {!value.with_billing && checkable < value.totals.attempts &&

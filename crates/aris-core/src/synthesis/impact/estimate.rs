@@ -25,9 +25,14 @@ pub enum Target {
         latest_updated_at: Option<String>,
         revisions: Option<Vec<Revision>>,
     },
+    Selected {
+        id: String,
+        latest_updated_at: String,
+        revisions: Vec<Revision>,
+    },
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revision {
     pub team_id: String,
@@ -262,6 +267,36 @@ fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Pla
             plan.incomplete |= report.incomplete;
             plan.teams
                 .sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        }
+        // A queue may select a subset. Read only those teams in the confirmed
+        // order, and prove each one still depends on this specific note.
+        Target::Selected {
+            id,
+            latest_updated_at,
+            revisions,
+        } => {
+            let head = rt.project_memory.delivery_head(id)?;
+            ensure!(memory::timestamp(head.1) == *latest_updated_at, CHANGED);
+            let mut seen = HashSet::new();
+            ensure!(!revisions.is_empty(), "请先选择要更新的团队");
+            for selected in revisions {
+                ensure!(seen.insert(&selected.team_id), "同一团队只能选择一次");
+                let team = rt.teams.read(&selected.team_id)?;
+                let (impact, _) = super::preview_for(rt, &team, Some(id))?;
+                let impact = impact.context(CHANGED)?;
+                ensure!(
+                    impact.revision == selected.revision && impact.blocked.is_none(),
+                    CHANGED
+                );
+                let summary = memory::summarize(&team, &impact, id)?.context(CHANGED)?;
+                ensure!(
+                    summary.lanes.iter().any(|l| l.status == "affected"),
+                    CHANGED
+                );
+                plan.teams.push(team_plan(&team, &impact, config)?);
+            }
+            ensure!(rt.project_memory.delivery_head(id)? == head, CHANGED);
+            plan.note = Some((id.clone(), latest_updated_at.clone()));
         }
     }
     Ok(plan)

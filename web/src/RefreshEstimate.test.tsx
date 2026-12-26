@@ -53,6 +53,8 @@ it("separates public pricing from optional matched spend, including partial and 
     { id: "a", revision: "rev", with_billing: false }, expect.any(AbortSignal));
   expect(screen.getByText("已计价 1/2 个角色")).toBeTruthy();
   expect(screen.getByText("回执覆盖 2/2 个角色")).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "最近更新队列" })).toBeNull();
   expect(screen.getByText("上次交付 · 2 次调用 · 4 次请求")).toBeTruthy();
   expect(screen.getByText(/上限计入上次重试/)).toBeTruthy();
   fireEvent.click(screen.getByText("编辑 · new-model"));

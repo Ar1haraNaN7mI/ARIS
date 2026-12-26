@@ -1,0 +1,195 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { rpc } from "../api";
+import { RefreshEstimate } from "../RefreshEstimate";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { ProjectMemory } from "./ProjectMemory";
+import { ProjectQueue } from "./RefreshQueue";
+
+vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
+
+const project = { token: "local", workspace: "/a" };
+const memory = { memory_id: "rules", latest_updated_at: "2026-12-01T11:00:00.000002Z" };
+function plan(id: string, name: string, high: number | null) {
+  const usage = { calls: 2, attempts: 3, input_tokens: 4200, output_tokens: 500, cache_read_tokens: 50,
+    matched_attempts: 0, billed_usd: null, low_usd: high, high_usd: high };
+  const lane = {
+    ...usage, agent_id: id, session_id: "agent-" + id, name: name + "负责人", turn_id: id,
+    pricing: high == null ? "unknown_model" : "token", model: "model", previous_model: "model",
+    model_changed: false, billing: "not_requested", billing_attempts: 3,
+  };
+  return { team_id: id, name, revision: id + "-rev", lanes: [lane],
+    totals: { ...usage, roles: 1, priced_roles: high == null ? 0 : 1, usage_roles: 1, billed_roles: 0 } };
+}
+const teams = [plan("a", "调研", 0.1), plan("b", "发布", 0.2), plan("c", "评审", null)];
+const preview = {
+  workspace: project.workspace, ...memory, generated_at: "2026-12-01T12:30:00Z", with_billing: false,
+  pricing: "ready", incomplete: false, skipped_teams: 0, teams,
+  totals: { ...teams[0].totals, roles: 3, usage_roles: 3, priced_roles: 2, calls: 6, attempts: 9,
+    low_usd: 0.3, high_usd: 0.3 },
+};
+const queue = {
+  id: "queue", workspace: project.workspace, ...memory, concurrency: 3, status: "running",
+  budget_usd: 0.3, high_usd: 0.30000000000000004, created_at: preview.generated_at, updated_at: preview.generated_at,
+  items: teams.slice(0, 2).map(({ team_id, revision, name, totals }, i) => ({
+    team_id, revision, name, roles: totals.roles, high_usd: totals.high_usd, message: "", status: i ? "pending" : "running",
+  })),
+};
+const list = { workspace: project.workspace, entries: [
+  { id: memory.memory_id, updated_at: memory.latest_updated_at, title: "产品口径", content: "测试", source: "user" },
+], inject: true, generate: true };
+const estimate = <RefreshEstimate {...project} target={memory} teams={teams} />;
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const select = (name: string) => fireEvent.click(screen.getByRole("checkbox", { name: "选择团队 · " + name }));
+const budget = (value: string) => fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value } });
+const recent = "最近更新队列";
+
+it("requires explicit team selection, submits only reviewed revisions once and stops further dispatch", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(preview).mockResolvedValueOnce({ queue })
+    .mockResolvedValueOnce({ queue: { ...queue, status: "stopping" } });
+  render(estimate);
+  fireEvent.click(button("预估用量与费用"));
+  const boxes = await screen.findAllByRole<HTMLInputElement>("checkbox");
+  expect(boxes).toHaveLength(3);
+  expect(boxes.every(box => !box.checked)).toBe(true);
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+  select("调研");
+  select("发布");
+  const concurrent = screen.getByRole<HTMLSelectElement>("combobox", { name: "并发团队数" });
+  expect(concurrent.value).toBe("2");
+  expect(Array.from(concurrent.options).map(option => option.value)).toEqual(["1", "2", "3", "4"]);
+  fireEvent.change(concurrent, { target: { value: "3" } });
+  expect(screen.getByText(/已选 2 个团队 · 2 个角色 · 上次调用 4 次/)).toBeTruthy();
+  expect(screen.getByText("预估上界合计 $0.30")).toBeTruthy();
+  expect(screen.getByText(/不限制实际扣费/)).toBeTruthy();
+  const start = button("开始更新所选 2 个团队");
+  budget("-1");
+  expect(start.disabled).toBe(true);
+  budget("0.29");
+  expect(start.disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("超过上限");
+  budget("0.3");
+  expect(start.disabled).toBe(false);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await screen.findByText("更新中 · 已处理 0/2 个团队");
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/startRefreshQueue", {
+    ...memory, concurrency: 3, budget_usd: 0.3, revisions: [
+      { team_id: "a", revision: "a-rev" }, { team_id: "b", revision: "b-rev" },
+    ],
+  }, expect.any(AbortSignal));
+  expect(screen.getByText(/已启动的团队会继续执行/)).toBeTruthy();
+  fireEvent.click(button("停止后续派发"));
+  await screen.findByText(/等待已启动的团队结束/);
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/stopRefreshQueue", { id: queue.id }, expect.any(AbortSignal));
+  expect(screen.queryByRole("button", { name: "停止后续派发" })).toBeNull();
+  expect(boxes.every(box => box.disabled)).toBe(true);
+});
+
+it("requires all selected roles to be priced only for a capped update and rejects a replaced plan", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(preview).mockResolvedValueOnce({ queue });
+  render(estimate);
+  fireEvent.click(button("预估用量与费用"));
+  await screen.findByText("评审 · 1 个角色");
+  select("评审");
+  budget("20");
+  expect(screen.getByRole("alert").textContent).toContain("未完整计价");
+  expect(button("开始更新所选 1 个团队").disabled).toBe(true);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  budget("");
+  fireEvent.click(button("开始更新所选 1 个团队"));
+  expect((await screen.findByRole("alert")).textContent).toContain("队列与本次更新不一致");
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/startRefreshQueue", {
+    ...memory, concurrency: 2, budget_usd: null, revisions: [{ team_id: "c", revision: "c-rev" }],
+  }, expect.any(AbortSignal));
+  expect(screen.queryByText(/已提交/)).toBeNull();
+  expect(screen.queryByText(/启动时预估上界/)).toBeNull();
+});
+
+it("rounds the upper bound up and clears old selections on a new estimate", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...preview, teams: [plan("a", "调研", 0.000000001), ...teams.slice(1)] })
+    .mockResolvedValueOnce(preview);
+  render(estimate);
+  fireEvent.click(button("预估用量与费用"));
+  await screen.findByText("调研 · 1 个角色");
+  select("调研");
+  expect(screen.getByText("预估上界合计 $0.00000001")).toBeTruthy();
+  fireEvent.click(button("重新估算"));
+  expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: "选择团队 · 调研" })).checked).toBe(false);
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+});
+
+it("reopens a persisted queue with failure details and links the waiting team in the same project", async () => {
+  const open = vi.fn();
+  const saved = { ...queue, status: "partial", items: [
+    { ...queue.items[0], status: "failed", message: "缺少源文件" },
+    { ...queue.items[1], status: "waiting_input", message: "请补充渠道名称" },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce(list).mockResolvedValueOnce({ queue: saved })
+    .mockResolvedValueOnce({ conversations: [{ kind: "team", id: "b" }] });
+  render(<MemoryNavigation.Provider value={{ open, busy: false }}><ProjectMemory {...project} /></MemoryNavigation.Provider>);
+  await screen.findByText("产品口径");
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(button(recent));
+  await screen.findByText("部分未完成 · 已处理 2/2 个团队");
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/refreshQueue", {}, expect.any(AbortSignal));
+  expect(screen.getByText("缺少源文件")).toBeTruthy();
+  expect(screen.getByText("请补充渠道名称")).toBeTruthy();
+  await act(async () => fireEvent.click(button("去补充信息 · 发布")));
+  expect(open).toHaveBeenCalledExactlyOnceWith(project.token, project.workspace, {
+    kind: "team", id: "b", origin: {},
+  }, undefined, expect.any(AbortSignal));
+});
+
+it("polls once per expanded project, blocks duplicate starts, and discards a late read on project switch", async () => {
+  vi.useFakeTimers();
+  let finish!: (value: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce({ queue }).mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ queue }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ queue });
+  const view = render(<ProjectQueue {...project}>{estimate}{estimate}</ProjectQueue>);
+  expect(screen.getAllByRole("button", { name: recent })).toHaveLength(1);
+  await act(async () => fireEvent.click(button(recent)));
+  await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "预估用量与费用" })[0]));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "选择团队 · 调研" }).disabled).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(rpc).toHaveBeenCalledTimes(3);
+  fireEvent.click(button(recent));
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
+  expect(rpc).toHaveBeenCalledTimes(3);
+  fireEvent.click(button(recent));
+  const signal = vi.mocked(rpc).mock.calls[3][3];
+  view.rerender(<ProjectQueue token="next" workspace="/b">{null}</ProjectQueue>);
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish({ queue }));
+  expect(screen.queryByText("调研")).toBeNull();
+  await act(async () => fireEvent.click(button(recent)));
+  expect(screen.getByRole("alert").textContent).toContain("队列与本次更新不一致");
+  expect(screen.queryByText("调研")).toBeNull();
+});
+
+it("ignores a delayed poll after a stop and ends polling after the last started team finishes", async () => {
+  vi.useFakeTimers();
+  let late!: (value: unknown) => void;
+  const stopped = {
+    ...queue, status: "stopped", items: [
+      { ...queue.items[0], status: "completed" }, { ...queue.items[1], status: "cancelled" },
+    ],
+  };
+  vi.mocked(rpc).mockResolvedValueOnce({ queue }).mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+    .mockResolvedValueOnce({ queue: { ...queue, status: "stopping" } }).mockResolvedValueOnce({ queue: stopped });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  await act(async () => fireEvent.click(button(recent)));
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  await act(async () => fireEvent.click(button("停止后续派发")));
+  expect(vi.mocked(rpc).mock.calls[1][3]?.aborted).toBe(true);
+  await act(async () => late({ queue }));
+  expect(screen.getByText(/等待已启动的团队结束/)).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(screen.getByText("已停止派发 · 已处理 2/2 个团队")).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(15000));
+  expect(rpc).toHaveBeenCalledTimes(4);
+});

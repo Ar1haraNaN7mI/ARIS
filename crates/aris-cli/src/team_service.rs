@@ -94,6 +94,21 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             };
             serde_json::to_value(estimate::run(runtime, target, billing).await?)?
         }
+        "teams/startRefreshQueue" => {
+            let request =
+                serde_json::from_value(params.clone()).context("请先预估用量并选择要更新的团队")?;
+            let queue = aris_core::synthesis::impact::queue::start(runtime, request).await?;
+            json!({"queue":queue})
+        }
+        "teams/refreshQueue" => {
+            let queue = crate::team_queue::status(runtime).await?;
+            json!({"queue":queue})
+        }
+        "teams/stopRefreshQueue" => {
+            let id = string(params, "id")?.to_owned();
+            let queue = crate::team_queue::stop(runtime, id).await?;
+            json!({"queue":queue})
+        }
         "teams/refreshAffected" => {
             let id = string(params, "id")?.to_owned();
             let revision = string(params, "revision")?.to_owned();

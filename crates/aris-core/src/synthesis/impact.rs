@@ -5,6 +5,7 @@ use crate::harness::{admin_workers, validate_graph};
 use crate::project_memory::ReferenceKey;
 pub mod estimate;
 mod memory;
+pub mod queue;
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
 
 pub(super) fn reference_keys(snapshot: &Snapshot) -> Vec<ReferenceKey> {

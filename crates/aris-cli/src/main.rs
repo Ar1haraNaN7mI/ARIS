@@ -16,6 +16,7 @@ mod team_estimate;
 mod team_impact;
 mod team_output;
 mod team_planner;
+mod team_queue;
 mod team_service;
 mod web_access;
 mod web_host;
@@ -528,6 +529,20 @@ enum TeamCmd {
         /// 使用已配置的 KEI Key 核对上次用量日志，按额度折算美元
         #[arg(long)]
         with_billing: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 选择记忆预估中的团队，按队列并发更新并等待结果
+    Queue(team_queue::Args),
+    /// 查看当前项目最近一次更新队列及每个团队的进度
+    QueueStatus {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 停止指定队列的后续派发，已开工的团队继续收尾
+    QueueStop {
+        #[arg(value_name = "QUEUE_ID")]
+        id: String,
         #[arg(long)]
         json: bool,
     },
@@ -2984,6 +2999,13 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             json,
         } => {
             return team_estimate::show(runtime, id, memory, with_billing, json).await;
+        }
+        TeamCmd::Queue(args) => return team_queue::run(runtime, args).await,
+        TeamCmd::QueueStatus { json } => {
+            return team_queue::show(team_queue::status(runtime).await?.as_ref(), json);
+        }
+        TeamCmd::QueueStop { id, json } => {
+            return team_queue::show(Some(&team_queue::stop(runtime, id).await?), json);
         }
         TeamCmd::RefreshAffected { id, revision, .. } => (
             "teams/refreshAffected",

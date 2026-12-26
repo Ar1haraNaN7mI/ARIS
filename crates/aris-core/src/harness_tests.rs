@@ -1773,6 +1773,7 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 mod memory_delivery_refresh {
     use super::*;
     use crate::project_memory::{Actor, Entry, SEARCH};
+    use crate::synthesis::impact::queue;
     use crate::synthesis::{impact::memory_impact, DeliveryKind};
 
     const TITLE: &str = "计费口径";
@@ -2043,6 +2044,200 @@ mod memory_delivery_refresh {
             assert!(!wire.contains(private));
         }
         assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    async fn queue_pair(rt: &Arc<Runtime>, rx: &mut mpsc::Receiver<Request>) -> (Entry, [Team; 2]) {
+        let note = setup(rt);
+        let mut teams = [published(rt, rx).await, published(rt, rx).await];
+        // Both teams have the same name. Request the reverse of the scan order.
+        teams.sort_by(|a, b| b.id.cmp(&a.id));
+        (note, teams)
+    }
+
+    fn queue_request(
+        rt: &Runtime,
+        note: &Entry,
+        teams: &[&Team],
+        concurrency: usize,
+    ) -> queue::Request {
+        queue::Request {
+            memory_id: note.id.clone(),
+            latest_updated_at: note
+                .updated_at
+                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            revisions: teams
+                .iter()
+                .map(|t| crate::synthesis::impact::estimate::Revision {
+                    team_id: t.id.clone(),
+                    revision: rt.teams.delivery_impact(rt, &t.id).unwrap().revision,
+                })
+                .collect(),
+            concurrency,
+            budget_usd: None,
+        }
+    }
+
+    fn assert_queue(q: &queue::Queue, status: &str, items: [(&Team, &str); 2]) {
+        assert_eq!(q.status, status);
+        assert_eq!(q.items.len(), items.len());
+        for (item, (team, expected)) in q.items.iter().zip(items) {
+            assert_eq!(item.team_id, team.id);
+            assert_eq!(item.status, expected, "team {}", team.id);
+        }
+    }
+
+    async fn queue_done(rt: &Runtime, id: &str) -> queue::Queue {
+        tokio::time::timeout(std::time::Duration::from_secs(10), queue::wait(rt, id))
+            .await
+            .expect("queue did not settle")
+            .unwrap()
+    }
+
+    const REVISED: &str = "重新核算了运费。【记忆：计费口径】";
+
+    async fn queue_worker(rx: &mut mpsc::Receiver<Request>, expected: &str) -> Request {
+        let req = request(rx).await;
+        let packet = worker_packet(&req);
+        assert_eq!(packet["agent_id"], expected);
+        if expected == "a" {
+            assert!(req.body["messages"].to_string().contains(EDIT));
+        } else {
+            assert_eq!(packet["source_deliveries"][0]["text"], REVISED);
+        }
+        req
+    }
+
+    #[tokio::test]
+    async fn queue_dispatches_only_selected_teams_concurrently_and_excludes_a_second_queue() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [a, b]) = queue_pair(rt, &mut rx).await;
+        let other = published(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let selected = queue_request(rt, &edited, &[&a, &b], 2);
+        let separate = queue_request(rt, &edited, &[&other], 1);
+        let q = queue::start(rt.clone(), selected).await.unwrap();
+        // Hold both first-wave responses. A serial executor cannot reach this point.
+        let first = queue_worker(&mut rx, "a").await;
+        let second = queue_worker(&mut rx, "a").await;
+        assert!(queue::start(rt.clone(), separate).await.is_err());
+        let active = queue::status(rt).unwrap().unwrap();
+        assert_eq!(active.id, q.id);
+        assert_queue(&active, "running", [(&a, "running"), (&b, "running")]);
+        for team in [&a, &b] {
+            assert_eq!(rt.teams.read(&team.id).unwrap().status, "running");
+        }
+        for req in [first, second] {
+            req.reply.send(REVISED.into()).unwrap();
+        }
+        for _ in 0..2 {
+            let req = queue_worker(&mut rx, "b").await;
+            req.reply.send("本季运费已更新。".into()).unwrap();
+        }
+        let done = queue_done(rt, &q.id).await;
+        assert_queue(&done, "completed", [(&a, "completed"), (&b, "completed")]);
+        for team in [&a, &b] {
+            assert!(rt
+                .teams
+                .delivery_impact(rt, &team.id)
+                .unwrap()
+                .waves
+                .is_empty());
+        }
+        assert_eq!(json!(other), json!(rt.teams.read(&other.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_stop_cancels_pending_teams_but_finishes_the_running_dependency_chain() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [first, next]) = queue_pair(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let req = queue_request(rt, &edited, &[&first, &next], 1);
+        let q = queue::start(rt.clone(), req).await.unwrap();
+        let held = queue_worker(&mut rx, "a").await;
+        let active = queue::status(rt).unwrap().unwrap();
+        assert_queue(
+            &active,
+            "running",
+            [(&first, "running"), (&next, "pending")],
+        );
+        let stopping = queue::stop(rt, &q.id).unwrap();
+        assert_queue(
+            &stopping,
+            "stopping",
+            [(&first, "running"), (&next, "cancelled")],
+        );
+        held.reply.send(REVISED.into()).unwrap();
+        let final_req = queue_worker(&mut rx, "b").await;
+        final_req.reply.send("本季运费已更新。".into()).unwrap();
+        let done = queue_done(rt, &q.id).await;
+        assert_queue(
+            &done,
+            "stopped",
+            [(&first, "completed"), (&next, "cancelled")],
+        );
+        assert!(rt
+            .teams
+            .delivery_impact(rt, &first.id)
+            .unwrap()
+            .waves
+            .is_empty());
+        assert_eq!(json!(next), json!(rt.teams.read(&next.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_skips_a_pending_team_after_the_memory_changes_mid_run() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [first, next]) = queue_pair(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let req = queue_request(rt, &edited, &[&first, &next], 1);
+        let q = queue::start(rt.clone(), req).await.unwrap();
+        let source = queue_worker(&mut rx, "a").await;
+        source.reply.send(REVISED.into()).unwrap();
+        let final_req = queue_worker(&mut rx, "b").await;
+        edit(rt, &edited, LATEST);
+        final_req.reply.send("本季运费已更新。".into()).unwrap();
+        let done = queue_done(rt, &q.id).await;
+        assert_queue(
+            &done,
+            "partial",
+            [(&first, "completed"), (&next, "skipped")],
+        );
+        assert_eq!(json!(next), json!(rt.teams.read(&next.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_preflight_rejects_stale_versions_and_unpriced_budgets_before_any_dispatch() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [first, next]) = queue_pair(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let request = || queue_request(rt, &edited, &[&first, &next], 1);
+        let mut outdated = request();
+        outdated.latest_updated_at = note
+            .updated_at
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        let mut stale_team = request();
+        stale_team.revisions[1].revision = stale_team.revisions[0].revision.clone();
+        let mut unpriced = request();
+        unpriced.budget_usd = Some(10.0);
+        for invalid in [outdated, stale_team, unpriced] {
+            assert!(queue::start(rt.clone(), invalid).await.is_err());
+            assert!(queue::status(rt).unwrap().is_none());
+            assert!(rx.try_recv().is_err());
+        }
+        for team in [&first, &next] {
+            assert_eq!(json!(team), json!(rt.teams.read(&team.id).unwrap()));
+        }
         server.abort();
     }
 
