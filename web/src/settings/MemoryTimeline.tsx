@@ -1,10 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { diffChars } from "diff";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
-  ChatBubbleIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
+  ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { byline, contentOrigin, sourceTarget, type Revision } from "./memoryOrigins";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import { CollaborationIcon } from "../CollaborationIcon";
@@ -14,40 +15,20 @@ import type { Entry, Snapshot } from "./ProjectMemory";
 import "./project-memory.css";
 import "./memory-timeline.css";
 
-type Actor = {
-  kind: "user" | "agent" | "unknown";
-  via: "panel" | "cli" | "chat" | "team" | "legacy";
-  session_id?: string;
-  session_name?: string;
-  team_id?: string;
-  team_name?: string;
-  agent_id?: string;
-  agent_name?: string;
-  model?: string;
-  evidence?: {
-    kind: "decision" | "cowork_result";
-    tunnel_id: string; message_id: string; related_id: string;
-    topic: string; from_name: string; to_name: string; at: string;
-  };
-};
-type Revision = {
-  entry: Entry;
-  version: number;
-  action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
-  actor: Actor;
-  restored_from?: number;
-};
 type History = { workspace: string; versions: Revision[] };
+const MemoryGraph = lazy(() => import("./MemoryGraph"));
 type Props = {
   token: string;
   workspace: string;
   onBack: () => void;
 } & ({
   id?: string;
+  initialGraph?: boolean;
   reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
 } | {
   id: string;
+  initialGraph?: never;
   reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void };
   onUpdate?: never;
 });
@@ -60,26 +41,11 @@ const actions = {
   deleted: { label: "删除", Icon: TrashIcon },
   legacy: { label: "旧版记录", Icon: ClockIcon },
 };
-const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 const revisionKey = ({ entry, version }: Revision) => entry.id + ":" + version;
 function Timestamp({ value }: { value: string }) {
   const date = new Date(value);
   return <time dateTime={value} title={value}>{Number.isFinite(date.getTime()) ? time.format(date) : value}</time>;
-}
-
-function byline(actor: Actor) {
-  if (actor.via === "legacy") return "旧版未记录创建会话和智能体";
-  const agent = actor.agent_name || actor.agent_id;
-  const who = actor.kind === "user" ? "用户" : actor.kind === "agent" ? agent || "智能体" : "来源未知";
-  const where = actor.team_name || actor.team_id || actor.session_name || actor.session_id;
-  if (actor.evidence) {
-    const action = actor.kind === "user" ? "用户保存" : actor.kind === "agent" ? "智能体引用" : "来源未知";
-    const kind = actor.evidence.kind === "decision" ? "双方确认的决定" : "协作交付";
-    return [action, actor.kind === "agent" && agent, kind, actor.evidence.topic, where, actor.model].filter(Boolean).join(" · ");
-  }
-  return [who, channels[actor.via], where, actor.kind === "user" && agent ? "发给 " + agent : "", actor.model]
-    .filter(Boolean).join(" · ");
 }
 
 function changes(row: Revision, before?: Revision) {
@@ -125,37 +91,6 @@ function Difference({ field, before, after, versions }: {
     <div><small>{field} · {versions ? "v" + versions[0] : "修改前"}</small><p>{oldText}</p></div>
     <div><small>{field} · {versions ? "v" + versions[1] : "修改后"}</small><p>{newText}</p></div>
   </div>;
-}
-
-function sourceTarget(actor: Actor): Destination | undefined {
-  if (actor.evidence) {
-    if (!actor.team_id) return;
-    const evidence = actor.evidence;
-    return { kind: "team", id: actor.team_id, origin: {
-      session: actor.session_id, agent: actor.agent_id, evidence: evidence.kind,
-      tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id,
-    } };
-  }
-  if (actor.via === "team" && actor.team_id) {
-    return { kind: "team", id: actor.team_id, origin: { session: actor.session_id, agent: actor.agent_id } };
-  }
-  if (actor.via === "chat" && actor.session_id) {
-    return { kind: "chat", id: actor.session_id, origin: { session: actor.session_id } };
-  }
-}
-
-// Follow only earlier revisions of this note. The rollback itself belongs
-// to the user, while its verbatim text may originate in an agent exchange.
-function contentOrigin(row: Revision, earlier: Revision[]) {
-  if (row.action !== "rollback") return row;
-  const byVersion = new Map(earlier.map(item => [item.version, item]));
-  let source = row;
-  while (source.action === "rollback" && source.restored_from && source.restored_from < source.version) {
-    const target = byVersion.get(source.restored_from);
-    if (!target || target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
-    source = target;
-  }
-  return source;
 }
 
 function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
@@ -221,7 +156,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
   </div>;
 }
 
-export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, reference }: Props) {
+export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
@@ -231,6 +166,11 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [graph, setGraph] = useState<{ id: string; version?: number; direct?: boolean } | undefined>(
+    () => initialGraph && id ? { id, direct: true } : undefined);
+  const graphHistory = useMemo(() => graph && versions?.filter(row => row.entry.id === graph.id),
+    [versions, graph?.id]);
+  const focus = useRef(false);
   const request = useRef<AbortController | null>(null);
   const list = useRef<HTMLOListElement>(null);
 
@@ -354,8 +294,50 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
       ?.scrollIntoView?.({ block: "nearest" });
   }, [versions, reference?.version, reference?.updated_at]);
 
+  function showVersion(row?: Revision) {
+    setGraph(undefined);
+    setSourceError("");
+    if (!row) return;
+    if (!visible?.includes(row)) setQuery("");
+    setOpen(revisionKey(row));
+    focus.current = true;
+  }
+
+  useEffect(() => {
+    if (!focus.current || graph) return;
+    focus.current = false;
+    const target = list.current?.querySelector<HTMLButtonElement>('.mt-summary[aria-expanded="true"]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, [open, graph]);
+
   const origin = id && first.get(id);
   const busy = !!pending;
+  if (graph && !reference) {
+    const head = graphHistory?.[0];
+    const selected = graphHistory?.find(row => row.version === graph.version && row.action !== "deleted") ??
+      graphHistory?.find(row => row.action !== "deleted");
+    const back = graph.direct ? onBack : () => showVersion(selected);
+    return <section className="sc-section pm-section mt" aria-label="记忆关系图" aria-busy={busy}>
+      <div className="pm-heading">
+        <button type="button" className="sc-icon-button" aria-label={graph.direct ? "返回项目记忆" : "返回时间线"}
+          disabled={pending === "source"} onClick={back}><ArrowLeftIcon /></button>
+        <div><h3>记忆关系图</h3><span className="pm-path" title={workspace}>{workspace}</span></div>
+        <button type="button" className="sc-icon-button" aria-label="刷新关系图" title="刷新关系图"
+          disabled={busy} onClick={() => void load()}><ReloadIcon /></button>
+      </div>
+      {error ? <p role="alert" className="pm-error">{error}</p>
+        : pending === "history" || !graphHistory ? <p role="status">正在读取版本历史…</p>
+        : !head || !selected ? <p role="status">这条记忆没有可查的版本。</p>
+        : <Suspense fallback={<p role="status">正在打开关系图…</p>}>
+          <MemoryGraph key={JSON.stringify([token, workspace, head.entry.id, head.entry.updated_at])}
+            token={token} workspace={workspace} history={graphHistory} selected={selected} busy={busy}
+            onVersion={version => { setGraph({ ...graph, version }); setSourceError(""); }}
+            onHistory={() => showVersion(selected)} onRefresh={() => void load()} sourceError={sourceError}
+            onSource={navigation ? openSource : undefined} />
+        </Suspense>}
+    </section>;
+  }
   const backLabel = reference ? "返回回答" : "返回项目记忆";
   return <section className="sc-section pm-section mt" aria-label={id ? "版本历史" : "项目记忆时间线"} aria-busy={busy}>
     <div className="pm-heading">
@@ -418,6 +400,11 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {expanded && !reference && !deleted && <button className="sc-button mt-graph" type="button" disabled={busy || !!error}
+            onClick={() => {
+              setGraph({ id: row.entry.id, version: row.version });
+              setPurge(""); setSourceError("");
+            }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&

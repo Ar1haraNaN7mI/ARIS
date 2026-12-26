@@ -1,0 +1,95 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { rpc } from "../api";
+import type { SessionEvent } from "../types";
+import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
+
+vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+const props = {
+  token: "local", workspace: "/reports", memoryId: "weekly", sessionId: "analyst",
+  turnId: "round", assistantId: "answer", disabled: false,
+};
+const at = "2026-12-25T14:15:16.400Z";
+const receipt = (id: string, turn_id = props.turnId): SessionEvent => ({
+  id, at, type: "model_receipt", turn_id, receipt: {
+    stage: "worker", call_id: id, attempt: 1, route: "primary", status: "success",
+    elapsed_ms: 80, kei_gateway: true, kei_request_id: id, assigned_model: "gpt-original",
+    usage: { model: "gpt-reply", requested_model: "gpt-original", reported_model: "gpt-reply",
+      protocol: "responses", request_id: id },
+  },
+});
+const answer: SessionEvent = { id: props.assistantId, at, type: "assistant_message", text: "已出报告。" };
+const trace: SessionEvent = { id: "trace", at, type: "memory_trace", assistant_id: answer.id, turn_id: props.turnId,
+  references: [{ id: props.memoryId, updated_at: at, provided: true, searched: false, cited: false }] };
+const session = { id: props.sessionId, cwd: props.workspace, events: [
+  receipt("different", "previous"), { id: props.turnId, type: "turn_start", at }, receipt("KEI7"),
+  receipt("KEI7"), answer, trace, receipt("KEI8"),
+] };
+const click = () => fireEvent.click(screen.getByRole("button", { name: "本轮模型回执" }));
+
+it("loads only the chosen session on demand, linking all attempts in the exact turn to KEI logs", async () => {
+  vi.mocked(rpc).mockResolvedValue({ session });
+  render(<MemoryTurnReceipts {...props} />);
+  expect(rpc).not.toHaveBeenCalled();
+  click();
+  expect(await screen.findByText(/整轮共 2 次请求 · 累计 160 ms/)).toBeTruthy();
+  expect(await screen.findByText(/2 次模型名有差异/)).toBeTruthy();
+  const links = await screen.findAllByRole<HTMLAnchorElement>("link", { name: "查看 KEI 日志" });
+  expect(links.map(a => new URL(a.href).searchParams.get("requestId"))).toEqual(["KEI7", "KEI8"]);
+  expect(screen.queryByText("different")).toBeNull();
+  expect(screen.queryByText(answer.text!)).toBeNull();
+  expect(rpc).toHaveBeenCalledExactlyOnceWith("local", "sessions/get", { id: "analyst" }, expect.any(AbortSignal));
+  click();
+  expect(screen.queryByText("KEI7")).toBeNull();
+});
+
+it.each([
+  { ...session, id: "other" },
+  { ...session, cwd: "/another" },
+  { ...session, events: [receipt("KEI7"), answer, { ...trace, turn_id: "past" }] },
+  { ...session, events: [receipt("KEI7"), answer, { ...trace, assistant_id: "other" }] },
+  { ...session, events: [receipt("KEI7"), answer, { ...trace, references: [{ ...trace.references![0], id: "other" }] }] },
+  { ...session, events: [receipt("KEI7"), { id: "past", type: "turn_start", at }, answer, trace] },
+  { ...session, events: [receipt("KEI7")] },
+])("rejects mismatched project, session, turn, trace or answer %#", async invalid => {
+  vi.mocked(rpc).mockResolvedValue({ session: invalid });
+  render(<MemoryTurnReceipts {...props} />);
+  click();
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryByText("KEI7")).toBeNull();
+});
+
+it("refreshes active or detached records without an answer anchor or a surviving turn start", async () => {
+  vi.mocked(rpc).mockRejectedValueOnce(new Error("读取失败"))
+    .mockResolvedValueOnce({ session: { ...session, events: [receipt("older", "older")] } })
+    .mockResolvedValueOnce({ session: { ...session, events: [receipt("KEI9")] } });
+  render(<MemoryTurnReceipts {...props} assistantId={undefined} />);
+  click();
+  expect(await screen.findByText("读取失败")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("刷新本轮回执"));
+  expect(await screen.findByText("这轮会话暂无可查的模型回执。")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("刷新本轮回执"));
+  expect(await screen.findByText("KEI9")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+it("aborts reads when collapsed or moved to another project, even if the old result arrives later", async () => {
+  const pending: ((value: unknown) => void)[] = [];
+  vi.mocked(rpc).mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+  const view = render(<MemoryTurnReceipts {...props} disabled />);
+  click();
+  expect(rpc).not.toHaveBeenCalled();
+  view.rerender(<MemoryTurnReceipts {...props} />);
+  click();
+  click();
+  expect(vi.mocked(rpc).mock.calls[0][3]?.aborted).toBe(true);
+  click();
+  view.rerender(<MemoryTurnReceipts {...props} workspace="/next" />);
+  expect(vi.mocked(rpc).mock.calls[1][3]?.aborted).toBe(true);
+  click();
+  await act(async () => pending[2]({ session: { ...session, cwd: "/next", events: [receipt("KEI10"), answer, trace] } }));
+  await act(async () => { pending[0]({ session }); pending[1]({ session }); });
+  expect(await screen.findByText("KEI10")).toBeTruthy();
+  expect(screen.queryByText("KEI7")).toBeNull();
+});

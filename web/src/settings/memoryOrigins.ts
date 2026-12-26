@@ -1,0 +1,73 @@
+import type { Destination } from "../ProjectSidebar";
+import type { Entry } from "./ProjectMemory";
+
+type Actor = {
+  kind: "user" | "agent" | "unknown";
+  via: "panel" | "cli" | "chat" | "team" | "legacy";
+  session_id?: string;
+  session_name?: string;
+  team_id?: string;
+  team_name?: string;
+  agent_id?: string;
+  agent_name?: string;
+  model?: string;
+  evidence?: {
+    kind: "decision" | "cowork_result";
+    tunnel_id: string; message_id: string; related_id: string;
+    topic: string; from_name: string; to_name: string; at: string;
+  };
+};
+export type Revision = {
+  entry: Entry;
+  version: number;
+  action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
+  actor: Actor;
+  restored_from?: number;
+};
+
+const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
+
+export function byline(actor: Actor) {
+  if (actor.via === "legacy") return "旧版未记录创建会话和智能体";
+  const agent = actor.agent_name || actor.agent_id;
+  const who = actor.kind === "user" ? "用户" : actor.kind === "agent" ? agent || "智能体" : "来源未知";
+  const where = actor.team_name || actor.team_id || actor.session_name || actor.session_id;
+  if (actor.evidence) {
+    const action = actor.kind === "user" ? "用户保存" : actor.kind === "agent" ? "智能体引用" : "来源未知";
+    const kind = actor.evidence.kind === "decision" ? "双方确认的决定" : "协作交付";
+    return [action, actor.kind === "agent" && agent, kind, actor.evidence.topic, where, actor.model].filter(Boolean).join(" · ");
+  }
+  return [who, channels[actor.via], where, actor.kind === "user" && agent ? "发给 " + agent : "", actor.model]
+    .filter(Boolean).join(" · ");
+}
+
+export function sourceTarget(actor: Actor): Destination | undefined {
+  if (actor.evidence) {
+    if (!actor.team_id) return;
+    const evidence = actor.evidence;
+    return { kind: "team", id: actor.team_id, origin: {
+      session: actor.session_id, agent: actor.agent_id, evidence: evidence.kind,
+      tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id,
+    } };
+  }
+  if (actor.via === "team" && actor.team_id) {
+    return { kind: "team", id: actor.team_id, origin: { session: actor.session_id, agent: actor.agent_id } };
+  }
+  if (actor.via === "chat" && actor.session_id) {
+    return { kind: "chat", id: actor.session_id, origin: { session: actor.session_id } };
+  }
+}
+
+// Follow only earlier revisions of this note. The rollback itself belongs
+// to the user, while its verbatim text may originate in an agent exchange.
+export function contentOrigin(row: Revision, earlier: Revision[]) {
+  if (row.action !== "rollback") return row;
+  const byVersion = new Map(earlier.map(item => [item.version, item]));
+  let source = row;
+  while (source.action === "rollback" && source.restored_from && source.restored_from < source.version) {
+    const target = byVersion.get(source.restored_from);
+    if (!target || target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
+    source = target;
+  }
+  return source;
+}

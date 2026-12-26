@@ -1,0 +1,223 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { rpc } from "../api";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { ProjectMemory } from "./ProjectMemory";
+
+vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+const workspace = "/research";
+const at = "2026-12-20T08:30:00.000000001Z";
+const entry = { id: "note", title: "统计范围", content: "按签约日统计", source: "user", updated_at: at };
+const initial = { workspace, entries: [entry], generate: true, inject: true };
+const evidence = { kind: "decision", tunnel_id: "audit", topic: "如何统计订单", from_name: "运营",
+  to_name: "核验", message_id: "proposal", related_id: "approval", at };
+const user = { kind: "user", via: "panel" };
+const created = { version: 1, action: "created", entry: { ...entry, updated_at: "2026-12-17T00:07:02Z" },
+  actor: { ...user, via: "team", team_id: "original", team_name: "指标核对", session_id: "a",
+    agent_id: "ops", agent_name: "运营", evidence } };
+const edited = { version: 2, action: "edited", actor: user, entry: { ...entry, title: "统计时间",
+  content: "按回款日统计", updated_at: "2026-12-18T00:07:02Z" } };
+const restored = { version: 3, action: "rollback", restored_from: 1, actor: user,
+  entry: { ...entry, updated_at: "2026-12-19T00:07:02Z" } };
+const current = { ...restored, version: 4, restored_from: 3, entry };
+const history = { workspace, versions: [current, restored, edited, created] };
+const delivery = { kind: "team", id: "sales", name: "华南销售", session_id: "s1", agent_id: "writer",
+  agent_name: "分析师", turn_id: "turn", assistant_id: "answer", at, archived: false, model_id: "sales-engine",
+  active: false, version: 4, provided: false, searched: true, cited: true, delivery: true };
+const old = { ...delivery, version: 1, provided: true, searched: false, cited: false, delivery: false };
+const second = { ...delivery, id: "research", session_id: "s2", name: "区域调研", cited: false, delivery: false };
+const anotherTurn = { ...second, turn_id: "followup", assistant_id: "reply" };
+const standalone = { kind: "chat", id: "q", name: "普通对话", version: 4, session_id: "q", turn_id: "turn",
+  assistant_id: "answer", archived: true, at, provided: true, delivery: false, searched: false, cited: false, active: false };
+const admin = { ...second, session_id: "admin-session", agent_id: undefined, agent_name: "管理员",
+  assistant_id: undefined, active: true, provided: true, searched: false };
+const impact = { workspace, id: entry.id, latest_version: 4, latest_updated_at: at, deleted: false, incomplete: false,
+  rows: [old, delivery, second, anotherTurn, standalone, admin] };
+const changeVersion = (version: number) =>
+  fireEvent.change(screen.getByLabelText("关系图版本"), { target: { value: String(version) } });
+const node = (name: RegExp) => within(screen.getByRole("group", { name: "来源、记忆版本与接收者" }))
+  .getByRole("button", { name });
+const activity = () => Array.from(document.querySelectorAll<HTMLElement>(".mi-row"));
+async function start(records: unknown = impact) {
+  const open = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce(history).mockResolvedValueOnce(records);
+  const view = render(<MemoryNavigation.Provider value={{ busy: false, open }}>
+    <ProjectMemory token="token" workspace={workspace} />
+  </MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText(entry.title));
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "关系图" }));
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+  expect(rpc).toHaveBeenNthCalledWith(2, "token", "projectMemory/history", { id: entry.id }, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenNthCalledWith(3, "token", "projectMemory/impact", { id: entry.id }, expect.any(AbortSignal));
+  return { open, view };
+}
+
+it("separates same-name roles across teams, keeps independent Admin and chat branches, and links each version exactly", async () => {
+  const { open } = await start();
+  expect(await screen.findByText("4 个接收会话 · 5 条记录")).toBeTruthy();
+  expect(node(/管理员.*区域调研/).textContent).toContain("执行中");
+  expect(node(/普通对话/).textContent).toContain("已归档");
+  expect(node(/分析师.*华南销售/).textContent).toContain("明确引用 1");
+  fireEvent.click(node(/分析师.*区域调研/));
+  expect(activity()).toHaveLength(2);
+  expect(screen.getByText("1 个接收会话 · 2 条记录")).toBeTruthy();
+  expect(screen.queryByText("查看最终稿")).toBeNull();
+  fireEvent.click(screen.getByText("重置筛选"));
+  fireEvent.change(screen.getByLabelText("筛选关系记录"), { target: { value: "delivery" } });
+  expect(activity()).toHaveLength(1);
+  expect(within(activity()[0]).getByText("明确引用")).toBeTruthy();
+  changeVersion(1);
+  expect(activity()).toHaveLength(1);
+  expect(within(activity()[0]).getByText("系统提供")).toBeTruthy();
+  expect(within(activity()[0]).queryByText("明确引用")).toBeNull();
+  expect(screen.queryByText("查看最终稿")).toBeNull();
+  changeVersion(2);
+  expect(screen.getByText("本版暂无接收记录")).toBeTruthy();
+  expect(screen.queryByText(evidence.topic)).toBeNull();
+  changeVersion(4);
+  expect(rpc).toHaveBeenCalledTimes(3);
+  fireEvent.change(screen.getByLabelText("搜索接收者"), { target: { value: "s1" } });
+  vi.mocked(rpc).mockResolvedValueOnce({ conversations: [delivery] });
+  fireEvent.click(screen.getByText("查看回答"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", workspace,
+    { kind: "team", id: "sales", origin: { session: "s1", agent: "writer", assistant: "answer" } },
+    undefined, expect.any(AbortSignal)));
+});
+
+it("traces nested rollbacks to a confirmed decision, verifies both participants and returns to the selected version", async () => {
+  const { open } = await start();
+  expect(await screen.findByText("运营 ⇄ 核验")).toBeTruthy();
+  expect(screen.getByText("用户 · 项目记忆面板 · 回滚至 v3")).toBeTruthy();
+  const directory = { conversations: [{ id: "original", kind: "team" }] };
+  const thread = { id: "audit", decision: { proposal_id: "proposal" }, messages: [
+    { kind: "proposal", id: "proposal", from: "a", to: "b" },
+    { kind: "accept", id: "approval", from: "b", to: "a", reply_to: "proposal" },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce(directory).mockResolvedValueOnce({ team: { id: "original", tunnels: [] } })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ team: { id: "original", tunnels: [thread] } });
+  fireEvent.click(screen.getByText("查看协作原文"));
+  expect(await screen.findByText(/找不到对应的协作通道/)).toBeTruthy();
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("查看协作原文"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", workspace,
+    { kind: "team", id: "original", origin: { session: "a", agent: "ops", evidence: "decision",
+      tunnel: "audit", message: "proposal", related: "approval" } }, undefined, expect.any(AbortSignal)));
+  changeVersion(2);
+  fireEvent.click(screen.getByText("查看本版与历史"));
+  const selected = screen.getByText("v2").closest("button")!;
+  expect(selected.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(selected);
+  expect(screen.getByText("回滚到 v2")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(7);
+});
+
+it("opens a retained publication even when its answer has been compacted", async () => {
+  await start({ ...impact, rows: [{ ...delivery, assistant_id: undefined }] });
+  const pointer = { id: entry.id, version: 4, team_id: "sales", agent_id: "writer", session_id: "s1", turn_id: "turn" };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...pointer, at, workspace, text: "保留下来的最终成果" });
+  fireEvent.click(await screen.findByText("查看最终稿"));
+  expect(await screen.findByText("保留下来的最终成果")).toBeTruthy();
+  expect(screen.queryByText("查看回答")).toBeNull();
+  expect(rpc).toHaveBeenLastCalledWith("token", "projectMemory/delivery", pointer, expect.any(AbortSignal));
+});
+
+it("reveals only the selected session's turn receipts and verifies the memory's exact revision", async () => {
+  await start({ ...impact, rows: [delivery, old] });
+  const session = { id: "s1", cwd: workspace, events: [
+    { id: "turn", type: "turn_start", at },
+    { type: "model_receipt", id: "event", turn_id: "turn", at, receipt: {
+      call_id: "call", status: "success", attempt: 1, elapsed_ms: 80, stage: "worker", route: "primary",
+      assigned_model: "sales-engine", kei_gateway: true, kei_request_id: "keilog4",
+      usage: { protocol: "responses", requested_model: "sales-engine", reported_model: "observed", request_id: "keilog4" },
+    } },
+    { type: "assistant_message", id: "answer", text: "回答", at },
+    { type: "memory_trace", id: "trace", turn_id: "turn", assistant_id: "answer", at,
+      references: [{ id: entry.id, updated_at: at, searched: true, cited: true, provided: false }] },
+  ] };
+  vi.mocked(rpc).mockResolvedValue({ session });
+  fireEvent.click(await screen.findByText("本轮模型回执"));
+  const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "查看 KEI 日志" });
+  expect(new URL(link.href).searchParams.get("requestId")).toBe("keilog4");
+  expect(rpc).toHaveBeenLastCalledWith("token", "sessions/get", { id: "s1" }, expect.any(AbortSignal));
+  changeVersion(1);
+  expect(screen.queryByText("observed")).toBeNull();
+  fireEvent.click(screen.getByText("本轮模型回执"));
+  expect(await screen.findByText(/无法核对这轮请求/)).toBeTruthy();
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it.each([
+  { latest_version: 5 }, { latest_updated_at: "2026-12-20T08:30:00.000000002Z" },
+  { deleted: true }, { workspace: "/elsewhere" }, { id: "other" },
+])("prevents a graph from combining different snapshots %#", async mismatch => {
+  await start({ ...impact, ...mismatch });
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.queryByText(evidence.topic)).toBeNull();
+  expect(activity()).toHaveLength(0);
+  vi.mocked(rpc).mockResolvedValueOnce(history).mockResolvedValueOnce({ ...impact, incomplete: true });
+  fireEvent.click(screen.getByText("重新读取"));
+  expect(await screen.findByText(/部分记录未能读取/)).toBeTruthy();
+  expect(activity()).toHaveLength(5);
+});
+
+it("cancels a late impact scan on project changes", async () => {
+  let finish!: (v: unknown) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const { view } = await start(pending);
+  const signal = vi.mocked(rpc).mock.calls[2][3];
+  vi.mocked(rpc).mockResolvedValueOnce({ ...initial, workspace: "/other", entries: [] });
+  view.rerender(<ProjectMemory token="token" workspace="/other" />);
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish(impact));
+  expect(screen.queryByText(evidence.topic)).toBeNull();
+  expect(screen.queryByText(delivery.name)).toBeNull();
+});
+
+it("keeps a deleted note's graph separate from identically numbered versions in the full timeline", async () => {
+  const deletion = { ...current, action: "deleted", version: 5,
+    entry: { ...entry, updated_at: "2026-12-21T08:30:00Z" } };
+  const unrelated = { ...created, entry: { ...entry, id: "other", title: "其他项目规范" }, actor: user };
+  const proposal = { ...created, actor: { ...created.actor, evidence: {
+    ...evidence, kind: "cowork_result", topic: "核对交付口径",
+  } } };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...initial, entries: [] })
+    .mockResolvedValueOnce({ workspace, versions: [deletion, current, restored, edited, unrelated, proposal] })
+    .mockResolvedValueOnce({ ...impact, latest_version: 5, latest_updated_at: deletion.entry.updated_at, deleted: true });
+  render(<ProjectMemory workspace={workspace} token="token" />);
+  fireEvent.click(await screen.findByText("时间线", { selector: "button:enabled" }));
+  fireEvent.change(await screen.findByLabelText("搜索记忆历史"), { target: { value: "核对交付口径" } });
+  fireEvent.click(await screen.findByText("创建"));
+  fireEvent.click(screen.getByRole("button", { name: "查看 v1 关系图" }));
+  expect(await screen.findByText("这条记忆已删除，仅显示删除前的记录。")).toBeTruthy();
+  expect(screen.getByText("运营 → 核验")).toBeTruthy();
+  const versions = screen.getByLabelText<HTMLSelectElement>("关系图版本");
+  expect(Array.from(versions.options, option => option.value)).toEqual(["4", "3", "2", "1"]);
+  expect(versions.value).toBe("1");
+  expect(screen.queryByText(/其他项目规范/)).toBeNull();
+  changeVersion(2);
+  fireEvent.click(screen.getByRole("button", { name: "返回时间线" }));
+  expect(screen.getByLabelText<HTMLInputElement>("搜索记忆历史").value).toBe("");
+  expect(screen.getByText("v2").closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+it("can inspect additional recipients without losing records with a repeated role name", async () => {
+  const rows = Array.from({ length: 13 }, (_, n) => ({
+    ...second, id: "team-" + n, name: "调研 " + n, session_id: "session-" + n, model_id: "model-" + n,
+  }));
+  await start({ ...impact, rows });
+  expect(await screen.findByText("13 个接收会话 · 13 条记录")).toBeTruthy();
+  expect(activity()).toHaveLength(5);
+  fireEvent.click(screen.getByText("更多接收者（剩余 8）"));
+  fireEvent.click(screen.getByText("更多接收者（剩余 3）"));
+  fireEvent.click(node(/调研 12/));
+  expect(activity()).toHaveLength(1);
+  expect(within(activity()[0]).getByText("指派模型 model-12")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("搜索接收者"), { target: { value: "model-6" } });
+  expect(activity()).toHaveLength(1);
+  expect(within(activity()[0]).getByText("调研 6")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});

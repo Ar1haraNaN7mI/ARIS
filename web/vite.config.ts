@@ -4,6 +4,17 @@ import react from "@vitejs/plugin-react";
 const backend = "http://127.0.0.1:8770";
 export default defineConfig({
   plugins: [react()],
+  // Keep the UI runtime independent of feature chunks. The memory map and
+  // per-request details must remain on demand in both chat and team views.
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "react-runtime", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

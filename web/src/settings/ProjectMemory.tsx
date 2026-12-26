@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ActivityLogIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
-  Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
+  MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
@@ -110,7 +110,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState("");
-  const [timeline, setTimeline] = useState<{ id?: string }>();
+  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean }>();
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
@@ -201,13 +201,13 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     });
   }
 
-  function openTimeline(id?: string) {
+  function openTimeline(id?: string, graph = false) {
     clearStatus();
     setRemove(undefined);
-    setTimeline({ id });
+    setTimeline({ id, graph });
   }
 
-  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id}
+  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     onBack={() => setTimeline(undefined)}
     onUpdate={(result, restored) => {
       setSnapshot(result);
@@ -336,8 +336,10 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                   </div>
                 ) : (
                   <div className="pm-actions">
-                    <button className="sc-button pm-history" type="button" disabled={!!pending}
+                    <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => openTimeline(row.id)}><CounterClockwiseClockIcon />版本历史</button>
+                    <button className="sc-button pm-history" type="button" disabled={!!pending}
+                      onClick={() => openTimeline(row.id, true)}><MixIcon />关系图</button>
                     <button className="sc-button" type="button" disabled={!!pending} onClick={() => {
                       clearStatus();
                       const { id, title, content, updated_at } = row;

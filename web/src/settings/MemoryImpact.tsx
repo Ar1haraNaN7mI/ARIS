@@ -5,10 +5,11 @@ import {
 import { errorText, rpc } from "../api";
 import type { Destination } from "../ProjectSidebar";
 import { MemoryNavigation } from "./MemoryNavigation";
+import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import type { Entry } from "./ProjectMemory";
 import "./memory-impact.css";
 
-type ImpactRow = {
+export type ImpactRow = {
   version: number; at: string;
   kind: "team" | "chat"; id: string; name: string; archived: boolean;
   session_id: string; agent_id?: string; agent_name?: string; model_id?: string;
@@ -35,7 +36,7 @@ const pageSize = 6;
 
 // One answer can receive a version automatically, then retrieve a newer one.
 // Count the answer once, but never attribute one version's evidence to another.
-function groupRows(rows: ImpactRow[]) {
+export function groupRows(rows: ImpactRow[]) {
   const groups = new Map<string, ImpactRow[]>();
   for (const row of rows) {
     const key = JSON.stringify([row.kind, row.id, row.agent_id, row.session_id, row.turn_id, row.assistant_id, row.active]);
@@ -102,8 +103,8 @@ function DeliveryPreview({ token, workspace, pointer }: Pick<Props, "token" | "w
   </div>;
 }
 
-function Row({ rows, onOpen, disabled, token, workspace, current }: Pick<Props, "token" | "workspace" | "current"> & {
-  rows: ImpactRow[]; onOpen?: () => void; disabled: boolean;
+export function MemoryActivity({ rows, onOpen, disabled, token, workspace, current, stamp }: Pick<Props, "token" | "workspace" | "current"> & {
+  rows: ImpactRow[]; onOpen?: () => void; disabled: boolean; stamp?: string;
 }) {
   const [row] = rows;
   const at = new Date(row.at);
@@ -132,6 +133,9 @@ function Row({ rows, onOpen, disabled, token, workspace, current }: Pick<Props, 
         id: current.id, version: delivery.version, team_id: delivery.id, agent_id: delivery.agent_id,
         session_id: delivery.session_id, turn_id: delivery.turn_id,
       }} />}
+      {!row.archived && row.session_id && row.turn_id && <MemoryTurnReceipts
+        token={token} workspace={workspace} sessionId={row.session_id} turnId={row.turn_id}
+        assistantId={row.assistant_id} memoryId={current.id} updatedAt={stamp} disabled={disabled} />}
     </div>
     {onOpen && !row.archived && <button type="button" className="sc-button" disabled={disabled}
       onClick={onOpen}>{label}<ArrowTopRightIcon aria-hidden="true" /></button>}
@@ -143,19 +147,19 @@ export function MemoryImpact(props: Props) {
   return <Disclosure key={JSON.stringify([token, workspace, current.id, current.updated_at, version])} {...props} />;
 }
 
-function Disclosure({ token, workspace, current, version, busy, dirty, hint, onRefresh }: Props) {
+// Both list and map are keyed by project, entry and head revision. Cancel
+// in-flight reads when that identity changes, including an open conversation.
+export function useMemoryImpact({ token, workspace, current, busy, dirty }: Omit<Props, "onRefresh">, auto = false) {
   const navigation = useContext(MemoryNavigation);
-  const [open, setOpen] = useState(false);
   const [data, setData] = useState<Impact & { checkedAt: Date }>();
   const [failure, setFailure] = useState("");
   const [stale, setStale] = useState(false);
   const [jumping, setJumping] = useState(false);
-  const [selection, setSelection] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(pageSize);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (auto) void scan();
+    return () => { request.current?.abort(); request.current = null; };
+  }, [auto, token, workspace, current.id, current.updated_at]);
   // The user can start editing while a conversation check or open is in flight.
   // Abort just that navigation. An impact scan never replaces the editor.
   useLayoutEffect(() => {
@@ -173,7 +177,6 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
     setData(undefined);
     setFailure("");
     setStale(false);
-    setLimit(pageSize);
     try {
       const result = await rpc<Impact>(token, "projectMemory/impact", { id: current.id }, controller.signal);
       if (controller.signal.aborted) return;
@@ -191,18 +194,12 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
     }
   }
 
-  function toggle() {
-    setOpen(!open);
-    if (!open) void scan();
-    else {
-      request.current?.abort();
-      request.current = null;
-      setData(undefined);
-      setFailure("");
-      setSelection("");
-      setFilter("all");
-      setQuery("");
-    }
+  function clear() {
+    request.current?.abort();
+    request.current = null;
+    setData(undefined);
+    setFailure("");
+    setStale(false);
   }
 
   async function jump(row: ImpactRow) {
@@ -231,6 +228,32 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
     }
   }
 
+  const locked = busy || jumping || !!navigation?.busy;
+  return { data, failure, stale, locked, scan, clear, jump: navigation ? jump : undefined };
+}
+
+function Disclosure(props: Props) {
+  const { token, workspace, current, version, dirty, hint, onRefresh } = props;
+  const { data, failure, stale, locked, scan, clear, jump } = useMemoryImpact(props);
+  const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(pageSize);
+  function refresh() {
+    setLimit(pageSize);
+    void scan();
+  }
+  function toggle() {
+    setOpen(!open);
+    if (!open) refresh();
+    else {
+      clear();
+      setSelection("");
+      setFilter("all");
+      setQuery("");
+    }
+  }
   const selected = selection || String(version ?? (data?.deleted ? "all" : data?.latest_version));
   const choices = useMemo(() => {
     const versions = new Set(data?.rows.map(row => row.version));
@@ -247,7 +270,6 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
       .some(text => text?.toLocaleLowerCase().includes(term)))) ?? []), [data, filter, selected, term]);
   const conversations = new Set(groups.map(([, [row]]) => row.kind + ":" + row.id));
   const agents = new Set(groups.flatMap(([, [row]]) => row.agent_id || row.agent_name ? [row.session_id] : []));
-  const locked = busy || jumping || !!navigation?.busy;
   const loading = open && !failure && !stale && !data;
   return <div className="mi">
     <button className="mi-toggle" type="button" aria-label="影响范围" aria-expanded={open} onClick={toggle} disabled={locked}>
@@ -278,7 +300,7 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
             onChange={event => { setQuery(event.target.value); setLimit(pageSize); }}
             onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />}
           <button type="button" className="sc-icon-button" aria-label="刷新影响范围" title="刷新影响范围"
-            disabled={locked} onClick={scan}><ReloadIcon /></button>
+            disabled={locked} onClick={refresh}><ReloadIcon /></button>
         </div>
         {active > 0 && <button type="button" disabled={locked} className="mi-live"
           onClick={() => { setSelection("all"); setFilter("active"); setQuery(""); setLimit(pageSize); }}>
@@ -290,9 +312,10 @@ function Disclosure({ token, workspace, current, version, busy, dirty, hint, onR
             {agents.size > 0 && <> · {agents.size} 位智能体</>} · {groups.length} 条记录
           </div>
           {dirty && <div className="mi-warning">请先保存或取消编辑，再打开会话，以免丢失草稿。</div>}
-          {groups.slice(0, limit).map(([key, rows]) => <Row key={JSON.stringify([key, selected, filter, query])}
+          {groups.slice(0, limit).map(([key, rows]) => <MemoryActivity key={JSON.stringify([key, selected, filter, query])}
             token={token} workspace={workspace} current={current} rows={rows}
-            disabled={locked || !!dirty} onOpen={navigation ? () => void jump(rows[0]) : undefined} />)}
+            stamp={rows.some(row => row.version === data.latest_version) ? current.updated_at : undefined}
+            disabled={locked || !!dirty} onOpen={jump ? () => void jump(rows[0]) : undefined} />)}
           {groups.length > limit && <button type="button" className="sc-button" onClick={() => setLimit(limit + pageSize)}>
             查看更多（剩余 {groups.length - limit} 条）</button>}
           {groups.some(([, [row]]) => row.archived) && <div>已归档会话可从项目侧栏恢复。</div>}

@@ -1,0 +1,20 @@
+.mi-turn { min-width: 0; margin-top: 4px; }
+.mi-turn .mi-toggle { padding-left: 0; }
+.mi-turn .rc-receipts {
+  --ink: var(--sc-text);
+  --muted: var(--sc-muted);
+  --line: var(--sc-line);
+  --paper: var(--sc-field);
+  --soft: var(--sc-hover);
+  padding: 6px 8px;
+  margin: 4px 0;
+  background: var(--sc-nav);
+  border-radius: 6px;
+}
+.mi-turn-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mi-turn .rc-detail { padding-left: 7px; margin-bottom: 0; }
+.mi-turn .rc-detail ol { max-height: min(28dvh, 290px); }
+.mi-turn .rc-detail .rc-attempt { padding: 5px 0; }
+.mi-turn .rc-detail .rc-attempt::before { content: none; }
+.mi-turn .rc-models > div { display: flex; gap: 6px; flex: 1 1 100%; }
+.mi-turn .rc-models dt { flex: none; }
