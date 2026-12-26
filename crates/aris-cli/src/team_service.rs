@@ -33,6 +33,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
     Ok(match method {
         "kei/import/start" => crate::kei_import::start(&runtime)?,
         "kei/import/status" => crate::kei_import::status(&runtime),
+        "kei/import/cancel" => crate::kei_import::cancel(&runtime, string(params, "import_id")?)?,
         "templates/list" => json!({"templates":aris_core::templates::list(&runtime.outer_home)?}),
         "templates/save" => {
             json!({"template":aris_core::templates::save(&runtime.outer_home,serde_json::from_value(params.get("template").cloned().context("template is required")?)?)?})
@@ -77,7 +78,8 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 .await?;
             // Bind explicit user declarations before the next worker turn.
             // Never interpret a generated worker brief as a user-authored note.
-            let receipt = runtime.remember_declaration(message);
+            let actor = aris_core::project_memory::Actor::user_team(&team, agent);
+            let receipt = runtime.remember_declaration_as(message, actor);
             if matches!(team.status.as_str(), "running" | "cancelling") {
                 json!({"accepted":true,"team":team,"project_memory_receipt":receipt})
             } else {

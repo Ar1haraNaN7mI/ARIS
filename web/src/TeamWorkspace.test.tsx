@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { TeamWorkspace } from "./TeamWorkspace";
 import { rpc } from "./api";
+import { lastConversation } from "./workspaceConversations";
 import type { Team, TeamAgent } from "./teamTypes";
 
 const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, harness: vi.fn(), admin: vi.fn(), message: vi.fn(), run: vi.fn(), create: vi.fn(), select: vi.fn() }));
@@ -11,6 +12,9 @@ vi.mock("./useTeamActivity", () => ({ useTeamActivity: () => ({ sessions: {}, ap
 vi.mock("./api", () => ({ rpc: vi.fn().mockResolvedValue({ templates: [] }) }));
 vi.mock("./SettingsCenter", () => ({ SettingsCenter: () => null }));
 vi.mock("./WorkspaceTrajectory", () => ({ WorkspaceTrajectory: () => null }));
+// Keep cold Markdown module transformation outside the DOM assertion clock.
+// Render the real lazy transcript in every test, including source navigation.
+beforeAll(async () => { await import("./ProcessChat"); });
 const worker: TeamAgent = { id: "research", name: "Research", profile_id: "astra", role: "research", prompt: "", files: [], depends_on: [], status: "completed", session_id: "worker-session" };
 const base: Team = { id: "t", name: "Question", goal: "Original", created_at: "2026-11-19T00:00:00Z", status: "completed", agents: [worker], files: [], handoffs: [], events: [], checkpoints: [] };
 beforeEach(() => {
@@ -33,6 +37,21 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("follows a memory source to the original session, never a reused worker ID", async () => {
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
+    initialOrigin={{ session: worker.session_id!, agent: worker.id }} />);
+  const composer = await screen.findByLabelText("发送给 Research");
+  fireEvent.change(composer, { target: { value: "draft" } });
+  view.unmount();
+  const missing = render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
+    initialOrigin={{ session: "old-worker-session", agent: worker.id }} />);
+  await waitFor(() => expect(lastConversation("/workspace")).toEqual({ team: base.id, agent: "overview" }));
+  expect(screen.queryByLabelText("发送给 Research")).toBeNull();
+  missing.unmount();
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
+    initialOrigin={{ session: worker.session_id!, agent: worker.id }} />);
+  expect((await screen.findByLabelText("发送给 Research") as HTMLTextAreaElement).value).toBe("draft");
+});
 it("restores the main conversation when its controller is stored separately from workers", async () => {
   const team: Team = { ...base, admin: {
     session_id: "admin-session", profile_id: "astra", model_id: "actual-astra", family: "gpt", phase: "delegated", response: "Review assigned",

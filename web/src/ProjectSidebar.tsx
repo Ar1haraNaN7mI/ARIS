@@ -11,12 +11,12 @@ import { ConversationMenu } from "./ConversationMenu";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
-export type Destination = { kind: Kind; id?: string | null };
+export type Destination = { kind: Kind; id?: string | null; origin?: { session?: string; agent?: string } };
 export type ProjectNavigation = {
   busy: boolean;
   expanded: Record<string, boolean>;
   setExpanded: Dispatch<SetStateAction<Record<string, boolean>>>;
-  open: (token: string, path: string, target?: Destination, name?: string) => Promise<void>;
+  open: (token: string, path: string, target?: Destination, name?: string, signal?: AbortSignal) => Promise<void>;
 };
 type Project = { path: string; name: string; parent: string; available: boolean };
 type Entry = {

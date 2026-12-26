@@ -3,9 +3,13 @@ use super::{
     run_headless, Cli,
 };
 use anyhow::{Context, Result};
-use aris_core::projects;
+use aris_core::{
+    project_memory::{Actor, ProjectMemory, Revision},
+    projects,
+};
 use aris_tui::{run_tui, TuiOptions};
 use clap::Subcommand;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
@@ -119,6 +123,26 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
+    /// Show the project timeline or every version of one note, including deleted notes
+    #[command(visible_alias = "timeline")]
+    History {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a historical version as a new user-owned revision
+    Rollback {
+        id: String,
+        #[arg(value_parser = clap::value_parser!(u64).range(1..))]
+        version: u64,
+    },
+    /// Permanently erase the version history of a deleted note
+    Purge {
+        id: String,
+        /// Confirm the irreversible removal of all versions
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show the latest project memory review, including reversible merges
     Review {
         #[arg(long)]
@@ -139,13 +163,108 @@ pub enum MemoryCmd {
         #[arg(long)]
         id: Option<String>,
     },
-    /// Delete a single note by its exact ID
+    /// Delete a note by its exact ID, keeping its history for recovery
     Delete { id: String },
+}
+
+fn actor_line(actor: &Actor) -> String {
+    let who = match actor.kind.as_str() {
+        "user" => "用户",
+        "agent" => "智能体",
+        _ => "操作者未知",
+    };
+    let via = match actor.via.as_str() {
+        "panel" => "项目记忆面板",
+        "cli" => "命令行",
+        "chat" => "独立聊天",
+        "team" => "协作会话",
+        _ => "旧版未记录来源",
+    };
+    let mut parts = vec![who.to_owned(), via.to_owned()];
+    let mut add = |label: &str, name: Option<&str>, id: Option<&str>| match (name, id) {
+        (Some(name), Some(id)) if name != id => parts.push(format!("{label} {name} ({id})")),
+        (Some(value), _) | (_, Some(value)) => parts.push(format!("{label} {value}")),
+        _ => {}
+    };
+    add("团队", actor.team_name.as_deref(), actor.team_id.as_deref());
+    add(
+        "会话",
+        actor.session_name.as_deref(),
+        actor.session_id.as_deref(),
+    );
+    add(
+        if actor.kind == "user" {
+            "对话对象"
+        } else {
+            "角色"
+        },
+        actor.agent_name.as_deref(),
+        actor.agent_id.as_deref(),
+    );
+    add("模型", actor.model.as_deref(), None);
+    parts.join(" · ")
+}
+
+fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
+    if versions.is_empty() {
+        writeln!(out, "暂无项目记忆历史。")?;
+    }
+    // The project timeline interleaves revisions of different notes.
+    let by_version: std::collections::HashMap<_, _> = versions
+        .iter()
+        .map(|v| ((v.entry.id.as_str(), v.version), v))
+        .collect();
+    for v in versions {
+        let note = &v.entry;
+        let action = match v.action.as_str() {
+            "created" => "创建",
+            "edited" => "修改",
+            "confirmed" => "用户确认",
+            "deleted" => "删除（可恢复）",
+            "rollback" => "回滚",
+            "legacy" => "旧版快照",
+            other => other,
+        };
+        let target = v
+            .restored_from
+            .map(|n| format!("至 v{n}"))
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "{}  {}  v{}  {action}{target}",
+            note.updated_at.to_rfc3339(),
+            note.id,
+            v.version
+        )?;
+        writeln!(out, "{}", actor_line(&v.actor))?;
+        let previous = by_version.get(&(note.id.as_str(), v.version.saturating_sub(1)));
+        if let Some(prev) = previous.filter(|p| p.entry.title != note.title) {
+            writeln!(out, "原标题  {}", prev.entry.title)?;
+        }
+        writeln!(out, "标题    {}", note.title)?;
+        match previous {
+            Some(prev) if prev.entry.content != note.content => {
+                writeln!(
+                    out,
+                    "修改前\n{}\n修改后\n{}",
+                    prev.entry.content, note.content
+                )?;
+            }
+            Some(_) if v.action != "rollback" => writeln!(out, "正文未变")?,
+            _ => writeln!(out, "正文\n{}", note.content)?,
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let home = load_app_config(workspace, cli.config.as_ref())?.resolve_outer_home()?;
-    let store = aris_core::project_memory::ProjectMemory::open(&home, workspace)?;
+    let store = ProjectMemory::open(&home, workspace)?;
+    run_memory(&store, action)
+}
+
+fn run_memory(store: &ProjectMemory, action: MemoryCmd) -> Result<()> {
     let revision = |id: &str| -> Result<String> {
         let entry = store
             .list()?
@@ -154,7 +273,36 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
             .context("此项目中未找到该记忆，请使用 aris memory list 查看完整 ID")?;
         Ok(entry.updated_at.to_rfc3339())
     };
+    let latest = |id: &str| -> Result<String> {
+        let history = store.history(Some(id))?;
+        let head = history
+            .first()
+            .context("找不到这条记忆的历史，请用 aris memory history 查看完整 ID")?;
+        Ok(head.entry.updated_at.to_rfc3339())
+    };
     match action {
+        MemoryCmd::History { id, json } => {
+            let versions = store.history(id.as_deref())?;
+            let mut out = std::io::stdout().lock();
+            if json {
+                serde_json::to_writer(&mut out, &versions)?;
+                writeln!(out)?;
+            } else {
+                write_history(out, &versions)?;
+            }
+        }
+        MemoryCmd::Rollback { id, version } => {
+            let entry = store.rollback(&id, version, &latest(&id)?, Actor::user("cli"))?;
+            println!("已将 {} 回滚至 v{version}，历史版本已保留。", entry.title);
+        }
+        MemoryCmd::Purge { id, yes } => {
+            anyhow::ensure!(
+                yes,
+                "永久清除将移除这条记忆的全部版本，无法恢复。请添加 --yes 确认。"
+            );
+            store.purge(&id, &latest(&id)?)?;
+            println!("已永久清除 {id} 的全部记忆版本。");
+        }
         MemoryCmd::Review { json } => {
             let (entries, review) = store.review_snapshot()?;
             if json {
@@ -209,12 +357,17 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
         }
         MemoryCmd::Save { title, content, id } => {
             let time = id.as_deref().map(revision).transpose()?;
-            let note = store.save(&title, &content, id.as_deref().zip(time.as_deref()))?;
+            let note = store.save_as(
+                &title,
+                &content,
+                id.as_deref().zip(time.as_deref()),
+                Actor::user("cli"),
+            )?;
             println!("已保存 {}  {}", note.id, note.title);
         }
         MemoryCmd::Delete { id } => {
-            store.delete(&id, &revision(&id)?)?;
-            println!("已删除 {id}");
+            store.delete_as(&id, &revision(&id)?, Actor::user("cli"))?;
+            println!("已删除 {id}。用 aris memory history {id} 查看历史，使用 aris memory rollback {id} <版本号> 恢复。");
         }
     }
     Ok(())
@@ -259,4 +412,127 @@ pub async fn chat(
         initial_prompt: None,
     };
     run_tui(boot.runtime, opts).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Commands;
+    use clap::Parser;
+
+    #[test]
+    fn memory_timeline_alias_and_version_arguments() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(["aris", "memory"].into_iter().chain(args.iter().copied()))
+        };
+        for alias in ["history", "timeline"] {
+            let command = parse(&[alias, "item", "--json"]).unwrap().command;
+            assert!(matches!(
+                command,
+                Some(Commands::Memory {
+                    action: MemoryCmd::History { id: Some(id), json: true }
+                }) if id == "item"
+            ));
+            assert!(matches!(
+                parse(&[alias]).unwrap().command,
+                Some(Commands::Memory {
+                    action: MemoryCmd::History {
+                        id: None,
+                        json: false
+                    }
+                })
+            ));
+        }
+        assert!(parse(&["rollback", "item", "0"]).is_err());
+        assert!(matches!(
+            parse(&["rollback", "item", "3"]).unwrap().command,
+            Some(Commands::Memory {
+                action: MemoryCmd::Rollback { version: 3, .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["purge", "item", "--yes"]).unwrap().command,
+            Some(Commands::Memory {
+                action: MemoryCmd::Purge { yes: true, .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn timeline_displays_actor_and_changes_against_the_same_notes_previous_version() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
+        let mut actor = Actor::user("team");
+        actor.team_name = Some("运营讨论".into());
+        actor.session_id = Some("session-id".into());
+        actor.agent_name = Some("研究员".into());
+        let original = "完整的旧内容\n".repeat(1024);
+        let note = store.save_as("推广口径", &original, None, actor).unwrap();
+        store.save("其他条目", "不相关的决定", None).unwrap();
+        run_memory(
+            &store,
+            MemoryCmd::Save {
+                id: Some(note.id.clone()),
+                title: "宣传口径".into(),
+                content: "新内容".into(),
+            },
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        write_history(&mut out, &store.history(None).unwrap()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("v2  修改"));
+        assert!(text.contains("原标题  推广口径\n标题    宣传口径"));
+        assert!(text.contains(&format!("修改前\n{original}\n修改后\n新内容")));
+        for label in ["运营讨论", "session-id", "对话对象 研究员", "命令行"] {
+            assert!(text.contains(label));
+        }
+    }
+
+    #[test]
+    fn cli_history_recovers_deletions_and_permanent_purge_requires_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
+        run_memory(
+            &store,
+            MemoryCmd::Save {
+                id: None,
+                title: "颜色".into(),
+                content: "天青色".into(),
+            },
+        )
+        .unwrap();
+        let id = store.list().unwrap()[0].id.clone();
+        let purge = |yes| {
+            run_memory(
+                &store,
+                MemoryCmd::Purge {
+                    id: id.clone(),
+                    yes,
+                },
+            )
+        };
+        let delete = || run_memory(&store, MemoryCmd::Delete { id: id.clone() });
+        assert!(purge(true).is_err());
+        delete().unwrap();
+        assert!(purge(false).is_err());
+        run_memory(
+            &store,
+            MemoryCmd::Rollback {
+                id: id.clone(),
+                version: 1,
+            },
+        )
+        .unwrap();
+        let history = store.history(Some(&id)).unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].restored_from, Some(1));
+        assert!(history
+            .iter()
+            .all(|v| v.actor.via == "cli" && v.actor.kind == "user"));
+        assert_eq!(store.list().unwrap()[0].content, "天青色");
+        delete().unwrap();
+        purge(true).unwrap();
+        assert!(store.history(None).unwrap().is_empty());
+    }
 }

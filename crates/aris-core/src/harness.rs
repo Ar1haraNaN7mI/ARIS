@@ -336,8 +336,9 @@ pub struct TeamStore {
     transaction: Mutex<()>,
     active_runs: Mutex<HashMap<String, ActiveTeam>>,
     live_outputs: Mutex<HashMap<(String, String), String>>,
-    /// Disposable lookup cache; Team.agents remains the only role registry.
-    session_ownership: Mutex<HashMap<String, bool>>,
+    /// Disposable lookup cache. None is a known ordinary chat; a team ID
+    /// locates its ledger. Team.agents remains the only role registry.
+    session_ownership: Mutex<HashMap<String, Option<String>>>,
     runtime: Mutex<Weak<Runtime>>,
 }
 
@@ -715,7 +716,7 @@ impl TeamStore {
     /// dependency ordering, artifact leases or cancellation boundaries.
     pub fn owns_session(&self, session_id: &str) -> Result<bool> {
         if let Some(owned) = self.session_ownership.lock().get(session_id) {
-            return Ok(*owned);
+            return Ok(owned.is_some());
         }
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -736,18 +737,32 @@ impl TeamStore {
                 }
             }
         }
-        self.session_ownership
+        Ok(self
+            .session_ownership
             .lock()
-            .insert(session_id.into(), false);
-        Ok(false)
+            .entry(session_id.into())
+            .or_insert(None)
+            .is_some())
+    }
+    /// Read a committed snapshot only. Unlike get(), this cannot recover a
+    /// controller, wake workers or schedule a review during a memory write.
+    pub(crate) fn cached_session_team(&self, session_id: &str) -> Option<Team> {
+        let id = self.session_ownership.lock().get(session_id)?.clone()?;
+        let team = self.read(&id).ok()?;
+        (team.agents.iter().any(|a| a.session_id == session_id)
+            || team
+                .admin
+                .as_ref()
+                .is_some_and(|a| a.session_id == session_id))
+        .then_some(team)
     }
     fn cache_team_sessions(&self, team: &Team) {
         let mut cache = self.session_ownership.lock();
         for agent in &team.agents {
-            cache.insert(agent.session_id.clone(), true);
+            cache.insert(agent.session_id.clone(), Some(team.id.clone()));
         }
         if let Some(admin) = &team.admin {
-            cache.insert(admin.session_id.clone(), true);
+            cache.insert(admin.session_id.clone(), Some(team.id.clone()));
         }
     }
     /// Run before the ordinary scheduler starts. Historical task records are

@@ -17,6 +17,9 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/history" => project_memory_history(runtime,params),
+        "projectMemory/rollback" => restore_project_memory(runtime,params),
+        "projectMemory/purge" => purge_project_memory(runtime,params),
         "projectMemory/dismiss" => required_string(params,"id").and_then(|id| {
             runtime.project_memory.dismiss(id).map_err(internal)?;
             project_memory_snapshot(runtime)
@@ -81,6 +84,52 @@ fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
         json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
         "inject":inject,"generate":generate}),
     )
+}
+
+fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
+    let id = if params.get("id").is_some() {
+        Some(required_string(params, "id")?)
+    } else {
+        None
+    };
+    let versions = runtime.project_memory.history(id).map_err(internal)?;
+    Ok(json!({"workspace":runtime.workspace_root,"versions":versions}))
+}
+
+fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    let id = required_string(params, "id")?;
+    let updated_at = required_string(params, "updated_at")?;
+    let version = params["version"]
+        .as_u64()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| RpcFailure::invalid_params("请选择完整的历史版本号"))?;
+    let entry = runtime
+        .project_memory
+        .rollback(
+            id,
+            version,
+            updated_at,
+            aris_core::project_memory::Actor::user("panel"),
+        )
+        .map_err(internal)?;
+    let mut snapshot = project_memory_snapshot(runtime)?;
+    snapshot["entry"] = json!(entry);
+    Ok(snapshot)
+}
+
+fn purge_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    let id = required_string(params, "id")?;
+    let updated_at = required_string(params, "updated_at")?;
+    if params["confirm"] != true {
+        return Err(RpcFailure::invalid_params(
+            "永久清除已删除记忆的全部版本需要确认",
+        ));
+    }
+    runtime
+        .project_memory
+        .purge(id, updated_at)
+        .map_err(internal)?;
+    project_memory_snapshot(runtime)
 }
 
 fn save_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -199,6 +248,8 @@ pub(crate) fn snapshot(runtime: &Runtime) -> Result<Value> {
     let memory_home = runtime.project_memory.home();
     let memory_bytes = file_bytes(&memory_home.join("learn/state.json"))?
         + file_bytes(&memory_home.join("meta/learn-weights.json"))?
+        + file_bytes(&memory_home.join("organization.json"))?
+        + runtime.project_memory.history_bytes()?
         + file_bytes(&memory_home.join("notes.json"))?;
     let event_bytes = file_bytes(&runtime.outer_home.join("events/events.jsonl"))?;
     let mut plugins = runtime
@@ -605,6 +656,60 @@ mod tests {
         ] {
             assert!(fixture.call(method, json!({})).is_err(), "{method}");
         }
+    }
+
+    #[tokio::test]
+    async fn project_memory_routes_restore_only_against_latest_and_purge_only_when_confirmed() {
+        let f = Fixture::new();
+        let first = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"访问方式","content":"通过官网","actor":{"via":"team"}}),
+            )
+            .unwrap()["entry"]
+            .clone();
+        let id = &first["id"];
+        let edit=f.call("projectMemory/save",json!({"id":id,"updated_at":first["updated_at"],"title":"访问方式","content":"通过 CLI"})).unwrap()["entry"].clone();
+        let timeline = f.call("projectMemory/history", json!({})).unwrap();
+        assert_eq!(timeline["versions"][0]["action"], "edited");
+        assert_eq!(timeline["versions"][1]["actor"]["via"], "panel");
+        assert!(f
+            .call("projectMemory/history", json!({"id":"bogus"}))
+            .is_err());
+        assert!(f
+            .call(
+                "projectMemory/rollback",
+                json!({"id":id,"version":1,"updated_at":first["updated_at"]})
+            )
+            .is_err());
+        let restored = f
+            .call(
+                "projectMemory/rollback",
+                json!({"id":id,"version":1,"updated_at":edit["updated_at"]}),
+            )
+            .unwrap();
+        assert_eq!(restored["entries"][0], restored["entry"]);
+        assert_eq!(restored["entry"]["content"], first["content"]);
+        f.call("projectMemory/delete", restored["entry"].clone())
+            .unwrap();
+        let latest =
+            f.call("projectMemory/history", json!({"id":id})).unwrap()["versions"][0].clone();
+        assert_eq!(latest["version"], 4);
+        assert_eq!(latest["action"], "deleted");
+        assert!(f
+            .call("projectMemory/purge", latest["entry"].clone())
+            .is_err());
+        let result = f
+            .call(
+                "projectMemory/purge",
+                json!({"id":id,"updated_at":latest["entry"]["updated_at"],"confirm":true}),
+            )
+            .unwrap();
+        assert_eq!(result["entries"], json!([]));
+        assert_eq!(
+            f.call("projectMemory/history", json!({})).unwrap()["versions"],
+            json!([])
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,314 @@
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
+  ChatBubbleIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
+} from "@radix-ui/react-icons";
+import { errorText, rpc } from "../api";
+import { MemoryNavigation } from "./MemoryNavigation";
+import type { Destination } from "../ProjectSidebar";
+import type { Entry, Snapshot } from "./ProjectMemory";
+import "./memory-timeline.css";
+
+type Actor = {
+  kind: "user" | "agent" | "unknown";
+  via: "panel" | "cli" | "chat" | "team" | "legacy";
+  session_id?: string;
+  session_name?: string;
+  team_id?: string;
+  team_name?: string;
+  agent_id?: string;
+  agent_name?: string;
+  model?: string;
+};
+type Revision = {
+  entry: Entry;
+  version: number;
+  action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
+  actor: Actor;
+  restored_from?: number;
+};
+type History = { workspace: string; versions: Revision[] };
+type Props = {
+  token: string;
+  workspace: string;
+  id?: string;
+  onBack: () => void;
+  onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
+};
+
+const actions = {
+  created: { label: "创建", Icon: PlusIcon },
+  edited: { label: "修改", Icon: Pencil1Icon },
+  confirmed: { label: "用户确认", Icon: CheckCircledIcon },
+  rollback: { label: "回滚", Icon: CounterClockwiseClockIcon },
+  deleted: { label: "删除", Icon: TrashIcon },
+  legacy: { label: "旧版记录", Icon: ClockIcon },
+};
+const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
+const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
+const revisionKey = ({ entry, version }: Revision) => entry.id + ":" + version;
+function Timestamp({ value }: { value: string }) {
+  const date = new Date(value);
+  return <time dateTime={value} title={value}>{Number.isFinite(date.getTime()) ? time.format(date) : value}</time>;
+}
+
+function byline(actor: Actor) {
+  if (actor.via === "legacy") return "旧版未记录创建会话和智能体";
+  const agent = actor.agent_name || actor.agent_id;
+  const who = actor.kind === "user" ? "用户" : actor.kind === "agent" ? agent || "智能体" : "来源未知";
+  const where = actor.team_name || actor.team_id || actor.session_name || actor.session_id;
+  return [who, channels[actor.via], where, actor.kind === "user" && agent ? "发给 " + agent : "", actor.model]
+    .filter(Boolean).join(" · ");
+}
+
+function changes(row: Revision, before?: Revision) {
+  if (row.action === "rollback") return "回滚至 v" + row.restored_from;
+  if (row.action !== "edited" || !before) return actions[row.action].label;
+  const fields = [];
+  if (row.entry.title !== before.entry.title) fields.push("标题");
+  if (row.entry.content !== before.entry.content) fields.push("内容");
+  if (row.entry.source !== before.entry.source) fields.push("归属");
+  return fields.length ? "修改" + fields.join("、") : "修改";
+}
+
+// Compare only the opened version. Strip common ends by code point to keep
+// the cost linear in text length while displaying both complete originals.
+function Difference({ field, before, after }: { field: string; before: string; after: string }) {
+  const a = Array.from(before);
+  const b = Array.from(after);
+  let start = 0, end = 0;
+  const limit = Math.min(a.length, b.length);
+  while (start < limit && a[start] === b[start]) start++;
+  while (end < limit - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const highlighted = (chars: string[]) => <>
+    {chars.slice(0, start).join("")}<mark>{chars.slice(start, chars.length - end).join("")}</mark>
+    {chars.slice(chars.length - end).join("")}
+  </>;
+  return <div className="mt-difference">
+    <div><small>{field} · 修改前</small><p>{highlighted(a)}</p></div>
+    <div><small>{field} · 修改后</small><p>{highlighted(b)}</p></div>
+  </div>;
+}
+
+function sourceTarget(actor: Actor): Destination | undefined {
+  if (actor.via === "team" && actor.team_id) {
+    return { kind: "team", id: actor.team_id, origin: { session: actor.session_id, agent: actor.agent_id } };
+  }
+  if (actor.via === "chat" && actor.session_id) {
+    return { kind: "chat", id: actor.session_id, origin: { session: actor.session_id } };
+  }
+}
+
+function RevisionDetail({ row, before, onSource, busy, sourceError }: {
+  row: Revision; before?: Revision; onSource?: (target: Destination) => void;
+  busy: boolean; sourceError?: string;
+}) {
+  const { actor, entry } = row;
+  const target = sourceTarget(actor);
+  const previous = before?.action !== "deleted" && row.action !== "deleted" ? before?.entry : undefined;
+  return <div className="mt-detail">
+    {previous && previous.title !== entry.title &&
+      <Difference field="标题" before={previous.title} after={entry.title} />}
+    {previous && previous.content !== entry.content
+      ? <Difference field="内容" before={previous.content} after={entry.content} />
+      : <div className="mt-text"><small>{row.action === "deleted" ? "删除前的内容" : "本版内容"}</small>
+          <p>{row.action === "deleted" ? before?.entry.content || entry.content : entry.content}</p></div>}
+    {previous?.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
+    {(actor.team_id || actor.session_id || actor.agent_id) && <dl className="mt-source">
+      {actor.team_id && <><dt>协作会话</dt><dd>{actor.team_name} <code>{actor.team_id}</code></dd></>}
+      {actor.session_id && <><dt>会话</dt><dd>{actor.session_name} <code>{actor.session_id}</code></dd></>}
+      {actor.agent_id && <><dt>智能体</dt><dd>{actor.agent_name} <code>{actor.agent_id}</code></dd></>}
+    </dl>}
+    {target && onSource && <button type="button" className="sc-button mt-open-source"
+      disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />打开来源会话</button>}
+    {sourceError && <p className="pm-error" role="alert">{sourceError}</p>}
+  </div>;
+}
+
+export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props) {
+  const navigation = useContext(MemoryNavigation);
+  const [versions, setVersions] = useState<Revision[]>();
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState("");
+  const [purge, setPurge] = useState("");
+  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source">();
+  const [sourceError, setSourceError] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const list = useRef<HTMLOListElement>(null);
+
+  // Each record has its own version counter even in the project-wide feed.
+  // Always derive the guard from the full history, independent of search.
+  const { latest, previous, first } = useMemo(() => {
+    const latest = new Map<string, Revision>();
+    const previous = new Map<string, Revision>();
+    const first = new Map<string, Revision>();
+    for (const row of versions ?? []) {
+      const key = row.entry.id;
+      const next = first.get(key);
+      if (next) previous.set(revisionKey(next), row);
+      else latest.set(key, row);
+      first.set(key, row);
+    }
+    return { latest, previous, first };
+  }, [versions]);
+
+  const visible = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    if (!term) return versions;
+    return versions?.filter(row => [row.entry.title, row.entry.content, byline(row.actor), row.actor.session_id,
+      row.actor.agent_id, row.actor.team_id].some(value => value?.toLocaleLowerCase().includes(term)));
+  }, [versions, query]);
+
+  async function openSource(target: Destination) {
+    if (request.current || !navigation || navigation.busy) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setSourceError("");
+    setPending("source");
+    setPurge("");
+    try {
+      // Never search a different workspace by conversation title or role name.
+      const result = await rpc<{ conversations: (Destination & { archived?: boolean })[] }>(
+        token, "projects/history", { path: workspace, all: true }, signal);
+      if (signal.aborted) return;
+      const source = result.conversations.find(item => item.kind === target.kind && item.id === target.id);
+      if (!source) throw new Error("当前项目中找不到来源会话，可能已移除。");
+      if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
+      await navigation.open(token, workspace, target, undefined, signal);
+    } catch (failure) {
+      if (!signal.aborted) setSourceError(errorText(failure));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setPending(undefined);
+      }
+    }
+  }
+
+  async function load(change?: { method: "rollback" | "purge"; row: Revision }) {
+    if (request.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setPending(change?.method ?? "history");
+    setSourceError("");
+    setError("");
+    setNotice("");
+    setPurge("");
+    try {
+      const mismatch = "当前项目已变化，请重新打开项目记忆。";
+      if (change) {
+        const { row, method } = change;
+        const head = latest.get(row.entry.id);
+        if (!head) throw new Error("请先刷新版本历史。");
+        const result = await rpc<Snapshot & { entry?: Entry }>(token, "projectMemory/" + method, {
+          id: row.entry.id, updated_at: head.entry.updated_at,
+          ...(method === "rollback" ? { version: row.version } : { confirm: true }),
+        }, signal);
+        if (signal.aborted) return;
+        if (result.workspace !== workspace) throw new Error(mismatch);
+        onUpdate(result, result.entry);
+        if (id && method === "purge") { onBack(); return; }
+        setVersions(undefined);
+        setQuery("");
+        setNotice(method === "rollback" ? "已回滚到 v" + row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
+      }
+      const result = await rpc<History>(token, "projectMemory/history", id ? { id } : {}, signal);
+      if (signal.aborted) return;
+      if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
+      setVersions(result.versions);
+      setOpen(id && result.versions.length ? revisionKey(result.versions[0]) : "");
+      if (list.current) list.current.scrollTop = 0;
+    } catch (failure) {
+      if (!signal.aborted) setError(errorText(failure));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setPending(undefined);
+      }
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    return () => { request.current?.abort(); request.current = null; };
+  }, [token, workspace, id]);
+
+  const origin = id && first.get(id);
+  const busy = !!pending;
+  return <section className="sc-section pm-section mt" aria-label={id ? "版本历史" : "项目记忆时间线"} aria-busy={busy}>
+    <div className="pm-heading">
+      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆" onClick={onBack}
+        disabled={busy && pending !== "history"}><ArrowLeftIcon /></button>
+      <div>
+        <h3>{id ? "版本历史" : "项目记忆时间线"}</h3>
+        <span className="pm-path" title={workspace}>{workspace}</span>
+      </div>
+      <button type="button" className="sc-icon-button" aria-label="刷新时间线" title="刷新时间线" onClick={() => void load()}
+        disabled={busy}><ReloadIcon /></button>
+    </div>
+    {origin && <div className="mt-origin">
+      <strong>{latest.get(origin.entry.id)?.entry.title}</strong>
+      <span>{origin.action === "legacy" ? "最早可查" : "创建于"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
+    </div>}
+    {!id && <div className="pm-toolbar">
+      <label>
+        <MagnifyingGlassIcon />
+        <input className="sc-input" type="search" aria-label="搜索记忆历史" placeholder="搜索标题、内容、会话或智能体" value={query}
+          onChange={e => { setQuery(e.target.value); setPurge(""); }} />
+      </label>
+    </div>}
+    {error && <p className="pm-error" role="alert">{error}
+      <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
+    </p>}
+    {notice && <p className="pm-notice" role="status">{notice}</p>}
+    {!versions && busy && <p className="sc-description" role="status">正在读取版本历史…</p>}
+    {visible?.length === 0 && <p className="pm-empty">{versions?.length ? "没有匹配的版本" : "暂无记忆历史"}</p>}
+    {!!visible?.length && <ol ref={list} className="mt-list">
+      {visible.map(row => {
+        const key = revisionKey(row);
+        const expanded = open === key;
+        const head = latest.get(row.entry.id)!;
+        const current = head === row;
+        const deleted = row.action === "deleted";
+        const before = previous.get(key);
+        const Icon = actions[row.action].Icon;
+        return <li key={key} data-action={row.action} data-current={current}>
+          <span className="mt-node"><Icon aria-hidden="true" /></span>
+          <div className="mt-record">
+            <button type="button" className="mt-summary" aria-expanded={expanded} disabled={busy}
+              onClick={() => { setOpen(expanded ? "" : key); setPurge(""); setSourceError(""); }}>
+              <span className="mt-line">
+                <strong>v{row.version}</strong>
+                <span>{changes(row, before)}</span>
+                {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
+                <ChevronRightIcon aria-hidden="true" />
+              </span>
+              {!id && <b>{row.entry.title}</b>}
+              <span>{byline(row.actor)}</span>
+              <Timestamp value={row.entry.updated_at} />
+            </button>
+            {!current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
+              title="恢复本版标题和内容，保留全部历史" onClick={() => void load({ method: "rollback", row })}>
+              <CounterClockwiseClockIcon />回滚到 v{row.version}
+            </button>}
+            {current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
+              onClick={() => setPurge(key)}>永久清除</button>}
+          </div>
+          {purge === key && <div className="mt-purge">
+            <p>将永久清除「{row.entry.title}」的全部 {row.version} 个版本。清除后无法再恢复这条记忆。</p>
+            <div className="pm-actions">
+              <button className="sc-button" type="button" onClick={() => setPurge("")}>取消</button>
+              <button className="sc-button sc-danger" type="button" onClick={() => void load({ method: "purge", row })}>确认永久清除</button>
+            </div>
+          </div>}
+          {expanded && <RevisionDetail row={row} before={before}
+            onSource={navigation && openSource} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
+        </li>;
+      })}
+    </ol>}
+  </section>;
+}

@@ -4,7 +4,8 @@
   justify-content: space-between;
   gap: 10px;
 }
-.pm-heading > div { min-width: 0; }
+.pm-heading > div { min-width: 0; flex: 1; }
+.pm-heading > button { flex: none; }
 .pm-heading h3 {
   font-size: 15px;
   line-height: 1.4;
@@ -82,6 +83,7 @@
 .pm-actions { justify-content: flex-end; flex-wrap: wrap; gap: 7px; font-size: 12px; }
 .pm-actions .sc-button { min-height: 29px; padding: 6px 11px; }
 .pm-actions span { margin-right: auto; }
+.pm-actions .pm-history { margin-right: auto; color: var(--pm-accent); }
 .pm-editor {
   display: grid;
   gap: 12px;

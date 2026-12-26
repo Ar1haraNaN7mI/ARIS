@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ChevronRightIcon, ClockIcon, CopyIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
+  ActivityLogIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
   Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { MemoryTimeline } from "./MemoryTimeline";
 import "./project-memory.css";
 
-type Entry = {
+export type Entry = {
   id: string;
   title: string;
   content: string;
@@ -21,7 +22,7 @@ type Issue = {
   reason: string;
 };
 type Review = { reviewed_at?: string | null; issues: Issue[] };
-type Snapshot = { entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null };
+export type Snapshot = { entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null };
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
 type Props = { token: string; workspace: string; inject?: boolean; generate?: boolean };
 type Operation = "read" | "save" | "delete" | "dismiss";
@@ -108,6 +109,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState("");
+  const [timeline, setTimeline] = useState<{ id?: string }>();
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
@@ -198,6 +200,23 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     });
   }
 
+  function openTimeline(id?: string) {
+    clearStatus();
+    setRemove(undefined);
+    setTimeline({ id });
+  }
+
+  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id}
+    onBack={() => setTimeline(undefined)}
+    onUpdate={(result, restored) => {
+      setSnapshot(result);
+      if (restored) {
+        setExpanded(restored.id);
+        setQuery("");
+        setFilter("all");
+      }
+    }} />;
+
   return (
     <section className="sc-section pm-section" aria-label="长期记忆" aria-busy={!!pending}>
       <div className="pm-heading">
@@ -205,6 +224,9 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           <h3>{scope}</h3>
           <span className="pm-path" title={workspace}>{workspace}</span>
         </div>
+        {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
+          <ActivityLogIcon />时间线
+        </button>}
         <button type="button" className="sc-icon-button" aria-label="刷新项目记忆" title="刷新项目记忆"
           disabled={!!pending} onClick={() => refresh()}><ReloadIcon /></button>
       </div>
@@ -299,7 +321,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                 {!!notices.length && row.source === "user" && <small className="pm-protected">由你设置，自动整理会保留原文。</small>}
                 {remove?.id === row.id ? (
                   <div className="pm-actions">
-                    <span>从本项目删除这条记忆？</span>
+                    <span>删除这条记忆？历史版本会保留，可从时间线恢复。</span>
                     <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => { setRemove(undefined); clearStatus(); }}>取消</button>
                     <button className="sc-button sc-danger" type="button" disabled={!!pending} onClick={deleteEntry}>
@@ -308,6 +330,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                   </div>
                 ) : (
                   <div className="pm-actions">
+                    <button className="sc-button pm-history" type="button" disabled={!!pending}
+                      onClick={() => openTimeline(row.id)}><CounterClockwiseClockIcon />版本历史</button>
                     <button className="sc-button" type="button" disabled={!!pending} onClick={() => {
                       clearStatus();
                       const { id, title, content, updated_at } = row;

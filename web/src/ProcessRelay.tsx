@@ -7,6 +7,7 @@ import { adminAgent, workerAgents } from "./teamConversationModel";
 import { tunnelMessageLabel } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { messageAction } from "./collaborationActions";
+import { modelChoices } from "./modelChoices";
 
 export const modelColors: Record<ModelFamily, string> = { gpt: "#169785", gemini: "#7182d7", grok: "#516a7a", deepseek: "#4c89d8", glm: "#8b71bc", kimi: "#b38a32" };
 export function ModelGlyph({ family, className = "" }: { family?: ModelFamily; className?: string }) {
@@ -69,7 +70,8 @@ export function ProcessRelay({ teams, profiles, selectedTeamId, selectedAgentId,
 }
 
 export function ModelReel({ profiles, selected, onSelect, allowAuto = false }: { profiles: ModelProfile[]; selected?: string; onSelect: (id: string) => void; allowAuto?: boolean }) {
-  const options = allowAuto && profiles.length ? [{ id: "", name: "自动分配", model: "", family: undefined }, ...profiles] : profiles;
+  const choices = modelChoices(profiles, selected);
+  const options = allowAuto && choices.length ? [{ id: "", name: "自动分配", model: "", family: undefined }, ...choices] : choices;
   const value = selected || "";
   const index = Math.max(0, options.findIndex((profile) => profile.id === value));
   return <div className="lp-model-reel" aria-label="选择模型"><div className="lp-reel-mask"><div className="lp-reel-track" style={{ transform: `translateX(${150 - 58 - index * 116}px)` }}>{options.map((profile, i) => <button key={profile.id} style={{ left: i * 116, opacity: Math.max(.2, 1 - Math.abs(i - index) * .38) }} className={profile.id === value ? "active" : ""} aria-pressed={profile.id === value} title={profile.model || "根据任务自动选择已连接模型"} onClick={() => onSelect(profile.id)}>{profile.id ? <ModelGlyph family={profile.family} /> : <span aria-hidden="true">⇄</span>}<span>{profile.name}</span></button>)}</div></div><div className="lp-reel-lens" />{profiles.length > 0 && <select className="lp-reel-select" aria-label="当前模型" title="切换模型" value={value} onChange={(event) => onSelect(event.target.value)}>{options.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}{profile.model ? ` · ${profile.model}` : ""}</option>)}</select>}{!profiles.length && <button className="lp-reel-empty" onClick={() => onSelect("")}>连接模型</button>}</div>;

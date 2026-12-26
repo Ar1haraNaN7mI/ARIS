@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRightIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import type { AgentDraft, KeiConfig, TeamDraft, TeamTemplate } from "./teamTypes";
 import { errorText, rpc } from "./api";
+import { modelChoices } from "./modelChoices";
 
 const presets = {
   research: { label: "调研", note: "并行查证，汇总结论", agents: [
@@ -23,7 +24,7 @@ const presets = {
 type Preset = keyof typeof presets;
 function draftAgents(preset: Preset, config?: KeiConfig): AgentDraft[] {
   const definition = presets[preset];
-  const available = config?.profiles.filter((p) => p.model.trim()) || [];
+  const available = modelChoices(config?.profiles.filter((p) => p.model.trim()) || []);
   const finalRole = { research: "writer", writing: "editor", build: undefined }[preset];
   return definition.agents.map((agent, i) => ({
     ...agent, id: `agent-${i + 1}`, profile_id: available[i % (available.length || 1)]?.id || "",
@@ -47,9 +48,10 @@ export function TeamComposer({ token, config, busy, onCreate, onConfigure, initi
   const [templateBusy, setTemplateBusy] = useState(false);
   const [templateError, setTemplateError] = useState("");
   const [templateNotice, setTemplateNotice] = useState("");
-  const profiles = config?.profiles.filter((p) => p.model.trim()) || [];
+  const configured = config?.profiles.filter((p) => p.model.trim()) || [];
+  const profiles = modelChoices(configured);
   const finalChoices = agents.filter((agent) => !agents.some((peer) => peer.depends_on.includes(agent.id)));
-  const validAssignments = agents.every((agent, index) => profiles.some((profile) => profile.id === (agent.profile_id || profiles[index % (profiles.length || 1)]?.id)));
+  const validAssignments = agents.every((agent, index) => configured.some((profile) => profile.id === (agent.profile_id || profiles[index % (profiles.length || 1)]?.id)));
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();
@@ -101,7 +103,7 @@ export function TeamComposer({ token, config, busy, onCreate, onConfigure, initi
     {profiles.length > 0 && !validAssignments && <div className="aris-info">模板中有尚未配置的模型档案，请为每位智能体选择可用模型，或先补充模型连接。</div>}
     <div className="agent-drafts">{agents.map((agent, index) => <fieldset className="agent-draft" key={agent.id}>
       <legend><span>{String(index + 1).padStart(2, "0")}</span>{agent.name}</legend>
-      <div className="agent-draft-top"><label className="aris-field">名称<input required value={agent.name} onChange={(e) => update(index, { name: e.target.value })} /></label><label className="aris-field">负责模型<select required value={agent.profile_id || profiles[index % (profiles.length || 1)]?.id || ""} onChange={(e) => update(index, { profile_id: e.target.value })}><option value="" disabled>选择模型档案</option>{agent.profile_id && !config?.profiles.some((p) => p.id === agent.profile_id) && <option value={agent.profile_id} disabled>{agent.profile_id} · 档案已移除</option>}{(config?.profiles || []).map((p) => <option key={p.id} value={p.id} disabled={!p.model.trim()}>{p.name} · {p.model || "尚未配置模型 ID"}</option>)}</select></label><button className="icon-button" type="button" disabled={agents.length <= 1} aria-label={`移除 ${agent.name}`} onClick={() => setAgents((items) => items.filter((a) => a.id !== agent.id).map((a) => ({ ...a, depends_on: a.depends_on.filter((id) => id !== agent.id) })))}><TrashIcon /></button></div>
+      <div className="agent-draft-top"><label className="aris-field">名称<input required value={agent.name} onChange={(e) => update(index, { name: e.target.value })} /></label><label className="aris-field">负责模型<select required value={agent.profile_id || profiles[index % (profiles.length || 1)]?.id || ""} onChange={(e) => update(index, { profile_id: e.target.value })}><option value="" disabled>选择模型档案</option>{agent.profile_id && !config?.profiles.some((p) => p.id === agent.profile_id) && <option value={agent.profile_id} disabled>{agent.profile_id} · 档案已移除</option>}{modelChoices(config?.profiles || [], agent.profile_id).map((p) => <option key={p.id} value={p.id} disabled={!p.model.trim()}>{p.name} · {p.model || "尚未配置模型 ID"}</option>)}</select></label><button className="icon-button" type="button" disabled={agents.length <= 1} aria-label={`移除 ${agent.name}`} onClick={() => setAgents((items) => items.filter((a) => a.id !== agent.id).map((a) => ({ ...a, depends_on: a.depends_on.filter((id) => id !== agent.id) })))}><TrashIcon /></button></div>
       <label className="aris-field">职责与交付要求<textarea required rows={2} value={agent.prompt} onChange={(e) => update(index, { prompt: e.target.value })} /></label>
       <label className="aris-field">角色标识<input required value={agent.role} onChange={(e) => update(index, { role: e.target.value })} placeholder="researcher / writer / reviewer / 自定义角色" /></label>
       <label className="aris-field">交付文件 <small>相对工作区路径，每行一个</small><textarea rows={1} value={agent.files.join("\n")} onChange={(e) => update(index, { files: e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) })} /></label>

@@ -20,6 +20,10 @@ use std::{
 pub const SEARCH: &str = "project_memory_search";
 pub const SAVE: &str = "project_memory_save";
 
+mod history;
+mod origin;
+pub use history::Revision;
+pub use origin::Actor;
 pub(crate) mod review;
 mod rules;
 pub(crate) mod semantic;
@@ -52,15 +56,6 @@ impl ProjectMemory {
         &self.home
     }
 
-    pub fn list(&self) -> Result<Vec<Entry>> {
-        let bytes = match fs::read(self.home.join("notes.json")) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
-        };
-        serde_json::from_slice(&bytes).context("项目记忆格式异常，已保留原文件")
-    }
-
     fn lock_notes(&self) -> Result<fs::File> {
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -72,21 +67,15 @@ impl ProjectMemory {
         Ok(lock)
     }
 
-    fn update<T>(&self, edit: impl FnOnce(&mut Vec<Entry>) -> Result<T>) -> Result<T> {
-        let _lock = self.lock_notes()?;
-        let mut entries = self.list()?;
-        let result = edit(&mut entries)?;
-        crate::settings::atomic_write(
-            &self.home.join("notes.json"),
-            &serde_json::to_vec(&entries)?,
-        )?;
-        Ok(result)
-    }
-
     pub fn save(&self, title: &str, content: &str, version: Option<(&str, &str)>) -> Result<Entry> {
-        self.put(title, content, version, "user")
+        self.save_as(title, content, version, Actor::user("panel"))
     }
 
+    pub fn delete(&self, id: &str, updated_at: &str) -> Result<()> {
+        self.delete_as(id, updated_at, Actor::user("panel"))
+    }
+
+    #[cfg(test)]
     fn put(
         &self,
         title: &str,
@@ -94,69 +83,12 @@ impl ProjectMemory {
         version: Option<(&str, &str)>,
         source: &str,
     ) -> Result<Entry> {
-        let title = title.trim();
-        ensure!(
-            !title.is_empty() && !title.chars().any(char::is_control),
-            "请填写单行标题"
-        );
-        ensure!(!content.trim().is_empty(), "请填写项目记忆内容");
-        ensure!(
-            !sensitive(title) && !sensitive(content),
-            "内容疑似包含密钥或密码，请移除后保存"
-        );
-        self.update(|entries| {
-            let old = if let Some((id, timestamp)) = version {
-                let index = current(entries, id, timestamp)?;
-                ensure!(
-                    source == "user" || entries[index].source == "agent",
-                    "用户确认的项目记忆只能由用户修改"
-                );
-                Some(entries.remove(index))
-            } else {
-                None
-            };
-            let old = if let Some(index) = entries
-                .iter()
-                .position(|e| e.title.to_lowercase() == title.to_lowercase())
-            {
-                let existing = &entries[index];
-                ensure!(
-                    old.is_none() && existing.content == content,
-                    "同名记忆已存在，请编辑原条目或更换标题"
-                );
-                // A human explicitly confirming an automatic note takes ownership,
-                // even when the text is identical. Invalidate old review decisions.
-                if source != "user" || existing.source != "agent" {
-                    return Ok(existing.clone());
-                }
-                Some(entries.remove(index))
-            } else {
-                old
-            };
-            let mut now = Utc::now();
-            if let Some(previous) = &old {
-                now = now.max(previous.updated_at + chrono::Duration::nanoseconds(1));
-            }
-            let entry = Entry {
-                id: old
-                    .map(|e| e.id)
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                title: title.into(),
-                content: content.into(),
-                source: source.into(),
-                updated_at: now,
-            };
-            entries.insert(0, entry.clone());
-            Ok(entry)
-        })
-    }
-
-    pub fn delete(&self, id: &str, updated_at: &str) -> Result<()> {
-        self.update(|entries| {
-            let index = current(entries, id, updated_at)?;
-            entries.remove(index);
-            Ok(())
-        })
+        let actor = if source == "agent" {
+            Actor::agent()
+        } else {
+            Actor::user("panel")
+        };
+        self.save_as(title, content, version, actor)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Entry>> {
@@ -289,6 +221,10 @@ impl Runtime {
     /// Explicit, single-purpose user declarations work even when a controller
     /// has no worker tools. Never parse a worker brief or a tool response here.
     pub fn remember_declaration(&self, text: &str) -> Option<Value> {
+        self.remember_declaration_as(text, Actor::user("chat"))
+    }
+
+    pub fn remember_declaration_as(&self, text: &str, actor: Actor) -> Option<Value> {
         let text = text.trim();
         let note = [
             "记住：",
@@ -319,7 +255,7 @@ impl Runtime {
                 self.permissions.read().allows_tool(SAVE),
                 "当前权限只允许读取记忆"
             );
-            self.project_memory.save(title, body, None)
+            self.project_memory.save_as(title, body, None, actor)
         })();
         Some(match result {
             Ok(entry) => json!({"saved":true,"title":entry.title}),
@@ -397,9 +333,12 @@ impl MemoryTool {
             inject || version.is_none(),
             "项目记忆读取已关闭，不能修改已有条目"
         );
-        let entry = runtime
-            .project_memory
-            .put(title, content, version, "agent")?;
+        let entry = runtime.project_memory.save_as(
+            title,
+            content,
+            version,
+            runtime.memory_agent_actor(&ctx.agent_id),
+        )?;
         Ok(json!({"saved":true,"id":entry.id,"updated_at":entry.updated_at}))
     }
 }

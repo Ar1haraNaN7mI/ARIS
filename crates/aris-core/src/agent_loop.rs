@@ -781,7 +781,8 @@ async fn run_turn_inner(
     let owner = runtime.tasks.task(&task_id).and_then(|task| task.owner);
     let team_worker = owner.is_some();
     if chat_turn && !team_worker {
-        if let Some(receipt) = runtime.remember_declaration(&user_text) {
+        let actor = crate::project_memory::Actor::user_chat(&session.read());
+        if let Some(receipt) = runtime.remember_declaration_as(&user_text, actor) {
             turn_prompt.set_section("project_memory_receipt", receipt.to_string());
         }
     }

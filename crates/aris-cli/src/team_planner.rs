@@ -915,7 +915,8 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         // Keep ownership through failure reporting if worker startup rejects a profile or file lease.
         let lease = Arc::new(lease);
         let operation = async {
-            if let Some(receipt) = runtime.remember_declaration(&request.message) {
+            let actor = aris_core::project_memory::Actor::user_admin(&reserved);
+            if let Some(receipt) = runtime.remember_declaration_as(&request.message, actor) {
                 let current = messages.last_mut().context("Missing admin request")?;
                 let mut body: Value = serde_json::from_str(&current.text())?;
                 body["project_memory_receipt"] = receipt;

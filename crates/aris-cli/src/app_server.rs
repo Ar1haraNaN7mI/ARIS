@@ -496,6 +496,17 @@ async fn handle_scoped_request(
             .await
             .map_err(|error| RpcFailure::invalid_params(error.to_string()));
     }
+    // Loading a long timeline or waiting for a cross-process revision lock
+    // should not hold up unrelated model streams on the async executor.
+    if method.starts_with("projectMemory/") {
+        let method = method.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            crate::harness_settings::dispatch(&runtime, &method, &params)
+                .unwrap_or_else(|| Err(RpcFailure::invalid_params("未知项目记忆操作")))
+        })
+        .await
+        .map_err(|error| RpcFailure::internal(error.to_string()))?;
+    }
     if let Some(result) = crate::harness_settings::dispatch(&runtime, method, &params) {
         return result;
     }
@@ -518,6 +529,7 @@ async fn handle_scoped_request(
                 "llm": true,
                 "settings": true,
                 "memoryManagement": true,
+                "projectMemoryHistory": true,
                 "sessionManagement": true
             },
             "serverInfo": {

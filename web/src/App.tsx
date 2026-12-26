@@ -2,6 +2,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { TeamWorkspace } from "./TeamWorkspace";
 import { errorText, rpc } from "./api";
 import type { ProjectNavigation, Destination } from "./ProjectSidebar";
+import { MemoryNavigation } from "./settings/MemoryNavigation";
 import { lastChat } from "./workspaceConversations";
 import type { Bootstrap, Profile } from "./types";
 
@@ -17,13 +18,15 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const navigation: ProjectNavigation = {
     busy, expanded, setExpanded,
-    async open(token, path, target, name) {
-      if (switching.current) return;
+    async open(token, path, target, name, signal) {
+      if (switching.current || signal?.aborted) return;
       switching.current = true;
       setBusy(true);
       setError("");
       try {
-        const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name });
+        const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name }, signal);
+        if (signal?.aborted) return;
+        if (target?.origin && boot.workspace !== path) throw new Error("项目目录已变化，请重新打开项目记忆。");
         if (target?.kind === "chat" && target.id && !boot.sessions.some(item => item.id === target.id))
           throw new Error("会话已归档或已移除，请重新展开项目。");
         setExpanded(old => ({ ...old, [boot.workspace]: true }));
@@ -48,7 +51,7 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     ? <Suspense fallback={<p role="status">正在打开对话…</p>}>
       <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} />
     </Suspense>
-    : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} />;
-  return <>{content}{error && <div role="alert" className="pr-switch-error">{error}
+    : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
+  return <><MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>{error && <div role="alert" className="pr-switch-error">{error}
     <button onClick={() => setError("")}>关闭</button></div>}</>;
 }

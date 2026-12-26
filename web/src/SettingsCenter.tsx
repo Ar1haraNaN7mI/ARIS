@@ -19,7 +19,7 @@ import {
 } from "@radix-ui/react-icons";
 import { Emblem } from "./Emblem";
 import { bootstrap, errorText, isAbort, post, rpc } from "./api";
-import { KeiSettings } from "./KeiSettings";
+import { KeiSettingsPanel } from "./KeiSettingsPanel";
 import { AccessPasswordSettings } from "./AccessPasswordSettings";
 import { ComputerSettings } from "./ComputerSettings";
 import { acceptVisualProfile } from "./visualStyle";
@@ -790,7 +790,7 @@ export function SettingsCenter({
           </>
         );
       case "model-service":
-        return data ? <KeiSettings token={data.token} onChanged={refreshNativeSettings} /> : null;
+        return data ? <KeiSettingsPanel token={data.token} onChanged={refreshNativeSettings} /> : null;
       case "archived":
         return (
           <Section description="归档会话保留记录，可随时恢复到侧栏。">
