@@ -19,6 +19,21 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     if !agent.files.is_empty() {
         packet["owned_output_files"] = json!(agent.files);
     }
+    // Only this dispatch's first primary turn gets the targeted revision brief.
+    // Keep it out of user messages and of subsequent ordinary conversations.
+    if let Some(refresh) = team
+        .events
+        .iter()
+        .rev()
+        .take_while(|e| e.kind != "started")
+        .find(|e| {
+            e.agent_id.as_ref() == Some(&agent.id)
+                && matches!(e.kind.as_str(), "dependency_refresh" | "agent_finished")
+        })
+        .filter(|e| e.kind == "dependency_refresh")
+    {
+        packet["dependency_refresh"] = json!(refresh.message);
+    }
     let shared: Vec<_> = team
         .files
         .iter()
@@ -32,6 +47,7 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
         .iter()
         .filter(|peer| {
             peer.id != agent.id
+                && super::selected_for_run(team, peer)
                 && team
                     .admin
                     .as_ref()

@@ -1770,6 +1770,406 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
     server.abort();
 }
 
+mod delivery_refresh {
+    use super::*;
+    use crate::synthesis::DeliveryKind::{self, Final, Independent, Supporting};
+
+    const ORIGINAL: &str = "The April shipment count was 1405.";
+    const REVISED: &str = "The April shipment count was 1508.";
+
+    fn writer(id: &str, deps: &[&str], kind: DeliveryKind) -> TeamAgent {
+        let mut agent = worker(id, deps);
+        agent.delivery = Some(kind);
+        agent
+    }
+
+    fn member<'a>(team: &'a Team, id: &str) -> &'a TeamAgent {
+        team.agents.iter().find(|agent| agent.id == id).unwrap()
+    }
+
+    async fn publish(rt: &Arc<Runtime>, rx: &mut mpsc::Receiver<Request>, file: bool) -> Team {
+        let mut a = writer("a", &[], Supporting);
+        if file {
+            rt.settings.write().approval = crate::ApprovalPolicy::Never;
+            file_tools(rt);
+            a.files.push("shipments.md".into());
+        }
+        let team = rt
+            .teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: "Freight review".into(),
+                    goal: "Audit the April shipments and publish the quarterly total.".into(),
+                    agents: vec![
+                        a,
+                        writer("b", &["a"], Supporting),
+                        writer("c", &["b"], Final),
+                        writer("d", &[], Independent),
+                    ],
+                    files: vec![],
+                },
+            )
+            .unwrap();
+        rt.teams.start(rt.clone(), &team.id).unwrap();
+        let mut written = false;
+        let mut remaining = HashSet::from(["a", "b", "c", "d"]);
+        while !remaining.is_empty() {
+            let req = request(rx).await;
+            let packet = worker_packet(&req);
+            let id = packet["agent_id"].as_str().unwrap();
+            if file && id == "a" && !written {
+                worker_tool_reply(
+                    req,
+                    "save-shipments",
+                    "write_file",
+                    json!({"path":"shipments.md","content":ORIGINAL}),
+                );
+                written = true;
+                continue;
+            }
+            assert!(remaining.remove(id), "unexpected repeat by {id}");
+            let text = match id {
+                "a" => ORIGINAL,
+                "b" => "The quarter total was 4405.",
+                "c" => "April accounted for 1405 of 4405 shipments.",
+                "d" => "The warehouse address is unchanged.",
+                _ => unreachable!(),
+            };
+            req.reply.send(text.into()).unwrap();
+        }
+        let done = settled(rt, &team.id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        done
+    }
+
+    async fn republish_a(
+        rt: &Arc<Runtime>,
+        rx: &mut mpsc::Receiver<Request>,
+        before: &Team,
+        text: &str,
+    ) -> Team {
+        rt.teams
+            .chat_message(&before.id, Some("a"), "Verify the April count again.")
+            .unwrap();
+        rt.teams.start(rt.clone(), &before.id).unwrap();
+        let req = request(rx).await;
+        assert_eq!(worker_packet(&req)["agent_id"], "a");
+        req.reply.send(text.into()).unwrap();
+        let after = settled(rt, &before.id).await;
+        assert_eq!(after.status, "completed", "{:?}", after.events);
+        assert_ne!(member(&after, "a").run_id, member(before, "a").run_id);
+        for id in ["b", "c", "d"] {
+            assert_eq!(json!(member(&after, id)), json!(member(before, id)));
+        }
+        after
+    }
+
+    #[tokio::test]
+    async fn refresh_only_the_affected_chain_in_order_from_the_latest_preview() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let first = publish(rt, &mut rx, false).await;
+        let initial = rt.teams.delivery_impact(rt, &first.id).unwrap();
+        assert!(initial.waves.is_empty());
+        let revised = republish_a(rt, &mut rx, &first, REVISED).await;
+        let id = &revised.id;
+        let impact = rt.teams.delivery_impact(rt, id).unwrap();
+        assert_eq!(impact.team_id, revised.id);
+        assert_ne!(initial.revision, impact.revision);
+        assert_eq!(impact.blocked, None);
+        assert_eq!(impact.waves, vec![vec!["b"], vec!["c"]]);
+        assert_eq!(impact.lanes.len(), 4);
+        for lane in &impact.lanes {
+            assert_eq!(lane.session_id, member(&revised, &lane.agent_id).session_id);
+            let (reason, source) = match lane.agent_id.as_str() {
+                "b" => ("source_updated", "a"),
+                "c" => ("upstream_affected", "b"),
+                _ => {
+                    assert_eq!(lane.status, "current");
+                    continue;
+                }
+            };
+            assert_eq!(lane.status, "affected");
+            assert!(lane
+                .reasons
+                .iter()
+                .any(|r| r.kind == reason && r.source_id.as_deref() == Some(source)));
+        }
+        assert!(
+            crate::synthesis::deliverable(rt, &revised)
+                .unwrap()
+                .unwrap()
+                .stale
+        );
+
+        // The original preview is valid for this team but predates the edit.
+        let before = rt.teams.read(id).unwrap();
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), id, &initial.revision)
+            .is_err());
+        assert_eq!(json!(rt.teams.read(id).unwrap()), json!(before));
+        assert!(rx.try_recv().is_err());
+
+        rt.teams
+            .refresh_affected(rt.clone(), id, &impact.revision)
+            .unwrap();
+        let total = "The revised quarter total is 4508.";
+        let report = "April accounted for 1508 of 4508 shipments.";
+        for (expected, dependency, source, answer) in
+            [("b", "a", REVISED, total), ("c", "b", total, report)]
+        {
+            let req = request(&mut rx).await;
+            let packet = worker_packet(&req);
+            assert_eq!(packet["agent_id"], expected);
+            assert!(!packet["dependency_refresh"].is_null());
+            assert!(packet["source_deliveries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["agent_id"] == dependency && s["text"] == source));
+            req.reply.send(answer.into()).unwrap();
+        }
+        let done = settled(rt, id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        assert_eq!(json!(done.messages), json!(before.messages));
+        for unchanged in ["a", "d"] {
+            assert_eq!(
+                json!(member(&done, unchanged)),
+                json!(member(&before, unchanged))
+            );
+        }
+        for updated in ["b", "c"] {
+            assert_eq!(
+                member(&done, updated).session_id,
+                member(&before, updated).session_id
+            );
+            assert_ne!(
+                member(&done, updated).run_id,
+                member(&before, updated).run_id
+            );
+        }
+        let final_copy = crate::synthesis::deliverable(rt, &done).unwrap().unwrap();
+        assert_eq!(final_copy.text, report);
+        assert!(!final_copy.stale);
+        let current = rt.teams.delivery_impact(rt, id).unwrap();
+        assert!(current.waves.is_empty());
+        assert!(current.lanes.iter().all(|lane| lane.status == "current"));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn identical_republication_is_a_new_version_without_refresh_work() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let first = publish(rt, &mut rx, false).await;
+        let done = republish_a(rt, &mut rx, &first, ORIGINAL).await;
+        let impact = rt.teams.delivery_impact(rt, &done.id).unwrap();
+        assert!(impact.waves.is_empty());
+        assert!(impact.lanes.iter().all(|lane| lane.status == "current"));
+        assert!(impact.lanes.iter().any(|lane| lane.agent_id == "b"
+            && lane
+                .reasons
+                .iter()
+                .any(|r| r.kind == "new_version" && r.source_id.as_deref() == Some("a"))));
+        assert!(
+            !crate::synthesis::deliverable(rt, &done)
+                .unwrap()
+                .unwrap()
+                .stale
+        );
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &done.id, &impact.revision)
+            .is_err());
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn manual_source_edit_blocks_refresh_without_overwriting_the_working_copy() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let team = publish(rt, &mut rx, true).await;
+        let path = rt.workspace_root.join("shipments.md");
+        let original = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        let local = "Manual reconciliation in progress.";
+        fs::write(&path, local).unwrap();
+        let impact = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert_ne!(impact.revision, original.revision);
+        assert!(impact.blocked.as_deref().unwrap().contains("shipments.md"));
+        assert!(impact.lanes.iter().any(|lane| lane.agent_id == "a"
+            && lane
+                .reasons
+                .iter()
+                .any(|r| r.kind == "file_changed" && r.path.as_deref() == Some("shipments.md"))));
+        let before = rt.teams.read(&team.id).unwrap();
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &team.id, &impact.revision)
+            .is_err());
+        assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(before));
+        assert_eq!(fs::read_to_string(&path).unwrap(), local);
+        fs::remove_file(&path).unwrap();
+        let missing = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert!(missing.blocked.is_some());
+        assert!(missing
+            .lanes
+            .iter()
+            .any(|lane| lane.agent_id == "a"
+                && lane.reasons.iter().any(|r| r.kind == "file_missing")));
+        assert_ne!(missing.revision, impact.revision);
+        fs::write(&path, ORIGINAL).unwrap();
+        assert_eq!(
+            rt.teams.delivery_impact(rt, &team.id).unwrap().revision,
+            original.revision
+        );
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn republishing_the_writer_alone_does_not_validate_stale_intermediate_inputs() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let team = publish(rt, &mut rx, false).await;
+        let id = &team.id;
+        assert!(
+            crate::synthesis::reusable_result(rt, &team, member(&team, "c"))
+                .unwrap()
+                .is_some()
+        );
+        republish_a(rt, &mut rx, &team, REVISED).await;
+        rt.teams
+            .chat_message(id, Some("c"), "Check the report again.")
+            .unwrap();
+        rt.teams.start(rt.clone(), id).unwrap();
+        let req = request(&mut rx).await;
+        let packet = worker_packet(&req);
+        assert_eq!(packet["agent_id"], "c");
+        assert_eq!(packet["source_deliveries"][0]["text"], REVISED);
+        req.reply
+            .send("A new draft still citing the old quarter total.".into())
+            .unwrap();
+        let done = settled(rt, id).await;
+        let preview = rt.teams.delivery_impact(rt, id).unwrap();
+        assert_eq!(preview.waves, vec![vec!["b"], vec!["c"]]);
+        let writer = preview
+            .lanes
+            .iter()
+            .find(|lane| lane.agent_id == "c")
+            .unwrap();
+        assert_eq!(writer.reasons.len(), 1);
+        assert_eq!(writer.reasons[0].kind, "upstream_affected");
+        assert_eq!(writer.reasons[0].source_id.as_deref(), Some("b"));
+        assert!(
+            crate::synthesis::reusable_result(rt, &done, member(&done, "c"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_changed_kei_model_invalidates_preview_before_checkpoint_or_dispatch() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let team = publish(rt, &mut rx, false).await;
+        republish_a(rt, &mut rx, &team, REVISED).await;
+        let before = rt.teams.read(&team.id).unwrap();
+        let preview = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        let mut config = crate::kei::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+        config
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "native")
+            .unwrap()
+            .model = "second-fixture".into();
+        crate::kei::save_kei_config(&rt.outer_home, &config).unwrap();
+        let latest = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert_eq!(preview.waves, latest.waves);
+        assert_ne!(preview.revision, latest.revision);
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &team.id, &preview.revision)
+            .is_err());
+        assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(before));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn manual_roles_record_direct_replies_and_refresh_sibling_lanes_in_parallel() {
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let team = rt
+            .teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: "Parallel review".into(),
+                    goal: "Compare April shipments.".into(),
+                    files: vec![],
+                    agents: vec![
+                        worker("a", &[]),
+                        worker("b", &["a"]),
+                        worker("c", &["a"]),
+                        worker("d", &["b", "c"]),
+                    ],
+                },
+            )
+            .unwrap();
+        rt.teams.start(rt.clone(), &team.id).unwrap();
+        for _ in 0..4 {
+            let req = request(&mut rx).await;
+            let packet = worker_packet(&req);
+            req.reply
+                .send(
+                    if packet["agent_id"] == "a" {
+                        ORIGINAL
+                    } else {
+                        "Verified."
+                    }
+                    .into(),
+                )
+                .unwrap();
+        }
+        let first = settled(rt, &team.id).await;
+        let second = republish_a(rt, &mut rx, &first, REVISED).await;
+        let preview = rt.teams.delivery_impact(rt, &second.id).unwrap();
+        assert_eq!(preview.waves, vec![vec!["b", "c"], vec!["d"]]);
+        rt.teams
+            .refresh_affected(rt.clone(), &team.id, &preview.revision)
+            .unwrap();
+        let left = request(&mut rx).await;
+        let right = request(&mut rx).await;
+        let mut ids = HashSet::new();
+        for req in [left, right] {
+            let packet = worker_packet(&req);
+            ids.insert(packet["agent_id"].as_str().unwrap().to_owned());
+            assert_eq!(packet["source_deliveries"][0]["text"], REVISED);
+            req.reply.send("New figures confirmed.".into()).unwrap();
+        }
+        assert_eq!(ids, HashSet::from(["b".to_owned(), "c".to_owned()]));
+        let last = request(&mut rx).await;
+        assert_eq!(worker_packet(&last)["agent_id"], "d");
+        last.reply.send("Both reviewers agreed.".into()).unwrap();
+        let done = settled(rt, &team.id).await;
+        assert!(rt
+            .teams
+            .delivery_impact(rt, &done.id)
+            .unwrap()
+            .lanes
+            .iter()
+            .all(|lane| lane.status == "current"));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn project_results_supply_metadata_then_one_verified_publication_to_a_different_team() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;

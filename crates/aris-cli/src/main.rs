@@ -12,6 +12,7 @@ mod model_receipts;
 mod model_service;
 mod project_command;
 mod sim_optimizer;
+mod team_impact;
 mod team_output;
 mod team_planner;
 mod team_service;
@@ -493,6 +494,22 @@ enum TeamCmd {
     List,
     Get {
         id: String,
+    },
+    /// 预览成果变更影响的角色、重跑顺序和版本号
+    Impact {
+        id: String,
+        /// 输出完整 JSON，包含各角色的会话、运行记录和变更依据
+        #[arg(long)]
+        json: bool,
+    },
+    /// 按预览重跑受影响的角色，等待团队交付
+    RefreshAffected {
+        id: String,
+        /// 使用 aris team impact 返回的完整版本号
+        #[arg(long, value_parser = team_impact::parse_revision)]
+        revision: String,
+        #[arg(long, value_enum)]
+        output: Option<team_output::Format>,
     },
     /// Execute pending stages and wait for a terminal result
     Run {
@@ -2886,9 +2903,11 @@ fn headless_final_message<'a>(session: &'a Session, turn: Option<&str>) -> Optio
 async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()> {
     use anyhow::Context;
     use serde_json::json;
+    let preview = matches!(&command, TeamCmd::Impact { json: false, .. });
     let output = match &command {
         TeamCmd::Admin { output, .. }
         | TeamCmd::Run { output, .. }
+        | TeamCmd::RefreshAffected { output, .. }
         | TeamCmd::Message { output, .. }
         | TeamCmd::Plan { output, .. }
         | TeamCmd::Handoff { output, .. } => *output,
@@ -2926,6 +2945,12 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         ),
         TeamCmd::List => ("teams/list", json!({}), false),
         TeamCmd::Get { id } => ("teams/get", json!({"id":id}), false),
+        TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
+        TeamCmd::RefreshAffected { id, revision, .. } => (
+            "teams/refreshAffected",
+            json!({"id":id,"revision":revision}),
+            true,
+        ),
         TeamCmd::Run { id, .. } => ("teams/run", json!({"id":id}), true),
         TeamCmd::Message {
             id, message, agent, ..
@@ -2966,6 +2991,12 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     let mut result = team_service::dispatch(runtime.clone(), method, &params)
         .await
         .unwrap()?;
+    if preview {
+        let report =
+            serde_json::from_value(result["impact"].take()).context("无法读取团队影响预览")?;
+        println!("{}", team_impact::render(&report));
+        return Ok(());
+    }
     if !wait {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());

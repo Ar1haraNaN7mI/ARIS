@@ -37,6 +37,27 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("opens delivery dependencies from the file drawer without a final role and navigates back to the owner", async () => {
+  vi.mocked(rpc).mockImplementation(async (_token, method) => {
+    if (method === "teams/impact") return { impact: {
+      workspace: "/workspace", team_id: base.id, revision: "preview", blocked: "先核对来源文件。", waves: [],
+      lanes: [{ agent_id: worker.id, session_id: worker.session_id, status: "affected", files: ["notes.md"],
+        depends_on: [], reasons: [{ kind: "file_missing", path: "notes.md" }] }],
+    } };
+    return { templates: [] };
+  });
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id} />);
+  await screen.findByRole("button", { name: "交付与回滚" });
+  expect(screen.queryByRole("button", { name: "最终交付" })).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.some(call => call[1] === "teams/impact")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "交付与回滚" }));
+  await screen.findByText("先核对来源文件。");
+  expect(screen.getByText(/找不到文件/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "只更新受影响角色" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "打开Research的对话" }));
+  await screen.findByLabelText("发送给 Research");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 it("only falls back for built-in family preferences and keeps custom bindings intact", () => {
   const usable = [{ id: "other", name: "Other", family: "gpt" as const, model: "alternative" }];
   const template = { id: "saved", name: "核查", goal: "核查", description: "", category: "调研", files: [], agents: [worker] };

@@ -1,0 +1,58 @@
+.delivery-dependencies {
+  flex: none;
+  min-width: 0;
+  color: var(--aw-ink);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.lp-final > .delivery-dependencies {
+  padding: 6px clamp(12px, 3vw, 22px);
+  border-bottom: 1px solid var(--aw-line);
+  background: #f7fcfd;
+}
+.di-heading, .di-heading > button:first-child, .di-name, .di-name > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.di-heading > button:first-child, .di-name > button {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #146d82;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.di-heading > button:first-child {
+  flex: 1;
+  color: var(--aw-ink);
+}
+.di-heading > button:first-child:disabled { cursor: default; opacity: 1; }
+.di-heading > button span { margin-left: auto; font-size: 11px; color: #25748a; font-weight: 500; }
+.di-heading svg, .di-name svg { width: 14px; height: 14px; flex-shrink: 0; }
+.di-name > button:hover, .di-heading > button:enabled:hover { color: var(--aw-primary); text-decoration: underline; }
+.di-name { flex-wrap: wrap; gap: 1px 8px; }
+.di-name > span { font-size: 11px; }
+.di-name > strong { margin-left: auto; color: #806535; font-size: 11px; font-weight: 500; }
+.di-name > strong[data-status="current"] { color: #387967; }
+.di-list { padding: 4px 0 8px; color: #52717f; }
+.di-list ul { margin: 0; padding: 0; list-style: none; }
+.di-role { padding: 5px 0; }
+.di-role + .di-role { border-top: 1px dashed var(--aw-line); }
+.di-wave { margin: 7px 0; border-left: 2px solid #9bd3e0; padding-left: 12px; }
+.di-wave > div { color: #1b7388; font-size: 11px; font-weight: 600; }
+.di-reason { color: #294b58; }
+.di-reason b { font-weight: 500; }
+.di-list details { padding: 4px 0; }
+.di-list summary { cursor: pointer; color: #347186; }
+.delivery-dependencies p.di-warning { color: #85531f; background: #fff7e9; padding: 7px 10px; border-radius: 5px; }
+.di-warning { color: #85531f; }
+.di-action { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; border-top: 1px solid var(--aw-line); margin-top: 6px; padding-top: 10px; }
+.di-action p { flex: 1 1 220px; margin: 0; }
+.di-action button { cursor: pointer; }
+.delivery-dependencies button:disabled { cursor: not-allowed; opacity: .55; }
+.delivery-dependencies button:focus-visible, .di-list summary:focus-visible { outline: 2px solid #5bb8cf; outline-offset: 2px; }

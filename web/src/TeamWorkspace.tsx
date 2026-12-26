@@ -7,6 +7,7 @@ import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, 
 import { rpc } from "./api";
 import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
+import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { SettingsCenter } from "./SettingsCenter";
 import { KeiSettingsPanel } from "./KeiSettingsPanel";
@@ -77,6 +78,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [adminProfiles, setAdminProfiles] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState("");
   const activeTeam = mode === "team" ? team : undefined;
+  const impact = useDeliveryImpact(details || view === "delivery" ? activeTeam : undefined,
+    data, state, id => { setDetails(false); selectAgent(id); }, navigation?.busy);
   const activity = useTeamActivity(data?.token, activeTeam);
   const admin = activeTeam ? adminAgent(activeTeam) : undefined;
   const workers = activeTeam ? workerAgents(activeTeam) : [];
@@ -245,7 +248,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             {finalAuthor && <button aria-pressed={view === "delivery"} onClick={() => setView("delivery")}>最终交付</button>}
             <button aria-pressed={view === "timeline"} onClick={() => setView("timeline")}>记录</button>
             {agent && <button aria-pressed={view === "browser"} onClick={() => setView("browser")}>浏览器</button>}
-            <button aria-label="交付与回滚" title="交付与回滚" onClick={() => setDetails(true)}><FileTextIcon /></button>
+            <button aria-label="交付与回滚" title="查看交付依赖、共享文件与回滚" onClick={() => setDetails(true)}><FileTextIcon /></button>
           </div>}
         </header>
         {initialTeam && restored.current !== project && !activeTeam
@@ -259,7 +262,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                 onSelectActor={selectAgent} onSelectTunnel={id => openTunnel(activeTeam.id, id)} />
             : view === "delivery" && data
             ? <Suspense fallback={<p className="lp-delivery-notice" role="status">正在读取最终交付…</p>}>
-                <TeamDelivery key={activeTeam.id} team={activeTeam} token={data.token} workspace={data.workspace} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />
+                <TeamDelivery key={activeTeam.id} team={activeTeam} token={data.token} workspace={data.workspace}
+                  impact={impact} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />
               </Suspense>
             : view === "timeline"
             ? <div className="lp-content-scroll"><TeamTimeline team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions} onSelectAgent={selectAgent} /></div>
@@ -301,7 +305,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
     <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={model.model} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
-    <Dialog.Root open={details} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && <TeamDetails team={activeTeam} state={state} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={details} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
       <TeamComposer key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await state.create(draft); if (created) { setCreateOpen(false); selectTeam(created.id); } }} />
     </Suspense></div></Dialog.Content></Dialog.Portal></Dialog.Root>

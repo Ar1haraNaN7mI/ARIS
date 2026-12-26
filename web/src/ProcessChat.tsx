@@ -27,7 +27,8 @@ type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" 
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   for (const event of team.events) {
-    if (event.kind !== "cowork_turn_started" && event.kind !== "cowork_turn_finished" && event.kind !== "final_review") continue;
+    if (event.kind !== "cowork_turn_started" && event.kind !== "cowork_turn_finished"
+      && event.kind !== "final_review" && event.kind !== "dependency_refresh") continue;
     if (agentId && agentId !== event.agent_id) continue;
     const agent = team.agents.find((member) => member.id === event.agent_id);
     const note = event.kind === "final_review" ? "交付依据已更新，主笔开始核对最新完成的材料。" : event.message;

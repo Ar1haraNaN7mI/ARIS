@@ -196,6 +196,20 @@ pub struct TeamExecutionBudget {
 }
 
 impl TeamExecutionBudget {
+    fn dispatch(runtime: &Runtime, agent_ids: Vec<String>, compiling_delivery: bool) -> Self {
+        Self {
+            max_agent_runs: agent_ids.len() + crate::tunnel::MAX_FOLLOWUPS,
+            agent_ids,
+            max_steps_per_agent: if compiling_delivery { 18 } else { 12 },
+            max_tool_calls_per_agent: if compiling_delivery { 40 } else { 32 },
+            max_tokens_per_step: 4096,
+            max_parallel: 3,
+            max_runtime_secs: u64::from(runtime.config.agent.admin_window_secs.get()),
+            finalization_window_secs: 0,
+            peer_closeout_secs: 0,
+        }
+    }
+
     fn peer_cutoff(&self, started: Instant) -> Instant {
         started
             + Duration::from_secs(self.max_runtime_secs)
@@ -1471,18 +1485,13 @@ impl TeamStore {
                     selected.contains(&a.id)
                         && a.delivery == Some(crate::synthesis::DeliveryKind::Final)
                 });
-            let max_agent_runs = selected.len() + crate::tunnel::MAX_FOLLOWUPS;
             team.dispatch_agent_ids = None;
-            team.execution_budget = delegated.then(|| TeamExecutionBudget {
-                agent_ids: selected.into_iter().collect(),
-                max_agent_runs,
-                max_steps_per_agent: if compiling_delivery { 18 } else { 12 },
-                max_tool_calls_per_agent: if compiling_delivery { 40 } else { 32 },
-                max_tokens_per_step: 4096,
-                max_parallel: 3,
-                max_runtime_secs: u64::from(runtime.config.agent.admin_window_secs.get()),
-                finalization_window_secs: 0,
-                peer_closeout_secs: 0,
+            team.execution_budget = delegated.then(|| {
+                TeamExecutionBudget::dispatch(
+                    runtime,
+                    selected.into_iter().collect(),
+                    compiling_delivery,
+                )
             });
             let admin = team.admin.as_mut().unwrap();
             admin.phase = if delegated { "delegated" } else { "answered" }.into();
@@ -1608,6 +1617,67 @@ impl TeamStore {
         })?;
         self.start_reserved(runtime, id, lease)
     }
+    pub fn delivery_impact(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+    ) -> Result<crate::synthesis::impact::Impact> {
+        let team = self.read(id)?;
+        self.ensure_workspace(runtime, &team)?;
+        crate::synthesis::impact::preview(runtime, &team)
+    }
+
+    pub fn refresh_affected(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        id: &str,
+        revision: &str,
+    ) -> Result<Team> {
+        ensure!(
+            revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "请重新检查交付变化"
+        );
+        self.ensure_workspace(&runtime, &self.read(id)?)?;
+        let lease = self.run_lock(id)?;
+        self.start_with_preview(runtime, id, lease.into(), Some(revision))
+    }
+
+    fn stage_refresh(
+        runtime: &Runtime,
+        team: &mut Team,
+        revision: &str,
+    ) -> Result<Vec<crate::synthesis::impact::Lane>> {
+        let preview = crate::synthesis::impact::preview(runtime, team)?;
+        ensure!(
+            preview.revision == revision,
+            "交付或任务状态已变化，请重新检查后再更新"
+        );
+        if let Some(message) = preview.blocked {
+            bail!("{message}");
+        }
+        let ids: Vec<_> = preview.waves.into_iter().flatten().collect();
+        ensure!(!ids.is_empty(), "当前没有可自动更新的角色");
+        let mut publication = false;
+        for agent in &mut team.agents {
+            if ids.contains(&agent.id) {
+                ensure!(agent.status == "completed", "请先完成尚未交付的任务");
+                publication |= agent.delivery == Some(crate::synthesis::DeliveryKind::Final);
+                agent.status = pending();
+            }
+        }
+        team.execution_budget = Some(TeamExecutionBudget::dispatch(
+            runtime,
+            ids.clone(),
+            publication,
+        ));
+        team.dispatch_agent_ids = Some(ids);
+        Ok(preview
+            .lanes
+            .into_iter()
+            .filter(|lane| lane.status == "affected")
+            .collect())
+    }
+
     /// Transfers the controller lease directly into execution with no unlock gap.
     pub fn start_reserved(
         self: &Arc<Self>,
@@ -1615,10 +1685,25 @@ impl TeamStore {
         id: &str,
         lease: impl Into<Arc<File>>,
     ) -> Result<Team> {
-        let lease = lease.into();
-        let team = self.get(id)?;
+        self.start_with_preview(runtime, id, lease.into(), None)
+    }
+    fn start_with_preview(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        id: &str,
+        lease: Arc<File>,
+        revision: Option<&str>,
+    ) -> Result<Team> {
+        let mut team = if revision.is_some() {
+            self.read(id)?
+        } else {
+            self.get(id)?
+        };
         ensure!(!team.archived, "请先恢复已归档的会话");
         let file_leases = self.artifact_leases(&team)?;
+        if let Some(expected) = revision {
+            Self::stage_refresh(&runtime, &mut team, expected)?;
+        }
         let scheduling = crate::reviewer_policy::for_execution(&runtime);
         let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
         // Validate all connections before marking any stage running.
@@ -1639,6 +1724,11 @@ impl TeamStore {
             )?;
         }
         let team = self.mutate(id, |team| {
+            // A model check is deliberately outside the state transaction.
+            // Recompute under both leases before saving any pending state.
+            let refresh = revision
+                .map(|expected| Self::stage_refresh(&runtime, team, expected))
+                .transpose()?;
             Self::register_workers(team);
             team.tunnel_turns.clear();
             apply_queued_messages(team);
@@ -1671,6 +1761,16 @@ impl TeamStore {
                 "started",
                 "Executing independent agents in dependency order",
             );
+            if let Some(lanes) = refresh {
+                for lane in lanes {
+                    Self::event(
+                        team,
+                        Some(&lane.agent_id),
+                        "dependency_refresh",
+                        &lane.instruction(),
+                    );
+                }
+            }
             if scheduling.revision != 0 {
                 Self::event(
                     team,

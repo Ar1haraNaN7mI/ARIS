@@ -27,7 +27,7 @@ export function useTeams(token?: string) {
   const reconcile = useCallback((team: Team) => {
     setTeams((items) => stableTeams(items, items.some((item) => item.id === team.id) ? items.map((item) => item.id === team.id ? team : item) : [team, ...items]));
   }, []);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, [token]);
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();
@@ -72,14 +72,24 @@ export function useTeams(token?: string) {
   async function act(method: string, params: Record<string, unknown>) {
     if (!token || operation.current) return;
     operation.current = true;
-    generation.current++;
+    const version = ++generation.current;
+    const refresh = method === "teams/refreshAffected";
     setBusy(true); setError("");
     try {
-      const result = await rpc<{ team: Team }>(token, method, params);
+      const result = await rpc<{ team: Team; accepted?: boolean }>(token, method, params);
       if (!alive.current) return;
-      reconcile(result.team); select(result.team.id);
+      // A late acknowledgement must not reopen an archived team or pull
+      // focus away from the conversation the user switched to.
+      if (refresh) {
+        if (version !== generation.current) return;
+        if (!result.accepted || result.team?.id !== params.id) throw new Error("未收到本次更新的确认，请重新核对交付依赖。");
+      } else select(result.team.id);
+      reconcile(result.team);
       return result.team;
-    } catch (failure) { if (alive.current) setError(errorText(failure)); }
+    } catch (failure) {
+      if (refresh) throw failure;
+      if (alive.current) setError(errorText(failure));
+    }
     finally { operation.current = false; generation.current++; if (alive.current) { setBusy(false); setRevision((value) => value + 1); } }
   }
   function applyConversationChange(id: string, change: ConversationChange) {
@@ -104,6 +114,7 @@ export function useTeams(token?: string) {
     admin: (message: string, id?: string, profile_id?: string) => act("teams/admin", { message, id, profile_id }),
     model: (id: string, agent_id: string, profile_id: string) => act("teams/model", { id, agent_id, profile_id }),
     run: (id: string) => act("teams/run", { id }),
+    refreshAffected: (id: string, revision: string) => act("teams/refreshAffected", { id, revision }),
     cancel: (id: string) => act("teams/cancel", { id }),
     checkpoint: (id: string, label: string) => act("teams/checkpoint", { id, label }),
     restore: (id: string, checkpoint_id: string) => act("teams/restore", { id, checkpoint_id }),

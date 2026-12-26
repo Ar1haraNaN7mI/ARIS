@@ -68,7 +68,11 @@ fn bound_to_completed_run(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> 
 
 // The immutable per-turn copy and the replaceable latest slot are published
 // from exactly the same serialization. Check both before forwarding anything.
-fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
+pub(super) fn verified_receipt(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<Option<(Snapshot, String)>> {
     if !bound_to_completed_run(runtime, team, agent) {
         return Ok(None);
     }
@@ -83,7 +87,7 @@ fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<
         return Ok(None);
     }
     let bytes = fs::read(latest)?;
-    let mut snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+    let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
     let source = &snapshot.owner;
     if snapshot.team_id != team.id
         || source.agent_id != agent.id
@@ -98,9 +102,10 @@ fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<
         return Ok(None);
     }
     let immutable = root.join(publication_name(&source.agent_id, &source.turn_id));
+    let digest = hash(&bytes);
     if !immutable.try_exists()?
         || !fs::symlink_metadata(&immutable)?.is_file()
-        || file_digest(&immutable)? != hash(&bytes)
+        || file_digest(&immutable)? != digest
     {
         return Ok(None);
     }
@@ -125,6 +130,14 @@ fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<
     {
         return Ok(None);
     }
+    Ok(Some((snapshot, digest)))
+}
+
+fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
+    let Some((mut snapshot, _)) = verified_receipt(runtime, team, agent)? else {
+        return Ok(None);
+    };
+    let source = &snapshot.owner;
     // File publications don't have chat citations on the public delivery.
     // Consult the exact turn's recorded references for invalidation only.
     if !source.artifacts.is_empty() {
@@ -219,7 +232,19 @@ pub(crate) fn reusable_result(
         let Some(prior) = verified(runtime, &current, dep)? else {
             return Ok(None);
         };
-        if prior.owner != *recorded {
+        // Even when this writer saw current A and B, B may still rely on
+        // a superseded A. Compare each intermediate brief to the same set
+        // of immutable inputs before passing the result to another team.
+        let ancestors = ancestors(&current, dep)?;
+        if prior.owner != *recorded
+            || ancestors.len() != prior.sources.len()
+            || ancestors.iter().any(|ancestor| {
+                let expected = snapshot.sources.iter().find(|s| s.agent_id == ancestor.id);
+                expected.is_none()
+                    || expected != prior.sources.iter().find(|s| s.agent_id == ancestor.id)
+            })
+            || snapshot_stale(runtime, &current, &prior)?
+        {
             return Ok(None);
         }
         snapshot.memory_references.extend(prior.memory_references);

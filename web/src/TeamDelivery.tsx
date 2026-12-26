@@ -4,6 +4,8 @@ import remarkGfm from "remark-gfm";
 import { errorText, rpc } from "./api";
 import { HtmlArtifactPreview } from "./HtmlArtifactPreview";
 import { MemoryReferences } from "./MemoryReferences";
+import { DeliveryDependencies } from "./DeliveryDependencies";
+import type { ImpactControls } from "./useDeliveryImpact";
 import type { Team } from "./teamTypes";
 import type { MemoryReference } from "./types";
 
@@ -14,16 +16,16 @@ type Delivery = {
   sources: { agent_id: string; artifacts?: Artifact[] }[]; tunnel_ids: string[];
 };
 
-type Props = { team: Team; token: string; workspace?: string; onOpenTunnel: (id: string) => void };
+type Props = { team: Team; token: string; workspace?: string; impact?: ImpactControls; onOpenTunnel: (id: string) => void };
 
 export function TeamDelivery(props: Props) {
   const { team, token, workspace } = props;
   const author = team.agents.find((agent) => agent.delivery === "final");
-  const scope = JSON.stringify([token, workspace, team.id, team.status, author?.id, author?.session_id, author?.run_id, author?.status]);
+  const scope = JSON.stringify([token, workspace, team.id, team.status, author?.id, author?.session_id, author?.run_id, author?.status, props.impact?.key]);
   return <DeliverySnapshot key={scope} {...props} />;
 }
 
-function DeliverySnapshot({ team, token, workspace, onOpenTunnel }: Props) {
+function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel }: Props) {
   const [delivery, setDelivery] = useState<Delivery | null>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -31,6 +33,7 @@ function DeliverySnapshot({ team, token, workspace, onOpenTunnel }: Props) {
   const [copied, setCopied] = useState("");
   const author = team.agents.find((agent) => agent.delivery === "final");
   useEffect(() => {
+    if (impact?.active) return;
     const abort = new AbortController();
     setDelivery(undefined); setError(""); setCopied(""); setPath("");
     void rpc<{ delivery: Delivery | null }>(token, "teams/deliverable", { id: team.id }, abort.signal).then((value) => {
@@ -38,16 +41,32 @@ function DeliverySnapshot({ team, token, workspace, onOpenTunnel }: Props) {
       const draft = value.delivery;
       if (draft && (draft.agent_id !== author?.id ||
           (draft.session_id && author.session_id && draft.session_id !== author.session_id) ||
-          (draft.run_id && author.run_id && draft.run_id !== author.run_id)))
+          (!draft.stale && draft.run_id && author.run_id && draft.run_id !== author.run_id)))
         throw new Error("汇总会话已变化，请重新读取最终交付。");
       setDelivery(draft);
     }).catch((err) => { if (!abort.signal.aborted) setError(errorText(err)); });
     return () => abort.abort();
-  }, [team.id, author?.id, author?.session_id, author?.run_id, token, retry]);
-  if (error) return <p className="lp-delivery-notice" role="alert">{error} <button onClick={() => setRetry((n) => n + 1)}>重试</button></p>;
-  if (!delivery || delivery.stale || delivery.status !== "completed") {
+  }, [team.id, author?.id, author?.session_id, author?.run_id, token, retry, impact?.active]);
+  const owner = impact?.report?.lanes.find(lane => lane.agent_id === author?.id);
+  const stale = delivery?.stale || owner?.status === "affected";
+  const dependencies = impact && <DeliveryDependencies controls={impact} stale={stale} />;
+  if (error || !delivery || stale || delivery.status !== "completed" || (impact && (owner?.status !== "current" || impact.phase))) {
     const status = delivery?.status || author?.status;
-    return <p className="lp-delivery-notice" role="status">{delivery === undefined ? "正在读取最终交付…" : delivery?.stale ? "依据已更新，请在汇总角色的会话中更新最终稿。" : status === "failed" || status === "cancelled" ? "这次汇总没有完成。可以打开汇总角色的会话继续。" : "等待汇总角色完成本轮交付。"}</p>;
+    const notice = impact?.active || impact?.phase === "accepted" || impact?.phase === "sending" ? "团队正在更新交付。"
+      : stale ? "最终稿已过期，请先核对交付依赖。"
+      : impact?.error || owner?.status === "unverified" ? "最终稿的依据尚未核实。"
+      : delivery === undefined || (impact && !owner) ? "正在读取最终交付…"
+      : status === "failed" || status === "cancelled" ? "这次汇总没有完成。可以打开汇总角色的会话继续。"
+      : owner?.status === "unpublished" ? "汇总角色尚未发布本轮交付。"
+      : "等待汇总角色完成本轮交付。";
+    return <section className="lp-final" aria-label="最终交付">
+      {error ? <p className="lp-delivery-notice" role="alert">{error} <button onClick={impact?.reload ?? (() => setRetry(n => n + 1))}>重试</button></p>
+        : <p className="lp-delivery-notice" role="status">{notice}{" "}
+          {impact && author && (impact.report || impact.active) &&
+            <button className="aw-button" onClick={() => impact.openAgent(author.id)}>查看汇总会话</button>}
+        </p>}
+      {dependencies}
+    </section>;
   }
   const actors = new Map(team.agents.map((a) => [a.id, a.name]));
   const artifacts = new Map<string, Artifact & { author: string }>();
@@ -68,6 +87,7 @@ function DeliverySnapshot({ team, token, workspace, onOpenTunnel }: Props) {
   return <section className="lp-final" aria-label="最终交付" data-delivery-run={delivery.run_id}>
     <header><div><small>{actors.get(byline) || byline} · {byline === delivery.agent_id ? "最终交付" : "研究依据"}</small><h2>{selected?.path.split("/").at(-1) || "最终稿"}</h2></div>
       <button className="aw-button" onClick={() => void copy()}>{copied || "复制正文"}</button></header>
+    {dependencies}
     {artifacts.size + Number(chatDraft) > 1 && <nav aria-label="交付文件">
       {chatDraft && <button aria-pressed={!selected} onClick={() => { setPath(""); setCopied(""); }}>最终稿</button>}
       {Array.from(artifacts.values(), (file) =>

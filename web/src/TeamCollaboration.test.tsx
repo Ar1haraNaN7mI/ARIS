@@ -139,21 +139,23 @@ it("displays the exact peer integers supplied by the backend when JavaScript rou
   await waitFor(() => expect(page.container.querySelector("pre")?.textContent).toBe(exact));
 });
 
-it("shows co-work and final review events in the responsible worker's chat and lane", () => {
+it("shows co-work, dependency refresh and final review in the responsible worker's chat and lane", () => {
   const sample = { ...team, events: [
     { at, agent_id: "b", kind: "cowork_turn_started", message: "work on the invitation" },
     { at, agent_id: "b", kind: "cowork_turn_finished", message: "return to pending assignment" },
+    { at, agent_id: "b", kind: "dependency_refresh", message: "上游交付更新（调研）" },
     { at, agent_id: "b", kind: "final_review", message: "Source evidence changed during publication" },
   ] };
   const props = { team: sample, sessions: {}, profiles: [], onSelectAgent: vi.fn() };
   const view = render(<ProcessChat {...props} agentId="b" />);
-  for (const kind of ["cowork_turn_started", "cowork_turn_finished", "final_review"] as const) {
+  for (const kind of ["cowork_turn_started", "cowork_turn_finished", "dependency_refresh", "final_review"] as const) {
     expect(view.container.querySelector(`.lp-note svg[data-action-icon="${kind}"]`)?.parentElement?.textContent).toContain(actionLabels[kind]);
   }
   const trace = projectWorkspaceTrace([sample]).lanes.find((lane) => lane.agent.id === "b")!;
-  expect(trace.nodes.filter((node) => node.source === "team").map((node) => node.action)).toEqual(["cowork_turn_started", "cowork_turn_finished", "final_review"]);
+  expect(trace.nodes.filter((node) => node.source === "team").map((node) => node.action)).toEqual(["cowork_turn_started", "cowork_turn_finished", "dependency_refresh", "final_review"]);
   view.rerender(<ProcessChat {...props} agentId="a" />);
   expect(view.container.querySelector('.lp-note svg[data-action-icon="cowork_turn_started"]')).toBeNull();
+  expect(view.container.querySelector('.lp-note svg[data-action-icon="dependency_refresh"]')).toBeNull();
   expect(view.container.querySelector('.lp-note svg[data-action-icon="final_review"]')).toBeNull();
 });
 

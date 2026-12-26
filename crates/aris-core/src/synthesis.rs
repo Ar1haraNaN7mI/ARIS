@@ -15,6 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub mod impact;
 mod reuse;
 pub(crate) use reuse::{reusable_result, reusable_url};
 
@@ -1261,9 +1262,29 @@ pub fn prepare(
     fallback_prompt: String,
 ) -> Result<PreparedDelivery> {
     if agent.delivery.is_none() {
+        // Manual briefs carry the direct workers' replies only. Retain their
+        // actual version without attributing unseen files or web references.
+        let sources = team
+            .agents
+            .iter()
+            .filter(|peer| agent.depends_on.contains(&peer.id))
+            .filter_map(|peer| {
+                let mut source = load(runtime, team, peer).ok()??.owner;
+                if peer.status != "completed"
+                    || source.task_id != peer.task_id
+                    || source.run_id != peer.run_id
+                    || source.text != peer.output
+                {
+                    return None;
+                }
+                source.artifacts.clear();
+                source.references.clear();
+                Some(source)
+            })
+            .collect();
         return Ok(PreparedDelivery {
             prompt: fallback_prompt,
-            sources: vec![],
+            sources,
             tunnels: vec![],
             before_files: HashMap::new(),
             exclusive_files: HashSet::new(),
@@ -1522,16 +1543,24 @@ pub fn capture(
     )
 }
 
-fn source_changed(runtime: &Runtime, team: &Team, source: &DeliverySource) -> bool {
+fn source_changed(runtime: &Runtime, team: &Team, source: &DeliverySource, owner: bool) -> bool {
     let Some(agent) = team.agents.iter().find(|agent| agent.id == source.agent_id) else {
         return true;
     };
-    if agent.status != "completed"
-        || agent.session_id != source.session_id
-        || agent.task_id != source.task_id
-        || agent.run_id != source.run_id
-    {
+    if agent.status != "completed" || agent.session_id != source.session_id {
         return true;
+    }
+    if agent.task_id != source.task_id || agent.run_id != source.run_id {
+        // A new receipt alone doesn't invalidate an otherwise identical input.
+        // Never substitute a new owner for the retained publication itself.
+        if owner
+            || !reuse::verified_receipt(runtime, team, agent)
+                .ok()
+                .flatten()
+                .is_some_and(|(new, _)| impact::same_content(source, &new.owner))
+        {
+            return true;
+        }
     }
     source.artifacts.iter().any(|artifact| {
         artifact_path(&runtime.workspace_root, &artifact.path)
@@ -1548,11 +1577,11 @@ fn snapshot_stale(runtime: &Runtime, team: &Team, snapshot: &Snapshot) -> Result
         .map(|source| source.agent_id.clone())
         .collect();
     owners.insert(snapshot.owner.agent_id.clone());
-    Ok(source_changed(runtime, team, &snapshot.owner)
+    Ok(source_changed(runtime, team, &snapshot.owner, true)
         || snapshot
             .sources
             .iter()
-            .any(|source| source_changed(runtime, team, source))
+            .any(|source| source_changed(runtime, team, source, false))
         || tunnel_semantics(&relevant_tunnels(team, &owners)?)
             != tunnel_semantics(&snapshot.tunnels))
 }

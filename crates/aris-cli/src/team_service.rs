@@ -53,6 +53,24 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/impact" => {
+            let id = string(params, "id")?.to_owned();
+            let impact =
+                tokio::task::spawn_blocking(move || runtime.teams.delivery_impact(&runtime, &id))
+                    .await??;
+            json!({"impact":impact})
+        }
+        "teams/refreshAffected" => {
+            let id = string(params, "id")?.to_owned();
+            let revision = string(params, "revision")?.to_owned();
+            let team = tokio::task::spawn_blocking(move || {
+                runtime
+                    .teams
+                    .refresh_affected(runtime.clone(), &id, &revision)
+            })
+            .await??;
+            json!({"accepted":true,"team":team})
+        }
         "teams/plan" => json!({"team":crate::team_planner::plan(&runtime,params).await?}),
         "teams/admin" => {
             json!({"accepted":true,"team":crate::team_planner::admin(runtime.clone(),params)?})
