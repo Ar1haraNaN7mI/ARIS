@@ -160,6 +160,10 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
+  // Keep the project-wide search intact when following a renamed entry.
+  // Only the view changes. The full feed still guards mutations and diffs.
+  const [scope, setScope] = useState<{ id: string; query: string; key: string }>();
+  const activeId = id ?? scope?.id;
   const [open, setOpen] = useState("");
   const [purge, setPurge] = useState("");
   const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source">();
@@ -170,7 +174,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
     () => initialGraph && id ? { id, direct: true } : undefined);
   const graphHistory = useMemo(() => graph && versions?.filter(row => row.entry.id === graph.id),
     [versions, graph?.id]);
-  const focus = useRef(false);
+  const [focusRequest, setFocusRequest] = useState(0);
   const request = useRef<AbortController | null>(null);
   const list = useRef<HTMLOListElement>(null);
 
@@ -192,14 +196,15 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
 
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
-    if (!term) return versions;
+    const rows = scope ? versions?.filter(row => row.entry.id === scope.id) : versions;
+    if (!term) return rows;
     // A team byline can omit the session name and the recipient of a user save.
-    return versions?.filter(row => [row.entry.title, row.entry.content, byline(row.actor),
+    return rows?.filter(row => [row.entry.title, row.entry.content, byline(row.actor),
       row.actor.session_id, row.actor.session_name, row.actor.agent_id, row.actor.agent_name,
       row.actor.team_id, row.actor.team_name, row.actor.evidence?.from_name, row.actor.evidence?.to_name,
       row.actor.evidence?.tunnel_id, row.actor.evidence?.message_id, row.actor.evidence?.related_id]
       .some(value => value?.toLocaleLowerCase().includes(term)));
-  }, [versions, query]);
+  }, [versions, query, scope]);
 
   async function openSource(target: Destination) {
     if (request.current || !navigation || navigation.busy) return;
@@ -272,7 +277,12 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
       if (reference && (!selected || result.versions[0]?.action === "deleted"))
         throw new Error("回答时的记忆版本已不可用，请刷新来源。");
       setVersions(result.versions);
-      setOpen(id && selected ? revisionKey(selected) : "");
+      if (scope && !result.versions.some(row => row.entry.id === scope.id)) {
+        setQuery(scope.query);
+        setScope(undefined);
+      }
+      const target = scope ? result.versions.find(row => row.entry.id === scope.id) : id ? selected : undefined;
+      setOpen(target ? revisionKey(target) : "");
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
       if (!signal.aborted) (reference?.onUnavailable ?? setError)(errorText(failure));
@@ -297,21 +307,37 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
   function showVersion(row?: Revision) {
     setGraph(undefined);
     setSourceError("");
+    setPurge("");
     if (!row) return;
     if (!visible?.includes(row)) setQuery("");
     setOpen(revisionKey(row));
-    focus.current = true;
+    setFocusRequest(previous => previous + 1);
   }
 
   useEffect(() => {
-    if (!focus.current || graph) return;
-    focus.current = false;
+    if (!focusRequest) return;
     const target = list.current?.querySelector<HTMLButtonElement>('.mt-summary[aria-expanded="true"]');
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [open, graph]);
+  }, [focusRequest]);
 
-  const origin = id && first.get(id);
+  function focusEntry(row: Revision) {
+    setScope({ id: row.entry.id, query, key: revisionKey(row) });
+    setQuery("");
+    showVersion(row);
+  }
+
+  function returnToFeed() {
+    if (!scope) return;
+    setScope(undefined);
+    setQuery(scope.query);
+    setOpen(scope.key);
+    setPurge("");
+    setSourceError("");
+    setFocusRequest(previous => previous + 1);
+  }
+
+  const origin = activeId && first.get(activeId);
   const busy = !!pending;
   if (graph && !reference) {
     const head = graphHistory?.[0];
@@ -338,13 +364,14 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
         </Suspense>}
     </section>;
   }
-  const backLabel = reference ? "返回回答" : "返回项目记忆";
-  return <section className="sc-section pm-section mt" aria-label={id ? "版本历史" : "项目记忆时间线"} aria-busy={busy}>
+  const backLabel = reference ? "返回回答" : scope ? "返回项目时间线" : "返回项目记忆";
+  const heading = activeId ? "版本历史" : "项目记忆时间线";
+  return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
     <div className="pm-heading">
-      <button type="button" className="sc-icon-button" aria-label={backLabel} title={backLabel} onClick={onBack}
-        disabled={busy && pending !== "history"}><ArrowLeftIcon /></button>
+      <button type="button" className="sc-icon-button" aria-label={backLabel} title={backLabel} onClick={scope ? returnToFeed : onBack}
+        disabled={busy && (!!scope || pending !== "history")}><ArrowLeftIcon /></button>
       <div>
-        <h3>{id ? "版本历史" : "项目记忆时间线"}</h3>
+        <h3>{heading}</h3>
         <span className="pm-path" title={workspace}>{workspace}</span>
       </div>
       <button type="button" className="sc-icon-button" aria-label="刷新时间线" title="刷新时间线" onClick={() => void load()}
@@ -353,6 +380,13 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
     {origin && <div className="mt-origin">
       <strong>{latest.get(origin.entry.id)?.entry.title}</strong>
       <span>{origin.action === "legacy" ? "最早可查" : "创建于"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
+      {!reference && origin !== latest.get(origin.entry.id) && <div className="mt-jumps">
+        <button className="sc-button" type="button" disabled={busy} onClick={() => showVersion(origin)}>
+          {origin.action === "legacy" ? "查看最早记录" : "查看创建记录"}
+        </button>
+        <button className="sc-button" type="button" disabled={busy}
+          onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
+      </div>}
     </div>}
     {!reference && (!id || (versions?.length ?? 0) > 1) && <div className="pm-toolbar">
       <label>
@@ -389,7 +423,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>
-              {(!id || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
+              {(!activeId || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
               <span>{byline(row.actor)}</span>
               <Timestamp value={row.entry.updated_at} />
             </button>
@@ -400,6 +434,8 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {expanded && !activeId && <button className="sc-button mt-graph" type="button" disabled={busy}
+            onClick={() => focusEntry(row)}><ClockIcon aria-hidden="true" />只看这条记忆的版本</button>}
           {expanded && !reference && !deleted && <button className="sc-button mt-graph" type="button" disabled={busy || !!error}
             onClick={() => {
               setGraph({ id: row.entry.id, version: row.version });

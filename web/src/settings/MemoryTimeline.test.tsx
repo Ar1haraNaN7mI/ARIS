@@ -30,6 +30,36 @@ async function openTimeline() {
   fireEvent.click(await screen.findByText("时间线", { selector: "button:enabled" }));
 }
 
+it("follows a renamed entry from a filtered timeline and returns to the original hit without loading another feed", async () => {
+  const sameTitle = { ...legacy, entry: { ...legacy.entry, title: edited.entry.title } };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({
+    workspace, versions: [sameTitle, edited, created],
+  });
+  render(panel);
+  await openTimeline();
+  await screen.findByText("旧版记录");
+  const search = screen.getByLabelText("搜索记忆历史") as HTMLInputElement;
+  fireEvent.change(search, { target: { value: created.entry.title } });
+  fireEvent.click(screen.getByText("创建"));
+  fireEvent.click(screen.getByText("只看这条记忆的版本"));
+  expect(search.value).toBe("");
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.queryByText("旧版记录")).toBeNull();
+  expect(screen.getByText(/创建于/).textContent).toContain(agent.agent_name);
+  fireEvent.change(search, { target: { value: agent.agent_name } });
+  fireEvent.click(screen.getByText("查看最新记录"));
+  expect(search.value).toBe("");
+  expect(screen.getByText("当前版本").closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(screen.getByText("查看创建记录"));
+  expect(screen.getByText("创建").closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(screen.getByText("查看最新记录"));
+  fireEvent.click(screen.getByLabelText("返回项目时间线"));
+  expect(search.value).toBe(created.entry.title);
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByText("创建").closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("finds the original session and agent even when a user-saved decision only names the team", async () => {
   const decision = { ...created, actor: { ...agent, kind: "user", evidence }, entry: { ...created.entry, source: "user" } };
   vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [edited, decision, legacy] });
