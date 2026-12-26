@@ -38,6 +38,14 @@ export type SessionSummary = {
   task_id: string | null;
   state: string | null;
 };
+export type MemoryReference = {
+  id: string;
+  updated_at: string;
+  provided: boolean;
+  searched: boolean;
+  cited: boolean;
+  needs_confirmation?: boolean;
+};
 export type SessionEvent = {
   id: string;
   type: string;
@@ -49,6 +57,9 @@ export type SessionEvent = {
   ok?: boolean;
   content?: string;
   reasoning?: string | null;
+  turn_id?: string;
+  assistant_id?: string;
+  references?: MemoryReference[];
   profile_id?: string | null;
   model_id?: string | null;
   family?: string | null;

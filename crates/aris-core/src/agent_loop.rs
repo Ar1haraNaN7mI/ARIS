@@ -787,6 +787,7 @@ async fn run_turn_inner(
         }
     }
     let memory = runtime.project_context(&user_text);
+    let mut memory_trace = crate::project_memory::MemoryTrace::from_context(&memory);
     if !memory.is_null() {
         turn_prompt.set_section("project_memory", memory.to_string());
     }
@@ -1364,14 +1365,19 @@ async fn run_turn_inner(
             save_step_checkpoint(&runtime, &session, &task_id, &run_id, _step);
             continue;
         }
-        session.write().append(SessionEvent::AssistantMessage {
-            provider_items: assembled.provider_items.clone(),
-            replay_route: assembled.replay_route.clone(),
-            id: Uuid::new_v4().to_string(),
-            text: assembled.text.clone(),
-            reasoning: assembled.reasoning.clone(),
-            at: Utc::now(),
-        });
+        {
+            let mut chat = session.write();
+            let assistant_id = Uuid::new_v4().to_string();
+            chat.append(SessionEvent::AssistantMessage {
+                provider_items: assembled.provider_items.clone(),
+                replay_route: assembled.replay_route.clone(),
+                id: assistant_id.clone(),
+                text: assembled.text.clone(),
+                reasoning: assembled.reasoning.clone(),
+                at: Utc::now(),
+            });
+            memory_trace.append_to(&mut chat, &turn_id, &assistant_id, &assembled.text);
+        }
         record_event(
             &runtime,
             EventEnvelope::new(
@@ -1756,6 +1762,9 @@ async fn run_turn_inner(
             };
 
             let content = tool_result.content.clone();
+            if name == crate::project_memory::SEARCH && tool_result.ok {
+                memory_trace.record_search(&content);
+            }
             if tool_result.ok
                 && name == "skill_load"
                 && args["name"].as_str() == Some(aris_skill::scientific_workflow::NAME)

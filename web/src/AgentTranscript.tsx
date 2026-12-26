@@ -1,25 +1,30 @@
 import { useMemo } from "react";
 import Markdown from "react-markdown";
-import type { SessionEvent } from "./types";
+import type { MemoryReference, SessionEvent } from "./types";
+import { answerReferences } from "./memoryTrace";
+import { MemoryReferences } from "./MemoryReferences";
 import type { Team, TeamAgent } from "./teamTypes";
 import { useAgentSession } from "./useAgentSession";
 import { presentSessionEvent } from "./toolPresentation";
 
 type TimelineItem =
-  | { kind: "message" | "note"; event: SessionEvent }
+  | { kind: "message"; event: SessionEvent; references?: MemoryReference[] }
+  | { kind: "note"; event: SessionEvent }
   | { kind: "tool"; event: SessionEvent; result?: SessionEvent; turnEnded: boolean };
 
 // Providers can reuse call IDs in later turns. Pair each result with a pending
 // call in its own turn instead of replacing history with the latest result.
 export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
+  const references = answerReferences(events);
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
   const finishTurn = () => { for (const tool of pending.values()) tool.turnEnded = true; pending.clear(); };
   for (const raw of events) {
     const event = presentSessionEvent(raw);
     if (event.type === "turn_start" || event.type === "turn_end") { finishTurn(); continue; }
     if (event.type === "user_message" || event.type === "assistant_message") {
-      items.push({ kind: "message", event });
+      if (event.type === "assistant_message" && !event.text?.trim() && !event.reasoning?.trim()) continue;
+      items.push({ kind: "message", event, references: references.get(raw) });
     } else if (event.type === "tool_call") {
       const item: Extract<TimelineItem, { kind: "tool" }> = { kind: "tool", event, turnEnded: false };
       items.push(item);
@@ -76,8 +81,9 @@ function instructionAt(event: SessionEvent, messages: Team["messages"], goal?: s
   return text;
 }
 
-export function SessionTimeline({ events, agentName, running = false, messages, goal }: {
+export function SessionTimeline({ events, agentName, running = false, messages, goal, token, workspace }: {
   events: SessionEvent[]; agentName: string; running?: boolean; messages?: Team["messages"]; goal?: string;
+  token?: string; workspace?: string;
 }) {
   const items = useMemo(() => sessionTimeline(events), [events]);
   return <>{items.map((item) => {
@@ -91,12 +97,13 @@ export function SessionTimeline({ events, agentName, running = false, messages, 
       {instruction.trim() && <MessageBody text={instruction} />}
       {!user && event.reasoning?.trim() && <details className="reasoning agent-reasoning"><summary>模型推理记录</summary><pre>{event.reasoning}</pre></details>}
       {event.text?.trim() && (user ? <details className="agent-context"><summary>查看完整任务与用户上下文</summary><MessageBody text={event.text} /></details> : <MessageBody text={event.text} />)}
+      {item.references && <MemoryReferences token={token} workspace={workspace} references={item.references} />}
     </article>;
   })}</>;
 }
 
-export function AgentTranscript({ token, agent, messages, goal }: {
-  token: string; agent: TeamAgent; messages?: Team["messages"]; goal?: string;
+export function AgentTranscript({ token, workspace, agent, messages, goal }: {
+  token: string; workspace?: string; agent: TeamAgent; messages?: Team["messages"]; goal?: string;
 }) {
   const { snapshot, error, loading, refresh } = useAgentSession(token, agent.session_id);
   const events = snapshot?.session.events || [];
@@ -104,7 +111,7 @@ export function AgentTranscript({ token, agent, messages, goal }: {
   return <div className="agent-transcript" aria-busy={loading}>
     <details className="agent-assignment"><summary>任务说明 · {agent.role || agent.name}</summary><p>{agent.prompt}</p>{agent.files.length > 0 && <div className="agent-file-chips">{agent.files.map((file) => <code key={file}>{file}</code>)}</div>}</details>
     {error && <div className="aris-error" role="alert">读取会话失败：{error}<button type="button" onClick={refresh}>重试</button></div>}
-    <SessionTimeline events={events} agentName={agent.name} running={agent.status === "running"} messages={messages} goal={goal} />
+    <SessionTimeline events={events} agentName={agent.name} token={token} workspace={workspace} running={agent.status === "running"} messages={messages} goal={goal} />
     {((!hasAssistant && agent.output) || (agent.status === "running" && agent.output)) && <article className="agent-message assistant_message" data-live-message="true"><header className="agent-message-header"><span>{agent.name}</span><small>{agent.status === "running" ? "正在回复" : "已保存的交付结果"}</small></header><MessageBody text={agent.output!} /></article>}
     {agent.error && <div className="aris-error" role="alert">{agent.error}</div>}
     {!events.length && !agent.output && !error && <div className="agent-empty"><span className={`team-status ${agent.status}`} /><p>{loading ? "正在读取会话记录…" : agent.status === "running" ? "智能体正在执行，已记录的工具调用与回复会显示在这里。" : "执行后，这里会显示这位智能体的会话与交付结果。"}</p></div>}

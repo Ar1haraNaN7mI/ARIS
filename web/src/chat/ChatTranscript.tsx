@@ -1,7 +1,9 @@
 import { ChevronRightIcon } from "@radix-ui/react-icons";
+import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import { useUiPreferences } from "../uiPreferences";
 import { sessionTimeline } from "../AgentTranscript";
+import { MemoryReferences } from "../MemoryReferences";
 import { ToolIcon } from "../ToolIcon";
 import { presentTool, toolState, toolStateLabels } from "../toolPresentation";
 import { actionLabels, toolAction } from "../collaborationActions";
@@ -27,7 +29,7 @@ export function ToolActivity({ item, args, running }: { item: Activity; args?: u
     </details>
   );
 }
-export function Message({ role, text }: { role: "user" | "assistant"; text: string }) {
+export function Message({ role, text, children }: { role: "user" | "assistant"; text: string; children?: ReactNode }) {
   return (
     <article className={`message ${role}`}>
       <div className="message-label">
@@ -49,20 +51,25 @@ export function Message({ role, text }: { role: "user" | "assistant"; text: stri
           <p>{text}</p>
         )}
       </div>
+      {children}
     </article>
   );
 }
-export function Transcript({ events, running }: { events: SessionEvent[]; running: boolean }) {
+export function Transcript({ events, running, token, workspace }: {
+  events: SessionEvent[]; running: boolean; token?: string; workspace?: string;
+}) {
   const [preferences] = useUiPreferences();
   return (
     <>
       {sessionTimeline(events).map((entry) => {
         const { event } = entry;
-        if (event.type === "user_message" || event.type === "assistant_message")
+        if (entry.kind === "message")
           return (
             <div key={event.id}>
               {event.reasoning && preferences.showThinking && <Reasoning text={event.reasoning} />}
-              <Message role={event.type === "user_message" ? "user" : "assistant"} text={event.text || ""} />
+              {event.text?.trim() && <Message role={event.type === "user_message" ? "user" : "assistant"} text={event.text}>
+                {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
+              </Message>}
             </div>
           );
         if (entry.kind === "tool") {

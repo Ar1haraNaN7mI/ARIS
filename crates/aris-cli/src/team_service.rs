@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
 use aris_core::{
     harness::TeamSpec,
-    kei::{load_kei_config, save_kei_config, KeiConfig},
+    kei::{load_kei_config, save_kei_config, validate_gateway_url, KeiConfig},
     Runtime,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 // An import, an editor save and a credential rotation share the same local
 // configuration file. Serialize the read/compare/write step, never HTTP.
@@ -135,7 +135,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             if let Some(revision) = params.get("revision") {
                 anyhow::ensure!(
-                    revision.as_str() == Some(config_revision(&runtime, &config)?.as_str()),
+                    revision == &config_snapshot(&runtime, &config)?["revision"],
                     "KEI 配置已被其他窗口更新，请刷新后重试"
                 );
             }
@@ -148,7 +148,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                         .as_str()
                         .context("base_url must be a string")?
                         .to_owned();
-                    aris_core::kei::validate_gateway_url(&config.base_url)?;
+                    validate_gateway_url(&config.base_url)?;
                 }
                 if let Some(profiles) = params.get("profiles") {
                     // Keep private server-only fields when the settings form
@@ -182,7 +182,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 .key(&runtime.outer_home)
                 .context("请先配置 KEI API 密钥")?;
             let resolved = config.resolved_base_url();
-            aris_core::kei::validate_gateway_url(&resolved)?;
+            validate_gateway_url(&resolved)?;
             let base = aris_core::kei::api_root(&resolved);
             let url = if base.ends_with("/v1") {
                 format!("{base}/models")
@@ -257,14 +257,85 @@ fn public_profiles(config: &KeiConfig) -> Result<Value> {
     Ok(profiles)
 }
 
-fn config_revision(runtime: &Runtime, config: &KeiConfig) -> Result<String> {
+/// Inspect local bindings only. A working gateway key says nothing about
+/// profiles that specify their own key (and vice versa).
+fn profile_status(runtime: &Runtime, config: &KeiConfig) -> (bool, Value) {
+    let mut statuses = serde_json::Map::new();
+    let mut credentials = HashMap::new();
+    let gateway_url = config.resolved_base_url();
+    // Only the implicit KEI_API_KEY may use the legacy credentials.env.
+    let gateway_key = (config.api_key_env != "KEI_API_KEY").then_some(config.api_key_env.as_str());
+    let defaults = aris_llm::LlmConfig::default();
+    for profile in &config.profiles {
+        let own_key = profile.api_key_env.as_deref();
+        let mut status = json!({"key_source":if own_key.is_some() {"profile"} else {"gateway"}});
+        let url = profile.base_url.as_deref().unwrap_or(&gateway_url).trim();
+        let model = if profile.model.trim().is_empty() {
+            std::env::var(format!(
+                "KEI_MODEL_{}",
+                profile.family.id().to_ascii_uppercase()
+            ))
+            .unwrap_or_default()
+        } else {
+            profile.model.clone()
+        };
+        let model = model.trim();
+        let state = if validate_gateway_url(url).is_err() || model.chars().any(char::is_control) {
+            "invalid"
+        } else if model.is_empty() {
+            "missing_model"
+        } else {
+            // The loaded catalog has already passed validation. Resolve each
+            // distinct credential once, keeping only a boolean in this snapshot.
+            let ready = credentials
+                .entry(own_key.or(gateway_key))
+                .or_insert_with(|| {
+                    profile
+                        .resolve(config, &defaults, &runtime.outer_home)
+                        .is_ok()
+                });
+            if *ready {
+                let route = aris_llm::LlmConfig {
+                    backend: aris_llm::LlmBackend::Kei,
+                    model_family: Some(profile.family),
+                    base_url: url.to_owned(),
+                    model: model.to_owned(),
+                    ..Default::default()
+                }
+                .with_protocol(profile.protocol);
+                status["model"] = json!(route.model);
+                status["protocol"] = json!(route.protocol);
+                "ready"
+            } else {
+                "missing_key"
+            }
+        };
+        status["state"] = json!(state);
+        statuses.insert(profile.id.clone(), status);
+    }
+    let configured = credentials
+        .get(&gateway_key)
+        .copied()
+        .unwrap_or_else(|| config.key(&runtime.outer_home).is_some());
+    (configured, Value::Object(statuses))
+}
+
+fn config_revision(
+    runtime: &Runtime,
+    config: &KeiConfig,
+    profiles: &Value,
+    status: &Value,
+    configured: bool,
+) -> Result<String> {
     // The token covers public settings and file change stamps, never key
     // material or a digest of the secret. New keys have fresh references.
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         &config.base_url,
         &config.api_key_env,
-        public_profiles(config)?,
+        profiles,
+        status,
+        configured,
     ))?);
     let refs: std::collections::BTreeSet<_> = config
         .profiles
@@ -297,13 +368,13 @@ fn config_revision(runtime: &Runtime, config: &KeiConfig) -> Result<String> {
 
 fn config_snapshot(runtime: &Runtime, config: &KeiConfig) -> Result<Value> {
     let model = runtime.llm.config();
-    Ok(
-        json!({"base_url":config.base_url,"profiles":public_profiles(config)?,
-        "configured":config.key(&runtime.outer_home).is_some(),
-        "revision":config_revision(runtime,config)?,
+    let profiles = public_profiles(config)?;
+    let (configured, status) = profile_status(runtime, config);
+    let revision = config_revision(runtime, config, &profiles, &status, configured)?;
+    Ok(json!({"base_url":config.base_url,"profiles":profiles,
+        "configured":configured,"profile_status":status,"revision":revision,
         "effective_model":{"name":model.model,"backend":model.backend.label(),
-        "ready":runtime.llm.is_ready(),"local":model.backend.is_local()}}),
-    )
+        "ready":runtime.llm.is_ready(),"local":model.backend.is_local()}}))
 }
 
 pub fn kei_status(runtime: &Runtime) -> Result<Value> {

@@ -29,7 +29,9 @@ pub use origin::Actor;
 pub(crate) mod review;
 mod rules;
 pub(crate) mod semantic;
+mod trace;
 pub use review::{Issue, Kind, Review};
+pub use trace::{MemoryReference, MemoryTrace, ReferenceKey};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
@@ -207,8 +209,9 @@ impl Runtime {
         &self,
         messages: &mut [aris_llm::ChatMessage],
         query: &str,
-    ) -> Result<()> {
+    ) -> Result<MemoryTrace> {
         let context = self.project_context(query);
+        let trace = MemoryTrace::from_context(&context);
         if !context.is_null() {
             let last = messages.last_mut().context("Missing request")?;
             let mut body: Value = serde_json::from_str(&last.text())?;
@@ -217,7 +220,7 @@ impl Runtime {
                 .insert("project_memory".into(), context);
             *last = aris_llm::ChatMessage::user(serde_json::to_string(&body)?);
         }
-        Ok(())
+        Ok(trace)
     }
 
     /// Explicit, single-purpose user declarations work even when a controller

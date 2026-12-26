@@ -607,7 +607,13 @@ mod tests {
             .filter(|p| p.model == "offline-model")
             .collect();
         assert_eq!(imported.len(), 2);
+        let snapshot = kei(&rt, "kei/config", json!({})).await.unwrap();
         for p in imported {
+            assert_eq!(
+                snapshot["profile_status"][p.id.as_str()],
+                json!({"state":"ready", "key_source":"profile", "model":"offline-model",
+                    "protocol":"chat_completions"})
+            );
             let mut expected = config.profile(&p.id).unwrap();
             expected.api_key_env = Some(after.api_key_env.clone());
             expected.protocol = Some(aris_llm::LlmProtocol::ChatCompletions);
@@ -620,6 +626,135 @@ mod tests {
         crate::team_service::dispatch(rt.clone(), method, &params)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn profile_readiness_separates_gateway_and_independent_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = project(&root, "first", None);
+        let mut config = rt.config.kei.clone();
+        config.api_key_env = crate::team_service::new_credential_name();
+        save_kei_config(&rt.outer_home, &config).unwrap();
+        let own = crate::team_service::new_credential_name();
+        let missing = crate::team_service::new_credential_name();
+        aris_core::credentials::save_named_api_key(&rt.outer_home, &own, "local-only-secret")
+            .unwrap();
+        let profiles = json!([
+            {"id":"main","family":"gpt","model":"gateway-opaque"},
+            {"id":"own","family":"gemini","model":" custom-name ","api_key_env":own,
+                "base_url":"https://personal.invalid/v1","extra_body":{"token":"private-field"}},
+            {"id":"shared","family":"gemini","model":"second-name","api_key_env":own,
+                "base_url":"https://personal.invalid/v1/responses"},
+            {"id":"missing","family":"gpt","model":"custom-name","api_key_env":missing}
+        ]);
+        let before = kei(&rt, "kei/update", json!({"profiles":profiles}))
+            .await
+            .unwrap();
+        assert_eq!(before["configured"], false);
+        assert_eq!(before["profiles"][1]["model"], " custom-name ");
+        let status = &before["profile_status"];
+        assert_eq!(
+            status["main"],
+            json!({"state":"missing_key","key_source":"gateway"})
+        );
+        assert_eq!(
+            status["own"],
+            json!({"state":"ready","key_source":"profile",
+            "model":"custom-name","protocol":"chat_completions"})
+        );
+        assert_eq!(status["shared"]["protocol"], "responses");
+        assert_eq!(
+            status["missing"],
+            json!({"state":"missing_key","key_source":"profile"})
+        );
+
+        let after = kei(
+            &rt,
+            "kei/credential",
+            json!({"api_key":"gateway-only-secret","revision":before["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(after["configured"], true);
+        assert_eq!(
+            after["profile_status"]["main"],
+            json!({"state":"ready","key_source":"gateway",
+            "model":"gateway-opaque","protocol":"responses"})
+        );
+        for id in ["own", "shared", "missing"] {
+            assert_eq!(after["profile_status"][id], status[id]);
+        }
+        assert_eq!(rt.llm.config().api_key, "local-only-secret");
+        let text = after.to_string();
+        assert!(!text.contains("only-secret") && !text.contains("private-field"));
+        std::fs::remove_file(rt.outer_home.join("credentials.d").join(own)).unwrap();
+        let lost = kei(&rt, "kei/config", json!({})).await.unwrap();
+        assert_ne!(lost["revision"], after["revision"]);
+        assert_eq!(lost["profile_status"]["main"]["state"], "ready");
+        for id in ["own", "shared"] {
+            assert_eq!(lost["profile_status"][id]["state"], "missing_key");
+        }
+        assert!(rt.llm.config().api_key.is_empty());
+    }
+
+    #[tokio::test]
+    async fn profile_readiness_respects_environment_without_editing_the_catalog() {
+        // Isolate process-wide overrides from all other test runtimes.
+        const CHILD: &str = "ARIS_TEST_KEI_PROFILE_KEY";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "kei_import::tests::profile_readiness_respects_environment_without_editing_the_catalog",
+                ])
+                .env(CHILD, "env-only-secret")
+                .env("KEI_MODEL_GLM", "env-model")
+                .env_remove("KEI_MODEL_KIMI")
+                .env_remove("KEI_BASE_URL")
+                .env_remove("ARIS_BASE_URL")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let rt = project(&root, "first", None);
+        let mut config = rt.config.kei.clone();
+        config.base_url.clear();
+        config.api_key_env = CHILD.to_owned();
+        config.profiles = serde_json::from_value(json!([
+            {"id":"env","family":"glm","model":"","base_url":"https://local.invalid/v1"},
+            {"id":"empty","family":"kimi","model":"","base_url":"https://local.invalid/v1"},
+            {"id":"no_url","family":"glm","model":"known"},
+            {"id":"pinned","family":"glm","model":"fixed","protocol":"responses",
+                "base_url":"https://local.invalid/v1","api_key_env":CHILD}
+        ]))
+        .unwrap();
+        save_kei_config(&rt.outer_home, &config).unwrap();
+        let snapshot = kei(&rt, "kei/config", json!({})).await.unwrap();
+        let status = &snapshot["profile_status"];
+        assert_eq!(
+            status["env"],
+            json!({"state":"ready","key_source":"gateway",
+            "model":"env-model","protocol":"chat_completions"})
+        );
+        assert_eq!(status["empty"]["state"], "missing_model");
+        assert_eq!(status["no_url"]["state"], "invalid");
+        assert_eq!(
+            status["pinned"],
+            json!({"state":"ready","key_source":"profile",
+            "model":"fixed","protocol":"responses"})
+        );
+        assert_eq!(snapshot["profiles"][0]["model"], "");
+        assert!(!snapshot.to_string().contains("env-only-secret"));
+        let stored = std::fs::read_to_string(rt.outer_home.join("kei.json")).unwrap();
+        assert!(!stored.contains("env-model"));
     }
 
     #[tokio::test]

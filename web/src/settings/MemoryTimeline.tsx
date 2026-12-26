@@ -9,6 +9,7 @@ import { CollaborationIcon } from "../CollaborationIcon";
 import type { Destination } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
 import type { Entry, Snapshot } from "./ProjectMemory";
+import "./project-memory.css";
 import "./memory-timeline.css";
 
 type Actor = {
@@ -38,10 +39,16 @@ type History = { workspace: string; versions: Revision[] };
 type Props = {
   token: string;
   workspace: string;
-  id?: string;
   onBack: () => void;
+} & ({
+  id?: string;
+  reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
-};
+} | {
+  id: string;
+  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void };
+  onUpdate?: never;
+});
 
 const actions = {
   created: { label: "创建", Icon: PlusIcon },
@@ -188,7 +195,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
   </div>;
 }
 
-export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props) {
+export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, reference }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
@@ -260,7 +267,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
   }
 
   async function load(change?: { method: "rollback" | "purge"; row: Revision }) {
-    if (request.current) return;
+    if (request.current || (change && reference)) return;
     const controller = new AbortController();
     const { signal } = controller;
     request.current = controller;
@@ -271,7 +278,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
     setPurge("");
     try {
       const mismatch = "当前项目已变化，请重新打开项目记忆。";
-      if (change) {
+      if (change && onUpdate) {
         const { row, method } = change;
         const head = latest.get(row.entry.id);
         if (!head) throw new Error("请先刷新版本历史。");
@@ -290,11 +297,17 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
       const result = await rpc<History>(token, "projectMemory/history", id ? { id } : {}, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
+      // A reply points at the exact version it saw. Never silently substitute
+      // today's text or expose a note deleted since the disclosure opened.
+      const selected = reference ? result.versions.find(row => row.version === reference.version
+        && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
+      if (reference && (!selected || result.versions[0]?.action === "deleted"))
+        throw new Error("回答时的记忆版本已不可用，请刷新来源。");
       setVersions(result.versions);
-      setOpen(id && result.versions.length ? revisionKey(result.versions[0]) : "");
+      setOpen(id && selected ? revisionKey(selected) : "");
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
-      if (!signal.aborted) setError(errorText(failure));
+      if (!signal.aborted) (reference?.onUnavailable ?? setError)(errorText(failure));
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -306,13 +319,19 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
   useEffect(() => {
     void load();
     return () => { request.current?.abort(); request.current = null; };
-  }, [token, workspace, id]);
+  }, [token, workspace, id, reference?.version, reference?.updated_at]);
+
+  useEffect(() => {
+    if (reference && versions) list.current?.querySelector('[data-reference="true"] .mt-summary')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [versions, reference?.version, reference?.updated_at]);
 
   const origin = id && first.get(id);
   const busy = !!pending;
+  const backLabel = reference ? "返回回答" : "返回项目记忆";
   return <section className="sc-section pm-section mt" aria-label={id ? "版本历史" : "项目记忆时间线"} aria-busy={busy}>
     <div className="pm-heading">
-      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆" onClick={onBack}
+      <button type="button" className="sc-icon-button" aria-label={backLabel} title={backLabel} onClick={onBack}
         disabled={busy && pending !== "history"}><ArrowLeftIcon /></button>
       <div>
         <h3>{id ? "版本历史" : "项目记忆时间线"}</h3>
@@ -347,7 +366,8 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
         const deleted = row.action === "deleted";
         const before = previous.get(key);
         const Icon = actions[row.action].Icon;
-        return <li key={key} data-action={row.action} data-current={current}>
+        const referenced = row.version === reference?.version;
+        return <li key={key} data-action={row.action} data-current={current} data-reference={referenced || undefined}>
           <span className="mt-node"><Icon aria-hidden="true" /></span>
           <div className="mt-record">
             <button type="button" className="mt-summary" aria-expanded={expanded} disabled={busy}
@@ -355,21 +375,22 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
               <span className="mt-line">
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
+                {referenced && <span className="mt-current">回答时的版本</span>}
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>
-              {!id && <b>{row.entry.title}</b>}
+              {(!id || reference) && <b>{row.entry.title}</b>}
               <span>{byline(row.actor)}</span>
               <Timestamp value={row.entry.updated_at} />
             </button>
-            {!current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
+            {!reference && !current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
               title="恢复本版标题和内容，保留全部历史" onClick={() => void load({ method: "rollback", row })}>
               <CounterClockwiseClockIcon />回滚到 v{row.version}
             </button>}
-            {current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
+            {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
-          {purge === key && <div className="mt-purge">
+          {!reference && purge === key && <div className="mt-purge">
             <p>将永久清除「{row.entry.title}」的全部 {row.version} 个版本。清除后无法再恢复这条记忆。</p>
             <div className="pm-actions">
               <button className="sc-button" type="button" onClick={() => setPurge("")}>取消</button>
@@ -377,7 +398,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
             </div>
           </div>}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
-            onSource={navigation && openSource} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
+            onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
         </li>;
       })}
     </ol>}

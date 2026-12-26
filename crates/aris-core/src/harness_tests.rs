@@ -1771,6 +1771,94 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 }
 
 #[tokio::test]
+async fn project_memory_search_and_injection_trace_the_same_answer_without_an_extra_round() {
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let runtime = &fixture.runtime;
+    runtime.settings.write().approval = crate::ApprovalPolicy::Never;
+    let brand = runtime
+        .project_memory
+        .save("配色约定", "按钮采用天青色", None)
+        .unwrap();
+    let size = runtime
+        .project_memory
+        .save("版式尺寸", "横向", None)
+        .unwrap();
+    let session = runtime.sessions.create();
+    let (tx, _events) = mpsc::channel(256);
+    crate::AgentLoop::new(runtime.clone())
+        .run_turn(session.clone(), "核对项目记忆里的配色约定".into(), tx)
+        .await
+        .unwrap();
+    let first = request(&mut rx).await;
+    assert!(first.body["messages"]
+        .to_string()
+        .contains("按钮采用天青色"));
+    worker_tool_reply(
+        first,
+        "colour-search",
+        crate::project_memory::SEARCH,
+        json!({"query":"配色约定"}),
+    );
+    let answer = request(&mut rx).await;
+    let result = answer.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    assert!(result["content"]
+        .as_str()
+        .unwrap()
+        .contains("按钮采用天青色"));
+    answer
+        .reply
+        .send("按钮采用天青色。【记忆：配色约定】".into())
+        .unwrap();
+    let review = request(&mut rx).await;
+    assert!(review.body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("memory_checks"));
+    review
+        .reply
+        .send(json!({"summary":"核对完成","memory_checks":[]}).to_string())
+        .unwrap();
+    let (sid, turn) = {
+        let chat = session.read();
+        let traces: Vec<_> = chat
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                crate::SessionEvent::MemoryTrace {
+                    assistant_id,
+                    turn_id,
+                    references,
+                    ..
+                } => Some((assistant_id, turn_id, references)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(traces.len(), 1);
+        let (answer_id, turn_id, refs) = traces[0];
+        assert!(chat.events.iter().any(
+            |e| matches!(e,crate::SessionEvent::AssistantMessage{id,text,..}
+            if id==answer_id && text.contains("【记忆：配色约定】"))
+        ));
+        assert_eq!(refs.len(), 2);
+        let colour = refs.iter().find(|r| r.id == brand.id).unwrap();
+        assert!(colour.provided && colour.searched && colour.cited);
+        let format = refs.iter().find(|r| r.id == size.id).unwrap();
+        assert!(format.provided && !format.searched && !format.cited);
+        (chat.id.clone(), turn_id.clone())
+    };
+    crate::workflow_reviewer::wait_for_revision(runtime, "chat", &sid, &turn)
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_memory_is_reviewed_in_the_existing_single_chat_review_request() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let rt = &fixture.runtime;

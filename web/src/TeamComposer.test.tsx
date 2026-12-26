@@ -10,6 +10,35 @@ const config: KeiConfig = { base_url: "https://gateway.example/v1", configured: 
   { id: "delivery", name: "真实模型二", family: "gpt", model: "gateway-model-b", protocol: "responses" },
 ] };
 describe("Editable team templates", () => {
+  it("retains an unavailable assignment until the user explicitly changes it or repairs its Key", async () => {
+    const create = vi.fn().mockResolvedValue({});
+    const configure = vi.fn();
+    const draft: TeamDraft = { name: "编辑审查", goal: "检查引用", files: [], agents: [
+      { id: "writer", name: "撰稿", profile_id: "delivery", role: "writer", prompt: "检查引用", depends_on: [], files: [] },
+    ] };
+    const props = { onCreate: create, initialDraft: draft, onConfigure: configure, busy: false };
+    const local: KeiConfig = { ...config, configured: false, profile_status: {
+      research: {state: "ready", key_source: "profile", model: "env-name" },
+      delivery: {state: "missing_key", key_source: "profile" },
+    } };
+    const view = render(<TeamComposer {...props} config={local} />);
+    const choice = screen.getByLabelText("负责模型") as HTMLSelectElement;
+    expect(choice.value).toBe("delivery");
+    expect(choice.selectedOptions[0].disabled).toBe(true);
+    expect(choice.selectedOptions[0].textContent).toContain("缺少独立 Key");
+    expect(screen.getByText("真实模型一 · env-name")).toBeTruthy();
+    fireEvent.submit(view.container.querySelector("form")!);
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("配置模型"));
+    expect(configure).toHaveBeenCalledOnce();
+    view.rerender(<TeamComposer {...props} config={{ ...local, profile_status: {
+      ...local.profile_status, delivery: {state:"ready", key_source:"profile", model:"restored" },
+    } }} />);
+    expect(choice.value).toBe("delivery");
+    fireEvent.click(screen.getByRole("button", { name: /创建团队/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(create.mock.calls[0][0].agents[0].profile_id).toBe("delivery");
+  });
   it("submits independent research agents and explicit fixed models with a dependent delivery agent", async () => {
     const create = vi.fn().mockResolvedValue({});
     render(<TeamComposer config={config} busy={false} onCreate={create} onConfigure={vi.fn()} />);

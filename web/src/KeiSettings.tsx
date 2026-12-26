@@ -1,11 +1,48 @@
 import { useEffect, useRef, useState } from "react";
 import { KeiImport } from "./KeiImport";
 import { keiChanged, readKei, watchKei } from "./keiSync";
-import { PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
+import { CheckCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, Pencil1Icon, PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
+import { profileProblem } from "./modelChoices";
 import { familyLabels, type KeiConfig, type ModelFamily, type ModelProfile } from "./teamTypes";
+import "./kei-profile-status.css";
 
 type Props = { token: string; onChanged?: (published?: KeiConfig) => void | Promise<void> };
+
+// Empty optional controls become undefined, while saved options can be null.
+function changedFields(profile: ModelProfile, saved: ModelProfile) {
+  return (Object.keys(profile) as (keyof ModelProfile)[])
+    .filter(key => (profile[key] ?? null) !== (saved[key] ?? null));
+}
+
+function profileIndicators(config: KeiConfig, saved: KeiConfig, keyDraft: boolean) {
+  const baseline = new Map(saved.profiles.map(profile => [profile.id, profile]));
+  return config.profiles.map(profile => {
+    const original = baseline.get(profile.id);
+    const status = saved.profile_status?.[profile.id];
+    const configDraft = !original || (profile !== original && changedFields(profile, original).length > 0)
+      || (!profile.base_url && saved.base_url !== config.base_url);
+    const pendingKey = keyDraft && (configDraft ? !profile.api_key_env : status?.key_source === "gateway");
+    if (configDraft || pendingKey) return {
+      state: "draft", label: "尚未保存", Icon: Pencil1Icon,
+      detail: configDraft && pendingKey ? "分别保存配置和网关密钥后检查" :
+        configDraft ? "保存配置后检查此档案" : "点击上方的“保存密钥”后检查",
+    };
+    if (!status) return { state: "unknown", label: "未检查", Icon: InfoCircledIcon, detail: "当前服务未提供档案状态" };
+    const own = status.key_source === "profile";
+    if (status.state === "ready") {
+      const protocol = status.protocol ?? profile.protocol;
+      const route = protocol === "responses" ? "Responses" : protocol === "chat_completions" ? "Chat Completions" : "";
+      const model = status.model && status.model !== profile.model.trim() ? "实际模型 " + status.model : "";
+      return { state: "ready", label: "本地就绪", Icon: CheckCircledIcon,
+        detail: [route, own ? "独立 Key" : "网关 Key", model].filter(Boolean).join(" · ") };
+    }
+    const detail = status.state === "missing_model" ? "填写网关提供的模型 ID，或从 KEI API 导入"
+      : status.state === "invalid" ? "检查模型 ID 和此档案使用的 Base URL"
+      : own ? "检查高级配置中的密钥环境变量，或重新导入此档案" : "在上方填写 API Key 并保存密钥";
+    return { state: status.state, label: profileProblem(status), Icon: ExclamationTriangleIcon, detail };
+  });
+}
 
 // Import can fill in an existing placeholder profile, including its private
 // credential reference. Replay just the user's changed fields on top of it.
@@ -20,8 +57,7 @@ function reconcile(previous: KeiConfig | undefined, draft: KeiConfig | undefined
     if (!baseline || !current) {
       if (!baseline) profiles.push(incoming);
     } else {
-      const edits = (Object.keys(current) as (keyof ModelProfile)[])
-        .filter(key => current[key] !== baseline[key]).map(key => [key, current[key]]);
+      const edits = changedFields(current, baseline).map(key => [key, current[key]]);
       profiles.push({ ...incoming, ...Object.fromEntries(edits) });
     }
     remaining.delete(incoming.id);
@@ -36,7 +72,8 @@ export function KeiSettings(props: Props) {
 }
 
 function KeiPanel({ token, onChanged }: Props) {
-  const [config, setConfig] = useState<KeiConfig>();
+  const [editor, setEditor] = useState<{ saved: KeiConfig; draft: KeiConfig }>();
+  const config = editor?.draft;
   const [key, setKey] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -47,10 +84,16 @@ function KeiPanel({ token, onChanged }: Props) {
   const deferred = useRef<KeiConfig | undefined>(undefined);
   const mutation = useRef<AbortController | null>(null);
   const locked = busy || importActive;
+  const indicators = editor ? profileIndicators(editor.draft, editor.saved, !!key.trim()) : [];
+  const ready = indicators.filter(item => item.state === "ready").length;
+  const drafts = indicators.filter(item => item.state === "draft").length;
 
   function apply(fresh: KeiConfig, baseline = stored.current) {
     stored.current = fresh;
-    setConfig(current => reconcile(baseline, current, fresh));
+    setEditor(current => ({ saved: fresh, draft: reconcile(baseline, current?.draft, fresh) }));
+  }
+  function setConfig(draft: KeiConfig) {
+    setEditor(current => current && { ...current, draft });
   }
 
   async function read(signal: AbortSignal, imported?: string) {
@@ -103,7 +146,11 @@ function KeiPanel({ token, onChanged }: Props) {
     }
   }
   function patchProfile(index: number, patch: Partial<ModelProfile>) {
-    setConfig((previous) => previous && { ...previous, profiles: previous.profiles.map((profile, i) => i === index ? { ...profile, ...patch } : profile) });
+    setEditor(current => {
+      if (!current) return current;
+      const profiles = current.draft.profiles.map((profile, i) => i === index ? { ...profile, ...patch } : profile);
+      return { ...current, draft: { ...current.draft, profiles } };
+    });
   }
   return <div className="kei-settings">
     <div className="aris-section-heading"><span className="eyebrow">ONE GATEWAY / MANY MODELS</span><h2>KEI API</h2><p>一个网关连接整个团队。每位智能体使用独立的模型档案。</p></div>
@@ -115,7 +162,7 @@ function KeiPanel({ token, onChanged }: Props) {
     {notice && <p className="aris-success" role="status">{notice}</p>}
     {!config ? <p className="subtle">正在读取连接配置…</p> : <>
       <label className="aris-field">API Base URL<input value={config.base_url} placeholder="https://your-gateway.example/v1" onChange={(e) => setConfig({ ...config, base_url: e.target.value })} /></label>
-      <div className="kei-key-row"><label className="aris-field">API Key <small>{config.configured ? "已配置 · 不显示已保存密钥" : "尚未配置"}</small><input type="password" autoComplete="new-password" value={key} placeholder="输入新密钥" onChange={(e) => setKey(e.target.value)} /></label><button className="outline-button" disabled={locked || !key.trim()} onClick={() => void perform(async signal => {
+      <div className="kei-key-row"><label className="aris-field">网关 API Key <small>{key.trim() ? "新密钥尚未保存" : config.configured ? "已配置 · 不显示已保存密钥" : "尚未配置"}</small><input type="password" autoComplete="new-password" value={key} placeholder="输入新密钥" onChange={(e) => setKey(e.target.value)} /></label><button className="outline-button" disabled={locked || !key.trim()} onClick={() => void perform(async signal => {
         const saved = await rpc<KeiConfig>(token, "kei/credential", { api_key: key, revision: config.revision }, signal);
         if (signal.aborted) return;
         keiChanged(token, saved);
@@ -135,9 +182,15 @@ function KeiPanel({ token, onChanged }: Props) {
         setModels(result.models.map((model) => model.id));
         setNotice(`已读取 ${result.models.length} 个模型，可在模型 ID 中选择。`);
       })}><ReloadIcon />从网关获取模型</button></div>
+      {!!indicators.length && <div className="kei-status-summary">
+        {config.profile_status && <strong>本地就绪 {ready}/{indicators.length}</strong>}
+        {!!drafts && <span>{drafts} 项待保存</span>}
+        <span>仅检查本地配置，未测试模型连接。</span>
+      </div>}
       <datalist id="kei-model-catalog">{models.map((id) => <option key={id} value={id} />)}</datalist>
       <div className="kei-profile-list">{config.profiles.map((profile, index) => <fieldset className="kei-profile" key={profile.id}>
         <legend>{profile.name || `模型 ${index + 1}`}</legend>
+        <ProfileIndicator {...indicators[index]} />
         <div className="kei-profile-grid">
           <label className="aris-field">名称<input value={profile.name} onChange={(e) => patchProfile(index, { name: e.target.value })} /></label>
           <label className="aris-field">模型家族<select value={profile.family} onChange={(e) => patchProfile(index, { family: e.target.value as ModelFamily })}>{Object.entries(familyLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
@@ -157,5 +210,12 @@ function KeiPanel({ token, onChanged }: Props) {
       })}>{busy ? "正在处理…" : "保存配置"}</button></div>
       <p className="subtle kei-hint">使用 KEI API 返回的模型 ID。自动选择时，GPT / Codex 优先使用 Responses，其他家族使用 Chat Completions。</p>
     </>}
+  </div>;
+}
+
+function ProfileIndicator({ Icon, label, state, detail }: ReturnType<typeof profileIndicators>[number]) {
+  return <div className="kei-profile-status" data-state={state}>
+    <strong><Icon aria-hidden="true" />{label}</strong>
+    <span>{detail}</span>
   </div>;
 }

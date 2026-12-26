@@ -5,8 +5,15 @@ export type ModelProfile = {
   base_url?: string; api_key_env?: string; thinking?: boolean;
   max_tokens?: number; temperature?: number; extra_body?: Record<string, unknown>;
 };
+export type KeiProfileStatus = {
+  state: "ready" | "missing_key" | "missing_model" | "invalid";
+  key_source: "gateway" | "profile";
+  model?: string;
+  protocol?: "responses" | "chat_completions";
+};
 export type KeiConfig = {
   base_url: string; profiles: ModelProfile[]; configured: boolean;
+  profile_status?: Record<string, KeiProfileStatus>;
   revision?: string; effective_model?: import("./types").Bootstrap["model"];
 };
 export type TunnelMessage = {

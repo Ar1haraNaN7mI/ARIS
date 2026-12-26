@@ -1,0 +1,202 @@
+//! Per-answer provenance. A receipt records what the runtime made available
+//! and explicit citations in published text. It does not claim model attention.
+use crate::{Session, SessionEvent};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Serialize, Hash, PartialEq, Eq)]
+pub struct ReferenceKey {
+    pub id: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryReference {
+    pub id: String,
+    pub updated_at: DateTime<Utc>,
+    pub provided: bool,
+    pub searched: bool,
+    pub cited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_confirmation: bool,
+}
+
+// Retain titles only in the active turn. Never persist another copy of the
+// title or note in a trace, even when the user later purges all revisions.
+#[derive(Default)]
+pub struct MemoryTrace {
+    items: Vec<(String, MemoryReference)>,
+    positions: HashMap<ReferenceKey, usize>,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    id: String,
+    title: String,
+    updated_at: DateTime<Utc>,
+    #[serde(default)]
+    needs_confirmation: Vec<String>,
+}
+
+impl MemoryTrace {
+    pub fn from_context(context: &Value) -> Self {
+        let mut trace = Self::default();
+        if let Some(items) = context["entries"].as_array() {
+            for item in items {
+                // Borrow the already constructed JSON so note bodies aren't cloned.
+                if let Ok(row) = Row::deserialize(item) {
+                    trace.observe(row, false);
+                }
+            }
+        }
+        trace
+    }
+
+    // Called only for a successful native project_memory_search tool result.
+    // Parse metadata directly, skipping the (potentially large) content field.
+    pub(crate) fn record_search(&mut self, output: &str) {
+        #[derive(Deserialize)]
+        struct Response {
+            entries: Vec<Row>,
+        }
+        if let Ok(result) = serde_json::from_str::<Response>(output) {
+            for row in result.entries {
+                self.observe(row, true);
+            }
+        }
+    }
+
+    fn observe(&mut self, row: Row, searched: bool) {
+        let key = ReferenceKey {
+            id: row.id.clone(),
+            updated_at: row.updated_at,
+        };
+        let index = *self.positions.entry(key).or_insert_with(|| {
+            self.items.push((
+                row.title,
+                MemoryReference {
+                    id: row.id,
+                    updated_at: row.updated_at,
+                    provided: false,
+                    searched: false,
+                    cited: false,
+                    needs_confirmation: false,
+                },
+            ));
+            self.items.len() - 1
+        });
+        let item = &mut self.items[index].1;
+        item.provided |= !searched;
+        item.searched |= searched;
+        item.needs_confirmation |= !row.needs_confirmation.is_empty();
+    }
+
+    pub fn append_to(
+        &self,
+        session: &mut Session,
+        turn_id: &str,
+        assistant_id: &str,
+        answer: &str,
+    ) {
+        if self.items.is_empty() || answer.trim().is_empty() {
+            return;
+        }
+        if !matches!(session.events.last(),
+            Some(SessionEvent::AssistantMessage { id, text, .. }) if id == assistant_id && text == answer)
+        {
+            return;
+        }
+        let mut titles = citation_titles(answer);
+        // Two different versions with the same title can be seen in a single
+        // turn. A title-only citation cannot tell which version was used.
+        let mut unique = HashSet::new();
+        if !titles.is_empty() {
+            for (title, _) in &self.items {
+                if !unique.insert(title.as_str()) {
+                    titles.remove(title.as_str());
+                }
+            }
+        }
+        let references = self
+            .items
+            .iter()
+            .map(|(title, item)| MemoryReference {
+                cited: titles.contains(title.as_str()),
+                ..item.clone()
+            })
+            .collect();
+        session.append(SessionEvent::MemoryTrace {
+            id: Uuid::new_v4().to_string(),
+            turn_id: turn_id.into(),
+            assistant_id: assistant_id.into(),
+            at: Utc::now(),
+            references,
+        });
+    }
+}
+
+/// Only recognize a deliberate label in prose. Exclude quoted examples,
+/// code spans and fenced snippets. No fuzzy matching of words in answers.
+fn citation_titles(text: &str) -> HashSet<&str> {
+    let mut titles = HashSet::new();
+    if !text.contains("【记忆：") {
+        return titles;
+    }
+    let mut fence = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some((mark, width)) = fence {
+            let n = trimmed.bytes().take_while(|&b| b == mark).count();
+            if n >= width && trimmed[n..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with('>') || line.starts_with("    ") || line.starts_with('\t') {
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let mark = trimmed.as_bytes()[0];
+            fence = Some((mark, trimmed.bytes().take_while(|&b| b == mark).count()));
+            continue;
+        }
+        let mut rest = trimmed;
+        let mut inline = 0;
+        while !rest.is_empty() {
+            let Some(start) = rest.find(['`', '【', '\\']) else {
+                break;
+            };
+            rest = &rest[start..];
+            if let Some(escaped) = rest.strip_prefix('\\') {
+                rest = escaped
+                    .chars()
+                    .next()
+                    .map_or("", |c| &escaped[c.len_utf8()..]);
+            } else if rest.starts_with('`') {
+                let n = rest.bytes().take_while(|&b| b == b'`').count();
+                if inline == 0 {
+                    inline = n;
+                } else if inline == n {
+                    inline = 0;
+                }
+                rest = &rest[n..];
+            } else if inline == 0 && rest.starts_with("【记忆：") {
+                let suffix = &rest["【记忆：".len()..];
+                let Some((title, after)) = suffix.split_once('】') else {
+                    break;
+                };
+                titles.insert(title);
+                rest = after;
+            } else {
+                rest = &rest['【'.len_utf8()..];
+            }
+        }
+    }
+    titles
+}
+
+#[cfg(test)]
+mod tests;

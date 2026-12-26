@@ -139,12 +139,13 @@ function WorkspacePanel({ token }: { token: string }) {
 
 function SessionOutput({ result }: { result: SessionResult | null }) {
   if (!result) return null;
-  const answers = result.session.events.filter(event => event.type === "assistant_message" && event.text);
+  const events = result.session.events.filter(event => event.type !== "memory_trace");
+  const answers = events.filter(event => event.type === "assistant_message" && event.text);
   return <div className="ws-result" aria-label="任务输出">
     <div className="ws-item-heading"><strong>任务输出</strong><span className="ws-subtle">{pendingMcpInput(result) ? "等待补充信息" : result.state ? states[result.state] || result.state : "正在创建任务"}</span></div>
     {answers.length ? answers.map(event => <div className="ws-markdown" key={event.id}><ReactMarkdown>{event.text!}</ReactMarkdown></div>) : <p className="sc-description">尚无模型回答。执行中的任务会持续刷新；需要审批时请在主对话中处理。</p>}
-    <details><summary>执行记录（{result.session.events.length}）</summary>
-      {result.session.events.filter(event => event.type !== "assistant_message").map(event => <div className="ws-event" key={event.id}><b>{event.name || event.type}</b><pre>{event.content || event.text || (event.arguments ? JSON.stringify(event.arguments, null, 2) : "")}</pre></div>)}
+    <details><summary>执行记录（{events.length}）</summary>
+      {events.filter(event => event.type !== "assistant_message").map(event => <div className="ws-event" key={event.id}><b>{event.name || event.type}</b><pre>{event.content || event.text || (event.arguments ? JSON.stringify(event.arguments, null, 2) : "")}</pre></div>)}
     </details>
   </div>;
 }

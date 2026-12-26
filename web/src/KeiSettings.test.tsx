@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeiSettings } from "./KeiSettings";
+import { keiChanged } from "./keiSync";
+import type { KeiConfig } from "./teamTypes";
 import * as api from "./api";
 
 vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
@@ -56,6 +58,108 @@ describe("KEI import browser integration", () => {
 const pending = { status: "pending", url: authorizeUrl, remaining_secs: 245, import_id: "first" };
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const count = (method: string) => vi.mocked(api.rpc).mock.calls.filter(call => call[1] === method).length;
+
+describe("KEI local profile status", () => {
+  const gateway = { id: "gpt", name: "编辑", family: "gpt", model: "codex" } as const;
+  const own = { id: "gemini", name: "审阅", family: "gemini", model: "",
+    api_key_env: "REVIEW_KEY", base_url: "https://review.example/v1" } as const;
+  const saved: KeiConfig = { ...config, revision: "one", configured: true, profiles: [gateway, own], profile_status: {
+    gpt: { state: "ready", protocol: "responses", key_source: "gateway", model: "codex" },
+    gemini: { state: "ready", protocol: "chat_completions", key_source: "profile", model: "reviewer" },
+  } };
+  const group = (name: string) => within(screen.getByRole("group", { name }));
+  function mount(snapshot: KeiConfig, save?: (method: string) => Promise<unknown>) {
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "kei/import/status") return { status: "idle" };
+      if (method === "kei/config") return snapshot;
+      if (save) return save(method);
+      throw new Error(method);
+    });
+    render(<KeiSettings token="local" />);
+  }
+
+  it("explains profile-specific problems and effective protocols without querying the gateway", async () => {
+    mount({ ...saved, profiles: [...saved.profiles,
+      { ...gateway, name: "选型", id: "blank", model: "" },
+      { ...own, name: "校对", id: "private", model: "text" },
+      { ...gateway, name: "翻译", id: "shared" },
+      { ...gateway, name: "调研", id: "invalid" }],
+      profile_status: { ...saved.profile_status,
+        blank: { state: "missing_model", key_source: "gateway" },
+        private: { state: "missing_key", key_source: "profile" },
+        shared: { state: "missing_key", key_source: "gateway" },
+        invalid: { state: "invalid", key_source: "profile" },
+      } });
+    await screen.findByText("本地就绪 2/6");
+    expect(screen.getByText(/未测试模型连接/)).toBeTruthy();
+    expect(group("编辑").getByText("Responses · 网关 Key")).toBeTruthy();
+    expect(group("审阅").getByText("Chat Completions · 独立 Key · 实际模型 reviewer")).toBeTruthy();
+    expect((group("审阅").getByLabelText("模型 ID") as HTMLInputElement).value).toBe("");
+    expect(group("选型").getByText("缺少模型 ID")).toBeTruthy();
+    expect(group("校对").getByText("缺少独立 Key")).toBeTruthy();
+    expect(group("翻译").getByText("缺少网关 Key")).toBeTruthy();
+    expect(group("调研").getByText("配置无效")).toBeTruthy();
+    expect(count("kei/config")).toBe(1);
+    expect(count("kei/import/status")).toBe(1);
+    expect(api.rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks only profiles that inherit an edited key or endpoint and keeps key and configuration saves separate", async () => {
+    mount(saved, async method => {
+      if (method === "kei/credential") return { ...saved, revision: "rotated" };
+      throw new Error(method);
+    });
+    await screen.findByText("本地就绪 2/2");
+    fireEvent.change(screen.getByPlaceholderText("输入新密钥"), { target: { value: "draft-only" } });
+    expect(group("编辑").getByText("尚未保存")).toBeTruthy();
+    expect(group("审阅").getByText("本地就绪")).toBeTruthy();
+    expect(screen.getByText("本地就绪 1/2")).toBeTruthy();
+    expect(screen.queryByText(/draft-only/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("API Base URL"), { target: { value: "https://new.example/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存密钥" }));
+    await screen.findByText("密钥已保存。");
+    expect(group("编辑").getByText("尚未保存")).toBeTruthy();
+    expect(group("审阅").getByText("本地就绪")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("API Base URL"), { target: { value: saved.base_url } });
+    expect(screen.getByText("本地就绪 2/2")).toBeTruthy();
+    expect(count("kei/credential")).toBe(1);
+    expect(count("kei/update")).toBe(0);
+    expect(count("kei/models")).toBe(0);
+  });
+
+  it("preserves a newer draft when a save completes and recognizes a later imported credential", async () => {
+    let finish!: (value: KeiConfig) => void;
+    mount(saved, () => new Promise(resolve => { finish = resolve; }));
+    await screen.findByText("本地就绪 2/2");
+    const model = group("编辑").getByLabelText("模型 ID");
+    fireEvent.change(model, { target: { value: "new" } });
+    expect(group("编辑").queryByText("本地就绪")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    fireEvent.change(model, { target: { value: "newer" } });
+    const published = { ...saved, revision: "two", profiles: [{ ...gateway, model: "new" }, own] };
+    await act(async () => finish(published));
+    expect(screen.getByDisplayValue("newer")).toBeTruthy();
+    expect(group("编辑").getByText("尚未保存")).toBeTruthy();
+    act(() => keiChanged("local", { ...published, revision: "three", profile_status: {
+      ...published.profile_status, gpt: { state: "missing_key", key_source: "gateway" },
+    } }));
+    expect(group("编辑").getByText("尚未保存")).toBeTruthy();
+    fireEvent.change(model, { target: { value: "new" } });
+    expect(group("编辑").getByText("缺少网关 Key")).toBeTruthy();
+    expect(count("kei/update")).toBe(1);
+    expect(count("kei/config")).toBe(1);
+  });
+
+  it("never infers profile readiness from the gateway flag on older snapshots or on newly added drafts", async () => {
+    mount({ ...saved, profile_status: undefined });
+    await screen.findByLabelText("API Base URL");
+    expect(group("编辑").getByText("未检查")).toBeTruthy();
+    expect(screen.queryByText(/本地就绪/)).toBeNull();
+    fireEvent.click(screen.getByText("添加模型"));
+    expect(group("新模型").getByText("尚未保存")).toBeTruthy();
+    expect(count("kei/models")).toBe(0);
+  });
+});
 
 describe("resumable KEI import", () => {
   it("reopens pending authorization without a popup, follows exchange and preserves unsaved fields on completion", async () => {

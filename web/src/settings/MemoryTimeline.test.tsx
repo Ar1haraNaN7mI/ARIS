@@ -25,6 +25,11 @@ const evidence = { kind: "decision", topic: "供应商筛选", tunnel_id: "tunne
   related_id: "accept-9", from_name: "资料整理", to_name: "采购审查", at: "2026-10-08T07:19:04Z" };
 const directory = { conversations: [{ id: agent.team_id, kind: "team" }] };
 
+async function openTimeline() {
+  // The toolbar renders before the initial project snapshot is available.
+  fireEvent.click(await screen.findByText("时间线", { selector: "button:enabled" }));
+}
+
 it("finds a decision by participant and verifies the original proposal and acceptance in one thread", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
   const row = { ...created, actor: { ...agent, kind: "user", evidence } };
@@ -38,7 +43,7 @@ it("finds a decision by participant and verifies the original proposal and accep
   vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [row] })
     .mockResolvedValueOnce(directory).mockResolvedValueOnce({ team: { id: agent.team_id, tunnels: [thread] } });
   render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.change(await screen.findByLabelText("搜索记忆历史"), { target: { value: "采购审查" } });
   fireEvent.click(await screen.findByText(/用户保存 · 双方确认的决定 · 供应商筛选/));
   expect(screen.getByText("资料整理 ⇄ 采购审查")).toBeTruthy();
@@ -59,7 +64,7 @@ it("drops a late collaboration lookup if the active project changes", async () =
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce({ ...empty, workspace: "D:\\project" });
   const { rerender } = render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.click(await screen.findByText(/双方确认的决定/));
   fireEvent.click(screen.getByText("查看协作原文"));
   await waitFor(() => expect(rpc).toHaveBeenCalledTimes(4));
@@ -92,7 +97,7 @@ it("keeps a co-work citation in the timeline if the session is archived, thread 
     .mockResolvedValueOnce(directory).mockResolvedValueOnce(response(citation.tunnel_id, "invite-30"))
     .mockResolvedValueOnce(directory).mockResolvedValueOnce(response(citation.tunnel_id, citation.related_id));
   render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.click(await screen.findByText(/智能体引用 · 视觉设计 · 协作交付/));
   expect(screen.getByText("资料整理 → 采购审查")).toBeTruthy();
   const link = screen.getByRole("button", { name: "查看协作原文" });
@@ -144,7 +149,7 @@ it("keeps the timeline open for archived or missing chats and can retry after re
     .mockResolvedValueOnce({ conversations: [{ id: "s1", kind: "chat", archived: true }] })
     .mockResolvedValueOnce({ conversations: [{ id: "s1", kind: "chat" }] });
   render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.click(await screen.findByText("创建"));
   const link = screen.getByText("打开来源会话");
   fireEvent.click(link);
@@ -204,7 +209,7 @@ it("compares any earlier live version of the same note and follows successive ro
   vi.mocked(rpc).mockResolvedValueOnce(initial)
     .mockResolvedValueOnce({ workspace, versions: [latest, restore(4, 1), deleted, edited, legacy, first] });
   render(<MemoryNavigation.Provider value={{ busy: false, open: vi.fn() }}>{panel}</MemoryNavigation.Provider>);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: "主题色" } });
   fireEvent.click(await screen.findByText("回滚至 v4"));
   const select = screen.getByLabelText("选择对比版本") as HTMLSelectElement;
@@ -227,7 +232,7 @@ it("searches the full feed, attributes user followups and guards a filtered roll
     .mockRejectedValueOnce(new Error("该记忆已由其他会话更新"))
     .mockResolvedValueOnce({ workspace, versions: [deleted, edited, created] });
   render(panel);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   expect(await screen.findByText("已删除")).toBeTruthy();
   expect(screen.getByText("用户 · 协作会话 · 品牌升级 · 发给 视觉设计")).toBeTruthy();
   expect(screen.getByText("旧版未记录创建会话和智能体")).toBeTruthy();
@@ -253,7 +258,7 @@ it("restores a deleted note with the selected version, leaving the deletion in t
     .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
     .mockResolvedValueOnce({ workspace, versions: [restored, deleted, edited, created] });
   render(panel);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.click(await screen.findByText("回滚到 v2"));
   expect(await screen.findByText("回滚至 v2")).toBeTruthy();
   expect(screen.getByText("删除")).toBeTruthy();
@@ -267,7 +272,7 @@ it("requires explicit confirmation to permanently purge only a currently deleted
   vi.mocked(rpc).mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [deleted, edited, created] })
     .mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [] });
   render(panel);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   fireEvent.click(await screen.findByText("永久清除"));
   expect(screen.getByText(/清除后无法再恢复/)).toBeTruthy();
   fireEvent.click(screen.getByText("取消"));
@@ -286,7 +291,7 @@ it("discards history from a different workspace and aborts requests on project s
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce({ ...empty, workspace: "D:\\other" });
   const { rerender } = render(panel);
-  fireEvent.click(await screen.findByText("时间线"));
+  await openTimeline();
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.queryByText(legacy.entry.title)).toBeNull();
   fireEvent.click(screen.getByText("刷新历史"));

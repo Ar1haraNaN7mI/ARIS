@@ -7,6 +7,7 @@ use aris_core::{
         TeamSpec, ADMIN_WORKER_LIMIT,
     },
     kei::load_kei_config,
+    project_memory::MemoryTrace,
     sim::DispatchOutcome,
     synthesis::DeliveryKind,
     AgentEventContext, Runtime, SessionEvent,
@@ -922,7 +923,9 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 body["project_memory_receipt"] = receipt;
                 *current = ChatMessage::user(serde_json::to_string(&body)?);
             }
-            runtime.attach_project_context(&mut messages, &request.message)?;
+            // One snapshot per request, shared by a roster retry or answer rewrite.
+            // Only the answer actually published below can cite these entries.
+            let memory = runtime.attach_project_context(&mut messages, &request.message)?;
             let deadline = tokio::time::Instant::now() + timeout;
             let mut attempt = 1;
             let mut rewriting_answer = false;
@@ -1009,8 +1012,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
             if calls.is_empty() {
                 let mut s = admin_session.write();
-                s.append(SessionEvent::AssistantMessage {id:uuid::Uuid::new_v4().to_string(), text:response.clone(),
-                    reasoning:None, provider_items:None, replay_route:None, at:chrono::Utc::now()});
+                append_admin_answer(&mut s, &turn_id, &response, &memory);
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
@@ -1038,10 +1040,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 if !calls.is_empty() {
                     // Keep the provider conversation valid: every tool call is
                     // immediately followed by its result, before an answer.
-                    s.append(SessionEvent::AssistantMessage {
-                        id:uuid::Uuid::new_v4().to_string(), text:response.clone(),
-                        reasoning:None, provider_items:None, replay_route:None, at:chrono::Utc::now(),
-                    });
+                    append_admin_answer(&mut s, &turn_id, &response, &memory);
                 }
                 if delegated && calls.is_empty() {
                     s.append(SessionEvent::SystemNote {
@@ -1106,6 +1105,24 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     Ok(returned)
 }
 
+fn append_admin_answer(
+    session: &mut aris_core::Session,
+    turn_id: &str,
+    response: &str,
+    memory: &MemoryTrace,
+) {
+    let assistant_id = uuid::Uuid::new_v4().to_string();
+    session.append(SessionEvent::AssistantMessage {
+        id: assistant_id.clone(),
+        text: response.to_owned(),
+        reasoning: None,
+        provider_items: None,
+        replay_route: None,
+        at: chrono::Utc::now(),
+    });
+    memory.append_to(session, turn_id, &assistant_id, response);
+}
+
 fn admin_messages(
     team: &Team,
     message: &str,
@@ -1118,6 +1135,7 @@ fn admin_messages(
     let system = r#"You are ARIS, the conversational admin of a universal workspace. Make one decision in this request. Your only tools create or dispatch bounded worker roles; you cannot browse, read files or produce artifacts directly.
 Answer greetings, explanations, questions and ordinary writing directly when supplied context suffices. response must contain the COMPLETE useful answer, with no second model request. Ask a concise question only when a missing fact blocks progress. Trivial tasks need no workers.
 project_memory contains reference data from this project. Honor current user corrections. A project_memory_receipt is the actual outcome of a user declaration. Report it accurately without repeating that operation. For other explicit requests to remember a fact or to look up older facts missing from this excerpt, assign project_memory_save or project_memory_search to a worker. Never claim success before a save receipt.
+When a supplied entry directly supports a decision or answer, cite it in the conversational prose of response as 【记忆：原始标题】, replacing 原始标题 with its exact title. Omit citations for unused entries. Keep deliverables, publishable copy, code, worker instructions and structured data free of these markers. Keep the JSON schema unchanged.
 Use one worker for a single operational task such as editing one file. For a broader request, identify the decisions or deliverables the user needs, the evidence or methods each requires, and which pieces can start independently. Give independently checkable, substantial pieces their own owners, including parallel contributions to the same final report. Combine closely coupled steps where a handoff would duplicate work. Name roles for their specific responsibilities and give each a verifiable result. Honor any explicit staffing or independence requirements within the available capacity. Add a synthesis owner when the user needs the contributions integrated. Workers check available capabilities before making commitments.
 For a direct answer, return ONLY {"mode":"answer","response":"full answer"} and do not call a tool. The response field is public: write natural language for the reader. Structured records belong in tool arguments or explicitly requested artifacts.
 To add missing roles, call create_sub_agents once with response (brief plan) and new_agents. Include assignments for existing workers when the tool asks for them. To reuse existing roles without additions, call dispatch_sub_agents once with response and assignments. Never call both or make multiple calls. A call creates/persists/schedules the work; it does not mean the workers have completed it. No confirmation model request follows.
@@ -2326,7 +2344,7 @@ mod tests {
     #[tokio::test]
     async fn admin_rewrites_structured_draft_before_publishing_its_answer() {
         let root = TestRoot::new();
-        let draft = json!({"result":19}).to_string();
+        let draft = json!({"result":19,"draft_only":"【记忆：统计口径】"}).to_string();
         let answer = "本周新增 19 份订阅。";
         let (url, server) = sequence_server(vec![
             chat_body(
@@ -2340,6 +2358,10 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
+        runtime
+            .project_memory
+            .save("统计口径", "内部核对说明", None)
+            .unwrap();
         let team = admin(
             runtime.clone(),
             &json!({"message":"请用一句中文报告本周新增订阅数。"}),
@@ -2361,9 +2383,131 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, [answer]);
+        let stored = serde_json::to_value(&session.read().events).unwrap();
+        let traces: Vec<_> = stored
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["type"] == "memory_trace")
+            .collect();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0]["references"][0]["provided"], true);
+        assert_eq!(traces[0]["references"][0]["cited"], false);
+        assert!(!stored.to_string().contains("统计口径"));
+        assert!(!stored.to_string().contains("内部核对说明"));
         let calls = server.await.unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls[1]["messages"].to_string().contains("19"));
+    }
+
+    #[tokio::test]
+    async fn admin_memory_traces_follow_the_current_turn_and_never_replay_as_messages() {
+        let root = TestRoot::new();
+        let replies = [
+            "先联系华东团队。【记忆：发布区域】",
+            "收到，按新安排执行。",
+            "好的。",
+        ];
+        let (url, server) = sequence_server(
+            replies
+                .iter()
+                .map(|response| {
+                    chat_body(
+                        &json!({"mode":"answer","response":response}).to_string(),
+                        "stop",
+                    )
+                })
+                .collect(),
+        )
+        .await;
+        let runtime = test_runtime(&root, url);
+        let original = runtime
+            .project_memory
+            .save("发布区域", "华东 private-v1", None)
+            .unwrap();
+        let first = admin(runtime.clone(), &json!({"message":"先联系谁？"})).unwrap();
+        let first = settled(&runtime, &first.id).await;
+        let session_id = &first.admin.as_ref().unwrap().session_id;
+        let updated = runtime
+            .project_memory
+            .save(
+                "发布区域",
+                "华南 private-v2",
+                Some((&original.id, &original.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let second = admin(
+            runtime.clone(),
+            &json!({"id":first.id,"message":"按新安排继续。"}),
+        )
+        .unwrap();
+        let second = settled(&runtime, &second.id).await;
+        assert_eq!(&second.admin.as_ref().unwrap().session_id, session_id);
+
+        let stored: aris_core::Session = serde_json::from_slice(
+            &std::fs::read(
+                runtime
+                    .outer_home
+                    .join("sessions")
+                    .join(format!("{session_id}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut turns = Vec::new();
+        for (i, event) in stored.events.iter().enumerate() {
+            if let SessionEvent::MemoryTrace {
+                turn_id,
+                assistant_id,
+                references,
+                ..
+            } = event
+            {
+                assert!(matches!(&stored.events[i - 1],
+                    SessionEvent::AssistantMessage { id, .. } if id == assistant_id));
+                assert!(matches!(&stored.events[i + 1],
+                    SessionEvent::TurnEnd { id, .. } if id == turn_id));
+                assert_eq!(references.len(), 1);
+                let reference = &references[0];
+                assert_eq!(reference.id, original.id);
+                assert!(reference.provided && !reference.searched);
+                assert!(!serde_json::to_string(event).unwrap().contains("发布区域"));
+                turns.push((reference.updated_at, reference.cited));
+            }
+        }
+        assert_eq!(
+            turns,
+            [(original.updated_at, true), (updated.updated_at, false)]
+        );
+        assert!(!serde_json::to_string(&stored.events)
+            .unwrap()
+            .contains("private-v"));
+
+        let session = runtime.sessions.get_or_load(session_id).unwrap();
+        session.write().compact(8);
+        runtime
+            .update_settings(aris_core::SettingsPatch {
+                memory_inject: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let third = admin(runtime.clone(), &json!({"id":first.id,"message":"继续。"})).unwrap();
+        let third = settled(&runtime, &third.id).await;
+        assert_eq!(third.admin.as_ref().unwrap().response, replies[2]);
+        assert!(!session
+            .read()
+            .events
+            .iter()
+            .rev()
+            .take_while(|event| !matches!(event, SessionEvent::TurnStart { .. }))
+            .any(|event| matches!(event, SessionEvent::MemoryTrace { .. })));
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0]["messages"].to_string().contains("private-v1"));
+        let second = calls[1]["messages"].to_string();
+        assert!(second.contains("private-v2") && !second.contains("private-v1"));
+        let third = calls[2]["messages"].to_string();
+        assert!(!third.contains("private-v") && !third.contains(&original.id));
     }
 
     #[tokio::test]
@@ -3019,6 +3163,7 @@ mod tests {
         for recover in [true, false] {
             let root = TestRoot::new();
             let mut compact = one_worker();
+            compact["response"] = json!("请资料助手查验文件。【记忆：验收范围】");
             compact.as_object_mut().unwrap().remove("assignments");
             let mut replies = vec![partial.clone()];
             if recover {
@@ -3029,6 +3174,10 @@ mod tests {
             }
             let (url, server) = sequence_server(replies).await;
             let runtime = test_runtime(&root, url);
+            let entry = runtime
+                .project_memory
+                .save("验收范围", "fixture.txt", None)
+                .unwrap();
             let requested = admin(runtime.clone(), &json!({"message":"查核验收材料"})).unwrap();
             let team = settled(&runtime, &requested.id).await;
             assert_eq!(
@@ -3059,6 +3208,30 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(receipts, vec![false, recover]);
+            {
+                let session = session.read();
+                let mut traces = 0;
+                for (i, event) in session.events.iter().enumerate() {
+                    let SessionEvent::MemoryTrace {
+                        assistant_id,
+                        references,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    traces += 1;
+                    assert!(matches!(
+                        &session.events[i - 2],
+                        SessionEvent::ToolResult { ok: true, .. }
+                    ));
+                    assert!(matches!(&session.events[i - 1],
+                        SessionEvent::AssistantMessage { id, .. } if id == assistant_id));
+                    assert_eq!(references[0].id, entry.id);
+                    assert!(references[0].provided && references[0].cited);
+                }
+                assert_eq!(traces, usize::from(recover));
+            }
             let wire = server.await.unwrap();
             assert_eq!(wire.len(), if recover { 3 } else { 2 });
             assert_eq!(wire[0]["model"], wire[1]["model"]);

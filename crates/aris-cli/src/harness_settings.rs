@@ -18,6 +18,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
         "projectMemory/history" => project_memory_history(runtime,params),
+        "projectMemory/resolveReferences" => memory_references(runtime,params),
         "projectMemory/rollback" => restore_project_memory(runtime,params),
         "projectMemory/purge" => purge_project_memory(runtime,params),
         "projectMemory/dismiss" => required_string(params,"id").and_then(|id| {
@@ -85,6 +86,17 @@ fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
         json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
         "inject":inject,"generate":generate}),
     )
+}
+
+fn memory_references(runtime: &Runtime, params: &Value) -> RpcResult {
+    let keys: Vec<aris_core::project_memory::ReferenceKey> =
+        serde_json::from_value(params["references"].clone())
+            .map_err(|_| RpcFailure::invalid_params("请提供记忆 ID 和原始更新时间"))?;
+    let references = runtime
+        .project_memory
+        .resolve_references(&keys)
+        .map_err(internal)?;
+    Ok(json!({"workspace":runtime.workspace_root,"references":references}))
 }
 
 fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -669,6 +681,64 @@ mod tests {
         ] {
             assert!(fixture.call(method, json!({})).is_err(), "{method}");
         }
+    }
+
+    #[tokio::test]
+    async fn memory_references_resolve_exact_revisions_and_hide_removed_or_foreign_notes() {
+        let f = Fixture::new();
+        let store = &f.runtime().project_memory;
+        let original = store.save("发布", "周一", None).unwrap();
+        let latest = store
+            .save(
+                "发布日期",
+                "周五",
+                Some((&original.id, &original.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let keys = json!({"references":[
+            {"id":original.id, "updated_at":original.updated_at, "title":"伪造来源"},
+            {"id":latest.id, "updated_at":latest.updated_at},
+            {"id":latest.id, "updated_at":"2001-01-01T00:00:00Z"},
+            {"id":"another-note", "updated_at":original.updated_at}
+        ]});
+        let resolve = |fixture: &Fixture| {
+            fixture
+                .call("projectMemory/resolveReferences", keys.clone())
+                .unwrap()
+        };
+        let resolved = resolve(&f);
+        assert_eq!(resolved["workspace"], json!(f.runtime().workspace_root));
+        let rows = &resolved["references"];
+        assert_eq!(rows[0]["version"], 1);
+        assert_eq!(rows[0]["content"], "周一");
+        assert_eq!(rows[0]["title"], "发布");
+        assert_eq!(rows[0]["current"], false);
+        assert_eq!(rows[1]["version"], 2);
+        assert_eq!(rows[1]["current"], true);
+        assert_eq!(rows[2]["unavailable"], true);
+        assert_eq!(rows[3]["unavailable"], true);
+        assert!(resolve(&Fixture::new())["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["unavailable"] == true && r.get("content").is_none()));
+        assert!(f
+            .call(
+                "projectMemory/resolveReferences",
+                json!({"references":[{"id":latest.id}]})
+            )
+            .is_err());
+        store
+            .delete(&latest.id, &latest.updated_at.to_rfc3339())
+            .unwrap();
+        let deleted = resolve(&f);
+        assert_eq!(deleted["references"][0]["deleted"], true);
+        assert!(!deleted.to_string().contains("周一") && !deleted.to_string().contains("发布"));
+        let deletion = store.history(Some(&latest.id)).unwrap().remove(0);
+        store
+            .purge(&latest.id, &deletion.entry.updated_at.to_rfc3339())
+            .unwrap();
+        assert_eq!(resolve(&f)["references"][0]["unavailable"], true);
     }
 
     #[tokio::test]

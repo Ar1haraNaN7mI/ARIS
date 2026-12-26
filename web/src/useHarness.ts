@@ -89,6 +89,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
   }, []);
   const applySnapshot = useCallback((id: string, result: SessionResult, version: number) => {
     if (snapshotVersions.current.get(id) !== version) return false;
+    if (result.session.id !== id) throw new Error("会话响应与请求不匹配。");
     setSnapshots((previous) => ({ ...previous, [id]: result }));
     mutateLive((previous) => {
       const current = previous[id];

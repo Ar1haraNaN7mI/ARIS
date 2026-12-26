@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { TeamWorkspace } from "./TeamWorkspace";
+import { TeamWorkspace, templateDraft } from "./TeamWorkspace";
 import { rpc } from "./api";
 import { lastConversation } from "./workspaceConversations";
 import type { Team, TeamAgent, TeamTunnel } from "./teamTypes";
@@ -37,6 +37,65 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("only falls back for built-in family preferences and keeps custom bindings intact", () => {
+  const usable = [{ id: "other", name: "Other", family: "gpt" as const, model: "alternative" }];
+  const template = { id: "saved", name: "核查", goal: "核查", description: "", category: "调研", files: [], agents: [worker] };
+  expect(templateDraft({ ...template, builtin: false }, "用户目标", usable).agents[0].profile_id).toBe("astra");
+  expect(templateDraft({ ...template, builtin: true }, "用户目标", usable).agents[0].profile_id).toBe("other");
+});
+it("holds an unsent follow-up when the lane loses its private credential", async () => {
+  const config = {
+    configured: true, profiles: [
+      { id: "astra", name: "Astra", family: "gpt", model: "actual-astra" },
+      { id: "other", name: "Other", family: "gpt", model: "another" },
+    ], profile_status: {
+      astra: { state: "missing_key", key_source: "profile" },
+      other: { state: "ready", key_source: "gateway" },
+    },
+  };
+  mocks.state = { ...mocks.state, config };
+  const view = render(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  const input = screen.getByLabelText("发送给 Research") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "沿用原账号" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect((await screen.findByRole("alert")).textContent).toContain("Astra · 缺少独立 Key");
+  expect(input.value).toBe("沿用原账号");
+  expect(mocks.message).not.toHaveBeenCalled();
+  expect((screen.getByLabelText("当前模型") as HTMLSelectElement).value).toBe("astra");
+  mocks.state = { ...mocks.state, config: { ...config, profile_status: {
+    ...config.profile_status, astra: { state: "ready", key_source: "profile" },
+  } } };
+  view.rerender(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.keyDown(input, { key:"Enter" });
+  await waitFor(() => expect(mocks.message).toHaveBeenCalledWith("t", "沿用原账号", "research"));
+});
+it("uses local profile readiness for direct choices and offers repair before running a custom template", async () => {
+  const template = { id: "saved", name: "核查模板", goal: "核查", builtin:false, description: "", category: "调研", files: [], agents: [worker] };
+  vi.mocked(rpc).mockResolvedValue({ templates: [template] });
+  mocks.state = { ...mocks.state, config: { configured: false, profiles: [
+    { id: "astra", name: "Astra", family: "gpt", model: "old-model" },
+    { id: "ready", name: "Research Ready", family: "grok", model: "" },
+  ], profile_status: {
+    astra: { state:"missing_key", key_source:"profile" },
+    ready: { state:"ready", key_source:"profile", model:"resolved-from-env" },
+  } } };
+  const view = render(<TeamWorkspace onChat={vi.fn()} />);
+  expect(view.container.querySelector(".aw-connection.ready")).toBeTruthy();
+  const picker = screen.getByLabelText("当前模型") as HTMLSelectElement;
+  expect(Array.from(picker.options, p => p.value)).toEqual(["", "ready"]);
+  expect(picker.options[1].textContent).toContain("resolved-from-env");
+  await screen.findByRole("option", { name: "核查模板" });
+  fireEvent.change(screen.getByLabelText("选择工作流模板"), { target: { value: "saved" } });
+  const composer = screen.getByLabelText("新消息");
+  fireEvent.change(composer, { target: { value: "请先核查本次发布材料" } });
+  fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+  const assigned = await screen.findByLabelText("负责模型") as HTMLSelectElement;
+  expect(assigned.value).toBe("astra");
+  expect((screen.getByLabelText("团队目标") as HTMLTextAreaElement).value).toBe("请先核查本次发布材料");
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.admin).not.toHaveBeenCalled();
+});
 function withDecision() {
   const at = base.created_at;
   const thread: TeamTunnel = {

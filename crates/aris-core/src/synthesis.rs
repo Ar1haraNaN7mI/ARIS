@@ -69,12 +69,17 @@ pub struct Delivery {
     pub tunnel_ids: Vec<String>,
     pub stale: bool,
     pub snapshot_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_references: Vec<crate::project_memory::MemoryReference>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Snapshot {
     team_id: String,
     owner: DeliverySource,
+    // Display-only metadata. Never forward it in worker source packets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    memory_references: Vec<crate::project_memory::MemoryReference>,
     sources: Vec<DeliverySource>,
     tunnels: Vec<Value>,
     at: String,
@@ -1315,6 +1320,31 @@ pub fn prepare(
     })
 }
 
+fn answer_references(
+    session: &Session,
+    owner: &DeliverySource,
+) -> Vec<crate::project_memory::MemoryReference> {
+    if owner.text.is_empty() || !owner.artifacts.is_empty() || session.id != owner.session_id {
+        return vec![];
+    }
+    session
+        .events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            SessionEvent::MemoryTrace {
+                turn_id,
+                assistant_id,
+                references,
+                ..
+            } if turn_id == &owner.turn_id && assistant_id == &owner.event_id => {
+                Some(references.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 pub fn capture(
     runtime: &Runtime,
     team: &Team,
@@ -1371,11 +1401,13 @@ pub fn capture(
         &agent.id,
         &owner.turn_id,
     );
+    let memory_references = answer_references(&session.read(), &owner);
     save(
         runtime,
         team,
         &Snapshot {
             team_id: team.id.clone(),
+            memory_references,
             owner,
             sources: prepared.sources.clone(),
             tunnels,
@@ -1457,6 +1489,7 @@ pub fn deliverable(runtime: &Runtime, team: &Team) -> Result<Option<Delivery>> {
             tunnel_ids: vec![],
             stale: false,
             snapshot_at: None,
+            memory_references: Vec::new(),
         }));
     };
     let stale = snapshot_stale(runtime, team, &snapshot)?;
@@ -1481,6 +1514,7 @@ pub fn deliverable(runtime: &Runtime, team: &Team) -> Result<Option<Delivery>> {
         tunnel_ids,
         stale,
         snapshot_at: Some(snapshot.at),
+        memory_references: snapshot.memory_references,
     }))
 }
 
@@ -1580,6 +1614,7 @@ mod tests {
     fn snapshot(runtime: &Runtime, team: &Team, agent: &TeamAgent, answer: &str) -> Snapshot {
         Snapshot {
             team_id: team.id.clone(),
+            memory_references: vec![],
             owner: completed_source(
                 &runtime.workspace_root,
                 agent,
@@ -1592,6 +1627,50 @@ mod tests {
             tunnels: vec![],
             at: chrono::Utc::now().to_rfc3339(),
         }
+    }
+
+    #[test]
+    fn delivery_keeps_only_the_matching_answer_trace_without_replaying_it_as_an_input() {
+        let root = TestRoot::new();
+        let runtime = root.runtime();
+        let writer = agent("writer", DeliveryKind::Final, &[], &[]);
+        let team = team(vec![writer.clone()]);
+        let mut session = transcript(&writer, "选用天青色。【记忆：品牌色】");
+        let end = session.events.pop().unwrap();
+        let trace = crate::project_memory::MemoryTrace::from_context(&json!({"entries":[
+            {"id":"colour","updated_at":"2026-08-19T00:01:00Z","title":"品牌色"}
+        ]}));
+        trace.append_to(
+            &mut session,
+            "turn-1",
+            "answer-1",
+            "选用天青色。【记忆：品牌色】",
+        );
+        session.append(end);
+        let owner = completed_source(&root.0, &writer, &session, None, None).unwrap();
+        let references = answer_references(&session, &owner);
+        assert_eq!(references.len(), 1);
+        assert!(references[0].cited);
+        let mut other = owner.clone();
+        other.turn_id = "turn-2".into();
+        assert!(answer_references(&session, &other).is_empty());
+        other.turn_id = owner.turn_id.clone();
+        other.event_id = "answer-2".into();
+        assert!(answer_references(&session, &other).is_empty());
+        let mut retained = snapshot(&runtime, &team, &writer, "选用天青色。【记忆：品牌色】");
+        retained.memory_references = references.clone();
+        save(&runtime, &team, &retained).unwrap();
+        assert_eq!(
+            deliverable(&runtime, &team)
+                .unwrap()
+                .unwrap()
+                .memory_references,
+            references
+        );
+        assert!(serde_json::to_value(&retained.owner)
+            .unwrap()
+            .get("memory_references")
+            .is_none());
     }
 
     #[test]
@@ -2031,6 +2110,7 @@ mod tests {
             &team,
             &Snapshot {
                 team_id: team.id.clone(),
+                memory_references: vec![],
                 owner,
                 sources: vec![],
                 tunnels: vec![],
@@ -2094,6 +2174,7 @@ mod tests {
             &team,
             &Snapshot {
                 team_id: team.id.clone(),
+                memory_references: vec![],
                 owner,
                 sources: vec![],
                 tunnels: vec![],
@@ -2164,6 +2245,7 @@ mod tests {
             &team,
             &Snapshot {
                 team_id: team.id.clone(),
+                memory_references: vec![],
                 owner,
                 sources: vec![],
                 tunnels: vec![],
@@ -2290,6 +2372,7 @@ mod tests {
             &team,
             &Snapshot {
                 team_id: team.id.clone(),
+                memory_references: vec![],
                 owner,
                 sources: vec![report],
                 tunnels: vec![],

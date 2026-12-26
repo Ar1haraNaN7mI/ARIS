@@ -14,10 +14,11 @@ import { TunnelMessageCard } from "./TeamTunnel";
 import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { actionLabels, toolAction, type CollaborationAction } from "./collaborationActions";
-import type { SessionEvent, SessionResult } from "./types";
+import type { MemoryReference, SessionEvent, SessionResult } from "./types";
+import { MemoryReferences } from "./MemoryReferences";
 import { conversationAgents, messageSource } from "./teamConversationModel";
 
-type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
+type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   for (const event of team.events) {
@@ -54,7 +55,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
           entries.push({ id: `${agent.id}:context:${item.event.id}`, at: item.event.at, agent, event: item.event, note: item.event.text, noteLabel: "执行上下文" });
         }
       }
-      if (item.kind === "message" && item.event.type === "assistant_message") entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), event: item.event });
+      if (item.kind === "message" && item.event.type === "assistant_message") entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), event: item.event, references: item.references });
       if (item.kind === "tool") entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), event: item.event, tool: item });
       if (item.kind === "note" && !mirrorsReceivedTunnelMessage(team, agent.id, item.event.id)) entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), note: item.event.text, event: item.event });
     }
@@ -99,14 +100,14 @@ function recipientsFromReceipt(team: Team, result?: SessionEvent): TeamAgent[] {
     return team.agents.filter((actor) => actor.session_id && actor.session_id !== team.admin?.session_id && recipients.get(actor.id) === actor.session_id);
   } catch { return []; }
 }
-export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel }: { team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[]; agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void }) {
+export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[]; agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void }) {
   const entries = useMemo(() => conversationEntries(team, sessions, agentId, profiles), [team, sessions, agentId, profiles]);
   const actorNames = useMemo(() => new Map(team.agents.map((agent) => [agent.id, agent.name])), [team.agents]);
   const activeAgents = conversationAgents(team).filter((agent) => agent.status === "running" && (!agentId || agent.id === agentId));
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   useEffect(() => { nearBottom.current = true; }, [team.id, agentId]);
-  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
+  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
   useEffect(() => { if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [version, team.id, agentId]);
   return <div className="lp-chat-scroll" ref={scroll} onScroll={(event) => { const node = event.currentTarget; nearBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100; }}><div className="lp-chat-content">{entries.map((entry) => {
     const agent = entry.agent;
@@ -144,6 +145,9 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       </div>;
     }
     if (entry.note) return <details className={`lp-note ${agent?.error === entry.note ? "failed" : ""}`} key={entry.id} {...attrs}><summary>{entry.action && <CollaborationIcon action={entry.action} />}{agent?.name} · {entry.noteLabel || (agent?.error === entry.note ? "执行失败" : "运行记录")}<time>{formatTime(entry.at)}</time></summary><pre>{entry.note}</pre></details>;
-    return <article className={`lp-assistant-message ${entry.partial ? "running" : ""}`} key={entry.id} {...attrs} style={{ "--model-color": color, "--light-color": color } as CSSProperties}>{entry.partial && <RunningBorder />}<div className="lp-message-who"><AgentGlyph family={entry.identity?.family || "unknown"} /><button title={entry.identity?.modelId || "历史模型未记录"} onClick={() => agent && onSelectAgent(agent.id)}>{agent?.name}</button>{entry.identity?.modelId && <small className="lp-message-model">{entry.identity.modelId}</small>}<time>{formatTime(entry.at)}</time>{entry.partial && <span className="lp-writing">正在回复</span>}</div>{entry.event?.reasoning && <details className="lp-reasoning"><summary>思考过程</summary><pre>{entry.event.reasoning}</pre></details>}{entry.event?.text && <Body text={entry.event.text} />}</article>;
+    return <article className={`lp-assistant-message ${entry.partial ? "running" : ""}`} key={entry.id} {...attrs} style={{ "--model-color": color, "--light-color": color } as CSSProperties}>{entry.partial && <RunningBorder />}<div className="lp-message-who"><AgentGlyph family={entry.identity?.family || "unknown"} /><button title={entry.identity?.modelId || "历史模型未记录"} onClick={() => agent && onSelectAgent(agent.id)}>{agent?.name}</button>{entry.identity?.modelId && <small className="lp-message-model">{entry.identity.modelId}</small>}<time>{formatTime(entry.at)}</time>{entry.partial && <span className="lp-writing">正在回复</span>}</div>{entry.event?.reasoning && <details className="lp-reasoning"><summary>思考过程</summary><pre>{entry.event.reasoning}</pre></details>}
+      {entry.event?.text && <Body text={entry.event.text} />}
+      {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
+    </article>;
   })}{activeAgents.length > 0 && <div className="lp-active-line"><span />{activeAgents.map((agent) => agent.name).join("、")} {team.status === "planning" ? "正在处理" : "正在执行"}</div>}</div></div>;
 }

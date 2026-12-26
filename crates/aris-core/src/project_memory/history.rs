@@ -117,6 +117,75 @@ impl ProjectMemory {
         Ok(self.catalog()?.entries)
     }
 
+    /// Resolve a batch under the same project lock. Most references point at
+    /// the current catalog, so opening a reply normally reads no history logs.
+    /// Never replace a missing revision with today's version of the note.
+    pub fn resolve_references(
+        &self,
+        keys: &[super::ReferenceKey],
+    ) -> Result<Vec<serde_json::Value>> {
+        use super::Kind;
+        use serde_json::json;
+        use std::collections::{HashMap, HashSet};
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (_lock, state) = self.locked_catalog()?;
+        let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let mut flagged = HashSet::new();
+        for issue in self.review_for(&state.entries).issues {
+            if matches!(issue.kind, Kind::Expired | Kind::Conflict) {
+                flagged.insert(issue.entry_id);
+                if issue.kind == Kind::Conflict {
+                    flagged.extend(issue.related_id);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut logs = HashMap::new();
+        let mut results = Vec::new();
+        for key in keys {
+            if !seen.insert(key) {
+                continue;
+            }
+            let id = key.id.as_str();
+            let head = state.heads.get(id);
+            let mut result = json!(key);
+            if head.is_some_and(|h| h.deleted) {
+                result["deleted"] = json!(true);
+            } else if let Some(note) = live.get(id) {
+                let revision = if note.updated_at == key.updated_at {
+                    Some((head.map_or(1, |h| h.version), *note))
+                } else {
+                    let rows = logs
+                        .entry(id)
+                        .or_insert_with(|| self.revisions(id, &state).ok());
+                    rows.as_ref()
+                        .and_then(|rows| {
+                            rows.iter().find(|v| {
+                                v.entry.updated_at == key.updated_at && v.action != "deleted"
+                            })
+                        })
+                        .map(|v| (v.version, &v.entry))
+                };
+                if let Some((version, entry)) = revision {
+                    let current = note.updated_at == key.updated_at;
+                    result["title"] = json!(entry.title);
+                    result["content"] = json!(entry.content);
+                    result["version"] = json!(version);
+                    result["current"] = json!(current);
+                    result["needs_confirmation"] = json!(current && flagged.contains(id));
+                } else {
+                    result["unavailable"] = json!(true);
+                }
+            } else {
+                result["unavailable"] = json!(true);
+            }
+            results.push(result);
+        }
+        Ok(results)
+    }
+
     pub fn history_bytes(&self) -> Result<u64> {
         Ok(self
             .catalog()?

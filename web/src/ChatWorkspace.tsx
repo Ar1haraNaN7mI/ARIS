@@ -102,13 +102,10 @@ export function ChatWorkspace({
   }, [currentId]);
   const events = snapshot?.session.events || [];
   const pending = !live?.running && pendingMcpInput(snapshot);
-  const visibleEvents = events.filter((event) =>
-    ["user_message", "assistant_message", "tool_call", "system_note"].includes(
-      event.type,
-    ),
-  );
-  const empty =
-    visibleEvents.length === 0 && !live?.prompt && !live?.entries.length;
+  const hasMessages = events.some((event) => event.type === "assistant_message"
+    ? event.text?.trim() || event.reasoning?.trim()
+    : ["user_message", "tool_call", "system_note"].includes(event.type));
+  const empty = !hasMessages && !live?.prompt && !live?.entries.length;
   async function submit(event: FormEvent) {
     event.preventDefault();
     const sent = draft;
@@ -283,7 +280,8 @@ export function ChatWorkspace({
                 正在读取会话档案…
               </p>
             )}
-            <Transcript events={events} running={!!live?.running || snapshot?.state === "running"} />
+            <Transcript key={currentId} events={events} token={data?.token} workspace={data?.workspace}
+              running={!!live?.running || snapshot?.state === "running"} />
             {live?.prompt &&
               !events.some(
                 (event) =>

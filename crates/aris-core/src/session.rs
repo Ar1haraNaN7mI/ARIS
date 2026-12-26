@@ -46,6 +46,15 @@ pub enum SessionEvent {
         name: String,
         at: DateTime<Utc>,
     },
+    /// Side information for one visible answer, never projected into the
+    /// conversation supplied to a model. Resolve the original version on demand.
+    MemoryTrace {
+        id: String,
+        turn_id: String,
+        assistant_id: String,
+        references: Vec<crate::project_memory::MemoryReference>,
+        at: DateTime<Utc>,
+    },
     UserMessage {
         id: String,
         text: String,
@@ -114,6 +123,7 @@ impl SessionEvent {
             | Self::StepStart { id, .. }
             | Self::StepEnd { id, .. }
             | Self::SkillLoaded { id, .. }
+            | Self::MemoryTrace { id, .. }
             | Self::UserMessage { id, .. }
             | Self::AssistantMessage { id, .. }
             | Self::AssistantChunk { id, .. }
@@ -138,6 +148,7 @@ impl SessionEvent {
             | SessionEvent::StepStart { at, .. }
             | SessionEvent::StepEnd { at, .. }
             | SessionEvent::SkillLoaded { at, .. }
+            | SessionEvent::MemoryTrace { at, .. }
             | SessionEvent::UserMessage { at, .. }
             | SessionEvent::AssistantMessage { at, .. }
             | SessionEvent::AssistantChunk { at, .. }
@@ -315,7 +326,14 @@ impl Session {
         };
         let keep = keep_last.max(8);
         if self.events.len() > keep {
-            let drain = self.events.len() - keep;
+            let mut drain = self.events.len() - keep;
+            // Preserve the answer that owns a trace at the compaction boundary.
+            if let SessionEvent::MemoryTrace { assistant_id, .. } = &self.events[drain] {
+                if matches!(&self.events[drain - 1], SessionEvent::AssistantMessage { id, .. } if id == assistant_id)
+                {
+                    drain -= 1;
+                }
+            }
             self.compacted_scientific = self.scientific_context(&self.events[..drain]);
             self.events.drain(0..drain);
         }
@@ -373,11 +391,25 @@ impl Session {
         let mut messages = Vec::with_capacity(self.events.len().min(64) + 1);
         messages.push(ChatMessage::system(system));
         let mut original_model = None;
+        // A historical search may contain notes that have since been changed
+        // or removed. Keep the tool call paired, but never replay stale data.
+        let active_turn = self
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                SessionEvent::TurnStart { id, .. } => Some(Some(id.as_str())),
+                SessionEvent::TurnEnd { .. } => Some(None),
+                _ => None,
+            })
+            .flatten();
+        let mut replay_search = false;
         let mut events = self.events.iter().peekable();
         while let Some(event) = events.next() {
             match event {
-                SessionEvent::TurnStart { model_id, .. } => {
+                SessionEvent::TurnStart { model_id, id, .. } => {
                     original_model = model_id.as_deref();
+                    replay_search = active_turn == Some(id.as_str());
                 }
                 SessionEvent::UserMessage { text, .. } => {
                     messages.push(ChatMessage::user(text.clone()));
@@ -442,7 +474,9 @@ impl Session {
                     // A model can select the pinned skill even if the initial task
                     // text missed automatic routing. Its complete body is carried
                     // in the system message, independent of history/tool budgets.
-                    let output = if *ok
+                    let output = if name == crate::project_memory::SEARCH && !replay_search {
+                        "Prior project memory search. Use the current turn's project context or search again for the latest records.".to_owned()
+                    } else if *ok
                         && name == "skill_load"
                         && content == aris_skill::scientific_workflow::BODY
                     {

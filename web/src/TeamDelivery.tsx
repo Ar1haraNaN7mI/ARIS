@@ -3,15 +3,27 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { errorText, rpc } from "./api";
 import { HtmlArtifactPreview } from "./HtmlArtifactPreview";
+import { MemoryReferences } from "./MemoryReferences";
 import type { Team } from "./teamTypes";
+import type { MemoryReference } from "./types";
 
 type Artifact = { path: string; text: string; sha256: string; size_bytes: number };
 type Delivery = {
   agent_id: string; run_id?: string; status: string; stale: boolean; text: string; artifacts: Artifact[];
+  session_id?: string; memory_references?: MemoryReference[];
   sources: { agent_id: string; artifacts?: Artifact[] }[]; tunnel_ids: string[];
 };
 
-export function TeamDelivery({ team, token, onOpenTunnel }: { team: Team; token: string; onOpenTunnel: (id: string) => void }) {
+type Props = { team: Team; token: string; workspace?: string; onOpenTunnel: (id: string) => void };
+
+export function TeamDelivery(props: Props) {
+  const { team, token, workspace } = props;
+  const author = team.agents.find((agent) => agent.delivery === "final");
+  const scope = JSON.stringify([token, workspace, team.id, team.status, author?.id, author?.session_id, author?.run_id, author?.status]);
+  return <DeliverySnapshot key={scope} {...props} />;
+}
+
+function DeliverySnapshot({ team, token, workspace, onOpenTunnel }: Props) {
   const [delivery, setDelivery] = useState<Delivery | null>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -22,10 +34,16 @@ export function TeamDelivery({ team, token, onOpenTunnel }: { team: Team; token:
     const abort = new AbortController();
     setDelivery(undefined); setError(""); setCopied(""); setPath("");
     void rpc<{ delivery: Delivery | null }>(token, "teams/deliverable", { id: team.id }, abort.signal).then((value) => {
-      if (!abort.signal.aborted) setDelivery(value.delivery);
+      if (abort.signal.aborted) return;
+      const draft = value.delivery;
+      if (draft && (draft.agent_id !== author?.id ||
+          (draft.session_id && author.session_id && draft.session_id !== author.session_id) ||
+          (draft.run_id && author.run_id && draft.run_id !== author.run_id)))
+        throw new Error("汇总会话已变化，请重新读取最终交付。");
+      setDelivery(draft);
     }).catch((err) => { if (!abort.signal.aborted) setError(errorText(err)); });
     return () => abort.abort();
-  }, [team.id, team.status, author?.run_id, author?.status, token, retry]);
+  }, [team.id, author?.id, author?.session_id, author?.run_id, token, retry]);
   if (error) return <p className="lp-delivery-notice" role="alert">{error} <button onClick={() => setRetry((n) => n + 1)}>重试</button></p>;
   if (!delivery || delivery.stale || delivery.status !== "completed") {
     const status = delivery?.status || author?.status;
@@ -57,7 +75,11 @@ export function TeamDelivery({ team, token, onOpenTunnel }: { team: Team; token:
     )}</nav>}
     {selected && /\.html?$/i.test(selected.path)
       ? <HtmlArtifactPreview key={selected.path} name={selected.path} content={content} />
-      : <article className="message-body"><Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{content}</Markdown></article>}
+      : <article className="message-body">
+          <Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{content}</Markdown>
+          {chatDraft && !selected && !!delivery.memory_references?.length &&
+            <MemoryReferences token={token} workspace={workspace} references={delivery.memory_references} />}
+        </article>}
     {!!delivery.tunnel_ids.length && <footer>{delivery.tunnel_ids.map((id) => {
       const tunnel = team.tunnels?.find((t) => t.id === id);
       return tunnel && <button className="aw-button" key={id} onClick={() => onOpenTunnel(id)}>查看协商 · {tunnel.topic}</button>;

@@ -1,4 +1,25 @@
-import type { ModelProfile } from "./teamTypes";
+import type { KeiConfig, KeiProfileStatus, ModelProfile } from "./teamTypes";
+
+export function profileProblem(status?: KeiProfileStatus): string {
+  switch (status?.state) {
+    case "missing_key": return status.key_source === "profile" ? "缺少独立 Key" : "缺少网关 Key";
+    case "missing_model": return "缺少模型 ID";
+    case "invalid": return "配置无效";
+    default: return "";
+  }
+}
+
+// Keep environment-resolved names in the picker only. The settings form must
+// continue editing the original profile, including an intentionally blank ID.
+export function usableProfiles(config?: KeiConfig): ModelProfile[] {
+  if (!config) return [];
+  return config.profiles.flatMap(profile => {
+    const status = config.profile_status?.[profile.id];
+    if (status && status.state !== "ready") return [];
+    const model = status?.model || profile.model.trim();
+    return model ? [model === profile.model ? profile : { ...profile, model }] : [];
+  });
+}
 
 // The gateway stores a family shortcut (for templates) and a stable model ID.
 // Collapse only identical automatic pairs in pickers. Keep the actual selected
