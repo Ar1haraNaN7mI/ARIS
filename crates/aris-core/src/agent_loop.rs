@@ -1222,6 +1222,7 @@ async fn run_turn_inner(
             extra_body: None,
         });
         let sent_tools = tools_for_llm.clone();
+        memory_trace.track_turn(&runtime.project_memory, &session_id, &turn_id);
         let llm_task = tokio::spawn(async move {
             let stream_cancel = cancel_for_llm.clone();
             let request = llm.stream_chat_cancellable_with_options(
@@ -1983,6 +1984,7 @@ async fn run_turn_inner(
         id: turn_id.clone(),
         at: Utc::now(),
     });
+    drop(memory_trace);
     runtime.sessions.persist_now(&session);
     runtime.learn.flush_dirty();
     if *cancel_rx.borrow() {

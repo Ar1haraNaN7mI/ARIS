@@ -19,19 +19,22 @@ import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
-import { ProjectSidebar, type ProjectNavigation } from "./ProjectSidebar";
+import { ProjectSidebar, type Destination, type ProjectNavigation } from "./ProjectSidebar";
+import { useTranscriptScroll } from "./useTranscriptScroll";
 import { composerDraftKey, readDraft, saveDraft, rememberChat } from "./workspaceConversations";
 
 export function ChatWorkspace({
   onTeams,
   navigation,
   initialSession,
+  initialOrigin,
   initialData,
   latestProfile,
 }: {
   onTeams: (data?: Bootstrap) => void;
   navigation?: ProjectNavigation;
   initialSession?: string | null;
+  initialOrigin?: Destination["origin"];
   initialData?: Bootstrap;
   latestProfile?: Profile;
 }) {
@@ -64,12 +67,18 @@ export function ChatWorkspace({
     desktop.ipc.postMessage(JSON.stringify({ event: "aris-ready", version: 1 }));
     desktopReady.current = true;
   }, [data]);
-  const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  const [origin, setOrigin] = useState(initialOrigin);
+  const jump = origin?.assistant && currentId && currentId === initialSession && origin.session === currentId
+    ? { origin, clear: () => setOrigin(undefined) } : undefined;
+  const { scrollProps, selected, marker, notice } = useTranscriptScroll(currentId, currentId, snapshot, jump, snapshot, live);
   const composer = useRef<HTMLTextAreaElement>(null);
+  function selectSession(id?: string) {
+    setOrigin(undefined);
+    harness.selectSession(id);
+  }
   function newChat() {
     if (!data || harness.submitting || navigation?.busy) return;
-    harness.selectSession(undefined);
+    selectSession();
     harness.setError("");
     setSidebar(false);
     composer.current?.focus();
@@ -94,12 +103,8 @@ export function ChatWorkspace({
     };
   }, [settingsOpen, data, harness.submitting, navigation?.busy]);
   useEffect(() => {
-    if (follow.current && scroll.current)
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [snapshot, live]);
-  useEffect(() => {
-    follow.current = true;
-  }, [currentId]);
+    if (data && currentId !== initialSession) setOrigin(undefined);
+  }, [data, currentId, initialSession]);
   const events = snapshot?.session.events || [];
   const pending = !live?.running && pendingMcpInput(snapshot);
   const hasMessages = events.some((event) => event.type === "assistant_message"
@@ -109,6 +114,7 @@ export function ChatWorkspace({
   async function submit(event: FormEvent) {
     event.preventDefault();
     const sent = draft;
+    if (sent.trim()) setOrigin(undefined);
     if (await harness.send(sent)) {
       if (readDraft(draftKey) === sent) saveDraft(draftKey, "");
       setDrafts((previous) => previous[draftKey] === sent || previous[draftKey] === undefined
@@ -141,7 +147,7 @@ export function ChatWorkspace({
           sessions={sessions} selected={currentId}
           onChange={(kind, id, change) => { if (kind === "chat") harness.applyConversationChange(id, change); }}
           onNew={newChat}
-          onSelect={id => { harness.selectSession(id); setSidebar(false); }} />
+          onSelect={id => { selectSession(id); setSidebar(false); }} />
         <div className="sidebar-bottom">
           <div className="operator">
             <span className="operator-avatar">
@@ -218,19 +224,7 @@ export function ChatWorkspace({
               事件连接暂时中断，正在重连：{harness.eventError}
             </div>
           )}
-          <div
-            className="transcript"
-            ref={scroll}
-            onScroll={() => {
-              const element = scroll.current;
-              if (element)
-                follow.current =
-                  element.scrollHeight -
-                    element.scrollTop -
-                    element.clientHeight <
-                  96;
-            }}
-          >
+          <div className="transcript" {...scrollProps}>
             {empty && (
               <div className="welcome">
                 <div className="welcome-mark">
@@ -281,6 +275,7 @@ export function ChatWorkspace({
               </p>
             )}
             <Transcript key={currentId} events={events} token={data?.token} workspace={data?.workspace}
+              selected={selected} marker={marker}
               running={!!live?.running || snapshot?.state === "running"} />
             {live?.prompt &&
               !events.some(
@@ -340,6 +335,7 @@ export function ChatWorkspace({
               (["completed", "failed", "cancelled"].includes(snapshot.state || "") || events.at(-1)?.type === "turn_end") &&
               <WorkflowReview key={snapshot.task_id || events.at(-1)?.id} token={data.token} subject="session_id" id={currentId}
                 startedAt={events.filter((event) => event.type === "turn_start").at(-1)?.at} />}
+            {notice}
           </div>
           <div className="composer-area">
             {pending && <p className="model-warning" role="status">{pending.question}</p>}
@@ -411,7 +407,7 @@ export function ChatWorkspace({
       )}
       <div className="notification-stack" aria-live="polite">
         {harness.notices.map((notice) => <div className="harness-notice" key={notice.id}>
-          <button onClick={() => { harness.selectSession(notice.sessionId); harness.dismissNotice(notice.id); }}>{notice.title}<small>查看会话 ↗</small></button>
+          <button onClick={() => { selectSession(notice.sessionId); harness.dismissNotice(notice.id); }}>{notice.title}<small>查看会话 ↗</small></button>
           <button className="icon-button" aria-label="关闭通知" onClick={() => harness.dismissNotice(notice.id)}><Cross1Icon /></button>
         </div>)}
       </div>

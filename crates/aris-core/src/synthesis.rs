@@ -185,17 +185,67 @@ fn file_digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn directory(runtime: &Runtime, team: &Team) -> Result<PathBuf> {
-    uuid::Uuid::parse_str(&team.id).context("invalid delivery team id")?;
-    Ok(runtime
-        .workspace_outer
+fn directory(workspace_outer: &Path, team_id: &str) -> Result<PathBuf> {
+    uuid::Uuid::parse_str(team_id).context("invalid delivery team id")?;
+    Ok(workspace_outer
         .join("teams")
-        .join(&team.id)
+        .join(team_id)
         .join("deliveries"))
 }
 
+fn latest_name(agent_id: &str) -> String {
+    format!("latest-{}.json", hash(agent_id.as_bytes()))
+}
+
+/// Read the retained chat receipt without deserializing the report, sources,
+/// artifact bodies or tunnel history, or starting team recovery.
+#[derive(Deserialize)]
+pub(crate) struct RetainedReceipt {
+    team_id: String,
+    pub owner: ReceiptOwner,
+    #[serde(default)]
+    pub memory_references: Vec<crate::project_memory::MemoryReference>,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ReceiptOwner {
+    agent_id: String,
+    session_id: String,
+    pub turn_id: String,
+    pub event_id: String,
+    artifacts: Vec<serde::de::IgnoredAny>,
+}
+
+pub(crate) fn retained_receipt(
+    workspace_outer: &Path,
+    team_id: &str,
+    agent_id: &str,
+    session_id: &str,
+) -> Result<Option<RetainedReceipt>> {
+    let path = directory(workspace_outer, team_id)?.join(latest_name(agent_id));
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let receipt: RetainedReceipt = serde_json::from_reader(BufReader::new(file))?;
+    ensure!(
+        receipt.team_id == team_id
+            && receipt.owner.agent_id == agent_id
+            && receipt.owner.session_id == session_id
+            && !receipt.owner.event_id.is_empty()
+            && !receipt.owner.turn_id.is_empty(),
+        "Delivery snapshot identity mismatch"
+    );
+    Ok(
+        (receipt.owner.artifacts.is_empty() && !receipt.memory_references.is_empty())
+            .then_some(receipt),
+    )
+}
+
 fn load(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
-    let path = directory(runtime, team)?.join(format!("latest-{}.json", hash(agent.id.as_bytes())));
+    let path = directory(&runtime.workspace_outer, &team.id)?.join(latest_name(&agent.id));
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -209,17 +259,63 @@ fn load(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snap
     Ok(Some(snapshot))
 }
 
+/// Open only the exact retained chat publication selected in the impact view.
+/// A failed or pending run can leave an earlier publication in this slot.
+pub fn memory_delivery(
+    runtime: &Runtime,
+    note_id: &str,
+    version: u64,
+    team_id: &str,
+    agent_id: &str,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Value> {
+    let missing = "找不到对应版本的最终聊天稿，请刷新影响范围";
+    let team = runtime.teams.read(team_id)?;
+    let agent = team
+        .agents
+        .iter()
+        .find(|agent| {
+            agent.id == agent_id
+                && agent.session_id == session_id
+                && agent.delivery == Some(DeliveryKind::Final)
+        })
+        .context(missing)?;
+    let snapshot = load(runtime, &team, agent)?.context(missing)?;
+    ensure!(
+        snapshot.owner.turn_id == turn_id
+            && !turn_id.is_empty()
+            && snapshot.owner.artifacts.is_empty()
+            && !snapshot.owner.text.trim().is_empty(),
+        missing
+    );
+    let revisions = runtime.project_memory.history(Some(note_id))?;
+    let revision = revisions
+        .iter()
+        .find(|v| v.version == version && v.action != "deleted")
+        .context(missing)?;
+    ensure!(
+        snapshot
+            .memory_references
+            .iter()
+            .any(|r| r.id == note_id && r.updated_at == revision.entry.updated_at),
+        missing
+    );
+    Ok(json!({
+        "workspace": runtime.workspace_root, "id": note_id, "version": version, "team_id": team_id,
+        "agent_id": agent_id, "session_id": session_id, "turn_id": turn_id,
+        "at": snapshot.at, "text": snapshot.owner.text,
+    }))
+}
+
 fn save(runtime: &Runtime, team: &Team, snapshot: &Snapshot) -> Result<()> {
-    let root = directory(runtime, team)?;
+    let root = directory(&runtime.workspace_outer, &team.id)?;
     fs::create_dir_all(&root)?;
     let immutable = root.join(format!(
         "run-{}.json",
         hash(format!("{}\0{}", snapshot.owner.agent_id, snapshot.owner.turn_id).as_bytes())
     ));
-    let latest = root.join(format!(
-        "latest-{}.json",
-        hash(snapshot.owner.agent_id.as_bytes())
-    ));
+    let latest = root.join(latest_name(&snapshot.owner.agent_id));
     for target in [immutable, latest] {
         let temporary = target.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
         let publish = (|| -> Result<()> {
@@ -1674,6 +1770,95 @@ mod tests {
     }
 
     #[test]
+    fn impact_links_one_retained_final_and_guards_versions_after_compaction() {
+        let root = TestRoot::new();
+        let rt = root.runtime();
+        let writer = agent("writer", DeliveryKind::Final, &[], &[]);
+        let mut team = team(vec![writer.clone()]);
+        team.archived = true;
+        let note = rt.project_memory.save("样本", "全部样本", None).unwrap();
+        let text = "此次覆盖全部样本。【记忆：样本】";
+        let mut session = transcript(&writer, text);
+        session.cwd = Some(rt.workspace_root.to_string_lossy().into_owned());
+        let end = session.events.pop().unwrap();
+        let trace = crate::project_memory::MemoryTrace::from_context(&json!({"entries":[note]}));
+        trace.append_to(&mut session, "turn-1", "answer-1", text);
+        session.append(end);
+        let mut retained = snapshot(&rt, &team, &writer, text);
+        retained.memory_references = answer_references(&session, &retained.owner);
+        save(&rt, &team, &retained).unwrap();
+        let ledger = rt
+            .workspace_outer
+            .join("teams")
+            .join(&team.id)
+            .join("team.json");
+        fs::write(&ledger, serde_json::to_vec(&team).unwrap()).unwrap();
+        let live = rt.sessions.insert(session);
+        let report = || {
+            rt.project_memory
+                .impact(&note.id, &rt.sessions, &rt.workspace_outer)
+                .unwrap()
+        };
+        let read = |version, turn: &str| {
+            memory_delivery(
+                &rt,
+                &note.id,
+                version,
+                &team.id,
+                &writer.id,
+                &writer.session_id,
+                turn,
+            )
+        };
+        let lookup = report();
+        assert!(!lookup.incomplete);
+        assert_eq!(lookup.rows.len(), 1);
+        let row = &lookup.rows[0];
+        assert!(row.delivery && row.source.archived && row.cited);
+        assert_eq!(row.assistant_id.as_deref(), Some("answer-1"));
+        assert!(!serde_json::to_string(&lookup).unwrap().contains(text));
+        live.write().events.clear();
+        let detached = report();
+        assert_eq!(detached.rows.len(), 1);
+        assert!(detached.rows[0].delivery && detached.rows[0].assistant_id.is_none());
+        rt.project_memory
+            .save(
+                "样本",
+                "按组抽样",
+                Some((&note.id, &note.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let original = read(1, "turn-1").unwrap();
+        assert_eq!(original["text"], text);
+        assert_eq!(original["agent_id"], writer.id);
+        assert_eq!(original["session_id"], writer.session_id);
+        assert!(original.get("sources").is_none() && original.get("tunnels").is_none());
+        assert!(read(2, "turn-1").is_err());
+        assert!(read(1, "newer-turn").is_err());
+        assert!(
+            memory_delivery(&rt, &note.id, 1, &team.id, &writer.id, "foreign", "turn-1").is_err()
+        );
+        retained.owner.artifacts.push(DeliveryArtifact {
+            path: "report.md".into(),
+            text: "unrelated".into(),
+            sha256: "digest".into(),
+            size_bytes: 9,
+            event_id: "file".into(),
+            task_id: None,
+            run_id: None,
+            reused: false,
+        });
+        save(&rt, &team, &retained).unwrap();
+        assert!(report().rows.is_empty());
+        assert!(read(1, "turn-1").is_err());
+        retained.owner.session_id = "foreign".into();
+        save(&rt, &team, &retained).unwrap();
+        assert!(report().incomplete);
+        assert!(read(1, "turn-1").is_err());
+    }
+
+    #[test]
+
     fn captures_actual_multiple_utf8_documents_and_excludes_unowned_files() {
         let root = TestRoot::new();
         let role = agent(

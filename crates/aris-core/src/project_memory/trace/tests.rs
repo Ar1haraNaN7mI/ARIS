@@ -25,6 +25,59 @@ fn refs(session: &Session) -> &[MemoryReference] {
     references
 }
 
+#[tokio::test]
+async fn active_turns_follow_successful_searches_and_expire_with_their_own_request() {
+    let first = crate::tests::RuntimeFixture::new(Default::default(), true);
+    let second = crate::tests::RuntimeFixture::new(Default::default(), true);
+    let store = &first.runtime.project_memory;
+    let colour = row("colour", "品牌主色");
+    let mut trace = MemoryTrace::from_context(&json!({"entries":[colour, row("other", "其他")]}));
+    assert!(store.active_turns("colour").is_empty());
+    trace.track_turn(store, "one", "first");
+    trace.track_turn(store, "one", "first");
+    let live = store.active_turns("colour");
+    assert_eq!(live.len(), 1);
+    let turn = &live[0];
+    assert_eq!((&*turn.session_id, &*turn.turn_id), ("one", "first"));
+    assert_eq!(turn.references.len(), 1);
+    assert!(turn.references[0].provided && !turn.references[0].searched);
+    assert!(second
+        .runtime
+        .project_memory
+        .active_turns("colour")
+        .is_empty());
+    assert!(!format!("{turn:?}").contains("品牌主色"));
+    assert!(!format!("{turn:?}").contains("private document"));
+
+    let mut changed = colour.clone();
+    changed["updated_at"] = json!("2026-11-05T00:01:02.012345679Z");
+    trace.record_search(&json!({"entries":[colour, changed]}).to_string());
+    let after = store.active_turns("colour");
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].at, turn.at);
+    assert_eq!(after[0].references.len(), 2);
+    assert!(after[0].references[0].searched && after[0].references[0].provided);
+    assert!(after[0].references[1].searched && !after[0].references[1].provided);
+    assert!(!turn.references[0].searched);
+
+    let mut parallel = MemoryTrace::default();
+    parallel.track_turn(store, "two", "second");
+    parallel.record_search("invalid");
+    assert_eq!(store.active_turns("colour").len(), 1);
+    parallel.record_search(&json!({"entries":[changed]}).to_string());
+    assert_eq!(store.active_turns("colour").len(), 2);
+    drop(trace);
+    assert!(store.active_turns("other").is_empty());
+    assert_eq!(store.active_turns("colour")[0].turn_id, "second");
+    let pending = tokio::spawn(async move {
+        let _trace = parallel;
+        std::future::pending::<()>().await;
+    });
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert!(store.active_turns("colour").is_empty());
+}
+
 #[test]
 fn only_published_explicit_unique_citations_count_and_search_is_incremental() {
     let mut session = Session::new();

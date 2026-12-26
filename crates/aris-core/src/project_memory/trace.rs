@@ -30,6 +30,7 @@ pub struct MemoryReference {
 pub struct MemoryTrace {
     items: Vec<(String, MemoryReference)>,
     positions: HashMap<ReferenceKey, usize>,
+    live: Option<super::live::Registration>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +43,18 @@ struct Row {
 }
 
 impl MemoryTrace {
+    /// Call immediately before the first model request. Continuations and
+    /// retries reuse this trace, including any subsequent successful searches.
+    pub fn track_turn(&mut self, store: &super::ProjectMemory, session_id: &str, turn_id: &str) {
+        if self.live.is_none() {
+            self.live = Some(store.live.register(session_id, turn_id, self.metadata()));
+        }
+    }
+
+    fn metadata(&self) -> Vec<MemoryReference> {
+        self.items.iter().map(|(_, item)| item.clone()).collect()
+    }
+
     pub fn from_context(context: &Value) -> Self {
         let mut trace = Self::default();
         if let Some(items) = context["entries"].as_array() {
@@ -63,8 +76,14 @@ impl MemoryTrace {
             entries: Vec<Row>,
         }
         if let Ok(result) = serde_json::from_str::<Response>(output) {
+            if result.entries.is_empty() {
+                return;
+            }
             for row in result.entries {
                 self.observe(row, true);
+            }
+            if let Some(live) = &self.live {
+                live.refresh(self.metadata());
             }
         }
     }

@@ -530,6 +530,7 @@ async fn handle_scoped_request(
                 "settings": true,
                 "memoryManagement": true,
                 "projectMemoryHistory": true,
+                "projectMemoryImpact": true,
                 "sessionManagement": true
             },
             "serverInfo": {

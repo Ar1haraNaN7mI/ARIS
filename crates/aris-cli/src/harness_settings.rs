@@ -18,6 +18,13 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
         "projectMemory/history" => project_memory_history(runtime,params),
+        "projectMemory/delivery" => memory_delivery(runtime, params),
+        "projectMemory/impact" => required_string(params, "id").and_then(|id| {
+            let report = runtime.project_memory.impact(
+                id, &runtime.sessions, &runtime.workspace_outer,
+            ).map_err(internal)?;
+            serde_json::to_value(report).map_err(internal)
+        }),
         "projectMemory/resolveReferences" => memory_references(runtime,params),
         "projectMemory/rollback" => restore_project_memory(runtime,params),
         "projectMemory/purge" => purge_project_memory(runtime,params),
@@ -97,6 +104,23 @@ fn memory_references(runtime: &Runtime, params: &Value) -> RpcResult {
         .resolve_references(&keys)
         .map_err(internal)?;
     Ok(json!({"workspace":runtime.workspace_root,"references":references}))
+}
+
+fn memory_delivery(runtime: &Runtime, params: &Value) -> RpcResult {
+    let version = params["version"]
+        .as_u64()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| RpcFailure::invalid_params("请指定原始记忆版本"))?;
+    aris_core::synthesis::memory_delivery(
+        runtime,
+        required_string(params, "id")?,
+        version,
+        required_string(params, "team_id")?,
+        required_string(params, "agent_id")?,
+        required_string(params, "session_id")?,
+        required_string(params, "turn_id")?,
+    )
+    .map_err(internal)
 }
 
 fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -684,6 +708,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn impact_rpc_uses_host_scope_even_when_a_caller_supplies_a_foreign_path() {
+        let f = Fixture::new();
+        let runtime = f.runtime();
+        let saved = runtime
+            .project_memory
+            .save("项目用词", "按月统计", None)
+            .unwrap();
+        let trace =
+            aris_core::project_memory::MemoryTrace::from_context(&json!({"entries":[saved]}));
+        for (id, folder) in [
+            ("inside", &runtime.workspace_root),
+            ("outside", &runtime.outer_home),
+        ] {
+            let mut chat = Session::with_id(id.into());
+            chat.cwd = Some(folder.to_string_lossy().into_owned());
+            chat.rename("同名会话");
+            let text = "内部文字。【记忆：项目用词】";
+            chat.append(SessionEvent::AssistantMessage {
+                id: "assistant".into(),
+                text: text.into(),
+                at: chrono::Utc::now(),
+                reasoning: None,
+                provider_items: None,
+                replay_route: None,
+            });
+            trace.append_to(&mut chat, "turn", "assistant", text);
+            runtime.sessions.insert(chat);
+        }
+        let query = json!({"id":saved.id,"workspace":runtime.outer_home,"session_id":"outside"});
+        let result = f.call("projectMemory/impact", query).unwrap();
+        assert_eq!(result["workspace"], json!(runtime.workspace_root));
+        assert_eq!(result["id"], saved.id);
+        assert_eq!(result["latest_updated_at"], json!(saved.updated_at));
+        assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+        let row = &result["rows"][0];
+        assert_eq!(row["id"], "inside");
+        assert_eq!(row["kind"], "chat");
+        assert_eq!(row["assistant_id"], "assistant");
+        assert_eq!(row["version"], 1);
+        assert_eq!(row["cited"], true);
+        assert!(!result.to_string().contains("内部文字"));
+        assert!(f.call("projectMemory/impact", json!({})).is_err());
+        assert!(f
+            .call("projectMemory/impact", json!({"id":"absent"}))
+            .is_err());
+        assert!(f
+            .call(
+                "projectMemory/delivery",
+                json!({"id":saved.id, "version":0})
+            )
+            .is_err());
+    }
+
+    #[tokio::test]
+
     async fn memory_references_resolve_exact_revisions_and_hide_removed_or_foreign_notes() {
         let f = Fixture::new();
         let store = &f.runtime().project_memory;

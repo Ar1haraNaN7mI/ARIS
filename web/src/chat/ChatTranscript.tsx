@@ -29,9 +29,10 @@ export function ToolActivity({ item, args, running }: { item: Activity; args?: u
     </details>
   );
 }
-export function Message({ role, text, children }: { role: "user" | "assistant"; text: string; children?: ReactNode }) {
+export function Message({ role, text, children, marker }: { role: "user" | "assistant"; text: string; children?: ReactNode; marker?: ReactNode }) {
   return (
-    <article className={`message ${role}`}>
+    <article className={`message ${role}`} data-memory-answer={marker ? true : undefined} tabIndex={marker ? -1 : undefined}>
+      {marker}
       <div className="message-label">
         {role === "user" ? "YOU" : "ARIS"}
         <span>{role === "user" ? "任务输入" : "回复"}</span>
@@ -55,8 +56,9 @@ export function Message({ role, text, children }: { role: "user" | "assistant"; 
     </article>
   );
 }
-export function Transcript({ events, running, token, workspace }: {
+export function Transcript({ events, running, token, workspace, selected, marker }: {
   events: SessionEvent[]; running: boolean; token?: string; workspace?: string;
+  selected?: SessionEvent; marker?: ReactNode;
 }) {
   const [preferences] = useUiPreferences();
   return (
@@ -67,7 +69,8 @@ export function Transcript({ events, running, token, workspace }: {
           return (
             <div key={event.id}>
               {event.reasoning && preferences.showThinking && <Reasoning text={event.reasoning} />}
-              {event.text?.trim() && <Message role={event.type === "user_message" ? "user" : "assistant"} text={event.text}>
+              {event.text?.trim() && <Message role={event.type === "user_message" ? "user" : "assistant"} text={event.text}
+                marker={event === selected ? marker : undefined}>
                 {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
               </Message>}
             </div>

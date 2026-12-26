@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(crate) mod receipts;
+
 pub const SESSION_SCHEMA_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -781,12 +783,13 @@ struct CachedSummary {
     modified: std::time::SystemTime,
     bytes: u64,
     row: SessionSummary,
+    receipts: receipts::ReceiptIndex,
 }
 
 #[derive(Clone)]
 pub struct SessionStore {
     sessions: SessionIndex,
-    summaries: Arc<RwLock<HashMap<String, CachedSummary>>>,
+    summaries: Arc<RwLock<HashMap<String, Arc<CachedSummary>>>>,
     dir: Option<PathBuf>,
     workspace: Option<PathBuf>,
     dirty: SessionIndex,
@@ -907,26 +910,28 @@ impl SessionStore {
                 )
             }));
         }
+        Ok(self.saved_summary(id)?.row.clone())
+    }
+
+    fn saved_summary(&self, id: &str) -> anyhow::Result<Arc<CachedSummary>> {
         let path = self.saved_path(id)?;
         let meta = path.metadata()?;
         let modified = meta.modified()?;
         if let Some(entry) = self.summaries.read().get(id) {
             if entry.modified == modified && entry.bytes == meta.len() {
-                return Ok(entry.row.clone());
+                return Ok(entry.clone());
             }
         }
         let chat = Session::load_json(&path)?;
         anyhow::ensure!(chat.id == id, "session id does not match file: {id}");
-        let row = SessionSummary::from_chat(&chat, || Some(modified.into()));
-        self.summaries.write().insert(
-            id.into(),
-            CachedSummary {
-                modified,
-                bytes: meta.len(),
-                row: row.clone(),
-            },
-        );
-        Ok(row)
+        let entry = Arc::new(CachedSummary {
+            modified,
+            bytes: meta.len(),
+            row: SessionSummary::from_chat(&chat, || Some(modified.into())),
+            receipts: receipts::ReceiptIndex::read(&chat, None),
+        });
+        self.summaries.write().insert(id.into(), entry.clone());
+        Ok(entry)
     }
 
     pub(crate) fn session_cwd(&self, id: &str) -> anyhow::Result<Option<String>> {

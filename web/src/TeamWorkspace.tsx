@@ -58,6 +58,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [mode, setMode] = useState<"home" | "team" | "models">("home");
   const [selection, setSelection] = useState("overview");
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
+  const [answerOrigin, setAnswerOrigin] = useState<Destination["origin"]>();
   const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
   const [mobileNav, setMobileNav] = useState(false);
   const [details, setDetails] = useState(false);
@@ -94,6 +95,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const unavailable = config && reelProfile && !profiles.some(p => p.id === reelProfile)
     ? profileProblem(config.profile_status?.[reelProfile]) || "档案未就绪" : "";
   const selectedTemplate = templates.find((item) => item.id === templateId);
+  useEffect(() => {
+    if (view !== "chat" || mode !== "team" || team?.id !== initialTeam) setAnswerOrigin(undefined);
+  }, [view, mode, team?.id, initialTeam]);
   useEffect(() => {
     if (!data?.token) return;
     const abort = new AbortController();
@@ -133,12 +137,14 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         } else {
           setLocalError("协作原文已移除或发生变化，已打开来源会话。");
         }
+      } else if (initialTeam && initialOrigin?.assistant) {
+        setAnswerOrigin(initialOrigin);
       }
     }
     if (initialTeam && !saved) setLocalError("此会话已移除或不属于当前项目。");
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
-  function selectTeam(id: string, agentId = "overview") { restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
-  function selectAgent(id: string) { rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
+  function selectTeam(id: string, agentId = "overview") { setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
+  function selectAgent(id: string) { setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
   function openTunnel(id: string, tunnelId: string) {
     if (activeTeam?.id !== id) selectTeam(id);
     setChannel({ id: tunnelId, team: id, project }); setView("tunnel"); setMobileNav(false);
@@ -179,6 +185,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     const selected = adminProfiles[activeTeam.id];
     if (!running && !readyToSend(agent?.profile_id || selected || activeTeam.admin?.profile_id)) return;
     setLocalError("");
+    setAnswerOrigin(undefined);
     return agent ? state.message(activeTeam.id, text, agent.id) : state.admin(text, activeTeam.id, selected);
   }
   function resumeTeam() {
@@ -254,7 +261,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             ? <div className="lp-content-scroll"><TeamTimeline team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions} onSelectAgent={selectAgent} /></div>
             : view === "browser" && agent && data
             ? <div className="lp-content-scroll"><ComputerSettings token={data.token} agentId={agent.session_id || agent.id} /></div>
-            : <ProcessChat team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions} profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />}
+            : <ProcessChat team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions}
+                jump={answerOrigin && activeTeam.id === initialTeam ? { origin: answerOrigin, clear: () => setAnswerOrigin(undefined) } : undefined}
+                profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />}
           </Suspense>
           {activity.approvals.length > 0 && <section className="aw-approvals" aria-label="待确认的操作">
             {activity.approvals.map((approval) => <div key={approval.request_id}>

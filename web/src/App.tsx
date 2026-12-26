@@ -27,6 +27,9 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
         const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name }, signal);
         if (signal?.aborted) return;
         if (target?.origin && boot.workspace !== path) throw new Error("项目目录已变化，请重新打开项目记忆。");
+        if (target?.origin?.assistant && (!target.id || !target.origin.session ||
+            (target.kind === "chat" && target.id !== target.origin.session)))
+          throw new Error("回答与来源会话不匹配，请刷新影响范围。");
         if (target?.kind === "chat" && target.id && !boot.sessions.some(item => item.id === target.id))
           throw new Error("会话已归档或已移除，请重新展开项目。");
         setExpanded(old => ({ ...old, [boot.workspace]: true }));
@@ -49,7 +52,7 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
   const shared = { initialData: boot, latestProfile, navigation };
   const content = target.kind === "chat"
     ? <Suspense fallback={<p role="status">正在打开对话…</p>}>
-      <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} />
+      <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} initialOrigin={target.origin} />
     </Suspense>
     : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
   return <><MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>{error && <div role="alert" className="pr-switch-error">{error}

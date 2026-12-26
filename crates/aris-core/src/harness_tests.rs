@@ -1793,6 +1793,22 @@ async fn project_memory_search_and_injection_trace_the_same_answer_without_an_ex
     assert!(first.body["messages"]
         .to_string()
         .contains("按钮采用天青色"));
+    let live = runtime.project_memory.active_turns(&brand.id);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].session_id, session.read().id);
+    assert!(live[0].references[0].provided && !live[0].references[0].searched);
+    let impact = || {
+        runtime
+            .project_memory
+            .impact(&brand.id, &runtime.sessions, &runtime.workspace_outer)
+            .unwrap()
+            .rows
+    };
+    let initial = impact();
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].active && initial[0].provided && !initial[0].searched);
+    assert_eq!(initial[0].turn_id, live[0].turn_id);
+    assert!(initial[0].assistant_id.is_none());
     worker_tool_reply(
         first,
         "colour-search",
@@ -1810,11 +1826,22 @@ async fn project_memory_search_and_injection_trace_the_same_answer_without_an_ex
         .as_str()
         .unwrap()
         .contains("按钮采用天青色"));
+    let searched = runtime.project_memory.active_turns(&brand.id);
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].turn_id, live[0].turn_id);
+    assert!(searched[0].references[0].searched && !searched[0].references[0].cited);
+    let pending = impact();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].active && pending[0].searched && !pending[0].cited);
     answer
         .reply
         .send("按钮采用天青色。【记忆：配色约定】".into())
         .unwrap();
     let review = request(&mut rx).await;
+    assert!(runtime.project_memory.active_turns(&brand.id).is_empty());
+    let finished = impact();
+    assert_eq!(finished.len(), 1);
+    assert!(!finished[0].active && finished[0].searched && finished[0].cited);
     assert!(review.body["messages"][0]["content"]
         .as_str()
         .unwrap()
@@ -1840,6 +1867,8 @@ async fn project_memory_search_and_injection_trace_the_same_answer_without_an_ex
             .collect();
         assert_eq!(traces.len(), 1);
         let (answer_id, turn_id, refs) = traces[0];
+        assert_eq!(turn_id, &live[0].turn_id);
+        assert_eq!(Some(answer_id), finished[0].assistant_id.as_ref());
         assert!(chat.events.iter().any(
             |e| matches!(e,crate::SessionEvent::AssistantMessage{id,text,..}
             if id==answer_id && text.contains("【记忆：配色约定】"))

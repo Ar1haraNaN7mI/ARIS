@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use aris_core::{
-    project_memory::{Actor, ProjectMemory, Revision},
+    project_memory::{impact::Impact, Actor, ProjectMemory, Revision},
     projects,
 };
 use aris_tui::{run_tui, TuiOptions};
@@ -123,6 +123,18 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
+    /// Find replies and retained chat deliveries that received this project's note
+    Impact {
+        id: String,
+        /// Restrict results to one recorded revision
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        version: Option<u64>,
+        /// Only list answers with an explicit, unambiguous citation
+        #[arg(long)]
+        cited: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the project timeline or every version of one note, including deleted notes
     #[command(visible_alias = "timeline")]
     History {
@@ -270,12 +282,84 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
 }
 
 pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
-    let home = load_app_config(workspace, cli.config.as_ref())?.resolve_outer_home()?;
-    let store = ProjectMemory::open(&home, workspace)?;
-    run_memory(&store, action)
+    let config = load_app_config(workspace, cli.config.as_ref())?;
+    let home = config.resolve_outer_home()?;
+    run_memory(
+        &home,
+        workspace,
+        &workspace.join(config.paths.workspace_outer),
+        action,
+    )
 }
 
-fn run_memory(store: &ProjectMemory, action: MemoryCmd) -> Result<()> {
+fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
+    let state = if report.deleted {
+        "已删除"
+    } else {
+        "当前"
+    };
+    writeln!(
+        out,
+        "{}  {state} v{} · 本机已保存的会话记录",
+        report.id, report.latest_version
+    )?;
+    if report.incomplete {
+        writeln!(out, "部分记录无法读取，以下为可核对的结果。")?;
+    }
+    if report.rows.is_empty() {
+        writeln!(out, "没有匹配的记录。")?;
+    }
+    for row in &report.rows {
+        let source = &row.source;
+        let mut labels = Vec::new();
+        if row.provided {
+            labels.push("系统提供");
+        }
+        if row.searched {
+            labels.push("检索命中");
+        }
+        if row.cited {
+            labels.push("明确引用");
+        }
+        if row.delivery {
+            labels.push("最终聊天稿");
+        }
+        if source.archived {
+            labels.push("已归档");
+        }
+        writeln!(
+            out,
+            "{}  v{}  {} · {}  {}",
+            row.at.to_rfc3339(),
+            row.version,
+            source.name,
+            source.agent_name.as_deref().unwrap_or("独立聊天"),
+            labels.join(" · ")
+        )?;
+        write!(
+            out,
+            "  {} {}  会话 {}",
+            source.kind, source.id, source.session_id
+        )?;
+        if let Some(model) = &row.model_id {
+            write!(out, "  模型 {model}")?;
+        }
+        write!(out, "  轮次 {}", row.turn_id)?;
+        if let Some(answer) = &row.assistant_id {
+            write!(out, "  回答 {answer}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+fn run_memory(
+    home: &Path,
+    workspace: &Path,
+    workspace_outer: &Path,
+    action: MemoryCmd,
+) -> Result<()> {
+    let store = ProjectMemory::open(home, workspace)?;
     let revision = |id: &str| -> Result<String> {
         let entry = store
             .list()?
@@ -292,6 +376,32 @@ fn run_memory(store: &ProjectMemory, action: MemoryCmd) -> Result<()> {
         Ok(head.entry.updated_at.to_rfc3339())
     };
     match action {
+        MemoryCmd::Impact {
+            id,
+            version,
+            cited,
+            json,
+        } => {
+            let sessions = aris_core::SessionStore::with_dir(home.join("sessions"));
+            let mut report = store.impact(&id, &sessions, workspace_outer)?;
+            if let Some(version) = version {
+                anyhow::ensure!(
+                    version <= report.latest_version,
+                    "找不到这条记忆的 v{version}"
+                );
+                report.rows.retain(|row| row.version == version);
+            }
+            if cited {
+                report.rows.retain(|row| row.cited);
+            }
+            let mut out = std::io::stdout().lock();
+            if json {
+                serde_json::to_writer(&mut out, &report)?;
+                writeln!(out)?;
+            } else {
+                write_impact(out, &report)?;
+            }
+        }
         MemoryCmd::History { id, json } => {
             let versions = store.history(id.as_deref())?;
             let mut out = std::io::stdout().lock();
@@ -455,6 +565,20 @@ mod tests {
             ));
         }
         assert!(parse(&["rollback", "item", "0"]).is_err());
+        assert!(parse(&["impact", "item", "--version", "0"]).is_err());
+        assert!(matches!(
+            parse(&["impact", "item", "--version", "2", "--cited", "--json"])
+                .unwrap()
+                .command,
+            Some(Commands::Memory {
+                action: MemoryCmd::Impact {
+                    version: Some(2),
+                    cited: true,
+                    json: true,
+                    ..
+                }
+            })
+        ));
         assert!(matches!(
             parse(&["rollback", "item", "3"]).unwrap().command,
             Some(Commands::Memory {
@@ -472,6 +596,7 @@ mod tests {
     #[test]
     fn timeline_displays_actor_and_changes_against_the_same_notes_previous_version() {
         let root = tempfile::tempdir().unwrap();
+        let run = |cmd| run_memory(&root.path().join("outer"), root.path(), root.path(), cmd);
         let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
         let mut actor = Actor::user("team");
         actor.team_name = Some("运营讨论".into());
@@ -480,14 +605,11 @@ mod tests {
         let original = "完整的旧内容\n".repeat(1024);
         let note = store.save_as("推广口径", &original, None, actor).unwrap();
         store.save("其他条目", "不相关的决定", None).unwrap();
-        run_memory(
-            &store,
-            MemoryCmd::Save {
-                id: Some(note.id.clone()),
-                title: "宣传口径".into(),
-                content: "新内容".into(),
-            },
-        )
+        run(MemoryCmd::Save {
+            id: Some(note.id.clone()),
+            title: "宣传口径".into(),
+            content: "新内容".into(),
+        })
         .unwrap();
         let mut out = Vec::new();
         write_history(&mut out, &store.history(None).unwrap()).unwrap();
@@ -503,37 +625,29 @@ mod tests {
     #[test]
     fn cli_history_recovers_deletions_and_permanent_purge_requires_confirmation() {
         let root = tempfile::tempdir().unwrap();
+        let run = |cmd| run_memory(&root.path().join("outer"), root.path(), root.path(), cmd);
         let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
-        run_memory(
-            &store,
-            MemoryCmd::Save {
-                id: None,
-                title: "颜色".into(),
-                content: "天青色".into(),
-            },
-        )
+        run(MemoryCmd::Save {
+            id: None,
+            title: "颜色".into(),
+            content: "天青色".into(),
+        })
         .unwrap();
         let id = store.list().unwrap()[0].id.clone();
         let purge = |yes| {
-            run_memory(
-                &store,
-                MemoryCmd::Purge {
-                    id: id.clone(),
-                    yes,
-                },
-            )
+            run(MemoryCmd::Purge {
+                id: id.clone(),
+                yes,
+            })
         };
-        let delete = || run_memory(&store, MemoryCmd::Delete { id: id.clone() });
+        let delete = || run(MemoryCmd::Delete { id: id.clone() });
         assert!(purge(true).is_err());
         delete().unwrap();
         assert!(purge(false).is_err());
-        run_memory(
-            &store,
-            MemoryCmd::Rollback {
-                id: id.clone(),
-                version: 1,
-            },
-        )
+        run(MemoryCmd::Rollback {
+            id: id.clone(),
+            version: 1,
+        })
         .unwrap();
         let history = store.history(Some(&id)).unwrap();
         assert_eq!(history.len(), 3);

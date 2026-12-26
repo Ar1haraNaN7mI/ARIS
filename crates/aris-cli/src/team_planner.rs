@@ -925,7 +925,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             // One snapshot per request, shared by a roster retry or answer rewrite.
             // Only the answer actually published below can cite these entries.
-            let memory = runtime.attach_project_context(&mut messages, &request.message)?;
+            let mut memory = runtime.attach_project_context(&mut messages, &request.message)?;
             let deadline = tokio::time::Instant::now() + timeout;
             let mut attempt = 1;
             let mut rewriting_answer = false;
@@ -935,6 +935,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 let output = {
                     let allowed_tools = if rewriting_answer { &[][..] } else { &tools[..] };
                     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, &session_id);
+                    memory.track_turn(&runtime.project_memory, &session_id, &turn_id);
                     let future = generate_scoped(config.clone(), &messages, allowed_tools, remaining, Some(scope),
                         |usage| runtime.record_model_usage(usage, "admin", Some(&session_id)));
                     tokio::pin!(future);
@@ -1050,6 +1051,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 }
                 s.append(SessionEvent::TurnEnd {id:turn_id.clone(), at:chrono::Utc::now()});
             }
+            drop(memory);
             runtime.sessions.persist_now_result(&admin_session)?;
             if delegated {
                 runtime.teams.start_reserved(runtime.clone(), &id, lease.clone())?;
@@ -3363,8 +3365,19 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let runtime = test_runtime(&root, url);
+        let note = runtime
+            .project_memory
+            .save("任务口径", "按周统计", None)
+            .unwrap();
         let team = admin(runtime.clone(), &json!({"message":"wait fixture"})).unwrap();
         receive.await.unwrap();
+        let active = runtime.project_memory.active_turns(&note.id);
+        assert_eq!(active.len(), 1);
+        assert_eq!(
+            active[0].session_id,
+            team.admin.as_ref().unwrap().session_id
+        );
+        assert_eq!(active[0].references[0].updated_at, note.updated_at);
         let before = std::fs::read_dir(runtime.outer_home.join("sessions"))
             .unwrap()
             .count();
@@ -3392,6 +3405,7 @@ mod tests {
         assert_eq!(team.status, "cancelled");
         assert_eq!(team.admin.unwrap().phase, "cancelled");
         assert_eq!(team.agents.len(), 1);
+        assert!(runtime.project_memory.active_turns(&note.id).is_empty());
         server.abort();
     }
 

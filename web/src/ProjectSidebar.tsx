@@ -14,7 +14,7 @@ type Kind = "team" | "chat";
 export type Destination = {
   kind: Kind; id?: string | null;
   origin?: {
-    session?: string; agent?: string;
+    session?: string; agent?: string; assistant?: string;
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
   };
 };

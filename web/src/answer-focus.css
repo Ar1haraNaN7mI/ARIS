@@ -1,0 +1,28 @@
+article[data-memory-answer] {
+  border-radius: 6px;
+  outline: 2px solid #2998b5;
+  outline-offset: 4px;
+}
+.transcript article[data-memory-answer] { outline-offset: -2px; }
+.answer-jump, .answer-jump > span, .answer-jump > button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.answer-jump {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: #0c728b;
+  font-size: 12px;
+  margin-block: 6px;
+}
+:root[data-theme="dark"] .answer-jump { color: #86d7eb; }
+.answer-jump > button {
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border: none;
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.answer-jump > button:is(:focus-visible, :hover) { background: var(--soft); }

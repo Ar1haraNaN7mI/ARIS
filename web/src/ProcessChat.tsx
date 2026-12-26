@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
+import { useTranscriptScroll, type AnswerJump } from "./useTranscriptScroll";
 import Markdown from "react-markdown";
 import { FileTextIcon, PersonIcon } from "@radix-ui/react-icons";
 import { sessionTimeline } from "./AgentTranscript";
@@ -100,16 +101,19 @@ function recipientsFromReceipt(team: Team, result?: SessionEvent): TeamAgent[] {
     return team.agents.filter((actor) => actor.session_id && actor.session_id !== team.admin?.session_id && recipients.get(actor.id) === actor.session_id);
   } catch { return []; }
 }
-export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[]; agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void }) {
+export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace, jump }: {
+  token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[];
+  agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void; jump?: AnswerJump;
+}) {
   const entries = useMemo(() => conversationEntries(team, sessions, agentId, profiles), [team, sessions, agentId, profiles]);
   const actorNames = useMemo(() => new Map(team.agents.map((agent) => [agent.id, agent.name])), [team.agents]);
-  const activeAgents = conversationAgents(team).filter((agent) => agent.status === "running" && (!agentId || agent.id === agentId));
-  const scroll = useRef<HTMLDivElement>(null);
-  const nearBottom = useRef(true);
-  useEffect(() => { nearBottom.current = true; }, [team.id, agentId]);
+  const members = conversationAgents(team);
+  const activeAgents = members.filter((agent) => agent.status === "running" && (!agentId || agent.id === agentId));
+  const session = members.find(agent => agent.id === agentId)?.session_id;
   const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
-  useEffect(() => { if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [version, team.id, agentId]);
-  return <div className="lp-chat-scroll" ref={scroll} onScroll={(event) => { const node = event.currentTarget; nearBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100; }}><div className="lp-chat-content">{entries.map((entry) => {
+  const { scrollProps, selected, marker, notice } = useTranscriptScroll(
+    JSON.stringify([team.id, agentId]), session, agentId ? sessions[agentId] : undefined, jump, version);
+  return <div className="lp-chat-scroll" {...scrollProps}><div className="lp-chat-content">{entries.map((entry) => {
     const agent = entry.agent;
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
@@ -145,9 +149,14 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       </div>;
     }
     if (entry.note) return <details className={`lp-note ${agent?.error === entry.note ? "failed" : ""}`} key={entry.id} {...attrs}><summary>{entry.action && <CollaborationIcon action={entry.action} />}{agent?.name} · {entry.noteLabel || (agent?.error === entry.note ? "执行失败" : "运行记录")}<time>{formatTime(entry.at)}</time></summary><pre>{entry.note}</pre></details>;
-    return <article className={`lp-assistant-message ${entry.partial ? "running" : ""}`} key={entry.id} {...attrs} style={{ "--model-color": color, "--light-color": color } as CSSProperties}>{entry.partial && <RunningBorder />}<div className="lp-message-who"><AgentGlyph family={entry.identity?.family || "unknown"} /><button title={entry.identity?.modelId || "历史模型未记录"} onClick={() => agent && onSelectAgent(agent.id)}>{agent?.name}</button>{entry.identity?.modelId && <small className="lp-message-model">{entry.identity.modelId}</small>}<time>{formatTime(entry.at)}</time>{entry.partial && <span className="lp-writing">正在回复</span>}</div>{entry.event?.reasoning && <details className="lp-reasoning"><summary>思考过程</summary><pre>{entry.event.reasoning}</pre></details>}
+    const focused = !!selected && entry.event === selected;
+    return <article className={`lp-assistant-message ${entry.partial ? "running" : ""}`} key={entry.id} {...attrs}
+      data-memory-answer={focused || undefined} tabIndex={focused ? -1 : undefined}
+      style={{ "--model-color": color, "--light-color": color } as CSSProperties}>
+      {focused && marker}
+      {entry.partial && <RunningBorder />}<div className="lp-message-who"><AgentGlyph family={entry.identity?.family || "unknown"} /><button title={entry.identity?.modelId || "历史模型未记录"} onClick={() => agent && onSelectAgent(agent.id)}>{agent?.name}</button>{entry.identity?.modelId && <small className="lp-message-model">{entry.identity.modelId}</small>}<time>{formatTime(entry.at)}</time>{entry.partial && <span className="lp-writing">正在回复</span>}</div>{entry.event?.reasoning && <details className="lp-reasoning"><summary>思考过程</summary><pre>{entry.event.reasoning}</pre></details>}
       {entry.event?.text && <Body text={entry.event.text} />}
       {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
     </article>;
-  })}{activeAgents.length > 0 && <div className="lp-active-line"><span />{activeAgents.map((agent) => agent.name).join("、")} {team.status === "planning" ? "正在处理" : "正在执行"}</div>}</div></div>;
+  })}{notice}{activeAgents.length > 0 && <div className="lp-active-line"><span />{activeAgents.map((agent) => agent.name).join("、")} {team.status === "planning" ? "正在处理" : "正在执行"}</div>}</div></div>;
 }

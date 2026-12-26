@@ -4,6 +4,7 @@ import {
   Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { MemoryImpact } from "./MemoryImpact";
 import { MemoryTimeline } from "./MemoryTimeline";
 import "./project-memory.css";
 
@@ -267,6 +268,9 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                 onClick={() => setDraft({ title: draft.title, content: draft.content })}>改为新增记忆</button>
             </>}
           </div>}
+          {latest && <MemoryImpact token={token} workspace={workspace} current={latest} busy={!!pending}
+            dirty={changed || draft.title !== latest.title || draft.content !== latest.content}
+            hint="保存只影响后续读取，可先查看哪些任务收到了原版" onRefresh={() => refresh()} />}
           <div className="pm-actions">
             <button type="button" className="sc-button" disabled={!!pending}
               onClick={() => { setDraft(undefined); clearStatus(); }}>取消</button>
@@ -319,6 +323,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                 {notices.map(({ issue, other }) => <MemoryNotice key={issue.id} issue={issue} other={other}
                   busy={!!pending || !!remove} dismiss={refresh} />)}
                 {!!notices.length && row.source === "user" && <small className="pm-protected">由你设置，自动整理会保留原文。</small>}
+                <MemoryImpact token={token} workspace={workspace} current={row} busy={!!pending}
+                  hint={remove ? "删除前，可查看哪些会话收到过这条记忆" : undefined} onRefresh={() => refresh()} />
                 {remove?.id === row.id ? (
                   <div className="pm-actions">
                     <span>删除这条记忆？历史版本会保留，可从时间线恢复。</span>

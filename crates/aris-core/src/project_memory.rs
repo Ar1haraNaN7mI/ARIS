@@ -22,9 +22,12 @@ pub const SAVE: &str = "project_memory_save";
 
 mod evidence;
 mod history;
+pub mod impact;
+mod live;
 mod origin;
 pub use evidence::CollaborationEvidence;
 pub use history::Revision;
+pub use live::ActiveTurn;
 pub use origin::Actor;
 pub(crate) mod review;
 mod rules;
@@ -44,6 +47,8 @@ pub struct Entry {
 
 pub struct ProjectMemory {
     home: PathBuf,
+    workspace: PathBuf,
+    live: live::LiveTurns,
 }
 
 impl ProjectMemory {
@@ -53,7 +58,11 @@ impl ProjectMemory {
         let key = Sha256::digest(root.as_os_str().as_encoded_bytes());
         let home = outer_home.join("project-memory").join(format!("{key:x}"));
         fs::create_dir_all(home.join("learn"))?;
-        Ok(Self { home })
+        Ok(Self {
+            home,
+            workspace: root,
+            live: live::LiveTurns::default(),
+        })
     }
 
     pub fn home(&self) -> &Path {

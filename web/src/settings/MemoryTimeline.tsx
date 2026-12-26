@@ -4,6 +4,7 @@ import {
   ChatBubbleIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { MemoryImpact } from "./MemoryImpact";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import { CollaborationIcon } from "../CollaborationIcon";
 import type { Destination } from "../ProjectSidebar";
@@ -390,6 +391,12 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
+            onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
+          {!reference && (expanded || purge === key) &&
+            <MemoryImpact token={token} workspace={workspace} current={head.entry} version={deleted ? undefined : row.version}
+              busy={busy} onRefresh={() => void load()}
+              hint={deleted ? "查看删除前各版本的记录" : current ? undefined : "回滚前，可对照本版和当前版的记录"} />}
           {!reference && purge === key && <div className="mt-purge">
             <p>将永久清除「{row.entry.title}」的全部 {row.version} 个版本。清除后无法再恢复这条记忆。</p>
             <div className="pm-actions">
@@ -397,8 +404,6 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
               <button className="sc-button sc-danger" type="button" onClick={() => void load({ method: "purge", row })}>确认永久清除</button>
             </div>
           </div>}
-          {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
-            onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
         </li>;
       })}
     </ol>}

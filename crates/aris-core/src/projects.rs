@@ -88,7 +88,7 @@ fn same_workspace(path: &Path, root: &Path) -> bool {
     path.is_absolute() && (path == root || dunce::canonicalize(path).is_ok_and(|p| p == root))
 }
 
-fn in_project(cwd: Option<&str>, root: &Path) -> bool {
+pub(crate) fn in_project(cwd: Option<&str>, root: &Path) -> bool {
     cwd.is_some_and(|cwd| same_workspace(Path::new(cwd), root))
 }
 
@@ -170,9 +170,12 @@ pub fn edit_conversation(
 // Deserialize only the metadata. In particular, skip agent outputs, prompts,
 // checkpoints and message bodies, and never acquire a team run or state lock.
 #[derive(Deserialize)]
-struct Member {
+pub(crate) struct Member {
     #[serde(default)]
-    session_id: String,
+    pub session_id: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub delivery: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,17 +184,17 @@ struct Activity {
 }
 
 #[derive(Deserialize)]
-struct TeamSummary {
-    id: String,
-    name: String,
-    status: String,
+pub(crate) struct TeamSummary {
+    pub id: String,
+    pub name: String,
+    pub status: String,
     #[serde(default)]
-    archived: bool,
+    pub archived: bool,
     #[serde(default)]
     pinned: bool,
     created_at: DateTime<Utc>,
-    agents: Vec<Member>,
-    admin: Option<Member>,
+    pub agents: Vec<Member>,
+    pub admin: Option<Member>,
     #[serde(default)]
     events: Vec<Activity>,
     #[serde(default)]
@@ -218,15 +221,13 @@ pub fn history(
     history_with_archived(store, workspace, workspace_outer, false)
 }
 
-pub fn history_with_archived(
-    store: &crate::SessionStore,
-    workspace: &Path,
+/// Visit one ledger at a time. Report partial results to readers that display
+/// coverage rather than treating an unreadable ledger as an empty team.
+pub(crate) fn visit_teams(
     workspace_outer: &Path,
-    include_archived: bool,
-) -> Result<Vec<Conversation>> {
-    let root = dunce::canonicalize(workspace)?;
-    let mut owned = HashSet::new();
-    let mut rows = Vec::new();
+    mut visit: impl FnMut(TeamSummary),
+) -> Result<bool> {
+    let mut incomplete = false;
     let teams = match fs::read_dir(workspace_outer.join("teams")) {
         Ok(entries) => Some(entries),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -243,9 +244,25 @@ pub fn history_with_archived(
             Ok(team) => team,
             Err(error) => {
                 tracing::warn!(path = %entry.path().display(), %error, "skipping unreadable team");
+                incomplete = true;
                 continue;
             }
         };
+        visit(team);
+    }
+    Ok(incomplete)
+}
+
+pub fn history_with_archived(
+    store: &crate::SessionStore,
+    workspace: &Path,
+    workspace_outer: &Path,
+    include_archived: bool,
+) -> Result<Vec<Conversation>> {
+    let root = dunce::canonicalize(workspace)?;
+    let mut owned = HashSet::new();
+    let mut rows = Vec::new();
+    visit_teams(workspace_outer, |team| {
         // Members of archived teams must never reappear as ordinary chats.
         let members = team
             .agents
@@ -259,7 +276,7 @@ pub fn history_with_archived(
         owned.extend(members);
         let archived = team.archived || team.status == "archived";
         if foreign || (archived && !include_archived) {
-            continue;
+            return;
         }
         let at = team
             .events
@@ -275,7 +292,7 @@ pub fn history_with_archived(
             pinned: team.pinned,
             archived,
         });
-    }
+    })?;
     for chat in store.matching_summaries(include_archived, false, |s| {
         !owned.contains(&s.id) && in_project(s.cwd.as_deref(), &root)
     })? {
