@@ -167,7 +167,7 @@ pub(super) fn annotate(
     format!("{:x}", digest.finalize())
 }
 
-fn summarize(team: &Team, preview: Impact, id: &str) -> Result<Option<MemoryTeam>> {
+fn summarize(team: &Team, preview: &Impact, id: &str) -> Result<Option<MemoryTeam>> {
     let direct: HashMap<_, _> = preview
         .lanes
         .iter()
@@ -212,7 +212,7 @@ fn summarize(team: &Team, preview: Impact, id: &str) -> Result<Option<MemoryTeam
         team_id: team.id.clone(),
         name: team.name.clone(),
         archived: team.archived,
-        blocked: preview.blocked,
+        blocked: preview.blocked.clone(),
         lanes,
     }))
 }
@@ -220,6 +220,14 @@ fn summarize(team: &Team, preview: Impact, id: &str) -> Result<Option<MemoryTeam
 /// A cross-team lookup only reads committed ledgers in the active workspace.
 /// Execution always requires a fresh team preview, never a list from this scan.
 pub fn memory_impact(runtime: &Runtime, id: &str) -> Result<MemoryImpact> {
+    scan(runtime, id, |_, _, _| {})
+}
+
+pub(super) fn scan(
+    runtime: &Runtime,
+    id: &str,
+    mut inspect: impl FnMut(&Team, &Impact, &MemoryTeam),
+) -> Result<MemoryImpact> {
     let head = runtime.project_memory.delivery_head(id)?;
     let mut report = MemoryImpact {
         workspace: runtime.workspace_root.to_string_lossy().into_owned(),
@@ -243,7 +251,11 @@ pub fn memory_impact(runtime: &Runtime, id: &str) -> Result<MemoryImpact> {
             let Some(preview) = preview else {
                 return Ok(None);
             };
-            summarize(&team, preview, id)
+            let row = summarize(&team, &preview, id)?;
+            if let Some(row) = &row {
+                inspect(&team, &preview, row);
+            }
+            Ok(row)
         };
         match lookup() {
             Ok(Some(row)) => report.teams.push(row),

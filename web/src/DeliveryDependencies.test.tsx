@@ -131,6 +131,23 @@ it("withholds an indirectly outdated final, shows the actual model, sources and 
   expect(update()).toBeNull();
 });
 
+it("reads public prices only on request and revokes the estimate when the user rechecks delivery dependencies", async () => {
+  respond();
+  render(<Final />);
+  const estimate = await screen.findByRole("button", { name: "预估用量与费用" });
+  expect(calls("teams/estimateRefresh")).toHaveLength(0);
+  vi.mocked(rpc).mockImplementationOnce(() => new Promise(() => {}));
+  fireEvent.click(estimate);
+  const [token, , params, signal] = calls("teams/estimateRefresh")[0];
+  expect(token).toBe(project.token);
+  expect(params).toEqual({ id: team.id, revision: "plan-version", with_billing: false });
+  fireEvent.click(screen.getByRole("button", { name: "重新核对交付依赖" }));
+  await screen.findByRole("button", { name: "预估用量与费用" });
+  expect(signal?.aborted).toBe(true);
+  expect(calls("teams/estimateRefresh")).toHaveLength(1);
+  expect(refreshAffected).not.toHaveBeenCalled();
+});
+
 it("hides a retained publication with an older run and keeps the owner reachable while local edits block refresh", async () => {
   const report = plan();
   report.lanes[0].reasons = [{ kind: "file_changed", path: "source.md" }];
@@ -141,6 +158,7 @@ it("hides a retained publication with an older run and keeps the owner reachable
   expect(screen.getByText(/本地文件有改动/)).toBeTruthy();
   expect(screen.getByText(/最终稿已过期/)).toBeTruthy();
   expect(screen.queryByText("交付正文")).toBeNull();
+  expect(screen.queryByRole("button", { name: "预估用量与费用" })).toBeNull();
   expect(update()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "打开调研的对话" }));
   expect(open).toHaveBeenCalledWith("source");
@@ -168,6 +186,7 @@ it("reads once per visible snapshot and rechecks the report and final together o
   await screen.findByText("交付正文");
   expect(update()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /交付依赖.*交付一致/ }));
+  expect(screen.queryByRole("button", { name: "预估用量与费用" })).toBeNull();
   expect(screen.getAllByText("回执已更新，内容相同")).toHaveLength(4);
   view.rerender(<Final value={{ ...team, name: "改名", events: [{ at: "new", kind: "review", message: "" }] }} />);
   expect(calls("teams/impact")).toHaveLength(1);

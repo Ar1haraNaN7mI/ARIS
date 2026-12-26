@@ -1,0 +1,416 @@
+//! Non-dispatching estimates for selective updates. Reuse the same local plan,
+//! including dependencies unrelated to the selected note in a given team.
+mod gateway;
+mod pricing;
+mod usage;
+
+use super::{admin_workers, memory, preview, Impact, Team};
+use crate::{load_kei_config, KeiConfig, Runtime};
+use anyhow::{ensure, Context, Result};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+/// The local CLI can request the latest state. Interactive callers bind to the
+/// exact version of the preview they have already shown.
+pub enum Target {
+    Team {
+        id: String,
+        revision: Option<String>,
+    },
+    Memory {
+        id: String,
+        latest_updated_at: Option<String>,
+        revisions: Option<Vec<Revision>>,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub team_id: String,
+    pub revision: String,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub workspace: String,
+    pub generated_at: String,
+    pub memory_id: Option<String>,
+    pub latest_updated_at: Option<String>,
+    pub with_billing: bool,
+    pub pricing: &'static str,
+    pub incomplete: bool,
+    pub skipped_teams: usize,
+    pub totals: Totals,
+    pub teams: Vec<TeamReport>,
+}
+
+#[derive(Serialize)]
+pub struct TeamReport {
+    pub team_id: String,
+    pub name: String,
+    pub revision: String,
+    pub totals: Totals,
+    pub lanes: Vec<Lane>,
+}
+
+#[derive(Serialize)]
+pub struct Lane {
+    pub agent_id: String,
+    pub session_id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub previous_model: Option<String>,
+    pub turn_id: String,
+    pub model_changed: bool,
+    pub calls: usize,
+    pub attempts: usize,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub pricing: &'static str,
+    pub low_usd: Option<f64>,
+    pub high_usd: Option<f64>,
+    pub matched_attempts: usize,
+    pub billed_usd: Option<f64>,
+    pub billing: &'static str,
+    pub billing_attempts: usize,
+}
+
+#[derive(Serialize, Default)]
+pub struct Totals {
+    pub roles: usize,
+    pub usage_roles: usize,
+    pub calls: usize,
+    pub attempts: usize,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub priced_roles: usize,
+    pub low_usd: Option<f64>,
+    pub high_usd: Option<f64>,
+    pub billed_roles: usize,
+    pub matched_attempts: usize,
+    pub billed_usd: Option<f64>,
+}
+
+impl Totals {
+    fn from_lanes<'a>(lanes: impl Iterator<Item = &'a Lane>) -> Self {
+        let mut t = Self::default();
+        let (mut low, mut high, mut billed) = (0., 0., 0.);
+        for l in lanes {
+            // A single unknown token count makes this column unknown. Monetary
+            // subtotals, in contrast, carry an explicit role coverage count.
+            let sum = |previous: Option<u64>, value: Option<u64>| {
+                if t.roles == 0 {
+                    value
+                } else {
+                    previous?.checked_add(value?)
+                }
+            };
+            t.input_tokens = sum(t.input_tokens, l.input_tokens);
+            t.output_tokens = sum(t.output_tokens, l.output_tokens);
+            t.cache_read_tokens = sum(t.cache_read_tokens, l.cache_read_tokens);
+            t.roles += 1;
+            t.usage_roles += usize::from(l.attempts > 0);
+            t.calls += l.calls;
+            t.attempts += l.attempts;
+            t.matched_attempts += l.matched_attempts;
+            if let (Some(a), Some(b)) = (l.low_usd, l.high_usd) {
+                t.priced_roles += 1;
+                low += a;
+                high += b;
+            }
+            if let Some(cost) = l.billed_usd {
+                t.billed_roles += 1;
+                billed += cost;
+            }
+        }
+        if t.priced_roles > 0 && high.is_finite() {
+            t.low_usd = Some(low);
+            t.high_usd = Some(high);
+        }
+        t.billed_usd = (t.billed_roles > 0 && billed.is_finite()).then_some(billed);
+        t
+    }
+}
+
+#[derive(PartialEq)]
+struct Role {
+    id: String,
+    name: String,
+    session_turn: (String, String),
+    profile: String,
+    model: Option<String>,
+    official: Option<bool>,
+}
+
+#[derive(PartialEq)]
+struct TeamPlan {
+    id: String,
+    name: String,
+    revision: String,
+    roles: Vec<Role>,
+}
+
+fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result<TeamPlan> {
+    let mut roles = vec![];
+    for id in impact.waves.iter().flatten() {
+        let agent = admin_workers(team)
+            .find(|a| &a.id == id)
+            .context("请重新核对角色")?;
+        let turn = impact
+            .lanes
+            .iter()
+            .find(|l| &l.agent_id == id && l.session_id == agent.session_id)
+            .and_then(|l| l.published_turn.clone())
+            .context("缺少可核对的交付轮次")?;
+        let selected = config.and_then(|kei| {
+            let p = kei.profile(&agent.profile_id).ok()?;
+            Some((
+                p.effective_model(),
+                gateway::official(&p.effective_url(kei)),
+            ))
+        });
+        let (model, official) = selected.unzip();
+        roles.push(Role {
+            id: id.clone(),
+            name: agent.name.clone(),
+            session_turn: (agent.session_id.clone(), turn),
+            profile: agent.profile_id.clone(),
+            model: model.filter(|m| !m.is_empty()),
+            official,
+        });
+    }
+    Ok(TeamPlan {
+        id: team.id.clone(),
+        name: team.name.clone(),
+        revision: impact.revision.clone(),
+        roles,
+    })
+}
+
+#[derive(Default, PartialEq)]
+struct Plan {
+    note: Option<(String, String)>,
+    skipped: usize,
+    incomplete: bool,
+    teams: Vec<TeamPlan>,
+}
+
+const CHANGED: &str = "交付、记忆或模型已变化，请重新检查后再预估";
+
+fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Plan> {
+    let mut plan = Plan::default();
+    match target {
+        Target::Team { id, revision } => {
+            let team = rt.teams.read(id)?;
+            let impact = preview(rt, &team)?;
+            ensure!(
+                revision.as_ref().is_none_or(|v| v == &impact.revision),
+                CHANGED
+            );
+            if let Some(reason) = impact.blocked {
+                anyhow::bail!("{reason}")
+            }
+            plan.teams.push(team_plan(&team, &impact, config)?);
+        }
+        Target::Memory {
+            id,
+            latest_updated_at,
+            revisions,
+        } => {
+            let report = memory::scan(rt, id, |team, impact, summary| {
+                if summary.archived
+                    || summary.blocked.is_some()
+                    || !summary.lanes.iter().any(|l| l.status == "affected")
+                {
+                    plan.skipped += 1;
+                    return;
+                }
+                match team_plan(team, impact, config) {
+                    Ok(row) => plan.teams.push(row),
+                    Err(_) => {
+                        plan.incomplete = true;
+                        plan.skipped += 1;
+                    }
+                }
+            })?;
+            ensure!(
+                latest_updated_at
+                    .as_ref()
+                    .is_none_or(|v| v == &report.latest_updated_at),
+                CHANGED
+            );
+            if let Some(expected) = revisions {
+                let wanted: HashMap<_, _> =
+                    expected.iter().map(|r| (&r.team_id, &r.revision)).collect();
+                ensure!(
+                    wanted.len() == expected.len()
+                        && wanted.len() == plan.teams.len()
+                        && plan
+                            .teams
+                            .iter()
+                            .all(|t| wanted.get(&t.id) == Some(&&t.revision)),
+                    CHANGED
+                );
+            }
+            plan.note = Some((report.id, report.latest_updated_at));
+            plan.incomplete |= report.incomplete;
+            plan.teams
+                .sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        }
+    }
+    Ok(plan)
+}
+
+type History = HashMap<(String, String), usage::Usage>;
+
+fn prepare(
+    rt: &Runtime,
+    target: &Target,
+    billing: bool,
+) -> Result<(Plan, History, bool, gateway::Lookup)> {
+    let config = load_kei_config(&rt.outer_home, &rt.config.kei).ok();
+    let plan = plan(rt, target, config.as_ref())?;
+    let roles = plan.teams.iter().flat_map(|t| &t.roles);
+    let targets: Vec<_> = roles.clone().map(|r| r.session_turn.clone()).collect();
+    ensure!(
+        targets.iter().collect::<HashSet<_>>().len() == targets.len(),
+        "多条交付重复使用同一会话轮次，请核对后再试"
+    );
+    let (mut history, incomplete) = usage::collect(rt, &targets);
+    let mut lookup = gateway::Lookup::default();
+    let mut credentials = HashMap::new();
+    for role in roles {
+        let Some(prior) = history.get(&role.session_turn) else {
+            continue;
+        };
+        let eligible = role.official == Some(true) && role.model.is_some();
+        lookup.catalog |= eligible && prior.attempts > 0;
+        if !eligible || !billing || prior.request_ids.is_empty() {
+            lookup.add(&prior.request_ids, None);
+            continue;
+        }
+        let key = credentials.entry(&role.profile).or_insert_with(|| {
+            let kei = config.as_ref()?;
+            let current = kei
+                .profile(&role.profile)
+                .ok()?
+                .resolve(kei, &rt.llm.config(), &rt.outer_home)
+                .ok()?;
+            (gateway::official(&current.base_url) && role.model.as_ref() == Some(&current.model))
+                .then_some(current.api_key)
+        });
+        lookup.add(&prior.request_ids, key.clone());
+    }
+    for prior in history.values_mut() {
+        prior.request_ids.retain(|id| lookup.unique(id));
+    }
+    Ok((plan, history, incomplete, lookup))
+}
+
+fn lane(role: Role, prior: usage::Usage, rates: &gateway::Rates, billing: bool) -> Lane {
+    let (pricing, low_usd, high_usd) = match (role.official, &role.model, &rates.catalog) {
+        _ if prior.attempts == 0 => ("no_receipts", None, None),
+        (Some(false), _, _) => ("not_kei", None, None),
+        (Some(true), Some(model), Some(catalog)) => catalog.quote(model, &prior),
+        (_, None, _) => ("unknown_model", None, None),
+        _ => ("unavailable", None, None),
+    };
+    let eligible = role.official == Some(true) && role.model.is_some();
+    let billing_attempts = if eligible { prior.request_ids.len() } else { 0 };
+    let (billing, matched_attempts, billed_usd) = if !billing {
+        ("not_requested", 0, None)
+    } else if !eligible {
+        ("unavailable", 0, None)
+    } else {
+        rates.reconcile(&prior.request_ids, prior.attempts)
+    };
+    Lane {
+        agent_id: role.id,
+        session_id: role.session_turn.0,
+        turn_id: role.session_turn.1,
+        name: role.name,
+        model_changed: matches!((&role.model,&prior.previous_model),(Some(a),Some(b)) if a!=b),
+        model: role.model,
+        previous_model: prior.previous_model,
+        calls: prior.calls,
+        attempts: prior.attempts,
+        input_tokens: prior.input_tokens,
+        output_tokens: prior.output_tokens,
+        cache_read_tokens: prior.cache_read_tokens,
+        pricing,
+        low_usd,
+        high_usd,
+        billing,
+        billing_attempts,
+        matched_attempts,
+        billed_usd,
+    }
+}
+
+pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> Result<Report> {
+    let rt = runtime.clone();
+    let (target, (planned, mut history, incomplete, lookup)) =
+        tokio::task::spawn_blocking(move || {
+            prepare(&rt, &target, with_billing).map(|prepared| (target, prepared))
+        })
+        .await??;
+    let catalog = lookup.catalog;
+    let rates = if lookup.needed() {
+        let rates = lookup.fetch().await;
+        // No team locks across the network. Reject stale results even when
+        // only the set of other affected teams changed while we were waiting.
+        let rt = runtime.clone();
+        let latest = tokio::task::spawn_blocking(move || {
+            let config = load_kei_config(&rt.outer_home, &rt.config.kei).ok();
+            plan(&rt, &target, config.as_ref())
+        })
+        .await??;
+        ensure!(latest == planned, CHANGED);
+        rates
+    } else {
+        gateway::Rates::default()
+    };
+    let mut teams = Vec::new();
+    for team in planned.teams {
+        let lanes: Vec<_> = team
+            .roles
+            .into_iter()
+            .map(|role| {
+                let prior = history.remove(&role.session_turn).unwrap_or_default();
+                lane(role, prior, &rates, with_billing)
+            })
+            .collect();
+        teams.push(TeamReport {
+            team_id: team.id,
+            name: team.name,
+            revision: team.revision,
+            totals: Totals::from_lanes(lanes.iter()),
+            lanes,
+        });
+    }
+    let (memory_id, latest_updated_at) = planned.note.unzip();
+    Ok(Report {
+        workspace: runtime.workspace_root.to_string_lossy().into_owned(),
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        memory_id,
+        latest_updated_at,
+        with_billing,
+        pricing: if !catalog {
+            "not_needed"
+        } else if rates.catalog.is_some() {
+            "ready"
+        } else {
+            "unavailable"
+        },
+        incomplete: planned.incomplete || incomplete,
+        skipped_teams: planned.skipped,
+        totals: Totals::from_lanes(teams.iter().flat_map(|t| &t.lanes)),
+        teams,
+    })
+}

@@ -3,6 +3,7 @@
 use super::*;
 use crate::harness::{admin_workers, validate_graph};
 use crate::project_memory::ReferenceKey;
+pub mod estimate;
 mod memory;
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
 
@@ -28,6 +29,8 @@ pub struct Lane {
     pub agent_id: String,
     pub session_id: String,
     pub run_id: Option<String>,
+    #[serde(skip)]
+    published_turn: Option<String>,
     pub status: String,
     pub depends_on: Vec<String>,
     pub files: Vec<String>,
@@ -228,6 +231,9 @@ fn inspect(
         agent_id: agent.id.clone(),
         session_id: agent.session_id.clone(),
         run_id: agent.run_id.clone(),
+        published_turn: snapshots
+            .get(agent.id.as_str())
+            .map(|s| s.owner.turn_id.clone()),
         status: "current".into(),
         depends_on: agent.depends_on.clone(),
         files: agent.files.clone(),
@@ -459,7 +465,12 @@ fn preview_for(
             .map(|config| {
                 let planned = admin_workers(team)
                     .filter(|a| impact.waves.iter().any(|wave| wave.contains(&a.id)))
-                    .map(|a| config.profile(&a.profile_id).ok())
+                    .map(|a| {
+                        config
+                            .profile(&a.profile_id)
+                            .ok()
+                            .map(|profile| (profile.effective_model(), profile))
+                    })
                     .collect::<Vec<_>>();
                 (config.resolved_base_url(), config.api_key_env, planned)
             })

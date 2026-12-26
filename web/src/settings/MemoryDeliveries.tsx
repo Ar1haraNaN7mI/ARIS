@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowTopRightIcon, ChevronRightIcon, ReloadIcon, Share1Icon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { RefreshEstimate } from "../RefreshEstimate";
 import type { DeliveryImpact } from "../useDeliveryImpact";
 import { matchesDeliveryRoles, MemoryNavigation } from "./MemoryNavigation";
 import type { Entry } from "./ProjectMemory";
@@ -37,6 +38,11 @@ function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props
   const [jumping, setJumping] = useState(false);
   const jump = useRef<AbortController | null>(null);
   const locked = busy || jumping || navigation?.busy;
+  const plans = report?.teams.flatMap(group => {
+    if (group.archived || group.blocked || group.lanes.some(lane => lane.status === "active")) return [];
+    const lanes = group.lanes.filter(lane => lane.status === "affected").map(({ agent_id, session_id }) => ({ agent_id, session_id }));
+    return lanes.length ? [{ team_id: group.team_id, lanes }] : [];
+  });
 
   // This reads only current publications for one memory, independently of
   // historical chat filters. Never poll all teams or queue work on save.
@@ -115,6 +121,8 @@ function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props
           {report.deleted ? "这条记忆已删除" : "与当前记忆 v" + report.latest_version + " 对照"} · 按团队核对最新交付
         </div>}
         {dirty && !!report.teams.length && <div className="mi-warning">保存或取消草稿后可打开交付依赖。</div>}
+        {!locked && !dirty && !!plans?.length && <RefreshEstimate token={token} workspace={workspace}
+          target={{ memory_id: report.id, latest_updated_at: report.latest_updated_at }} teams={plans} />}
         {report.teams.map(group => <div key={group.team_id} className="mi-group">
           <div className="mi-line">
             <strong>{group.name || group.team_id}</strong>

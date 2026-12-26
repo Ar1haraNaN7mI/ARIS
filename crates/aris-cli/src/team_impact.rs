@@ -84,6 +84,13 @@ pub(crate) fn render_memory(report: &MemoryImpact) -> String {
     }
     if report.teams.is_empty() {
         lines.push("可查记录中没有需要更新或核对的团队交付。".into());
+    } else if report.teams.iter().any(|t| {
+        !t.archived && t.blocked.is_none() && t.lanes.iter().any(|l| l.status == "affected")
+    }) {
+        lines.push(format!(
+            "跨团队预估用量与费用  aris team estimate --memory {}",
+            report.id
+        ));
     }
     for team in &report.teams {
         let archived = if team.archived { " · 已归档" } else { "" };
@@ -137,6 +144,10 @@ pub(crate) fn render(report: &Impact) -> String {
         }
     }
     if report.blocked.is_none() && !report.waves.is_empty() {
+        lines.push(format!(
+            "\n预估用量与费用  aris team estimate {}",
+            report.team_id
+        ));
         lines.push(format!(
             "\n按此预览重跑\naris team refresh-affected {} --revision {}",
             report.team_id, report.revision

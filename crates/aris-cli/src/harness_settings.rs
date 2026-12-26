@@ -712,6 +712,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn estimates_bind_to_the_host_note_and_explicit_billing_confirmation() {
+        let f = Fixture::new();
+        let rt = f.runtime();
+        let saved = rt
+            .project_memory
+            .save("项目用词", "年度合并报告", None)
+            .unwrap();
+        let params = json!({"memory_id":saved.id,"latest_updated_at":saved.updated_at,
+            "with_billing":false,"workspace":rt.outer_home,"request_ids":["outside"]});
+        let method = "teams/estimateRefresh";
+        let report = crate::team_service::dispatch(rt.clone(), method, &params)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report["workspace"], json!(rt.workspace_root));
+        assert_eq!(report["pricing"], "not_needed");
+        assert_eq!(report["teams"], json!([]));
+        assert!(!report.to_string().contains("outside"));
+        assert!(!report.to_string().contains("年度合并报告"));
+        for (key, value) in [
+            ("with_billing", json!(true)),
+            ("with_billing", json!("true")),
+            ("latest_updated_at", json!("old")),
+            ("memory_id", json!("missing")),
+            ("id", json!("different")),
+        ] {
+            let mut invalid = params.clone();
+            invalid[key] = value;
+            assert!(
+                crate::team_service::dispatch(rt.clone(), method, &invalid)
+                    .await
+                    .unwrap()
+                    .is_err(),
+                "{key}"
+            );
+        }
+        let mut confirmed = params;
+        confirmed["with_billing"] = json!(true);
+        confirmed["revisions"] = json!([]);
+        let report = crate::team_service::dispatch(rt.clone(), method, &confirmed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report["with_billing"], true);
+        assert_eq!(report["totals"]["billed_usd"], Value::Null);
+    }
+
+    #[tokio::test]
     async fn delivery_impact_uses_the_host_project_and_the_same_timestamps_as_history() {
         let f = Fixture::new();
         let rt = f.runtime();

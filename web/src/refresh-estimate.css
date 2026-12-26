@@ -1,0 +1,53 @@
+.refresh-estimate {
+  --re-accent: var(--pm-accent, #146d82);
+  --re-line: var(--sc-line, var(--aw-line));
+  --re-ink: var(--sc-text, var(--aw-ink));
+  margin-block: 7px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.refresh-estimate .re-line, .refresh-estimate button, .refresh-estimate summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  min-width: 0;
+}
+.refresh-estimate .re-line { justify-content: space-between; }
+.refresh-estimate button, .refresh-estimate summary {
+  color: var(--re-accent);
+  cursor: pointer;
+  padding: 4px 0;
+  font: inherit;
+  font-weight: 550;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  list-style: none;
+}
+.refresh-estimate button:hover, .refresh-estimate summary:hover { text-decoration: underline; }
+.refresh-estimate button:disabled { opacity: .6; cursor: wait; }
+.refresh-estimate :is(button, summary):focus-visible { outline: 2px solid var(--re-accent); outline-offset: 1px; }
+.refresh-estimate svg { flex: none; width: 14px; height: 14px; }
+.refresh-estimate [aria-expanded=true] svg:last-child,
+.refresh-estimate details[open] > summary svg { transform: rotate(90deg); }
+.refresh-estimate details { padding: 0; border-top: 1px solid var(--re-line); }
+.refresh-estimate summary::-webkit-details-marker { display: none; }
+.refresh-estimate summary span { flex: 1 1 130px; }
+.refresh-estimate summary strong { margin-left: auto; }
+.refresh-estimate strong { color: var(--re-ink); font-weight: 600; }
+.re-summary {
+  padding: 7px 10px;
+  margin-block: 5px;
+  background: color-mix(in srgb, var(--re-accent) 7%, transparent);
+  border-radius: 6px;
+}
+.re-summary strong { color: var(--re-accent); font-size: 13px; }
+.re-body { padding: 0 0 6px 12px; }
+.re-warning { color: var(--pm-alert, #85531f); }
+.re-note { font-size: 11px; }
+.re-note time { margin-left: 5px; }
+.re-billing { border-top: 1px solid var(--re-line); margin-top: 6px; padding-top: 2px; }

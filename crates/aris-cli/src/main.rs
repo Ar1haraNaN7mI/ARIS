@@ -12,6 +12,7 @@ mod model_receipts;
 mod model_service;
 mod project_command;
 mod sim_optimizer;
+mod team_estimate;
 mod team_impact;
 mod team_output;
 mod team_planner;
@@ -509,6 +510,24 @@ enum TeamCmd {
         #[arg(value_name = "MEMORY_ID")]
         id: String,
         /// 输出包含团队、角色、文件和引用版本的 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 按上次交付用量预估受影响角色的 KEI 费用，不启动任务
+    Estimate {
+        /// 团队 ID。跨团队预估可改用 --memory <MEMORY_ID>
+        #[arg(
+            value_name = "TEAM_ID",
+            required_unless_present = "memory",
+            conflicts_with = "memory"
+        )]
+        id: Option<String>,
+        /// 按这条记忆影响的各团队完整更新计划汇总
+        #[arg(long, value_name = "MEMORY_ID")]
+        memory: Option<String>,
+        /// 使用已配置的 KEI Key 核对上次用量日志，按额度折算美元
+        #[arg(long)]
+        with_billing: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2958,6 +2977,14 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Get { id } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
+        TeamCmd::Estimate {
+            id,
+            memory,
+            with_billing,
+            json,
+        } => {
+            return team_estimate::show(runtime, id, memory, with_billing, json).await;
+        }
         TeamCmd::RefreshAffected { id, revision, .. } => (
             "teams/refreshAffected",
             json!({"id":id,"revision":revision}),

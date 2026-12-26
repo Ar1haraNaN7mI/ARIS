@@ -2,6 +2,7 @@ import { ChatBubbleIcon, ChevronDownIcon, ChevronRightIcon, ReloadIcon, Share1Ic
 import { useState } from "react";
 import { profileProblem } from "./modelChoices";
 import { MemoryReferences } from "./MemoryReferences";
+import { RefreshEstimate } from "./RefreshEstimate";
 import type { ImpactControls, ImpactLane, ImpactReason } from "./useDeliveryImpact";
 import "./delivery-dependencies.css";
 
@@ -74,6 +75,9 @@ function DependencyList({ controls }: { controls: ImpactControls }) {
       <summary>沿用 {unchanged.length} 个角色的交付</summary>
       <ul>{unchanged.map(row)}</ul>
     </details>}
+    {canRefresh && !busy && <RefreshEstimate token={controls.token} workspace={controls.workspace}
+      target={{ id: report.team_id, revision: report.revision }}
+      teams={[{ team_id: report.team_id, lanes: planned.map(agent_id => ({ agent_id, session_id: lanes.get(agent_id)!.session_id })) }]} />}
     {canRefresh && <div className="di-action">
       <p>先保存文件快照，再按现有权限分批调用模型。待更新角色可能改写各自负责的交付。</p>
       <button className="aw-button primary" disabled={busy} onClick={() => void submit()}>只更新受影响角色</button>

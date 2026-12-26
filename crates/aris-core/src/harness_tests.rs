@@ -1962,6 +1962,91 @@ mod memory_delivery_refresh {
     }
 
     #[tokio::test]
+    async fn estimates_follow_the_note_and_all_confirmed_teams_without_dispatch() {
+        use crate::synthesis::impact::estimate::{run, Revision, Target};
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let archived = published(rt, &mut rx).await;
+        rt.teams
+            .edit_conversation(
+                rt,
+                &archived.id,
+                crate::projects::ConversationEdit::Archive(true),
+            )
+            .unwrap();
+        let current = published(rt, &mut rx).await;
+        let other = published(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let target = |revisions| Target::Memory {
+            id: note.id.clone(),
+            latest_updated_at: Some(
+                edited
+                    .updated_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            ),
+            revisions,
+        };
+        let report = run(rt.clone(), target(None), false).await.unwrap();
+        assert_eq!(report.memory_id, Some(note.id.clone()));
+        assert_eq!(report.teams.len(), 2);
+        assert_eq!(report.skipped_teams, 1);
+        assert_eq!(report.totals.roles, 4);
+        assert!(!report.incomplete);
+        for t in &report.teams {
+            assert!(t.team_id == current.id || t.team_id == other.id);
+            assert_eq!(
+                t.lanes
+                    .iter()
+                    .map(|l| l.agent_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "b"]
+            );
+            assert_eq!(
+                t.revision,
+                rt.teams.delivery_impact(rt, &t.team_id).unwrap().revision
+            );
+        }
+        let revisions = || {
+            report
+                .teams
+                .iter()
+                .map(|t| Revision {
+                    team_id: t.team_id.clone(),
+                    revision: t.revision.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(run(rt.clone(), target(Some(revisions())), true)
+            .await
+            .is_ok());
+        let mut changed = revisions();
+        changed[0].revision.push('1');
+        assert!(run(rt.clone(), target(Some(changed)), true).await.is_err());
+        let mut duplicate = revisions();
+        duplicate[0].team_id = duplicate[1].team_id.clone();
+        assert!(run(rt.clone(), target(Some(duplicate)), true)
+            .await
+            .is_err());
+        assert!(run(rt.clone(), target(Some(vec![])), true).await.is_err());
+        edit(rt, &edited, LATEST);
+        assert!(run(rt.clone(), target(None), false).await.is_err());
+        let wire = json!(report).to_string();
+        for private in [
+            ORIGINAL,
+            EDIT,
+            "request_ids",
+            "credentials",
+            "api_key",
+            "private",
+        ] {
+            assert!(!wire.contains(private));
+        }
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn memory_scan_separates_same_named_teams_and_leaves_archived_ledgers_untouched() {
         let (fixture, mut rx, server) = fixture_with_learning(true).await;
         let rt = &fixture.runtime;
@@ -2230,7 +2315,12 @@ mod delivery_refresh {
                 "d" => "The warehouse address is unchanged.",
                 _ => unreachable!(),
             };
-            req.reply.send(text.into()).unwrap();
+            let usage = json!({"prompt_tokens":if id == "b" {200} else {400},
+                "prompt_tokens_details":{"cached_tokens":64},"completion_tokens":15});
+            req.reply.send(format!("LOCAL_TOOL_FIXTURE:{}",json!({
+                "choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}],
+                "usage":usage,
+            }))).unwrap();
         }
         let done = settled(rt, &team.id).await;
         assert_eq!(done.status, "completed", "{:?}", done.events);
@@ -2257,6 +2347,90 @@ mod delivery_refresh {
             assert_eq!(json!(member(&after, id)), json!(member(before, id)));
         }
         after
+    }
+
+    #[tokio::test]
+    async fn estimate_only_counts_the_publishers_in_the_selected_refresh_waves() {
+        use crate::synthesis::impact::estimate::{run, Target};
+        let (fixture, mut rx, server) = fixture().await;
+        let rt = &fixture.runtime;
+        let first = publish(rt, &mut rx, false).await;
+        let target = |revision| Target::Team {
+            id: first.id.clone(),
+            revision: Some(revision),
+        };
+        let initial = rt.teams.delivery_impact(rt, &first.id).unwrap();
+        let empty = run(rt.clone(), target(initial.revision.clone()), false)
+            .await
+            .unwrap();
+        assert_eq!(empty.totals.roles, 0);
+        assert_eq!(empty.totals.input_tokens, None);
+        let updated = republish_a(rt, &mut rx, &first, REVISED).await;
+        let before = rt.teams.read(&updated.id).unwrap();
+        assert!(run(rt.clone(), target(initial.revision), true)
+            .await
+            .is_err());
+        let current = rt.teams.delivery_impact(rt, &updated.id).unwrap();
+        let report = run(rt.clone(), target(current.revision), false)
+            .await
+            .unwrap();
+        let totals = &report.totals;
+        assert_eq!(report.pricing, "not_needed");
+        assert_eq!(
+            (totals.roles, totals.usage_roles, totals.priced_roles),
+            (2, 2, 0)
+        );
+        assert_eq!((totals.calls, totals.attempts), (2, 2));
+        assert_eq!(
+            (
+                totals.input_tokens,
+                totals.output_tokens,
+                totals.cache_read_tokens
+            ),
+            (Some(600), Some(30), Some(128))
+        );
+        assert_eq!(
+            (totals.low_usd, totals.high_usd, totals.billed_usd),
+            (None, None, None)
+        );
+        for (lane, id) in report.teams[0].lanes.iter().zip(["b", "c"]) {
+            assert_eq!(lane.agent_id, id);
+            assert_eq!(lane.session_id, member(&first, id).session_id);
+            assert!(!lane.turn_id.is_empty());
+            assert!(!lane.model_changed);
+            assert_eq!(lane.pricing, "not_kei");
+            assert_eq!(lane.billing, "not_requested");
+        }
+        let mut config = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+        config
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "native")
+            .unwrap()
+            .model = "another-model".into();
+        crate::save_kei_config(&rt.outer_home, &config).unwrap();
+        assert!(
+            run(rt.clone(), target(report.teams[0].revision.clone()), false)
+                .await
+                .is_err()
+        );
+        let changed = run(
+            rt.clone(),
+            Target::Team {
+                id: first.id.clone(),
+                revision: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(changed.teams[0]
+            .lanes
+            .iter()
+            .all(|l| l.model_changed && l.billing == "unavailable"));
+        assert_eq!(json!(before), json!(rt.teams.read(&updated.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+        server.abort();
     }
 
     #[tokio::test]

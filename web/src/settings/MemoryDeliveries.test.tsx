@@ -24,6 +24,31 @@ const directory = { conversations: [{ id: group.team_id, kind: "team", archived:
 const roles = group.lanes.map(({ agent_id, session_id }) => ({ agent_id, session_id }));
 const impact = { team_id: group.team_id, workspace, lanes: roles };
 
+it("estimates only the saved memory snapshot and aborts an outstanding request on draft edits", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(report).mockImplementationOnce(() => new Promise(() => {}));
+  const view = render(<MemoryDeliveries {...props} auto />);
+  const button = await screen.findByRole("button", { name: "预估用量与费用" });
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  expect(rpc).toHaveBeenLastCalledWith("one", "teams/estimateRefresh",
+    { memory_id: current.id, latest_updated_at: current.updated_at, with_billing: false }, expect.any(AbortSignal));
+  view.rerender(<MemoryDeliveries {...props} auto dirty />);
+  expect(vi.mocked(rpc).mock.calls[1][3]?.aborted).toBe(true);
+  expect(screen.queryByRole("button", { name: "预估用量与费用" })).toBeNull();
+});
+
+it("keeps archived, blocked, active and review-only teams read-only", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...head, teams: [
+    archived, { ...group, blocked: "需先确认" },
+    { ...group, team_id: "review", lanes: [{ ...lane, status: "review" }] },
+    { ...group, team_id: "active", lanes: [lane, { ...downstream, status: "active" }] },
+  ] });
+  render(<MemoryDeliveries {...props} auto />);
+  await screen.findByText("需先确认");
+  expect(screen.queryByRole("button", { name: "预估用量与费用" })).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("shows delivery evidence in the current project on demand and only opens a verified team preview", async () => {
   const open = vi.fn();
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, entries: [current], inject: true, generate: true })

@@ -173,7 +173,7 @@ pub struct TimedReceipt {
 
 /// Read a bounded, read-only snapshot, skipping unrelated events and an
 /// unfinished final record from a concurrent writer.
-fn visit_receipts(
+pub(crate) fn visit_receipts(
     outer_home: &Path,
     workspace: &Path,
     session: Option<&str>,

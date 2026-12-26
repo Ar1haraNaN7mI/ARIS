@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { errorText, isAbort, rpc } from "./api";
 import type { SessionResult } from "./types";
@@ -163,7 +163,8 @@ function TasksPanel({ token, workspace, onChanged }: Omit<Props, "section">) {
   const [reply, setReply] = useState("");
   const pending = pendingMcpInput(result);
   const waitingTask = pending && tasks.find(task => task.id === pending.task_id && !task.owner && task.state === "waiting_event");
-  useEffect(() => { setReply(""); }, [selected, pending?.task_id, pending?.question]);
+  // Reset before the new question becomes interactive, never after the first keystroke.
+  useLayoutEffect(() => { setReply(""); }, [selected, pending?.task_id, pending?.question]);
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {

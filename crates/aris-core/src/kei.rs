@@ -56,6 +56,25 @@ impl ModelProfileConfig {
         }
     }
 
+    pub(crate) fn effective_model(&self) -> String {
+        if self.model.trim().is_empty() {
+            nonempty_env(&format!(
+                "KEI_MODEL_{}",
+                self.family.id().to_ascii_uppercase()
+            ))
+            .unwrap_or_default()
+        } else {
+            self.model.trim().to_owned()
+        }
+    }
+
+    pub(crate) fn effective_url(&self, gateway: &KeiConfig) -> String {
+        self.base_url
+            .as_deref()
+            .map(|url| url.trim().to_owned())
+            .unwrap_or_else(|| gateway.resolved_base_url())
+    }
+
     pub fn resolve(
         &self,
         gateway: &KeiConfig,
@@ -63,20 +82,9 @@ impl ModelProfileConfig {
         outer_home: &Path,
     ) -> Result<LlmConfig> {
         self.validate()?;
-        let base_url = match &self.base_url {
-            Some(value) => value.trim().to_string(),
-            None => gateway.resolved_base_url(),
-        };
+        let base_url = self.effective_url(gateway);
         validate_gateway_url(&base_url)?;
-        let model = if self.model.trim().is_empty() {
-            nonempty_env(&format!(
-                "KEI_MODEL_{}",
-                self.family.id().to_ascii_uppercase()
-            ))
-            .unwrap_or_default()
-        } else {
-            self.model.trim().to_string()
-        };
+        let model = self.effective_model();
         ensure!(!model.is_empty(), "Profile '{}' needs a real KEI model ID; configure kei.profiles[].model or KEI_MODEL_{} (see aris models)", self.id, self.family.id().to_ascii_uppercase());
         let key_env = self.api_key_env.as_deref().unwrap_or(&gateway.api_key_env);
         let api_key = match self.api_key_env.as_deref() {

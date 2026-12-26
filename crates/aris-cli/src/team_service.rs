@@ -68,6 +68,32 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                     .await??;
             json!({"impact":impact})
         }
+        "teams/estimateRefresh" => {
+            use aris_core::synthesis::impact::estimate::{self, Target};
+            let billing = params["with_billing"]
+                .as_bool()
+                .context("请选择是否核对历史账单")?;
+            let target = match (params.get("id"), params.get("memory_id")) {
+                (Some(_), None) => Target::Team {
+                    id: string(params, "id")?.into(),
+                    revision: Some(string(params, "revision")?.into()),
+                },
+                (None, Some(_)) => Target::Memory {
+                    id: string(params, "memory_id")?.into(),
+                    latest_updated_at: Some(string(params, "latest_updated_at")?.into()),
+                    revisions: if billing {
+                        Some(
+                            serde_json::from_value(params["revisions"].clone())
+                                .context("请先预估各团队的用量")?,
+                        )
+                    } else {
+                        None
+                    },
+                },
+                _ => anyhow::bail!("请选择一项团队交付或项目记忆"),
+            };
+            serde_json::to_value(estimate::run(runtime, target, billing).await?)?
+        }
         "teams/refreshAffected" => {
             let id = string(params, "id")?.to_owned();
             let revision = string(params, "revision")?.to_owned();
