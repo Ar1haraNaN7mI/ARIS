@@ -16,10 +16,11 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
     Some(match method {
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
-        "projectMemory/list" => runtime.project_memory.list().map(|entries| {
-            let (inject, generate) = runtime.memory_access();
-            json!({"workspace":runtime.workspace_root,"entries":entries,"inject":inject,"generate":generate})
-        }).map_err(internal),
+        "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/dismiss" => required_string(params,"id").and_then(|id| {
+            runtime.project_memory.dismiss(id).map_err(internal)?;
+            project_memory_snapshot(runtime)
+        }),
         "projectMemory/save" => save_project_memory(runtime, params),
         "projectMemory/delete" => delete_project_memory(runtime, params),
         "memory/list" => {
@@ -71,6 +72,15 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
 
 fn internal(error: impl std::fmt::Display) -> RpcFailure {
     RpcFailure::internal(error.to_string())
+}
+
+fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
+    let (entries, review) = runtime.project_memory.review_snapshot().map_err(internal)?;
+    let (inject, generate) = runtime.memory_access();
+    Ok(
+        json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
+        "inject":inject,"generate":generate}),
+    )
 }
 
 fn save_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -612,6 +622,11 @@ mod tests {
         let notes = f.call("projectMemory/list", json!({})).unwrap();
         assert_eq!(notes["workspace"], json!(f.runtime().workspace_root));
         assert_eq!(notes["entries"][0], *entry);
+        assert_eq!(notes["review"]["issues"], json!([]));
+        // A note ID is not a review issue and cannot be dismissed directly.
+        assert!(f
+            .call("projectMemory/dismiss", json!({"id":entry["id"]}))
+            .is_err());
         assert!(f
             .call(
                 "projectMemory/save",

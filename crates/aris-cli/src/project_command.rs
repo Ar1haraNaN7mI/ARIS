@@ -119,6 +119,13 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
+    /// Show the latest project memory review, including reversible merges
+    Review {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo a merge or dismiss a warning by its review issue ID
+    Dismiss { id: String },
     /// List or search this project's notes
     List {
         query: Option<String>,
@@ -148,6 +155,45 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
         Ok(entry.updated_at.to_rfc3339())
     };
     match action {
+        MemoryCmd::Review { json } => {
+            let (entries, review) = store.review_snapshot()?;
+            if json {
+                println!("{}", serde_json::to_string(&review)?);
+            } else {
+                use aris_core::project_memory::Kind;
+                let titles: std::collections::HashMap<_, _> = entries
+                    .iter()
+                    .map(|e| (e.id.as_str(), e.title.as_str()))
+                    .collect();
+                if review.issues.is_empty() {
+                    println!("暂无合并或待确认的记忆。");
+                }
+                for issue in review.issues {
+                    let label = match issue.kind {
+                        Kind::Merged => "已合并",
+                        Kind::Duplicate => "疑似重复",
+                        Kind::Conflict => "冲突",
+                        Kind::Expired => "可能过期",
+                    };
+                    let peer = issue
+                        .related_id
+                        .as_deref()
+                        .and_then(|id| titles.get(id))
+                        .map(|title| format!(" → {title}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{}\t{label}\t{}{peer}\n{}\n",
+                        issue.id,
+                        titles[issue.entry_id.as_str()],
+                        issue.reason
+                    );
+                }
+            }
+        }
+        MemoryCmd::Dismiss { id } => {
+            store.dismiss(&id)?;
+            println!("已撤销合并或忽略提醒，原文保留。");
+        }
         MemoryCmd::List { query, json } => {
             let entries = store.search(query.as_deref().unwrap_or_default())?;
             if json {

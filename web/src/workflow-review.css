@@ -31,6 +31,17 @@
 .wr-comparison dt { color: var(--wr-muted); }
 .wr-comparison dd { margin: 0; white-space: pre-wrap; }
 .wr-model { font-size: 11px; }
+.wr-memory {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  font-size: inherit;
+  color: var(--wr-accent);
+  background: transparent;
+  border: none;
+}
+.wr-memory:hover { text-decoration: underline; }
 .wr-read-error { font-size: 12px; margin: 8px 14px; }
 .wr-evidence { margin-block: 5px; }
 .wr-evidence summary { color: var(--wr-accent); cursor: pointer; }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useState, type ComponentProps } from "react";
 import { ProjectMemory } from "./ProjectMemory";
@@ -11,6 +11,11 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const row = { id: "record", title: "数据口径", content: "所有报表均以 UTC 统计", source: "agent", updated_at: "2026-12-07T12:31:00Z" };
 const initial = { entries: [row], workspace: "C:\\dev\\研究", inject: false, generate: false };
 const panel = <ProjectMemory token="project-a" workspace={initial.workspace} />;
+const manual = { ...row, id: "user", title: "报表时区", content: "报表统一 UTC+8", source: "user" };
+const copy = { ...row, id: "copy", title: "时区副本", content: manual.content };
+const conflict = { id: "dispute", kind: "conflict", entry_id: row.id, related_id: manual.id, reason: "两条记录的时区不同" };
+const merged = { id: "fold", kind: "merged", entry_id: copy.id, related_id: manual.id, reason: "报表时区相同" };
+const reviewed = { ...initial, entries: [row, manual, copy], review: { reviewed_at: row.updated_at, issues: [conflict, merged] } };
 
 it("opens from the project action and saves memory controls separately from personalization", async () => {
   const harness = {
@@ -117,4 +122,68 @@ it("ignores late reads from a previous project and drops unsaved data when switc
   rerender(panel);
   expect(await screen.findByText(row.title)).toBeTruthy();
   expect(screen.queryByDisplayValue("这是 B 项目")).toBeNull();
+});
+
+it("cross-references a conflict on both records and dismisses it without editing either", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(reviewed)
+    .mockResolvedValueOnce({ ...reviewed, review: { issues: [merged] } });
+  render(panel);
+  fireEvent.click(await screen.findByRole("button", { name: /待确认 2/ }));
+  expect(screen.queryByText(copy.title)).toBeNull();
+  fireEvent.click(screen.getByText(row.title));
+  expect(screen.getByText(conflict.reason)).toBeTruthy();
+  expect(screen.getByText(manual.content)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /报表时区/ }));
+  expect(screen.getByText(row.content)).toBeTruthy();
+  expect(screen.getByText(/由你设置/)).toBeTruthy();
+  fireEvent.click(screen.getByText("忽略提醒"));
+  expect(await screen.findByText("暂无待确认的记忆")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenLastCalledWith("project-a", "projectMemory/dismiss", { id: conflict.id }, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", { name: /全部 3/ }));
+  expect(screen.getByText(manual.content)).toBeTruthy();
+  expect(screen.queryByText(conflict.reason)).toBeNull();
+});
+
+it("shows merged copies with their retained original and restores a copy from a fresh project snapshot", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(reviewed)
+    .mockResolvedValueOnce({ ...reviewed, review: { issues: [conflict] } });
+  render(panel);
+  expect(await screen.findByText(/上次整理/)).toBeTruthy();
+  const filters = within(screen.getByRole("group", { name: "按整理结果筛选记忆" }));
+  fireEvent.click(filters.getByRole("button", { name: /已合并 1/ }));
+  expect(screen.queryByText(manual.title)).toBeNull();
+  fireEvent.click(screen.getByText(copy.title));
+  expect(screen.getByText(merged.reason)).toBeTruthy();
+  expect(screen.getByText(manual.title)).toBeTruthy();
+  expect(screen.getAllByText(manual.content)).toHaveLength(2);
+  fireEvent.click(screen.getByText("撤销合并"));
+  expect(await screen.findByText("暂无已合并的记忆")).toBeTruthy();
+  expect(rpc).toHaveBeenLastCalledWith("project-a", "projectMemory/dismiss", { id: merged.id }, expect.any(AbortSignal));
+  fireEvent.click(filters.getByRole("button", { name: /全部 3/ }));
+  expect(screen.getByText(copy.title)).toBeTruthy();
+  expect(screen.queryByText("撤销合并")).toBeNull();
+});
+
+it("invalidates only the affected review decisions on editing and deleting notes", async () => {
+  const expired = { id: "stale", kind: "expired", entry_id: row.id, reason: "约定的期限已到" };
+  const duplicate = { ...merged, kind: "duplicate" };
+  const edited = { ...manual, content: "改为小时报表", updated_at: "2026-12-10T12:31:00Z" };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...reviewed, review: { issues: [duplicate, conflict, expired] } })
+    .mockResolvedValueOnce({ entry: edited }).mockResolvedValueOnce({ ok: true });
+  render(panel);
+  fireEvent.click(await screen.findByText(manual.title));
+  expect(screen.getByText(duplicate.reason)).toBeTruthy();
+  expect(screen.queryByText("撤销合并")).toBeNull();
+  fireEvent.click(screen.getByText("编辑"));
+  fireEvent.change(screen.getByLabelText("内容"), { target: { value: edited.content } });
+  fireEvent.click(screen.getByText("保存记忆"));
+  expect(await screen.findByText(edited.content)).toBeTruthy();
+  expect(screen.queryByText("内容冲突")).toBeNull();
+  expect(screen.queryByText("疑似重复")).toBeNull();
+  fireEvent.click(screen.getByText(row.title));
+  expect(screen.getByText(expired.reason)).toBeTruthy();
+  fireEvent.click(screen.getByText("删除"));
+  fireEvent.click(screen.getByText("确认删除"));
+  expect(await screen.findByRole("button", { name: /待确认 0/ })).toBeTruthy();
 });

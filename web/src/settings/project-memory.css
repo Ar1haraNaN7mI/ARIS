@@ -104,10 +104,52 @@
 }
 .pm-error { color: #ad3e34; }
 :root[data-theme="dark"] .pm-error { color: #ffa9a0; }
-.pm-notice { color: #0c728b; }
-:root[data-theme="dark"] .pm-notice { color: #86d7eb; }
+.pm-section { --pm-accent: #0c728b; --pm-alert: #9a5b13; }
+:root[data-theme="dark"] .pm-section { --pm-accent: #86d7eb; --pm-alert: #f4c486; }
+.pm-notice { color: var(--pm-accent); }
 .pm-conflict { margin-bottom: 0; background: var(--sc-bg); }
 .pm-conflict strong { display: block; margin-bottom: 6px; }
+.pm-filters, .pm-review-head, .pm-review-head strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pm-filters { margin-top: 13px; gap: 3px; }
+.pm-filters button {
+  border: none;
+  background: transparent;
+  color: var(--sc-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.pm-filters button:hover { background: var(--sc-hover); }
+.pm-filters button[aria-pressed="true"] { color: var(--pm-accent); background: var(--sc-selected); }
+.pm-filters button span { margin-left: 2px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.pm-filters small, .pm-other > span, .pm-protected { font-size: 11px; color: var(--sc-muted); }
+.pm-filters small { margin-left: auto; }
+.pm-kind { display: inline-block; margin-left: 9px; }
+.pm-kind, .pm-review-head strong { color: var(--pm-alert); }
+.pm-kind[data-kind="merged"], .pm-review[data-kind="merged"] strong { color: var(--pm-accent); }
+.pm-review {
+  margin-block: 10px;
+  padding: 8px 11px;
+  border-left: 2px solid var(--pm-alert);
+  background: var(--sc-nav);
+  border-radius: 0 7px 7px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.pm-review[data-kind="merged"] { border-left-color: var(--pm-accent); }
+.pm-review-head { justify-content: space-between; }
+.pm-review-head .sc-button { padding: 4px 8px; min-height: 26px; }
+.pm-review p { margin: 4px 0; white-space: pre-wrap; }
+.pm-other { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--sc-line); }
+.pm-other strong { display: block; margin-top: 3px; }
+.pm-protected { display: block; margin: 8px 0; }
 @media (max-width: 600px) {
   .pm-list { max-height: 48dvh; }
   .pm-toolbar { gap: 6px; }

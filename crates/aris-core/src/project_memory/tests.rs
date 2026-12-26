@@ -14,6 +14,184 @@ fn ctx(runtime: &Runtime) -> ToolContext {
     }
 }
 
+fn automatic(store: &ProjectMemory, title: &str, content: &str) -> Entry {
+    store.put(title, content, None, "agent").unwrap()
+}
+
+#[test]
+fn merging_is_a_reversible_view_and_user_confirmation_freezes_an_automatic_note() {
+    let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+    let store = &fixture.runtime.project_memory;
+    let human = store.save("品牌主色", "天青色", None).unwrap();
+    let agent = automatic(store, "品牌主色：", "天青色");
+    let path = store.home().join("notes.json");
+    let untouched = fs::read(&path).unwrap();
+    let review = store.organize("run1", vec![]).unwrap().unwrap();
+    assert_eq!(review.issues.len(), 1);
+    let issue = &review.issues[0];
+    assert_eq!(issue.kind, Kind::Merged);
+    assert_eq!(issue.entry_id, agent.id);
+    assert_eq!(issue.related_id.as_deref(), Some(human.id.as_str()));
+    assert_eq!(store.recall("", false).unwrap()["entries"], json!([human]));
+    assert_eq!(
+        store.recall("主色", true).unwrap()["entries"],
+        json!([human])
+    );
+    let other =
+        ProjectMemory::open(&fixture.runtime.outer_home, &fixture.runtime.workspace_root).unwrap();
+    assert_eq!(
+        other.organize("run1", vec![]).unwrap().unwrap().reviewed_at,
+        review.reviewed_at
+    );
+    other.dismiss(&issue.id).unwrap();
+    assert!(store
+        .organize("run2", vec![issue.clone()])
+        .unwrap()
+        .unwrap()
+        .issues
+        .is_empty());
+    assert_eq!(store.recall("", false).unwrap()["total"], 2);
+    assert_eq!(fs::read(&path).unwrap(), untouched);
+    // A user confirmation reuses the ID but becomes a new protected revision.
+    let frozen = store.save(&agent.title, &agent.content, None).unwrap();
+    assert_eq!(frozen.id, agent.id);
+    assert_eq!(frozen.source, "user");
+    assert!(frozen.updated_at > agent.updated_at);
+    assert!(store
+        .put(
+            &agent.title,
+            "红色",
+            Some((&agent.id, &frozen.updated_at.to_rfc3339())),
+            "agent"
+        )
+        .is_err());
+    let review = store
+        .organize("run3", vec![issue.clone()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.issues.len(), 1);
+    assert_eq!(review.issues[0].kind, Kind::Duplicate);
+    assert_ne!(review.issues[0].id, issue.id);
+    assert!(other.dismiss(&issue.id).is_err());
+    assert_eq!(
+        store.recall("", false).unwrap()["entries"],
+        json!([frozen, human])
+    );
+}
+
+#[test]
+fn disputed_and_stale_facts_remain_searchable_with_warnings_and_never_rewrite_users() {
+    let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+    let store = &fixture.runtime.project_memory;
+    let note = store.save("重试次数", "3", None).unwrap();
+    let contested = automatic(store, "重试次数:", "5");
+    let past = automatic(store, "临时优惠", "有效至 2010-01-01");
+    let keep = store.save("报名", "截止日期 2011-12-11", None).unwrap();
+    let before = store.list().unwrap();
+    let review = store.organize("task", vec![]).unwrap().unwrap();
+    assert_eq!(review.issues.len(), 3);
+    let context = fixture.runtime.project_context("");
+    assert_eq!(context["total"], 2);
+    assert_eq!(context["entries"][0]["id"], keep.id);
+    assert_eq!(
+        context["entries"][0]["needs_confirmation"],
+        json!(["expired"])
+    );
+    assert_eq!(context["entries"][1]["id"], note.id);
+    assert_eq!(
+        context["entries"][1]["needs_confirmation"],
+        json!(["conflict"])
+    );
+    let found = store.recall("优惠", true).unwrap();
+    assert_eq!(found["entries"][0]["id"], past.id);
+    assert_eq!(
+        found["entries"][0]["needs_confirmation"],
+        json!(["expired"])
+    );
+    assert_eq!(before, store.list().unwrap());
+    store
+        .delete(&contested.id, &contested.updated_at.to_rfc3339())
+        .unwrap();
+    assert_eq!(store.review_snapshot().unwrap().1.issues.len(), 2);
+    assert!(store.recall("重试次数", true).unwrap()["entries"][0]["needs_confirmation"].is_null());
+}
+
+#[tokio::test]
+async fn semantic_merge_checks_citations_and_versions_and_search_preserves_aliases() {
+    let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let one = automatic(store, "行文基调", "优先给出结论，再解释原因。");
+    let two = store
+        .save("写作规范", "先给出结论，再说明理由。", None)
+        .unwrap();
+    let batch = vec![one.clone(), two.clone()];
+    let check = json!({"kind":"equivalent","a":0,"b":1,"quote_a":"优先给出结论","quote_b":"先给出结论","reason":"两条都要求结论前置、理由在后。"});
+    let mut rows = vec![check.clone()];
+    for (key, val) in [
+        ("a", json!(400)),
+        ("a", json!(1)),
+        ("quote_b", json!("不存在的证据")),
+        ("kind", json!("delete")),
+    ] {
+        let mut bad = check.clone();
+        bad[key] = val;
+        rows.push(bad);
+    }
+    let decisions = semantic::validate(&json!(rows), &batch);
+    assert_eq!(decisions.len(), 1);
+    store.organize("same", decisions.clone()).unwrap();
+    let result = rt
+        .tools
+        .get(SEARCH)
+        .unwrap()
+        .call(json!({"query":"基调"}), &ctx(rt))
+        .await
+        .unwrap();
+    let found: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(found["entries"], json!([two]));
+    // A user changed the second record while an older review was running.
+    let edited = store
+        .save(
+            &two.title,
+            "先解释理由，再给结论。",
+            Some((&two.id, &two.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    assert!(store.review_snapshot().unwrap().1.issues.is_empty());
+    assert!(store
+        .organize("late", decisions)
+        .unwrap()
+        .unwrap()
+        .issues
+        .is_empty());
+    assert_eq!(rt.project_context("")["entries"], json!([edited, one]));
+}
+
+#[test]
+fn contradictory_numbers_are_never_auto_merged_and_older_notes_rotate_into_review() {
+    let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+    let store = &fixture.runtime.project_memory;
+    let a = automatic(store, "测试预算", "每月 50 元");
+    let b = automatic(store, "测试投入", "每月 500 元");
+    let suggestion = semantic::validate(
+        &json!([{"kind":"equivalent","a":0,"b":1,"quote_a":a.content,
+        "quote_b":b.content,"reason":"同一指标"}]),
+        &[a, b],
+    );
+    assert_eq!(suggestion[0].kind, Kind::Duplicate);
+    for i in 0..16 {
+        automatic(store, &format!("记录 {i}"), "上下文");
+    }
+    let first = store.review_batch("").unwrap();
+    store.organize("a", suggestion).unwrap();
+    let second = store.review_batch("").unwrap();
+    assert_eq!(first.len(), 12);
+    assert_eq!(&first[..4], &second[..4]);
+    let ids: HashSet<_> = first.iter().chain(&second).map(|e| &e.id).collect();
+    assert_eq!(ids.len(), 18);
+}
+
 #[tokio::test]
 async fn independent_sessions_share_facts_with_admin_but_never_a_sibling() {
     let fixture = RuntimeFixture::new(SessionSettings::default(), true);

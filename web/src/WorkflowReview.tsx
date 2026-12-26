@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronRightIcon, ReaderIcon } from "@radix-ui/react-icons";
+import { ArrowRightIcon, ChevronRightIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import "./workflow-review.css";
 
@@ -100,7 +100,9 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
   const history = result.history?.length ? result.history : [latest];
   const review = history.find((item) => item.id === selected) || latest;
   const showingPriorRun = review.id === latest.id && startedAt && review.completed_at && Date.parse(review.completed_at) < Date.parse(startedAt);
-  const adopted = review.changes?.filter((change) => change.status === "applied").length || 0;
+  const memory = review.changes?.filter(change => change.target === "project_memory") ?? [];
+  const changes = review.changes?.filter(change => change.target !== "project_memory") ?? [];
+  const adopted = changes.filter(change => change.status === "applied").length;
   return <details className="wr-panel">
     <summary>
       <ReaderIcon aria-hidden="true" /><strong>工作流复盘</strong>
@@ -128,9 +130,16 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
           <strong>{item.lesson}</strong><FindingEvidence name={item.evidence} records={review.evidence} />
         </li>)}</ul>
       </section>}
-      {!!review.changes?.length && <section aria-label="优化评测">
+      {memory.length > 0 && <section aria-label="项目记忆整理">
+        <h3>项目记忆整理</h3>
+        {memory.map((change, index) => <p key={index}>{change.description}</p>)}
+        <button type="button" className="wr-memory" onClick={() => window.dispatchEvent(new Event("aris-open-project-memory"))}>
+          查看项目记忆 <ArrowRightIcon aria-hidden="true" />
+        </button>
+      </section>}
+      {changes.length > 0 && <section aria-label="优化评测">
         <h3>优化评测</h3>
-        <ul>{review.changes.map((change, index) => <li key={index}>
+        <ul>{changes.map((change, index) => <li key={index}>
           <div className="wr-change"><strong title={change.target}>{changeTargets[change.target] || change.target}</strong><span className={`wr-decision wr-${change.status}`}>
             {changeStates[change.status]}{change.version != null && ` · v${change.version}`}
           </span></div>

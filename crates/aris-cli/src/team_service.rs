@@ -70,12 +70,16 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 _ => anyhow::bail!("agent_id must be a nonempty string or null"),
             };
             let cascade = params.get("cascade").and_then(Value::as_bool) == Some(true);
+            let message = string(params, "message")?;
             let team = runtime
                 .teams
-                .submit_followup(id, agent, string(params, "message")?, cascade)
+                .submit_followup(id, agent, message, cascade)
                 .await?;
+            // Bind explicit user declarations before the next worker turn.
+            // Never interpret a generated worker brief as a user-authored note.
+            let receipt = runtime.remember_declaration(message);
             if matches!(team.status.as_str(), "running" | "cancelling") {
-                json!({"accepted":true,"team":team})
+                json!({"accepted":true,"team":team,"project_memory_receipt":receipt})
             } else {
                 // A just-completed run may still own its lock for a few milliseconds.
                 let mut retries = 0;
@@ -96,7 +100,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                         Err(error) => return Err(error),
                     }
                 };
-                json!({"accepted":true,"team":team})
+                json!({"accepted":true,"team":team,"project_memory_receipt":receipt})
             }
         }
         "teams/checkpoint" => {

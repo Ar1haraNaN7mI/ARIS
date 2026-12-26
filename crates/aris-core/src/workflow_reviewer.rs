@@ -1,6 +1,7 @@
 //! Durable, post-task workflow review. Only observations and independently evaluated
 //! policy edits cross the boundary from the review into the harness.
 use crate::harness::Team;
+use crate::project_memory::{semantic, Issue, Kind};
 use crate::reviewer_policy::{self, SchedulingPolicy};
 use crate::{Runtime, SessionEvent};
 use anyhow::{ensure, Context, Result};
@@ -64,6 +65,10 @@ struct Assessment {
     #[serde(deserialize_with = "optional_candidate")]
     scheduling_candidate: Option<SchedulingPolicy>,
     proposal: Option<Proposal>,
+    // An optional malformed memory check cannot invalidate the workflow review.
+    // Only derived, revision-bound relations are written to analysis.json.
+    #[serde(skip_serializing)]
+    memory_checks: Value,
 }
 
 fn optional_candidate<'de, D: serde::Deserializer<'de>>(
@@ -78,6 +83,8 @@ struct Analysis {
     model: String,
     note: Option<String>,
     assessment: Assessment,
+    #[serde(default)]
+    memory_issues: Vec<Issue>,
 }
 
 fn hash(s: &str) -> String {
@@ -805,7 +812,11 @@ Return one JSON object with these fields:
 - scheduling_candidate: null, "roster_order", "longest_dependency_chain", "most_direct_dependents", or a new priority rule such as {"weighted":{"chain":2,"fanout":1}}. Weights are integers from 0 to 255. For a team, propose an alternative when the observed graph and timing justify a test. Native replay evaluates the candidate.
 - proposal: null or {evidence, description, prediction, evaluation}. A proposal explains a specific harness or operating rule change, states a falsifiable prediction and describes a reproducible test.
 Compare relevant prior measurements, including regressions. They come from other runs. Use null for a proposal without evidence of a specific improvement. Lead with what happened. When a decision needs more evidence, name the measurement and how to collect it."#;
-    let mut prompt = format!("{instructions}\n\n{}", crate::WRITING_GUIDANCE);
+    let mut prompt = format!(
+        "{instructions}\n{}\n\n{}",
+        semantic::INSTRUCTIONS,
+        crate::WRITING_GUIDANCE
+    );
     if let Some(body) = skill {
         crate::append_scientific_workflow(&mut prompt, body);
     }
@@ -848,7 +859,7 @@ async fn model_assessment(
     config: aris_llm::LlmConfig,
     facts: &BTreeMap<String, Value>,
     history: Vec<Value>,
-) -> Result<Assessment> {
+) -> Result<(Assessment, Vec<Issue>)> {
     let client = aris_llm::OpenAiCompatibleClient::new(config)?;
     let skill = scientific_review(facts).then(|| {
         let context = crate::AgentEventContext {
@@ -858,10 +869,24 @@ async fn model_assessment(
         crate::load_scientific_workflow(runtime, &context)
     });
     let mut messages = review_messages(facts, history, skill)?;
-    runtime.attach_project_context(
-        &mut messages,
-        &serde_json::to_string(&facts.get("workflow"))?,
-    )?;
+    let query = serde_json::to_string(&facts.get("workflow"))?;
+    let batch = if runtime.can_organize_memory() {
+        runtime
+            .project_memory
+            .review_batch(&query)
+            .unwrap_or_else(|e| {
+                tracing::warn!(%e, "could not prepare project memory for review");
+                Vec::new()
+            })
+    } else {
+        runtime.attach_project_context(&mut messages, &query)?;
+        Vec::new()
+    };
+    if !batch.is_empty() {
+        let mut body: Value = serde_json::from_str(&messages[1].text())?;
+        body["project_memory"] = semantic::packet(&batch);
+        messages[1] = aris_llm::ChatMessage::user(serde_json::to_string(&body)?);
+    }
     let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let options = aris_llm::LlmRequestOptions {
@@ -896,7 +921,9 @@ async fn model_assessment(
         .or_else(|| raw.strip_prefix("```"))
         .and_then(|s| s.strip_suffix("```"))
         .unwrap_or(raw);
-    validate_assessment(raw.trim(), facts)
+    let assessment = validate_assessment(raw.trim(), facts)?;
+    let issues = semantic::validate(&assessment.memory_checks, &batch);
+    Ok((assessment, issues))
 }
 
 fn validate_assessment(raw: &str, facts: &BTreeMap<String, Value>) -> Result<Assessment> {
@@ -1042,11 +1069,12 @@ async fn analyse(runtime: &Runtime, sub: &Subject, input: &Evidence) -> Analysis
             )
             .await
             {
-                Ok(assessment) => {
+                Ok((assessment, memory_issues)) => {
                     return Analysis {
                         model,
                         note: None,
                         assessment,
+                        memory_issues,
                     }
                 }
                 Err(e) => {
@@ -1062,6 +1090,7 @@ async fn analyse(runtime: &Runtime, sub: &Subject, input: &Evidence) -> Analysis
     Analysis {
         model,
         note,
+        memory_issues: vec![],
         assessment: Assessment {
             summary: native_summary(sub, input),
             ..Default::default()
@@ -1219,6 +1248,53 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
                 previous: None,
             })?;
     }
+    // Organize once per terminal review, including the local fallback. Keep
+    // the counts separate from the scheduler and operating-rule experiments.
+    let mut memory_review = None;
+    if retain_learning && runtime.can_organize_memory() {
+        match runtime
+            .project_memory
+            .organize(&sub.id, analysis.memory_issues)
+        {
+            Ok(Some(review)) => {
+                let count = |k| review.issues.iter().filter(|i| i.kind == k).count();
+                let merged = count(Kind::Merged);
+                let duplicates = count(Kind::Duplicate);
+                let expired = count(Kind::Expired);
+                let conflicts = count(Kind::Conflict);
+                memory_review = Some(json!({"reviewed_at":review.reviewed_at,"merged":merged,
+                    "duplicate":duplicates,"expired":expired,"conflict":conflicts}));
+                let description = if review.issues.is_empty() {
+                    "已检查项目记忆，暂无需要处理的条目。".to_owned()
+                } else {
+                    format!("当前已合并 {merged} 条。待确认的重复记录 {duplicates} 组，可能过期 {expired} 条，内容冲突 {conflicts} 组。")
+                };
+                changes.push(Change {
+                    target: "project_memory".into(),
+                    description,
+                    status: if merged > 0 {
+                        "applied"
+                    } else if review.issues.is_empty() {
+                        "retained"
+                    } else {
+                        "proposed"
+                    }
+                    .into(),
+                    baseline: None,
+                    candidate: None,
+                    version: None,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, review=%sub.id,"project memory organization failed");
+                findings.push(Finding {
+                    evidence: "workflow".into(),
+                    lesson: "本轮未能整理项目记忆，原文已保留。请检查项目记忆存储。".into(),
+                });
+            }
+        }
+    }
     drop(lease);
     let mut output = json!(sub);
     let result = json!({
@@ -1226,6 +1302,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
         "model":analysis.model,"model_note":analysis.note,
         "findings":findings,"changes":changes,"pending_proposal":analysis.assessment.proposal,
         "policy_evaluation":evaluation,"rule_evaluations":rules,
+        "memory_review":memory_review,
         "excluded_by_memory_clear":if retain_learning {None}else{cleared_at},
         "finished_at":Utc::now(),"evidence":compact_trace(&json!(input.facts))
     });
@@ -1453,6 +1530,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_project_memory_review_respects_permissions_retries_and_invalid_index() {
+        let fixture = RuntimeFixture::new(crate::SessionSettings::default(), true);
+        let rt = &fixture.runtime;
+        let note = rt
+            .project_memory
+            .save("临时通知", "有效至 2000-12-31", None)
+            .unwrap();
+        let job = |id: &str| {
+            let facts = BTreeMap::from([(
+                "workflow".into(),
+                json!({"kind":"task","outcome":"completed"}),
+            )]);
+            enqueue(
+                rt,
+                "task",
+                id,
+                "session",
+                id,
+                Utc::now().to_rfc3339(),
+                "completed".into(),
+                Evidence { facts, team: None },
+            )
+            .unwrap()
+        };
+        let result = |id: &str| read::<Value>(&root(rt).join(id).join("result.json")).unwrap();
+        *rt.permissions.write() = crate::PermissionMode::ReadOnly;
+        let readonly = job("readonly");
+        drain(rt).await.unwrap();
+        assert!(result(&readonly)["memory_review"].is_null());
+        *rt.permissions.write() = crate::PermissionMode::Auto;
+        rt.settings.write().memory_inject = false;
+        let off = job("disabled");
+        drain(rt).await.unwrap();
+        assert!(result(&off)["memory_review"].is_null());
+        assert!(rt
+            .project_memory
+            .review_snapshot()
+            .unwrap()
+            .1
+            .reviewed_at
+            .is_none());
+        rt.settings.write().memory_inject = true;
+        let id = job("normal");
+        drain(rt).await.unwrap();
+        let report = result(&id);
+        assert_eq!(report["status"], "completed");
+        assert_eq!(report["memory_review"]["expired"], 1);
+        assert_eq!(report["changes"][0]["target"], "project_memory");
+        assert!(!report.to_string().contains("临时通知"));
+        drain(rt).await.unwrap();
+        assert_eq!(result(&id), report);
+        let file = rt.project_memory.home().join("organization.json");
+        fs::write(&file, b"invalid").unwrap();
+        let broken = job("broken");
+        drain(rt).await.unwrap();
+        assert_eq!(result(&broken)["status"], "completed");
+        assert!(result(&broken)["findings"].to_string().contains("未能整理"));
+        assert_eq!(rt.project_memory.list().unwrap(), [note]);
+        assert_eq!(fs::read(file).unwrap(), b"invalid");
+    }
+
+    #[tokio::test]
     async fn resumed_job_publishes_one_report_and_keeps_the_complete_goal() {
         let fixture = RuntimeFixture::new(crate::SessionSettings::default(), true);
         let rt = &fixture.runtime;
@@ -1482,6 +1621,7 @@ mod tests {
         let analysis = Analysis {
             model: "saved reviewer".into(),
             note: None,
+            memory_issues: vec![],
             assessment: Assessment {
                 summary: "恢复已有复盘".into(),
                 ..Default::default()

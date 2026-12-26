@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ChevronRightIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
+  ChevronRightIcon, ClockIcon, CopyIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
+  Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import "./project-memory.css";
@@ -12,14 +13,84 @@ type Entry = {
   source: string;
   updated_at: string;
 };
-type Snapshot = { entries: Entry[]; workspace: string; inject: boolean; generate: boolean };
+type Issue = {
+  id: string;
+  kind: "merged" | "duplicate" | "expired" | "conflict";
+  entry_id: string;
+  related_id?: string | null;
+  reason: string;
+};
+type Review = { reviewed_at?: string | null; issues: Issue[] };
+type Snapshot = { entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null };
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
 type Props = { token: string; workspace: string; inject?: boolean; generate?: boolean };
+type Operation = "read" | "save" | "delete" | "dismiss";
+const filters = { all: "全部", pending: "待确认", merged: "已合并" };
+type Filter = keyof typeof filters;
+const types = {
+  conflict: { title: "内容冲突", Icon: ExclamationTriangleIcon },
+  expired: { title: "可能过期", Icon: ClockIcon },
+  duplicate: { title: "疑似重复", Icon: CopyIcon },
+  merged: { title: "已合并", Icon: MixerHorizontalIcon },
+};
 const sourceLabels = new Map([["agent", "智能体"], ["admin", "管理员"], ["user", "用户"]]);
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 function formatTime(value: string) {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? dateFormat.format(date) : value;
+}
+
+// Review decisions refer to specific revisions of both records.
+function revise(snapshot: Snapshot, id: string, entry?: Entry): Snapshot {
+  const entries = snapshot.entries.filter(item => item.id !== id);
+  if (entry) entries.unshift(entry);
+  const review = snapshot.review;
+  return {
+    ...snapshot, entries,
+    review: review && { ...review, issues: review.issues.filter(item => item.entry_id !== id && item.related_id !== id) },
+  };
+}
+
+function memoryRows(snapshot?: Snapshot) {
+  const rows = new Map((snapshot?.entries ?? []).map(entry => [entry.id, {
+    entry, notices: [] as { issue: Issue; other?: Entry }[],
+  }]));
+  for (const issue of snapshot?.review?.issues ?? []) {
+    const row = rows.get(issue.entry_id);
+    const other = issue.related_id ? rows.get(issue.related_id) : undefined;
+    if (!row || (issue.related_id && !other)) continue;
+    row.notices.push({ issue, other: other?.entry });
+    // The original that absorbed a merged copy remains an independent active note.
+    if (other && (issue.kind === "conflict" || issue.kind === "duplicate")) other.notices.push({ issue, other: row.entry });
+  }
+  return [...rows.values()]
+    .sort((a, b) => Date.parse(b.entry.updated_at) - Date.parse(a.entry.updated_at))
+    .map(row => ({
+      ...row,
+      pending: row.notices.some(({ issue }) => issue.kind !== "merged"),
+      merged: row.notices.some(({ issue }) => issue.kind === "merged"),
+    }));
+}
+
+function MemoryNotice({ issue, other, busy, dismiss }: {
+  issue: Issue; other?: Entry; busy: boolean; dismiss: (issue: Issue) => void;
+}) {
+  const merged = issue.kind === "merged";
+  const { Icon, title } = types[issue.kind];
+  return <div className="pm-review" data-kind={issue.kind}>
+    <div className="pm-review-head">
+      <strong><Icon aria-hidden="true" />{title}</strong>
+      <button type="button" className="sc-button" disabled={busy} onClick={() => dismiss(issue)}>
+        {merged && <ResetIcon aria-hidden="true" />}{merged ? "撤销合并" : "忽略提醒"}
+      </button>
+    </div>
+    <p>{issue.reason}</p>
+    {other && <div className="pm-other">
+      <span>{merged ? "合并至" : "对照"} · {sourceLabels.get(other.source) ?? other.source} · {formatTime(other.updated_at)}</span>
+      <strong>{other.title}</strong>
+      <p>{other.content}</p>
+    </div>}
+  </div>;
 }
 
 export function ProjectMemory(props: Props) {
@@ -30,27 +101,31 @@ export function ProjectMemory(props: Props) {
 function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
   const [draft, setDraft] = useState<Draft>();
   const [remove, setRemove] = useState<Entry>();
-  const [pending, setPending] = useState<"read" | "save" | "delete">();
+  const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState("");
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
+  const rows = useMemo(() => memoryRows(snapshot), [snapshot]);
+  const groups = useMemo(() => ({
+    all: rows, pending: rows.filter(row => row.pending), merged: rows.filter(row => row.merged),
+  }), [rows]);
   const visible = useMemo(() => {
     const text = query.trim().toLocaleLowerCase();
-    return (snapshot?.entries ?? [])
-      .filter(entry => !text || [entry.title, entry.content].some(field => field.toLocaleLowerCase().includes(text)))
-      .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
-  }, [snapshot, query]);
+    return groups[filter].filter(({ entry }) => !text ||
+      [entry.title, entry.content].some(field => field.toLocaleLowerCase().includes(text)));
+  }, [groups, query, filter]);
 
   function clearStatus() {
     setError("");
     setNotice("");
   }
-  async function run(operation: "read" | "save" | "delete", action: (signal: AbortSignal) => Promise<void>) {
+  async function run(operation: Operation, action: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
@@ -68,13 +143,16 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     }
   }
 
-  function refresh() {
+  function refresh(issue?: Issue) {
     setRemove(undefined);
-    void run("read", async signal => {
-      const result = await rpc<Snapshot>(token, "projectMemory/list", {}, signal);
+    void run(issue ? "dismiss" : "read", async signal => {
+      const result = issue
+        ? await rpc<Snapshot>(token, "projectMemory/dismiss", { id: issue.id }, signal)
+        : await rpc<Snapshot>(token, "projectMemory/list", {}, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace) throw new Error("项目目录已变化，请重新打开项目记忆。");
       setSnapshot(result);
+      if (issue) setNotice(issue.kind === "merged" ? "已撤销合并，两条记忆可独立使用" : "已忽略这条提醒，原文保留");
     });
   }
   useEffect(() => {
@@ -97,7 +175,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
         ...draft, title: draft.title.trim(),
       }, signal);
       if (signal.aborted) return;
-      setSnapshot({ ...snapshot, entries: [result.entry, ...snapshot.entries.filter(row => row.id !== result.entry.id)] });
+      setSnapshot(revise(snapshot, result.entry.id, result.entry));
+      setFilter("all");
       setExpanded(result.entry.id);
       setQuery("");
       setDraft(undefined);
@@ -112,7 +191,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       const result = await rpc<{ ok: boolean }>(token, "projectMemory/delete", { id, updated_at }, signal);
       if (signal.aborted) return;
       if (!result.ok) throw new Error("删除未完成，请刷新项目记忆。");
-      setSnapshot({ ...snapshot, entries: snapshot.entries.filter(row => row.id !== id) });
+      setSnapshot(revise(snapshot, id));
       setRemove(undefined);
       setExpanded("");
       setNotice("已删除这条项目记忆");
@@ -127,7 +206,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           <span className="pm-path" title={workspace}>{workspace}</span>
         </div>
         <button type="button" className="sc-icon-button" aria-label="刷新项目记忆" title="刷新项目记忆"
-          disabled={!!pending} onClick={refresh}><ReloadIcon /></button>
+          disabled={!!pending} onClick={() => refresh()}><ReloadIcon /></button>
       </div>
       <p className="sc-description">
         这些记忆由本项目的会话和智能体共享。
@@ -138,7 +217,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       </p>
       {error && <div className="pm-error" role="alert">
         <span>{error}</span>
-        <button type="button" className="sc-button" onClick={refresh}>刷新列表</button>
+        <button type="button" className="sc-button" onClick={() => refresh()}>刷新列表</button>
       </div>}
       {notice && <p className="pm-notice" role="status">{notice}</p>}
       {pending === "read" && !snapshot && <p className="sc-description" role="status">正在读取项目记忆…</p>}
@@ -186,24 +265,38 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
             <PlusIcon />添加记忆
           </button>
         </div>
+        {snapshot.review && <div className="pm-filters" role="group" aria-label="按整理结果筛选记忆">
+          {(Object.keys(filters) as Filter[]).map(key => <button type="button" key={key}
+            aria-pressed={filter === key} disabled={!!pending} onClick={() => {
+              setFilter(key); setRemove(undefined); clearStatus();
+            }}>{filters[key]} <span>{groups[key].length}</span></button>)}
+          {snapshot.review.reviewed_at && <small>上次整理 {formatTime(snapshot.review.reviewed_at)}</small>}
+        </div>}
         <div className="pm-list" aria-label="已保存的项目记忆">
           {!visible.length && <p className="pm-empty">
-            {snapshot.entries.length ? "没有匹配的记忆" : (generate ?? snapshot.generate)
+            {filter !== "all" && !groups[filter].length ? `暂无${filters[filter]}的记忆`
+              : snapshot.entries.length ? "没有匹配的记忆" : (generate ?? snapshot.generate)
               ? <>还没有项目记忆。可手动添加，或在聊天中发送 <code>记住：品牌主色 | 天青色</code></>
               : "还没有项目记忆。可以先添加一条约定，留给下次对话和其他智能体使用。"}
           </p>}
-          {visible.map(row => {
+          {visible.map(({ entry: row, notices }) => {
             const open = expanded === row.id;
             return <article key={row.id} className="pm-item">
               <button className="pm-summary" type="button" aria-expanded={open} disabled={!!pending}
                 onClick={() => { setExpanded(open ? "" : row.id); setRemove(undefined); clearStatus(); }}>
                 <ChevronRightIcon />
                 <span>{row.title}
-                  <small>{sourceLabels.get(row.source) ?? row.source} · <time dateTime={row.updated_at}>{formatTime(row.updated_at)}</time></small>
+                  <small>{sourceLabels.get(row.source) ?? row.source} · <time dateTime={row.updated_at}>{formatTime(row.updated_at)}</time>
+                    {[...new Set(notices.map(({ issue }) => issue.kind))].map(kind =>
+                      <span className="pm-kind" key={kind} data-kind={kind}>{types[kind].title}</span>)}
+                  </small>
                 </span>
               </button>
               {open && <div className="pm-detail">
                 <p>{row.content}</p>
+                {notices.map(({ issue, other }) => <MemoryNotice key={issue.id} issue={issue} other={other}
+                  busy={!!pending || !!remove} dismiss={refresh} />)}
+                {!!notices.length && row.source === "user" && <small className="pm-protected">由你设置，自动整理会保留原文。</small>}
                 {remove?.id === row.id ? (
                   <div className="pm-actions">
                     <span>从本项目删除这条记忆？</span>

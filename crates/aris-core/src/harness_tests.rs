@@ -1771,9 +1771,70 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 }
 
 #[tokio::test]
+async fn project_memory_is_reviewed_in_the_existing_single_chat_review_request() {
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.project_memory
+        .save("品牌色", "视觉主色采用天青色", None)
+        .unwrap();
+    rt.project_memory
+        .save("视觉规范", "天青色是项目主色", None)
+        .unwrap();
+    let before = rt.project_memory.list().unwrap();
+    let session = rt.sessions.create();
+    let (tx, _events) = mpsc::channel(256);
+    crate::AgentLoop::new(rt.clone())
+        .run_turn(session.clone(), "说明今天的工作".into(), tx)
+        .await
+        .unwrap();
+    request(&mut rx).await.reply.send("已完成".into()).unwrap();
+    let review = request(&mut rx).await;
+    let messages = &review.body["messages"];
+    assert!(messages[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("memory_checks"));
+    let body: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+    let records = &body["project_memory"]["records"];
+    assert_eq!(records.as_array().unwrap().len(), 2);
+    review.reply.send(json!({"summary":"本轮已完成","memory_checks":[
+        {"kind":"equivalent","a":0,"b":1,"quote_a":records[0]["content"],"quote_b":records[1]["content"],"reason":"两条记忆给出了相同的主色"},
+        {"kind":"delete","a":10},42
+    ]}).to_string()).unwrap();
+    let (sid, turn) = {
+        let s = session.read();
+        (
+            s.id.clone(),
+            s.events
+                .iter()
+                .find_map(|e| match e {
+                    crate::SessionEvent::TurnStart { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .unwrap(),
+        )
+    };
+    crate::workflow_reviewer::wait_for_revision(rt, "chat", &sid, &turn)
+        .await
+        .unwrap();
+    let report = crate::workflow_reviewer::get(rt, Some("session"), Some(&sid)).unwrap();
+    assert_eq!(report["review"]["memory_review"]["duplicate"], 1);
+    assert_eq!(report["review"]["memory_review"]["merged"], 0);
+    assert_eq!(rt.project_memory.list().unwrap(), before);
+    assert_eq!(rt.project_context("")["total"], 2);
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn clearing_memory_while_reviewer_waits_keeps_report_without_relearning() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let runtime = &fixture.runtime;
+    runtime.project_memory.save("主色", "天青色", None).unwrap();
+    runtime
+        .project_memory
+        .save("主色：", "天青色", None)
+        .unwrap();
     let mut team = runtime
         .teams
         .create(
@@ -1859,6 +1920,14 @@ async fn clearing_memory_while_reviewer_waits_keeps_report_without_relearning() 
     assert_eq!(report["summary"], "Review of the old workflow");
     assert_eq!(report["status"], "completed");
     assert!(report["excluded_by_memory_clear"].is_string());
+    assert!(report["memory_review"].is_null());
+    assert!(runtime
+        .project_memory
+        .review_snapshot()
+        .unwrap()
+        .1
+        .reviewed_at
+        .is_none());
     assert!(report["policy_evaluation"].is_null());
     assert_eq!(
         crate::reviewer_policy::active(&separate).unwrap().revision,

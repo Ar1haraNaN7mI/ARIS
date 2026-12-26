@@ -49,6 +49,20 @@ it("keeps past decisions and failed reviews readable in a regular chat", async (
   expect(read).toHaveBeenCalledWith("token", "reviewer/get", { session_id: "session-a" }, expect.any(AbortSignal));
 });
 
+it("opens project memory from the review without counting memory cleanup as a scheduling change", async () => {
+  const cleanup = { target: "project_memory", status: "applied", description: "合并 1 条，2 条需确认" };
+  read.mockResolvedValue({ review: { ...current, changes: [cleanup] } });
+  render(<WorkflowReview token="token" subject="session_id" id="session-a" />);
+  fireEvent.click(await screen.findByText("工作流复盘"));
+  expect(screen.getByText(cleanup.description)).toBeTruthy();
+  expect(screen.queryByText(/项改进已生效/)).toBeNull();
+  expect(screen.queryByText("优化评测")).toBeNull();
+  const open = vi.fn();
+  window.addEventListener("aris-open-project-memory", open, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: "查看项目记忆" }));
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
 it("reveals the native execution evidence cited by the reviewer", async () => {
   const review = { ...current, evidence: { turn: { tool_outcomes: { "read_file/ok": 1 } } },
     findings: [{ evidence: "turn", lesson: "渠道记录读取成功" }] };
