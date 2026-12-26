@@ -428,12 +428,14 @@ impl Session {
             })
             .flatten();
         let mut replay_search = false;
+        let mut prior_pages = std::collections::HashSet::new();
         let mut events = self.events.iter().peekable();
         while let Some(event) = events.next() {
             match event {
                 SessionEvent::TurnStart { model_id, id, .. } => {
                     original_model = model_id.as_deref();
                     replay_search = active_turn == Some(id.as_str());
+                    prior_pages.clear();
                 }
                 SessionEvent::UserMessage { text, .. } => {
                     messages.push(ChatMessage::user(text.clone()));
@@ -462,6 +464,13 @@ impl Session {
                     arguments,
                     ..
                 } => {
+                    // Large responses are transported by read_file pages. Do
+                    // not re-inject those pages from an earlier lookup either.
+                    prior_pages.remove(call_id.as_str());
+                    if !replay_search && crate::project_results::is_page(&self.id, name, arguments)
+                    {
+                        prior_pages.insert(call_id.as_str());
+                    }
                     if messages
                         .last()
                         .is_none_or(|m| m.role != aris_llm::Role::Assistant)
@@ -500,6 +509,11 @@ impl Session {
                     // in the system message, independent of history/tool budgets.
                     let output = if name == crate::project_memory::SEARCH && !replay_search {
                         "Prior project memory search. Use the current turn's project context or search again for the latest records.".to_owned()
+                    } else if name == crate::project_results::NAME && !replay_search {
+                        "Historical project result. Search and read again before reuse to check current source, file and memory versions.".to_owned()
+                    } else if name == "read_file" && prior_pages.remove(call_id.as_str()) {
+                        "Prior evidence page. Retrieve the current source before using it."
+                            .to_owned()
                     } else if *ok
                         && name == "skill_load"
                         && content == aris_skill::scientific_workflow::BODY
@@ -655,6 +669,7 @@ impl Session {
 
     pub fn transcript_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
+        let mut pages = std::collections::HashSet::new();
         for event in &self.events {
             match event {
                 SessionEvent::UserMessage { text, .. } => lines.push(format!("You: {text}")),
@@ -662,15 +677,32 @@ impl Session {
                     lines.push(format!("Assistant: {text}"));
                 }
                 SessionEvent::ToolCall {
-                    name, arguments, ..
+                    name,
+                    arguments,
+                    call_id,
+                    ..
                 } => {
+                    pages.remove(call_id.as_str());
+                    if crate::project_results::is_page(&self.id, name, arguments) {
+                        pages.insert(call_id.as_str());
+                    }
                     lines.push(format!("→ tool {name}({arguments})"));
                 }
                 SessionEvent::ToolResult {
-                    name, ok, content, ..
+                    name,
+                    ok,
+                    content,
+                    call_id,
+                    ..
                 } => {
                     let status = if *ok { "ok" } else { "err" };
-                    let preview: String = content.chars().take(240).collect();
+                    let preview: String = if name == crate::project_results::NAME
+                        || name == "read_file" && pages.remove(call_id.as_str())
+                    {
+                        "Prior work, not proof of a current delivery.".into()
+                    } else {
+                        content.chars().take(240).collect()
+                    };
                     lines.push(format!("← {name} [{status}] {preview}"));
                 }
                 SessionEvent::SystemNote { text, .. } => lines.push(format!("! {text}")),

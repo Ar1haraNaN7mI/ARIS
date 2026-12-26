@@ -9,6 +9,7 @@ export function presentSessionEvent(event: SessionEvent): SessionEvent {
 }
 
 const tools = {
+  project_results: ["folder", "项目成果"],
   project_memory_save: ["memorySave", "写入项目记忆"], project_memory_search: ["memorySearch", "查找项目记忆"],
   skill_load: ["skillLoad", "加载技能"], skill_search: ["skillSearch", "搜索技能"],
   skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
@@ -31,7 +32,9 @@ const browserActions = {
   drag: ["drag", "拖动"], wait: ["wait", "等待页面"], new_page: ["newPage", "新建标签页"],
   select_page: ["tabs", "切换标签页"], screenshot: ["screenshot", "截取页面"],
 } as const;
-export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0] | "pluginRun" | "mcpRun" | "tool";
+const resultActions = { search: ["resultSearch", "查找项目成果"], read: ["resultRead", "读取项目成果"] } as const;
+export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0]
+  | typeof resultActions[keyof typeof resultActions][0] | "pluginRun" | "mcpRun" | "tool";
 export type ToolView = { kind: ToolKind; glyph?: ToolKind; name: string; label: string; title: string };
 export type ToolState = "running" | "success" | "failed" | "returned" | "unconfirmed";
 export const toolStateLabels: Record<ToolState, string> = {
@@ -48,7 +51,9 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
   const fields = args && typeof args === "object" ? args as Record<string, unknown> : {};
   const browserAction = name === "computer_act" && typeof fields.action === "string" && Object.hasOwn(browserActions, fields.action)
     ? browserActions[fields.action as keyof typeof browserActions] : undefined;
-  const builtIn = browserAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
+  const resultAction = name === "project_results" && (fields.action === "search" || fields.action === "read")
+    ? resultActions[fields.action] : undefined;
+  const builtIn = browserAction ?? resultAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
   // Native plugin names use dots. Some OpenAI-compatible clients encode
   // namespace separators as underscores. Catalog commands take precedence.
   const plugin = !builtIn && /^plugin(?:\.|__?)(.+?)(?:\.|__?)(.+)$/.test(name);

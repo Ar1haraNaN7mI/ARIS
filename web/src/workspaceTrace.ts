@@ -99,8 +99,9 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
     if (event.type === "turn_start" || event.type === "turn_end") { closeTurn(); continue; }
     if (!["user_message", "assistant_message", "tool_call", "tool_result", "system_note"].includes(event.type)) continue;
     if (event.type === "system_note" && mirrorsReceivedTunnelMessage(team, agent.id, event.id)) continue;
-    if (event.type === "tool_result" && event.call_id && pending.has(event.call_id)) {
-      const node = pending.get(event.call_id)!;
+    const call = event.type === "tool_result" && event.call_id ? pending.get(event.call_id) : undefined;
+    if (call && event.call_id && (!event.name || !call.tool?.name || call.tool.name === event.name)) {
+      const node = call;
       node.durationMs = Math.max(0, time(event.at) - time(node.at));
       node.at = event.at; node.eventId = event.id; node.revision = `${node.id}/result/${key(event.type, event.id, event.at)}`;
       node.ok = event.ok; node.running = false; node.result = event.content; node.toolReturned = true;

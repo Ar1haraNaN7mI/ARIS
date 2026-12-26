@@ -1004,7 +1004,7 @@ export function SettingsCenter({
                   当前项目配置已关闭自动读写。重新启用后，以下偏好生效。
                 </p>
               )}
-              <Row title="在任务中使用项目记忆" description="让当前项目的会话、管理员和子智能体读取共享记忆与相关经验。">
+              <Row title="在任务中使用项目记忆" description="允许会话、管理员和子智能体读取同一项目的共享记忆、相关经验和已完成团队的交付成果。">
                 <Toggle
                   label="在任务中使用项目记忆"
                   checked={draft?.memory_inject === true}

@@ -5,6 +5,7 @@ import { statusLabels } from "./teamTypes";
 import { AgentGlyph } from "./AgentGlyph";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { ToolIcon } from "./ToolIcon";
+import { ProjectResultReceipt } from "./ProjectResultReceipt";
 import { ModelReceipts } from "./ModelReceipts";
 import { receiptDuration } from "./receiptSummary";
 import { toolState, toolStateLabels } from "./toolPresentation";
@@ -305,9 +306,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         <button type="button" onClick={() => setDetail(undefined)} aria-label="关闭节点详情">×</button></header>
       {currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded /> : <>
         <p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p>
-        <pre>{currentDetail.detail}</pre>
+        {currentDetail.tool?.name === "project_results" && currentDetail.result !== undefined
+          ? <ProjectResultReceipt args={currentDetail.arguments} ok={currentDetail.ok} content={currentDetail.result} />
+          : <pre>{currentDetail.detail}</pre>}
         {currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}
-        {currentDetail.result !== undefined && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}
+        {currentDetail.result !== undefined && currentDetail.tool?.name !== "project_results" && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}
       </>}
       {currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}
     </section>}

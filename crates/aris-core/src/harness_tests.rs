@@ -1771,6 +1771,164 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 }
 
 #[tokio::test]
+async fn project_results_supply_metadata_then_one_verified_publication_to_a_different_team() {
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.update_settings(crate::SettingsPatch {
+        memory_generate: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    let create = |name: &str, role: &str| {
+        let mut agent = worker(role, &[]);
+        agent.delivery = Some(crate::synthesis::DeliveryKind::Independent);
+        rt.teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: name.into(),
+                    goal: "Compare Aurora freight data".into(),
+                    agents: vec![agent],
+                    files: vec![],
+                },
+            )
+            .unwrap()
+    };
+    let origin = create("Aurora freight", "auditor");
+    rt.teams.start(rt.clone(), &origin.id).unwrap();
+    let published = "Audited shipment total was 1405 in April.";
+    request(&mut rx).await.reply.send(published.into()).unwrap();
+    let first = settled(rt, &origin.id).await;
+    assert_eq!(first.status, "completed", "{:?}", first.events);
+    let mut messages = vec![aris_llm::ChatMessage::user(
+        r#"{"message":"Compare Aurora"}"#,
+    )];
+    rt.attach_project_results(&mut messages, "Compare Aurora", None)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_str(&messages[0].text()).unwrap();
+    let pick = &body["project_results"]["results"][0];
+    assert_eq!(pick["team_id"], origin.id, "{body}");
+    assert_eq!(pick["agent_id"], "auditor");
+    assert!(!body.to_string().contains("1405"));
+    let id = pick["result_id"].as_str().unwrap();
+    let second = create("New comparison", "editor");
+    rt.teams.start(rt.clone(), &second.id).unwrap();
+    let incoming = request(&mut rx).await;
+    assert!(incoming.body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["function"]["name"] == "project_results"));
+    worker_tool_reply(
+        incoming,
+        "find",
+        "project_results",
+        json!({"action":"search","query":"Aurora"}),
+    );
+    let next = request(&mut rx).await;
+    let result = next.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tool_call_id"] == "find")
+        .unwrap();
+    let matches: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    assert_eq!(matches["results"][0]["result_id"], id);
+    assert!(!matches.to_string().contains("1405"));
+    worker_tool_reply(
+        next,
+        "load",
+        "project_results",
+        json!({"action":"read","result_id":id}),
+    );
+    let last = request(&mut rx).await;
+    let read = last.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tool_call_id"] == "load")
+        .unwrap();
+    let result: Value = serde_json::from_str(read["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["text"], published);
+    assert_eq!(result["result"], *pick);
+    last.reply
+        .send("Reviewed the April source for the comparison.".into())
+        .unwrap();
+    let done = settled(rt, &second.id).await;
+    assert_eq!(done.status, "completed", "{:?}", done.events);
+    let session = rt.sessions.get_or_load(&done.agents[0].session_id).unwrap();
+    let replay = session.read().derive_messages("later");
+    assert!(!serde_json::to_string(&replay).unwrap().contains("1405"));
+
+    let ctx = |runtime: &crate::Runtime| aris_tools::ToolContext {
+        agent_id: runtime.sessions.create().read().id.clone(),
+        cwd: runtime.workspace_root.clone(),
+        workspace_outer: runtime.workspace_outer.clone(),
+        outer_home: runtime.outer_home.clone(),
+        cancel: tokio::sync::watch::channel(false).1,
+    };
+    let caller = ctx(rt);
+    let tool = rt.tools.get("project_results").unwrap();
+    let args = json!({"action":"read","result_id":id});
+    assert!(tool
+        .call(args.clone(), &caller)
+        .await
+        .unwrap()
+        .contains(published));
+    for bad in ["../other", "1234", &format!("{}.{:064}", origin.id, 0)] {
+        assert!(tool
+            .call(json!({"action":"read","result_id":bad}), &caller)
+            .await
+            .is_err());
+    }
+    let sibling = crate::Runtime::bootstrap_project(
+        rt.config.clone(),
+        rt.workspace_root.join("copy").join("workspace"),
+        crate::DeepSeekClient::new(rt.llm.config()).unwrap(),
+        Arc::new(aris_tools::ToolRegistry::new()),
+        rt,
+    )
+    .unwrap();
+    let elsewhere = ctx(&sibling);
+    assert!(tool.call(args.clone(), &elsewhere).await.is_err());
+    let other_tool = sibling.tools.get("project_results").unwrap();
+    assert!(other_tool.call(args.clone(), &elsewhere).await.is_err());
+    let query = json!({"action":"search","query":"Aurora"});
+    let other_hits = other_tool.call(query.clone(), &elsewhere).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&other_hits).unwrap()["matches"],
+        0
+    );
+    for enabled in [false, true] {
+        rt.update_settings(crate::SettingsPatch {
+            memory_inject: Some(enabled),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(tool.call(args.clone(), &caller).await.is_ok(), enabled);
+        assert_eq!(tool.call(query.clone(), &caller).await.is_ok(), enabled);
+    }
+    crate::projects::edit_conversation(
+        rt,
+        &rt.workspace_root,
+        &rt.workspace_outer,
+        "team",
+        &origin.id,
+        crate::projects::ConversationEdit::Archive(true),
+    )
+    .unwrap();
+    assert!(tool.call(args, &caller).await.is_err());
+    assert!(!tool
+        .call(query, &caller)
+        .await
+        .unwrap()
+        .contains(&origin.id));
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn model_receipt_survives_a_failed_first_worker_call_with_learning_off() {
     let (fixture, mut rx, server) = fixture().await;
     let rt = &fixture.runtime;

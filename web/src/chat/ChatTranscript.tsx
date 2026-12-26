@@ -6,6 +6,7 @@ import { sessionTimeline } from "../AgentTranscript";
 import { MemoryReferences } from "../MemoryReferences";
 import { ModelReceipts } from "../ModelReceipts";
 import { ToolIcon } from "../ToolIcon";
+import { ProjectResultReceipt } from "../ProjectResultReceipt";
 import { presentTool, toolState, toolStateLabels } from "../toolPresentation";
 import { actionLabels, toolAction } from "../collaborationActions";
 import type { Activity, SessionEvent } from "../types";
@@ -15,7 +16,7 @@ export function Reasoning({ text }: { text: string }) {
 }
 export function ToolActivity({ item, args, running }: { item: Activity; args?: unknown; running: boolean }) {
   const [preferences] = useUiPreferences();
-  const tool = presentTool(item.name, args);
+  const tool = presentTool(item.name, args ?? { action: item.action });
   const action = toolAction(item.name, args);
   const state = toolState(item.ok, !!item.finished, running);
   return (
@@ -26,7 +27,9 @@ export function ToolActivity({ item, args, running }: { item: Activity; args?: u
         <small>{toolStateLabels[state]}</small>
         <ChevronRightIcon />
       </summary>
-      {item.text && <pre>{item.text}</pre>}
+      {item.name === "project_results" && item.finished && args !== undefined
+        ? <ProjectResultReceipt args={args} ok={item.ok} content={item.text} />
+        : item.text && <pre>{item.text}</pre>}
     </details>
   );
 }
@@ -88,8 +91,7 @@ export function Transcript({ events, running, token, workspace, selected, marker
                 id: event.id,
                 kind: "tool",
                 name: event.name || result?.name,
-                text:
-                  result?.content || JSON.stringify(event.arguments, null, 2),
+                text: result?.content ?? JSON.stringify(event.arguments, null, 2),
                 ok: result?.ok,
                 finished: !!result,
               }}

@@ -361,7 +361,8 @@ impl ToolMetadata {
             | "plugin_search"
             | "learn_recall"
             | "learn_weights"
-            | "project_memory_search" => Self::read_only(),
+            | "project_memory_search"
+            | "project_results" => Self::read_only(),
             "write_file" | "edit_file" | "apply_patch" | "todo_write" | "project_memory_save" => {
                 Self::write()
             }

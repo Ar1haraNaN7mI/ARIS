@@ -32,6 +32,7 @@ pub enum AgentEvent {
     ToolStarted {
         name: String,
         call_id: String,
+        action: Option<&'static str>,
     },
     ToolFinished {
         name: String,
@@ -108,11 +109,17 @@ impl AgentEvent {
                 EventSource::Core,
                 json!({"t": t, "note": note}),
             ),
-            Self::ToolStarted { name, call_id } => (
-                "agent.tool_started",
-                EventSource::Tool,
-                json!({"name": name, "call_id": call_id}),
-            ),
+            Self::ToolStarted {
+                name,
+                call_id,
+                action,
+            } => {
+                let mut payload = json!({"name": name, "call_id": call_id});
+                if let Some(action) = action {
+                    payload["action"] = json!(action);
+                }
+                ("agent.tool_started", EventSource::Tool, payload)
+            }
             Self::ToolFinished {
                 name,
                 call_id,
@@ -1070,6 +1077,7 @@ async fn run_turn_inner(
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
                 .filter(|definition| match definition.name.as_str() {
                     crate::project_memory::SEARCH => runtime.memory_access().0,
+                    crate::project_results::NAME => crate::project_results::enabled(&runtime),
                     crate::project_memory::SAVE => {
                         runtime.memory_access().1
                             && runtime
@@ -1090,7 +1098,9 @@ async fn run_turn_inner(
                     definition.name == "read_file"
                         || matches!(
                             definition.name.as_str(),
-                            crate::project_memory::SEARCH | crate::project_memory::SAVE
+                            crate::project_memory::SEARCH
+                                | crate::project_memory::SAVE
+                                | crate::project_results::NAME
                         )
                         || definition.name == crate::mcp_continuation::REQUEST
                         || (!required_paths.is_empty() && definition.name == "write_file")
@@ -1583,6 +1593,7 @@ async fn run_turn_inner(
                     .send(AgentEvent::ToolStarted {
                         name: name.clone(),
                         call_id: call_id.clone(),
+                        action: crate::project_results::action(&name, &args),
                     })
                     .await;
             }
@@ -1855,7 +1866,12 @@ async fn run_turn_inner(
         );
 
             if runtime.config.learn.enabled && runtime.settings.read().memory_generate {
-                let note = if name == "skill_load" {
+                let note = if name == crate::project_results::NAME {
+                    format!(
+                        "project result {}",
+                        crate::project_results::action(&name, &args).unwrap_or("lookup")
+                    )
+                } else if name == "skill_load" {
                     format!(
                         "loaded skill {}",
                         args.get("name").and_then(|v| v.as_str()).unwrap_or("?")
@@ -2243,15 +2259,21 @@ fn index_long_messages(
 ) -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
     let mut evidence_reads = std::collections::HashSet::new();
+    let mut result_calls = std::collections::HashSet::new();
     for message in messages {
         for call in message.tool_calls.iter().flatten() {
             let Some(id) = &call.id else { continue };
             // Gateways may reuse call IDs in later turns. Follow actual native
             // calls in sequence; an arbitrary tool's output cannot impersonate a read.
             evidence_reads.remove(id);
+            result_calls.remove(id);
             let Some(function) = &call.function else {
                 continue;
             };
+            if function.name.as_deref() == Some(crate::project_results::NAME) {
+                result_calls.insert(id.clone());
+                continue;
+            }
             if function.name.as_deref() != Some("read_file") {
                 continue;
             }
@@ -2281,6 +2303,11 @@ fn index_long_messages(
             // preference even when the caller requests exactly one line.
             continue;
         }
+        let result_page = message.role == aris_llm::Role::Tool
+            && message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| result_calls.remove(id));
         let inline = match message.role {
             aris_llm::Role::Tool => tool_page,
             aris_llm::Role::User => input_page,
@@ -2292,11 +2319,19 @@ fn index_long_messages(
         if inline == 0 || body.len() <= inline {
             continue;
         }
-        let key: [u8; 32] = Sha256::digest(body.as_bytes()).into();
+        let mut digest = Sha256::new();
+        digest.update([u8::from(result_page)]);
+        digest.update(body.as_bytes());
+        let key: [u8; 32] = digest.finalize().into();
         let view = match cache.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let reference = crate::synthesis::index_context_text(runtime, session_id, body)?;
+                let scope = result_page.then(|| crate::project_results::page_scope(session_id));
+                let reference = crate::synthesis::index_context_text(
+                    runtime,
+                    scope.as_deref().unwrap_or(session_id),
+                    body,
+                )?;
                 let opening: String = body.chars().take(320).collect();
                 entry.insert(format!("Complete text available via read_file. Read the referenced JSONL pages in order (offset and limit count lines); use each record's text to retrieve the original.\n{reference}\nOpening excerpt:\n{opening}"))
             }
@@ -2592,6 +2627,70 @@ mod tests {
         }
         let review = crate::workflow_reviewer::get(runtime, None, None).unwrap();
         assert_eq!(review["history"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn project_results_omit_old_pages_without_hiding_unrelated_evidence() {
+        use crate::SessionEvent;
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let rt = &fixture.runtime;
+        let session = rt.sessions.create();
+        let mut session = session.write();
+        let text = "retrieved data ".repeat(120);
+        let mut search = aris_llm::ChatMessage::assistant("");
+        search.tool_calls = Some(vec![serde_json::from_value(json!({
+            "index":0, "id":"found", "type":"function",
+            "function":{"name":"project_results","arguments":"{}"}
+        }))
+        .unwrap()]);
+        let mut messages = vec![
+            aris_llm::ChatMessage::user(text.clone()),
+            search,
+            aris_llm::ChatMessage::tool_result("found", text),
+        ];
+        let mut cache = HashMap::new();
+        index_long_messages(rt, &session.id, &mut messages, 512, 512, &mut cache).unwrap();
+        assert_eq!(cache.len(), 2);
+        let at = chrono::Utc::now();
+        session.events.push(SessionEvent::TurnStart {
+            id: "old".into(),
+            at,
+            profile_id: None,
+            model_id: None,
+            family: None,
+        });
+        for (index, value) in [(2, "prior-publication"), (0, "ordinary-page")] {
+            let data: serde_json::Value =
+                serde_json::from_str(messages[index].text().lines().nth(1).unwrap()).unwrap();
+            let call_id = "provider-id";
+            session.events.push(SessionEvent::ToolCall {
+                id: format!("c{index}"),
+                call_id: call_id.into(),
+                name: "read_file".into(),
+                arguments: json!({"path": data["content_path"]}),
+                at,
+            });
+            session.events.push(SessionEvent::ToolResult {
+                id: format!("r{index}"),
+                call_id: call_id.into(),
+                name: "read_file".into(),
+                content: value.into(),
+                ok: true,
+                at,
+            });
+        }
+        let current = serde_json::to_string(&session.derive_messages("test")).unwrap();
+        assert!(current.contains("prior-publication") && current.contains("ordinary-page"));
+        session.events.push(SessionEvent::TurnEnd {
+            id: "old".into(),
+            at,
+        });
+        for history in [
+            serde_json::to_string(&session.derive_messages("test")).unwrap(),
+            session.transcript_lines().join("\n"),
+        ] {
+            assert!(!history.contains("prior-publication") && history.contains("ordinary-page"));
+        }
     }
 
     #[tokio::test]

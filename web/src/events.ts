@@ -83,21 +83,24 @@ export function reduceEvent(
         id: String(payload.call_id),
         kind: "tool",
         name: String(payload.name),
+        ...(payload.name === "project_results" && (payload.action === "search" || payload.action === "read")
+          ? { action: payload.action } : {}),
         text: "",
         finished: false,
       });
       return { ...next, running: true, status: "正在调用工具" };
     case "agent.tool_finished": {
       const id = String(payload.call_id);
+      const index = next.entries.findIndex((entry) => entry.kind === "tool" && entry.id === id && !entry.finished);
       const tool = {
         id,
         kind: "tool" as const,
         name: String(payload.name),
+        ...(payload.name === "project_results" && next.entries[index]?.action ? { action: next.entries[index].action } : {}),
         text: String(payload.preview || ""),
         ok: payload.ok === true,
         finished: true,
       };
-      const index = next.entries.findIndex((entry) => entry.id === id);
       if (index >= 0) next.entries[index] = tool;
       else next.entries.push(tool);
       return next;

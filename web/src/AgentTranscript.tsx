@@ -7,7 +7,9 @@ import { ModelReceipts } from "./ModelReceipts";
 import { receiptGroups } from "./receiptSummary";
 import type { Team, TeamAgent } from "./teamTypes";
 import { useAgentSession } from "./useAgentSession";
-import { presentSessionEvent } from "./toolPresentation";
+import { presentSessionEvent, presentTool, toolState } from "./toolPresentation";
+import { ToolIcon } from "./ToolIcon";
+import { ProjectResultReceipt } from "./ProjectResultReceipt";
 
 type TimelineItem =
   | { kind: "receipts"; event: SessionEvent; at: string; receipts: SessionEvent[] }
@@ -58,7 +60,7 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
       if (event.call_id) pending.set(event.call_id, item);
     } else if (event.type === "tool_result") {
       const item = event.call_id ? pending.get(event.call_id) : undefined;
-      if (item) { item.result = event; pending.delete(event.call_id!); }
+      if (item && (!event.name || !item.event.name || item.event.name === event.name)) { item.result = event; pending.delete(event.call_id!); }
       else items.push({ kind: "tool", event, result: event, turnEnded: true });
     } else if (event.type === "system_note") items.push({ kind: "note", event });
   }
@@ -87,11 +89,16 @@ function ToolRecord({ item, running }: { item: Extract<TimelineItem, { kind: "to
   const state = result ? result.ok === true ? "completed" : result.ok === false ? "failed" : "unknown" : running && !item.turnEnded ? "running" : "unknown";
   const label = { completed: "已完成", failed: "失败", running: "执行中", unknown: result ? "已返回" : "未收到结果" }[state];
   const duration = result && event.type === "tool_call" ? new Date(result.at).getTime() - new Date(event.at).getTime() : NaN;
+  const project = event.name === "project_results" ? presentTool(event.name, event.arguments) : undefined;
   return <details className={`agent-tool ${state}`}>
-    <summary><span className={`team-status ${state}`} aria-hidden="true" /><strong>{event.name || result?.name || "工具调用"}</strong><span className="agent-tool-state">{label}</span><Timestamp at={event.at} />{Number.isFinite(duration) && duration >= 0 && <small>{duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}</small>}</summary>
+    <summary>{project ? <ToolIcon kind={project.kind} state={toolState(result?.ok, !!result, state === "running")} />
+      : <span className={`team-status ${state}`} aria-hidden="true" />}<strong title={project?.title}>{project?.label || event.name || result?.name || "工具调用"}</strong><span className="agent-tool-state">{label}</span><Timestamp at={event.at} />{Number.isFinite(duration) && duration >= 0 && <small>{duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}</small>}</summary>
     {event.call_id && <div className="agent-tool-id">调用标识 <code>{event.call_id}</code></div>}
-    {event.type === "tool_call" && <details className="agent-tool-block" open><summary>输入参数</summary><pre>{contentText(event.arguments) || "无参数"}</pre></details>}
-    {result ? <details className="agent-tool-block" open><summary>{result.ok === false ? "错误与返回结果" : "返回结果"}<Timestamp at={result.at} /></summary><pre>{contentText(result.content) || "工具返回了空内容。"}</pre></details> : <p className="agent-tool-pending">{state === "running" ? "等待工具返回实际结果。" : "会话未记录该调用的返回结果。"}</p>}
+    {event.type === "tool_call" && <details className="agent-tool-block" open={!project || !result}><summary>输入参数</summary><pre>{contentText(event.arguments) || "无参数"}</pre></details>}
+    {result ? <details className="agent-tool-block" open><summary>{result.ok === false ? "错误与返回结果" : "返回结果"}<Timestamp at={result.at} /></summary>
+      {project ? <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content} />
+        : <pre>{contentText(result.content) || "工具返回了空内容。"}</pre>}</details>
+      : <p className="agent-tool-pending">{state === "running" ? "等待工具返回实际结果。" : "会话未记录该调用的返回结果。"}</p>}
   </details>;
 }
 

@@ -367,6 +367,39 @@ describe("role-owned workspace trajectory", () => {
     fireEvent.click(node);
     expect(view.getByRole("region", { name: "节点详情" }).textContent).toContain("fixture error");
   });
+  it("distinguishes a project result lookup from reading the selected snapshot in the lane", () => {
+    const { current } = fixture();
+    const agent = current.agents[0];
+    const name = "project_results";
+    const source = { result_id: "key", team_name: "市场研究", team_id: "research", agent_name: "审阅员", agent_id: "review",
+      session_id: "old", turn_id: "old-turn", saved_at: at(0), files: [] };
+    const content = JSON.stringify({ action: "read", result: source, text: "历史成果正文", references: [], files: [] });
+    const events = [
+      event("s", "tool_call", 1, { name, call_id: "s", arguments: { action: "search", query: "市场" } }),
+      event("sr", "tool_result", 2, { name, call_id: "s", ok: true, content: JSON.stringify({ action: "search", results: [source] }) }),
+      event("r", "tool_call", 3, { name, call_id: "r", arguments: { action: "read", result_id: "key" } }),
+      event("rr", "tool_result", 4, { name, call_id: "r", ok: true, content }),
+    ];
+    const renderLane = () => <WorkspaceTrajectory teams={[current]} activeTeamId={current.id} selectedAgentId={agent.id}
+      profiles={profiles} sessions={{ [agent.id]: session(agent, [...events]) }} onSelectAgent={vi.fn()} />;
+    const view = render(renderLane());
+    const search = view.getByRole("button", { name: /查找项目成果.*已完成/ });
+    expect(search.querySelector('[data-tool-icon="resultSearch"]')).toBeTruthy();
+    fireEvent.click(search);
+    expect(screen.getByText("找到 1 项候选成果")).toBeTruthy();
+    expect(screen.queryByText("历史成果正文")).toBeNull();
+    const read = view.getByRole("button", { name: /读取项目成果.*已完成/ });
+    expect(read.querySelector('[data-tool-icon="resultRead"]')).toBeTruthy();
+    fireEvent.click(read);
+    expect(screen.getByText("市场研究")).toBeTruthy();
+    expect(screen.getByText("历史成果正文")).toBeTruthy();
+    expect(screen.getByText(content)).toBeTruthy();
+    events[3] = { ...events[3], ok: false, content: "结果已失效" };
+    view.rerender(renderLane());
+    expect(view.getByRole("button", { name: /读取项目成果.*失败/ })).toBe(read);
+    expect(screen.queryByText("已读取项目成果")).toBeNull();
+    expect(screen.getByText("结果已失效")).toBeTruthy();
+  });
   it("renders legacy role-owned summaries without admin or session identity metadata", () => {
     const { archive } = fixture(); const select = vi.fn();
     archive.events = [{ at: at(1), agent_id: "cost", kind: "tool", message: "read_file" }, { at: at(2), agent_id: "cost", kind: "tool_finished", message: "read_file: completed" }];

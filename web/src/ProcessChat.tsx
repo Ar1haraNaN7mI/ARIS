@@ -4,6 +4,7 @@ import Markdown from "react-markdown";
 import { FileTextIcon, PersonIcon } from "@radix-ui/react-icons";
 import { sessionTimeline } from "./AgentTranscript";
 import { ToolIcon } from "./ToolIcon";
+import { ProjectResultReceipt } from "./ProjectResultReceipt";
 import { presentTool, toolState, toolStateLabels } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
@@ -146,8 +147,10 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
             <small>{toolStateLabels[state]}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>
           </summary>
           <div className="lp-tool-body">
-            {event.type === "tool_call" && <details open><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
-            {result && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}
+            {toolName === "project_results" && result &&
+              <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content} />}
+            {event.type === "tool_call" && <details open={!result || toolName !== "project_results"}><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
+            {result && toolName !== "project_results" && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}
           </div>
         </details>
         {recipients.length > 0 && <div className="lp-agent-receipts">{recipients.map((actor) =>

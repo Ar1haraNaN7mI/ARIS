@@ -176,6 +176,8 @@ pub(crate) struct Member {
     pub id: Option<String>,
     pub name: Option<String>,
     pub delivery: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +189,8 @@ struct Activity {
 pub(crate) struct TeamSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub goal: String,
     pub status: String,
     #[serde(default)]
     pub archived: bool,
@@ -199,6 +203,15 @@ pub(crate) struct TeamSummary {
     events: Vec<Activity>,
     #[serde(default)]
     messages: Vec<Activity>,
+}
+
+impl TeamSummary {
+    pub(crate) fn last_activity(&self) -> DateTime<Utc> {
+        self.events
+            .iter()
+            .chain(&self.messages)
+            .fold(self.created_at, |last, event| last.max(event.at))
+    }
 }
 
 fn read_team_summary(entry: &fs::DirEntry) -> Result<TeamSummary> {
@@ -263,6 +276,7 @@ pub fn history_with_archived(
     let mut owned = HashSet::new();
     let mut rows = Vec::new();
     visit_teams(workspace_outer, |team| {
+        let at = team.last_activity();
         // Members of archived teams must never reappear as ordinary chats.
         let members = team
             .agents
@@ -278,11 +292,6 @@ pub fn history_with_archived(
         if foreign || (archived && !include_archived) {
             return;
         }
-        let at = team
-            .events
-            .into_iter()
-            .chain(team.messages)
-            .fold(team.created_at, |last, event| last.max(event.at));
         rows.push(Conversation {
             kind: "team",
             id: team.id,

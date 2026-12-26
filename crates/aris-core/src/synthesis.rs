@@ -15,6 +15,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod reuse;
+pub(crate) use reuse::{reusable_result, reusable_url};
+
 // Transport granularity for offset-based reads. There is no maximum page count.
 const PAGE_CHARS: usize = 2048;
 
@@ -26,7 +29,7 @@ pub enum DeliveryKind {
     Independent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeliveryArtifact {
     pub path: String,
     pub text: String,
@@ -41,7 +44,7 @@ pub struct DeliveryArtifact {
     pub reused: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeliverySource {
     pub agent_id: String,
     pub session_id: String,
@@ -197,6 +200,13 @@ fn latest_name(agent_id: &str) -> String {
     format!("latest-{}.json", hash(agent_id.as_bytes()))
 }
 
+fn publication_name(agent_id: &str, turn_id: &str) -> String {
+    format!(
+        "run-{}.json",
+        hash(format!("{agent_id}\0{turn_id}").as_bytes())
+    )
+}
+
 /// Read the retained chat receipt without deserializing the report, sources,
 /// artifact bodies or tunnel history, or starting team recovery.
 #[derive(Deserialize)]
@@ -311,9 +321,9 @@ pub fn memory_delivery(
 fn save(runtime: &Runtime, team: &Team, snapshot: &Snapshot) -> Result<()> {
     let root = directory(&runtime.workspace_outer, &team.id)?;
     fs::create_dir_all(&root)?;
-    let immutable = root.join(format!(
-        "run-{}.json",
-        hash(format!("{}\0{}", snapshot.owner.agent_id, snapshot.owner.turn_id).as_bytes())
+    let immutable = root.join(publication_name(
+        &snapshot.owner.agent_id,
+        &snapshot.owner.turn_id,
     ));
     let latest = root.join(latest_name(&snapshot.owner.agent_id));
     for target in [immutable, latest] {
@@ -1723,6 +1733,185 @@ mod tests {
             tunnels: vec![],
             at: chrono::Utc::now().to_rfc3339(),
         }
+    }
+
+    fn published_team(rt: &Runtime) -> (Team, Snapshot, Snapshot) {
+        use aris_protocol::{GoalSpec, RunState, TaskRecord, TeamTaskOwner};
+        let mut t = team(vec![
+            agent("research", DeliveryKind::Supporting, &[], &["evidence.md"]),
+            agent("editor", DeliveryKind::Final, &["research"], &[]),
+        ]);
+        fs::write(rt.workspace_root.join("evidence.md"), "private draft").unwrap();
+        for member in &mut t.agents {
+            let mut session = transcript(member, "report");
+            session.cwd = Some(rt.workspace_root.to_string_lossy().into_owned());
+            rt.sessions.insert(session);
+            let mut task = TaskRecord::new(GoalSpec::new("complete report")).unwrap();
+            let subagent_id = uuid::Uuid::new_v4().to_string();
+            task.session_id = Some(member.session_id.clone());
+            task.owner = Some(TeamTaskOwner {
+                team_id: t.id.clone(),
+                agent_id: member.id.clone(),
+                subagent_id: subagent_id.clone(),
+                workspace: rt.workspace_root.to_string_lossy().into_owned(),
+                parent_session_id: None,
+            });
+            let task = rt.tasks.create_task(task).unwrap();
+            rt.tasks
+                .transition_task(&task.id, TaskState::Running)
+                .unwrap();
+            let run = rt.tasks.create_run(&task.id, 1).unwrap();
+            rt.tasks
+                .transition_run(&run.id, RunState::Completed)
+                .unwrap();
+            rt.tasks
+                .transition_task(&task.id, TaskState::Completed)
+                .unwrap();
+            member.subagent_id = Some(subagent_id);
+            member.task_id = Some(task.id);
+            member.run_id = Some(run.id);
+        }
+        let member = &t.agents[0];
+        let mut session = transcript(member, "report");
+        successful_write(&mut session, "evidence.md", "proof");
+        let owner = completed_source(
+            &rt.workspace_root,
+            member,
+            &session,
+            member.task_id.clone(),
+            member.run_id.clone(),
+        )
+        .unwrap();
+        let mut prior = Snapshot {
+            team_id: t.id.clone(),
+            memory_references: vec![],
+            owner,
+            sources: vec![],
+            tunnels: vec![],
+            at: chrono::Utc::now().to_rfc3339(),
+        };
+        prior.owner.references = vec![
+            json!({"url":"https://example.org/market","event_id":"crawl","tool":"web_crawl","html":"private draft"}),
+            json!({"url":"https://example.org/market?access_token=private","event_id":"secret","tool":"web_crawl"}),
+            json!({"url":"http://127.0.0.1/notes","event_id":"internal","tool":"web_crawl"}),
+        ];
+        save(rt, &t, &prior).unwrap();
+        let mut report = snapshot(rt, &t, &t.agents[1], "report");
+        report.sources.push(prior.owner.clone());
+        save(rt, &t, &report).unwrap();
+        let ledger = rt
+            .workspace_outer
+            .join("teams")
+            .join(&t.id)
+            .join("team.json");
+        fs::write(ledger, serde_json::to_vec(&t).unwrap()).unwrap();
+        (t, prior, report)
+    }
+
+    #[test]
+    fn reusable_links_preserve_public_queries_but_skip_local_credentials_and_signed_links() {
+        let original = "https://example.org/report?start=2026&lang=zh#section";
+        assert_eq!(reusable_url(original).as_deref(), Some(original));
+        for hidden in [
+            "https://user:pass@example.org/report",
+            "http://localhost/private",
+            "https://example.org/report?X-Amz-Signature=demo",
+            "https://example.org/report?api%5Fkey=demo",
+            "https://example.org/report#access_token=demo",
+        ] {
+            assert!(reusable_url(hidden).is_none());
+        }
+    }
+
+    #[test]
+    fn reuse_checks_immutable_publication_and_dependencies_without_returning_private_drafts() {
+        let root = TestRoot::new();
+        let rt = root.runtime();
+        let (t, prior, report) = published_team(&rt);
+        let load = || reusable_result(&rt, &t, &t.agents[1]).unwrap();
+        let (owner, at) = load().unwrap();
+        assert_eq!(at, report.at);
+        assert_eq!(owner.text, "report");
+        assert!(owner.artifacts.is_empty());
+        assert_eq!(
+            owner.references,
+            vec![
+                json!({"url":"https://example.org/market","event_id":"crawl",
+            "tool":"web_crawl","source_agent_id":"research"})
+            ]
+        );
+        assert!(!serde_json::to_string(&owner)
+            .unwrap()
+            .contains("private draft"));
+        let latest = directory(&rt.workspace_outer, &t.id)
+            .unwrap()
+            .join(latest_name(&owner.agent_id));
+        let mut modified = report.clone();
+        modified.owner.text = "replacement".into();
+        fs::write(latest, serde_json::to_vec(&modified).unwrap()).unwrap();
+        assert!(load().is_none());
+        save(&rt, &t, &report).unwrap();
+        fs::write(rt.workspace_root.join("evidence.md"), "changed").unwrap();
+        assert!(load().is_none());
+        fs::write(rt.workspace_root.join("evidence.md"), "private draft").unwrap();
+        assert!(load().is_some());
+        // Even if a faulty writer updates both copies, the content and the
+        // recorded artifact hash must agree with one another.
+        let mut wrong = prior;
+        wrong.owner.artifacts[0].text = "altered draft".into();
+        modified.sources = vec![wrong.owner.clone()];
+        save(&rt, &t, &wrong).unwrap();
+        save(&rt, &t, &modified).unwrap();
+        assert!(load().is_none());
+    }
+
+    #[test]
+    fn reuse_refuses_replaced_memory_dependencies_and_unowned_or_archived_results() {
+        let root = TestRoot::new();
+        let rt = root.runtime();
+        let (t, mut prior, report) = published_team(&rt);
+        let note = rt.project_memory.save("currency", "CNY", None).unwrap();
+        prior
+            .memory_references
+            .push(crate::project_memory::MemoryReference {
+                id: note.id.clone(),
+                updated_at: note.updated_at,
+                cited: true,
+                searched: false,
+                provided: true,
+                needs_confirmation: false,
+            });
+        save(&rt, &t, &prior).unwrap();
+        let load = || reusable_result(&rt, &t, &t.agents[1]).unwrap();
+        assert!(load().is_some());
+        rt.project_memory
+            .save(
+                "currency",
+                "USD",
+                Some((&note.id, &note.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        assert!(load().is_none());
+        prior.memory_references.clear();
+        save(&rt, &t, &prior).unwrap();
+        let ledger = rt
+            .workspace_outer
+            .join("teams")
+            .join(&t.id)
+            .join("team.json");
+        let mut state = t.clone();
+        state.archived = true;
+        fs::write(&ledger, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(load().is_none());
+        state.archived = false;
+        state.agents[0].subagent_id = Some("unrelated".into());
+        fs::write(&ledger, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(load().is_none());
+        // Retention for the original reader remains independent of reuse.
+        assert_eq!(
+            deliverable(&rt, &t).unwrap().unwrap().text,
+            report.owner.text
+        );
     }
 
     #[test]

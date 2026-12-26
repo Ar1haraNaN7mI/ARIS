@@ -29,6 +29,7 @@ pub mod permissions;
 pub mod policy;
 mod project_checks;
 pub mod project_memory;
+pub mod project_results;
 pub mod projects;
 mod public_reply;
 pub use public_reply::only_data as is_standalone_json_reply;
@@ -325,6 +326,7 @@ impl Runtime {
         runtime.teams.attach_runtime(&runtime);
         tunnel::register(&runtime);
         project_memory::register(&runtime);
+        project_results::register(&runtime);
 
         runtime
             .prompt

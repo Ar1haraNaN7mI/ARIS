@@ -1054,7 +1054,7 @@ fn apply_event(app: &mut AppState, ev: AgentEvent) {
                 ok: None,
             });
         }
-        AgentEvent::ToolStarted { name, call_id } => {
+        AgentEvent::ToolStarted { name, call_id, .. } => {
             app.streaming = false;
             let kind = categorize_tool(&name);
             app.lines.push(UiLine {
