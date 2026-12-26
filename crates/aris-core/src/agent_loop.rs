@@ -794,7 +794,24 @@ async fn run_turn_inner(
             turn_prompt.set_section("project_memory_receipt", receipt.to_string());
         }
     }
-    let memory = runtime.project_context(&user_text);
+    // A targeted revision can depend on a note outside ordinary relevance
+    // ranking. Only consume the controller's bound keys on a primary turn.
+    let required_notes = owner
+        .as_ref()
+        .filter(|_| !cowork_only)
+        .map(|o| runtime.teams.refresh_notes(&o.team_id, &o.agent_id))
+        .unwrap_or_default();
+    let memory = if required_notes.is_empty() {
+        runtime.project_context(&user_text)
+    } else {
+        anyhow::ensure!(
+            runtime.memory_access().0,
+            "项目记忆读取已关闭，请重新核对交付依赖"
+        );
+        runtime
+            .project_memory
+            .recall_for_delivery(&user_text, false, &required_notes)?
+    };
     let mut memory_trace = crate::project_memory::MemoryTrace::from_context(&memory);
     if !memory.is_null() {
         turn_prompt.set_section("project_memory", memory.to_string());

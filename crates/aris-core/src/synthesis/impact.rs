@@ -2,6 +2,16 @@
 //! dispatch from the validated graph. The UI never supplies paths or roles.
 use super::*;
 use crate::harness::{admin_workers, validate_graph};
+use crate::project_memory::ReferenceKey;
+mod memory;
+pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
+
+pub(super) fn reference_keys(snapshot: &Snapshot) -> Vec<ReferenceKey> {
+    memory::baseline(&snapshot.memory_references)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Impact {
@@ -35,6 +45,16 @@ pub struct Reason {
     pub before: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
+    #[serde(skip)]
+    pub(crate) target: Option<ReferenceKey>,
 }
 
 impl Reason {
@@ -70,6 +90,11 @@ impl Lane {
             }
         }
         let mut changes = Vec::new();
+        if self.reasons.iter().any(|r| r.target.is_some()) {
+            changes.push(
+                "项目记忆已更新，请核对本轮 project_memory 中 recheck_versions 所指的条目".into(),
+            );
+        }
         if !ids.is_empty() {
             changes.push(format!("上游交付更新（{}）", ids.join("、")));
         }
@@ -364,13 +389,17 @@ fn blocked(runtime: &Runtime, team: &Team, lanes: &[Lane]) -> Result<Option<Stri
         }
     }
     for lane in lanes.iter().filter(|l| l.status == "affected") {
-        if runtime
-            .sessions
-            .get_or_load(&lane.session_id)?
-            .read()
-            .pending_mcp
-            .is_some()
-        {
+        let waiting = if let Some(session) = runtime.sessions.get(&lane.session_id) {
+            session.read().pending_mcp.is_some()
+        } else {
+            runtime
+                .sessions
+                .durable_snapshot(&lane.session_id)?
+                .context("未找到待更新的角色会话")?
+                .pending_mcp
+                .is_some()
+        };
+        if waiting {
             return Ok(Some("请先在原会话补齐待确认的信息".into()));
         }
     }
@@ -378,18 +407,39 @@ fn blocked(runtime: &Runtime, team: &Team, lanes: &[Lane]) -> Result<Option<Stri
 }
 
 pub(crate) fn preview(runtime: &Runtime, team: &Team) -> Result<Impact> {
+    preview_for(runtime, team, None)?
+        .0
+        .context("无法核对交付依赖")
+}
+
+fn preview_for(
+    runtime: &Runtime,
+    team: &Team,
+    focus: Option<&str>,
+) -> Result<(Option<Impact>, bool)> {
     validate_graph(&team.agents)?;
+    let mut incomplete = false;
     let mut snapshots = HashMap::new();
     let mut receipts = Vec::new();
     for agent in admin_workers(team) {
         if let Ok(Some((snapshot, digest))) = reuse::verified_receipt(runtime, team, agent) {
             receipts.push(digest);
             snapshots.insert(agent.id.as_str(), snapshot);
+        } else if agent.status == "completed" {
+            incomplete = true;
         }
+    }
+    if focus.is_some_and(|id| {
+        !snapshots
+            .values()
+            .any(|s| s.memory_references.iter().any(|r| r.id == id))
+    }) {
+        return Ok((None, incomplete));
     }
     let mut lanes = admin_workers(team)
         .map(|a| inspect(runtime, team, a, &snapshots))
         .collect::<Result<Vec<_>>>()?;
+    let memory_versions = memory::annotate(runtime, &snapshots, &mut lanes);
     let waves = propagate(&mut lanes)?;
     let mut impact = Impact {
         workspace: runtime.workspace_root.to_string_lossy().into_owned(),
@@ -418,6 +468,7 @@ pub(crate) fn preview(runtime: &Runtime, team: &Team) -> Result<Impact> {
     // A preview is local to this workspace, team, role/model set and evidence.
     impact.revision = hash(&serde_json::to_vec(&(
         &impact,
+        memory_versions,
         profiles,
         receipts,
         &team.status,
@@ -430,5 +481,5 @@ pub(crate) fn preview(runtime: &Runtime, team: &Team) -> Result<Impact> {
         team.events.len(),
         team.events.last(),
     ))?);
-    Ok(impact)
+    Ok((Some(impact), incomplete))
 }

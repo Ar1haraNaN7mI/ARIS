@@ -53,6 +53,14 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/memoryImpact" => {
+            let id = string(params, "id")?.to_owned();
+            let report = tokio::task::spawn_blocking(move || {
+                aris_core::synthesis::impact::memory_impact(&runtime, &id)
+            })
+            .await??;
+            serde_json::to_value(report)?
+        }
         "teams/impact" => {
             let id = string(params, "id")?.to_owned();
             let impact =

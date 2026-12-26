@@ -2,14 +2,14 @@
 //! in recall. Append + sync a revision under notes.lock, then publish its head
 //! and the current value with one atomic rename. A failed publish leaves an
 //! invisible tail which the next writer replaces, never a phantom revision.
-use super::{current, sensitive, Actor, Entry, ProjectMemory};
+use super::{current, sensitive, Actor, Entry, Kind, ProjectMemory, ReferenceKey};
 use crate::settings::atomic_write;
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::PathBuf,
@@ -52,6 +52,16 @@ struct Catalog {
     heads: BTreeMap<String, Head>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_purge: Option<String>,
+}
+
+/// Version identities only. Old titles and bodies stay inside the locked
+/// comparison and never enter a team ledger, cache key or refresh event.
+#[derive(Debug, Default)]
+pub(crate) struct DeliveryVersion {
+    pub version: Option<u64>,
+    pub current_version: Option<u64>,
+    pub target: Option<ReferenceKey>,
+    pub change: Option<&'static str>,
 }
 
 impl Catalog {
@@ -115,6 +125,108 @@ impl ProjectMemory {
 
     pub fn list(&self) -> Result<Vec<Entry>> {
         Ok(self.catalog()?.entries)
+    }
+
+    pub(crate) fn delivery_head(&self, id: &str) -> Result<(u64, DateTime<Utc>, bool)> {
+        let state = self.catalog()?;
+        if let Some(head) = state.heads.get(id) {
+            return Ok((head.version, head.updated_at, head.deleted));
+        }
+        let note = state
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .context("当前项目未找到这条记忆")?;
+        Ok((1, note.updated_at, false))
+    }
+
+    /// Compare one batch against a single committed catalog. A rollback can
+    /// restore the exact input under a newer revision. Avoid replaying work
+    /// in that case, and never infer identity from a matching title alone.
+    pub(crate) fn delivery_versions(
+        &self,
+        keys: &[ReferenceKey],
+    ) -> Result<HashMap<ReferenceKey, DeliveryVersion>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let (_lock, state) = self.locked_catalog()?;
+        let review = self.checked_review(&state.entries)?;
+        let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let mut merged = HashMap::new();
+        let mut expired = HashSet::new();
+        let mut conflicts = HashSet::new();
+        for issue in review.issues {
+            match issue.kind {
+                Kind::Merged => {
+                    if let Some(target) = issue.related_id {
+                        merged.insert(issue.entry_id, target);
+                    }
+                }
+                Kind::Expired => {
+                    expired.insert(issue.entry_id);
+                }
+                Kind::Conflict => {
+                    conflicts.insert(issue.entry_id);
+                    conflicts.extend(issue.related_id);
+                }
+                Kind::Duplicate => (),
+            }
+        }
+        let mut logs = HashMap::new();
+        let mut result = HashMap::new();
+        for key in keys {
+            if result.contains_key(key) {
+                continue;
+            }
+            let id = key.id.as_str();
+            let head = state.heads.get(id);
+            let version = head.map_or(1, |h| h.version);
+            let mut item = DeliveryVersion::default();
+            let current = live.get(id).copied();
+            let historical = if current.is_some_and(|entry| entry.updated_at == key.updated_at) {
+                item.version = Some(version);
+                current
+            } else if head.is_some() {
+                let log = logs
+                    .entry(id)
+                    .or_insert_with(|| self.revisions(id, &state).ok());
+                let row = log.as_ref().and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r.action != "deleted" && r.entry.updated_at == key.updated_at)
+                });
+                item.version = row.map(|r| r.version);
+                row.map(|r| &r.entry)
+            } else {
+                None
+            };
+            let target_id = merged.get(id).map_or(id, String::as_str);
+            if head.is_some_and(|h| h.deleted) {
+                item.current_version = Some(version);
+                item.change = Some("memory_deleted");
+            } else if let (Some(previous), Some(target)) = (historical, live.get(target_id)) {
+                item.current_version = Some(state.heads.get(target_id).map_or(1, |h| h.version));
+                item.target = Some(ReferenceKey {
+                    id: target.id.clone(),
+                    updated_at: target.updated_at,
+                });
+                item.change = if conflicts.contains(id) || conflicts.contains(target_id) {
+                    Some("memory_conflict")
+                } else if expired.contains(id) || expired.contains(target_id) {
+                    Some("memory_expired")
+                } else if target_id != id {
+                    Some("memory_merged")
+                } else if previous.title != target.title || previous.content != target.content {
+                    Some("memory_updated")
+                } else {
+                    None
+                };
+            } else {
+                item.change = Some("memory_unavailable");
+            }
+            result.insert(key.clone(), item);
+        }
+        Ok(result)
     }
 
     /// Resolve a batch under the same project lock. Most references point at

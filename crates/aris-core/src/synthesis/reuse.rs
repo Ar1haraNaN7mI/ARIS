@@ -1,7 +1,6 @@
 //! Cross-team reuse has a stricter contract than viewing a historical delivery.
 //! A stale retained publication remains readable in its original conversation.
 use super::*;
-use crate::project_memory::{Kind, MemoryReference};
 use aris_protocol::RunState;
 
 /// Public HTTP references only. Signed links and session-bearing URLs are
@@ -87,7 +86,7 @@ pub(super) fn verified_receipt(
         return Ok(None);
     }
     let bytes = fs::read(latest)?;
-    let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+    let mut snapshot: Snapshot = serde_json::from_slice(&bytes)?;
     let source = &snapshot.owner;
     if snapshot.team_id != team.id
         || source.agent_id != agent.id
@@ -130,66 +129,25 @@ pub(super) fn verified_receipt(
     {
         return Ok(None);
     }
-    Ok(Some((snapshot, digest)))
-}
-
-fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
-    let Some((mut snapshot, _)) = verified_receipt(runtime, team, agent)? else {
-        return Ok(None);
-    };
-    let source = &snapshot.owner;
-    // File publications don't have chat citations on the public delivery.
-    // Consult the exact turn's recorded references for invalidation only.
-    if !source.artifacts.is_empty() {
-        let inspect = |session: &Session| {
-            session.events.iter().rev().find_map(|event| match event {
-                SessionEvent::MemoryTrace {
-                    turn_id,
-                    assistant_id,
-                    references,
-                    ..
-                } if turn_id == &source.turn_id && assistant_id == &source.event_id => {
-                    Some(references.clone())
-                }
-                _ => None,
-            })
-        };
-        let refs = if let Some(chat) = runtime.sessions.get(&source.session_id) {
-            inspect(&chat.read())
+    // Older file deliveries have no stored turn metadata. Recover only the
+    // trace bound to this publication, never another answer in that session.
+    if !source.artifacts.is_empty() && snapshot.memory_references.is_empty() {
+        snapshot.memory_references = if let Some(chat) = runtime.sessions.get(&source.session_id) {
+            answer_references(&chat.read(), source)
         } else {
             runtime
                 .sessions
                 .durable_snapshot(&source.session_id)?
                 .as_ref()
-                .and_then(inspect)
+                .map(|chat| answer_references(chat, source))
+                .unwrap_or_default()
         };
-        if let Some(refs) = refs {
-            snapshot.memory_references.extend(refs);
-        }
     }
-    Ok(Some(snapshot))
+    Ok(Some((snapshot, digest)))
 }
 
-fn references_current(runtime: &Runtime, references: &[MemoryReference]) -> Result<bool> {
-    if references.is_empty() {
-        return Ok(true);
-    }
-    let (notes, review) = runtime.project_memory.review_snapshot()?;
-    let mut current: HashMap<_, _> = notes
-        .into_iter()
-        .map(|note| (note.id, note.updated_at))
-        .collect();
-    for issue in review.issues {
-        if matches!(issue.kind, Kind::Expired | Kind::Conflict) {
-            current.remove(&issue.entry_id);
-            if let Some(other) = issue.related_id {
-                current.remove(&other);
-            }
-        }
-    }
-    Ok(references
-        .iter()
-        .all(|r| current.get(&r.id) == Some(&r.updated_at)))
+fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
+    Ok(verified_receipt(runtime, team, agent)?.map(|(snapshot, _)| snapshot))
 }
 
 /// Only the owner publication crosses the team boundary. Dependencies supply
@@ -225,6 +183,9 @@ pub(crate) fn reusable_result(
     if dependencies.len() != snapshot.sources.len() {
         return Ok(None);
     }
+    // Resolve the effective input per publishing turn. One worker seeing a
+    // newer version does not cancel another worker's old citation.
+    let mut keys = impact::reference_keys(&snapshot);
     for dep in dependencies {
         let Some(recorded) = snapshot.sources.iter().find(|s| s.agent_id == dep.id) else {
             return Ok(None);
@@ -247,9 +208,14 @@ pub(crate) fn reusable_result(
         {
             return Ok(None);
         }
-        snapshot.memory_references.extend(prior.memory_references);
+        keys.extend(impact::reference_keys(&prior));
     }
-    if !references_current(runtime, &snapshot.memory_references)? {
+    if runtime
+        .project_memory
+        .delivery_versions(&keys)?
+        .values()
+        .any(|state| state.change.is_some())
+    {
         return Ok(None);
     }
     let mut links = vec![];

@@ -19,6 +19,10 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/list" => project_memory_snapshot(runtime),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
+        "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
+            let report = aris_core::synthesis::impact::memory_impact(runtime,id).map_err(internal)?;
+            serde_json::to_value(report).map_err(internal)
+        }),
         "projectMemory/impact" => required_string(params, "id").and_then(|id| {
             let report = runtime.project_memory.impact(
                 id, &runtime.sessions, &runtime.workspace_outer,
@@ -705,6 +709,32 @@ mod tests {
         ] {
             assert!(fixture.call(method, json!({})).is_err(), "{method}");
         }
+    }
+
+    #[tokio::test]
+    async fn delivery_impact_uses_the_host_project_and_the_same_timestamps_as_history() {
+        let f = Fixture::new();
+        let rt = f.runtime();
+        let saved = rt
+            .project_memory
+            .save("项目用词", "年度合并报告", None)
+            .unwrap();
+        let params = json!({"id":saved.id,"workspace":rt.outer_home,"team_id":"outside"});
+        let ui = f.call("projectMemory/deliveries", params.clone()).unwrap();
+        let cli = crate::team_service::dispatch(rt.clone(), "teams/memoryImpact", &params)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ui, cli);
+        assert_eq!(ui["id"], saved.id);
+        assert_eq!(ui["workspace"], json!(rt.workspace_root));
+        assert_eq!(ui["latest_updated_at"], json!(saved.updated_at));
+        assert_eq!(ui["teams"], json!([]));
+        assert!(!ui.to_string().contains("年度合并报告"));
+        assert!(f
+            .call("projectMemory/deliveries", json!({"id":"missing"}))
+            .is_err());
+        assert!(f.call("projectMemory/deliveries", json!({})).is_err());
     }
 
     #[tokio::test]

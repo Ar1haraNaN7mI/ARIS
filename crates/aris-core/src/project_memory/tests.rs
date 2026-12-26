@@ -19,6 +19,54 @@ fn automatic(store: &ProjectMemory, title: &str, content: &str) -> Entry {
 }
 
 #[test]
+fn delivery_comparison_follows_reviewed_merges_and_respects_both_sides_of_a_conflict() {
+    let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+    let store = &fixture.runtime.project_memory;
+    let key = |e: &Entry| ReferenceKey {
+        id: e.id.clone(),
+        updated_at: e.updated_at,
+    };
+    let official = store.save("品牌主色", "天青色", None).unwrap();
+    let alias = automatic(store, "品牌主色：", "天青色");
+    let count = store.save("重试次数", "3", None).unwrap();
+    let conflict = automatic(store, "重试次数:", "5");
+    let past = automatic(store, "临时优惠", "有效至 2010-01-01");
+    let old = store.list().unwrap();
+    let keys = old.iter().map(key).collect::<Vec<_>>();
+    assert!(store
+        .delivery_versions(&keys)
+        .unwrap()
+        .values()
+        .all(|v| v.change.is_none()));
+    store.organize("review", vec![]).unwrap();
+    let compared = store.delivery_versions(&keys).unwrap();
+    assert_eq!(compared[&key(&alias)].change, Some("memory_merged"));
+    assert_eq!(compared[&key(&alias)].target, Some(key(&official)));
+    assert_eq!(compared[&key(&official)].change, None);
+    assert_eq!(compared[&key(&count)].change, Some("memory_conflict"));
+    assert_eq!(compared[&key(&conflict)].change, Some("memory_conflict"));
+    assert_eq!(compared[&key(&past)].change, Some("memory_expired"));
+    for note in [&alias, &count, &conflict, &past] {
+        assert!(store.recall_for_delivery("", false, &[key(note)]).is_err());
+    }
+    let context = store
+        .recall_for_delivery("", false, &[key(&official)])
+        .unwrap();
+    assert_eq!(context["recheck_versions"], json!([key(&official)]));
+    assert_eq!(store.list().unwrap(), old);
+    store
+        .save(
+            &official.title,
+            "深蓝色",
+            Some((&official.id, &official.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    assert!(store
+        .recall_for_delivery("", false, &[key(&official)])
+        .is_err());
+}
+
+#[test]
 fn merging_is_a_reversible_view_and_user_confirmation_freezes_an_automatic_note() {
     let fixture = RuntimeFixture::new(SessionSettings::default(), true);
     let store = &fixture.runtime.project_memory;

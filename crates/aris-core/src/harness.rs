@@ -312,6 +312,7 @@ pub struct TeamSpec {
 struct ActiveTeam {
     wakeup: Arc<Notify>,
     handles: HashMap<String, AgentHandle>,
+    refresh_notes: HashMap<String, Vec<crate::project_memory::ReferenceKey>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -389,6 +390,26 @@ impl TeamStore {
         }
         Ok(team)
     }
+    pub(crate) fn project_ledger(&self, id: &str) -> Result<Option<Team>> {
+        match self.read(id) {
+            Ok(team) => Ok(Some(team)),
+            Err(err) if err.is::<ForeignTeam>() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn refresh_notes(
+        &self,
+        team: &str,
+        agent: &str,
+    ) -> Vec<crate::project_memory::ReferenceKey> {
+        self.active_runs
+            .lock()
+            .get_mut(team)
+            .and_then(|active| active.refresh_notes.remove(agent))
+            .unwrap_or_default()
+    }
+
     fn ensure_workspace(&self, runtime: &Runtime, team: &Team) -> Result<()> {
         let foreign = |sid: &str| foreign_team_session(&runtime.sessions, &self.workspace, sid);
         if team.admin.as_ref().is_some_and(|a| foreign(&a.session_id))
@@ -1723,6 +1744,7 @@ impl TeamStore {
                 &runtime.outer_home,
             )?;
         }
+        let mut active = ActiveTeam::default();
         let team = self.mutate(id, |team| {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
@@ -1763,6 +1785,15 @@ impl TeamStore {
             );
             if let Some(lanes) = refresh {
                 for lane in lanes {
+                    let mut keys = Vec::new();
+                    for key in lane.reasons.iter().filter_map(|r| r.target.as_ref()) {
+                        if !keys.contains(key) {
+                            keys.push(key.clone());
+                        }
+                    }
+                    if !keys.is_empty() {
+                        active.refresh_notes.insert(lane.agent_id.clone(), keys);
+                    }
                     Self::event(
                         team,
                         Some(&lane.agent_id),
@@ -1781,7 +1812,6 @@ impl TeamStore {
             }
             Ok(())
         })?;
-        let active = ActiveTeam::default();
         let wakeup = active.wakeup.clone();
         self.active_runs.lock().insert(id.into(), active);
         let store = self.clone();

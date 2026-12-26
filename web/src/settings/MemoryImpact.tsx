@@ -5,6 +5,7 @@ import {
 import { errorText, rpc } from "../api";
 import type { Destination } from "../ProjectSidebar";
 import { MemoryNavigation } from "./MemoryNavigation";
+import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import type { Entry } from "./ProjectMemory";
 import "./memory-impact.css";
@@ -27,7 +28,7 @@ type Impact = {
 };
 type Props = {
   token: string; workspace: string; current: Pick<Entry, "id" | "updated_at">; version?: number;
-  hint?: string; dirty?: boolean; busy: boolean; onRefresh: () => void;
+  hint?: string; dirty?: boolean; busy: boolean; onRefresh: () => void; deliveriesVisible?: boolean;
 };
 const evidence = { all: "全部记录", active: "本机执行中", delivery: "最终稿", cited: "明确引用", searched: "检索命中", provided: "系统提供" };
 type Filter = keyof typeof evidence;
@@ -277,6 +278,8 @@ function Disclosure(props: Props) {
       {!open && hint && <span>{hint}</span>}
     </button>
     {open && <div className="mi-detail" aria-busy={loading}>
+      {!props.deliveriesVisible && <MemoryDeliveries token={token} workspace={workspace}
+        current={current} busy={props.busy} dirty={dirty} onRefresh={onRefresh} />}
       {loading && <span role="status">正在查找本项目的记录…</span>}
       {stale && <div className="pm-error" role="alert">这条记忆已变化，请刷新后核对版本。
         <button type="button" className="sc-button" disabled={locked} onClick={onRefresh}>刷新记忆</button></div>}

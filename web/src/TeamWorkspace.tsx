@@ -1,6 +1,6 @@
 import { composerDraftKey, lastConversation, readDraft, rememberConversation } from "./workspaceConversations";
 import { ProjectSidebar, type ProjectNavigation, type Destination } from "./ProjectSidebar";
-import { resolveMemoryTunnel } from "./settings/MemoryNavigation";
+import { matchesDeliveryRoles, resolveMemoryTunnel } from "./settings/MemoryNavigation";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
@@ -123,6 +123,12 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     const saved = last && state.teams.find((item) => item.id === last.team);
     if (saved?.archived) { setLocalError("来源会话已归档，请先在项目侧栏恢复会话。"); return; }
     if (last && saved) {
+      const dependencies = initialOrigin?.dependencies;
+      if (dependencies && !matchesDeliveryRoles(dependencies, project,
+        workerAgents(saved).map(({ id, session_id }) => ({ agent_id: id, session_id })))) {
+        setLocalError("交付对应的角色会话已变化，请从项目记忆重新核对。");
+        return;
+      }
       const members = conversationAgents(saved);
       // A role ID can be reused after a roster change. Only open the lane
       // that owns the original session, including a standalone administrator.
@@ -136,7 +142,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       state.select(saved.id);
       setMode("team");
       setSelection(lane);
-      if (initialTeam && (initialOrigin?.tunnel || initialOrigin?.message)) {
+      if (initialTeam && dependencies) {
+        setDetails(true);
+      } else if (initialTeam && (initialOrigin?.tunnel || initialOrigin?.message)) {
         const source = resolveMemoryTunnel(saved, { kind: "team", id: initialTeam, origin: initialOrigin });
         if (source) {
           setChannel({ ...source, team: initialTeam, project });

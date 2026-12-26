@@ -1770,6 +1770,400 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
     server.abort();
 }
 
+mod memory_delivery_refresh {
+    use super::*;
+    use crate::project_memory::{Actor, Entry, SEARCH};
+    use crate::synthesis::{impact::memory_impact, DeliveryKind};
+
+    const TITLE: &str = "计费口径";
+    const ORIGINAL: &str = "内部规则甲按签收日结算";
+    const EDIT: &str = "内部规则乙按出库日结算";
+    const LATEST: &str = "内部规则丙按送达日结算";
+
+    fn setup(rt: &Runtime) -> Entry {
+        // The loopback server receives only worker requests, never a reviewer turn.
+        rt.update_settings(crate::SettingsPatch {
+            memory_generate: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        rt.project_memory.save(TITLE, ORIGINAL, None).unwrap()
+    }
+
+    fn edit(rt: &Runtime, previous: &Entry, content: &str) -> Entry {
+        rt.project_memory
+            .save(
+                TITLE,
+                content,
+                Some((&previous.id, &previous.updated_at.to_rfc3339())),
+            )
+            .unwrap()
+    }
+
+    fn role(id: &str, parents: &[&str], kind: DeliveryKind) -> TeamAgent {
+        let mut a = worker(id, parents);
+        a.delivery = Some(kind);
+        a
+    }
+
+    fn start(rt: &Arc<Runtime>, agents: Vec<TeamAgent>) -> String {
+        let team = rt
+            .teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: "April freight".into(),
+                    goal: "Review Aurora quarterly shipments.".into(),
+                    agents,
+                    files: vec![],
+                },
+            )
+            .unwrap();
+        rt.teams.start(rt.clone(), &team.id).unwrap();
+        team.id
+    }
+
+    async fn published(rt: &Arc<Runtime>, rx: &mut mpsc::Receiver<Request>) -> Team {
+        let id = start(
+            rt,
+            vec![
+                role("a", &[], DeliveryKind::Supporting),
+                role("b", &["a"], DeliveryKind::Final),
+                role("d", &[], DeliveryKind::Independent),
+            ],
+        );
+        let mut expected = HashSet::from(["a", "b", "d"]);
+        while !expected.is_empty() {
+            let req = request(rx).await;
+            let packet = worker_packet(&req);
+            let worker = packet["agent_id"].as_str().unwrap();
+            assert!(expected.remove(worker));
+            assert!(req.body["messages"].to_string().contains(ORIGINAL));
+            let answer = match worker {
+                "a" => "运费已复核。【记忆：计费口径】",
+                "b" => "本季运费核算已完成。",
+                "d" => "仓库地址未变。",
+                _ => unreachable!(),
+            };
+            req.reply.send(answer.into()).unwrap();
+        }
+        let done = settled(rt, &id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        done
+    }
+
+    #[tokio::test]
+    async fn a_citation_refreshes_the_dependency_chain_with_the_exact_current_note() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let team = published(rt, &mut rx).await;
+        let id = &team.id;
+        let changed = edit(rt, &note, EDIT);
+        let first = rt.teams.delivery_impact(rt, id).unwrap();
+        assert_eq!(first.waves, vec![vec!["a"], vec!["b"]]);
+        let citing = first.lanes.iter().find(|a| a.agent_id == "a").unwrap();
+        assert!(citing.reasons.iter().any(|r| r.kind == "memory_updated"
+            && r.memory_id.as_deref() == Some(note.id.as_str())
+            && r.relation.as_deref() == Some("cited")
+            && r.version == Some(1)
+            && r.current_version == Some(2)));
+        let independent = first.lanes.iter().find(|a| a.agent_id == "d").unwrap();
+        assert_eq!(independent.status, "current");
+        assert!(independent
+            .reasons
+            .iter()
+            .any(|r| r.kind == "memory_provided" && r.relation.as_deref() == Some("provided")));
+        let report = memory_impact(rt, &note.id).unwrap();
+        let affected = report.teams.iter().find(|t| t.team_id == *id).unwrap();
+        for (worker, relation, status) in [
+            ("a", "cited", "affected"),
+            ("b", "downstream", "affected"),
+            ("d", "provided", "review"),
+        ] {
+            let lane = affected
+                .lanes
+                .iter()
+                .find(|a| a.agent_id == worker)
+                .unwrap();
+            assert_eq!(lane.relation, relation);
+            assert_eq!(lane.status, status);
+        }
+        let latest = edit(rt, &changed, LATEST);
+        let updated = rt.teams.delivery_impact(rt, id).unwrap();
+        assert_ne!(updated.revision, first.revision);
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), id, &first.revision)
+            .is_err());
+        assert_eq!(json!(rt.teams.read(id).unwrap()), json!(team));
+        assert!(rx.try_recv().is_err());
+
+        // Push this note outside the normal top twelve and check the actual
+        // outgoing request, not just the dependency preflight.
+        for index in 0..14 {
+            rt.project_memory
+                .save(
+                    &format!("Aurora quarterly shipments analyst role {index}"),
+                    "Archive record",
+                    None,
+                )
+                .unwrap();
+        }
+        assert!(!rt.project_context(&team.goal).to_string().contains(LATEST));
+        let preview = rt.teams.delivery_impact(rt, id).unwrap();
+        assert_eq!(preview.waves, vec![vec!["a"], vec!["b"]]);
+        rt.teams
+            .refresh_affected(rt.clone(), id, &preview.revision)
+            .unwrap();
+        let a = request(&mut rx).await;
+        assert_eq!(worker_packet(&a)["agent_id"], "a");
+        let messages = a.body["messages"].to_string();
+        assert!(messages.contains(&latest.content));
+        assert!(!messages.contains(ORIGINAL) && !messages.contains(EDIT));
+        a.reply
+            .send("运费已重新核算。【记忆：计费口径】".into())
+            .unwrap();
+        let b = request(&mut rx).await;
+        let packet = worker_packet(&b);
+        assert_eq!(packet["agent_id"], "b");
+        assert_eq!(
+            packet["source_deliveries"][0]["text"],
+            "运费已重新核算。【记忆：计费口径】"
+        );
+        b.reply.send("本季运费已更新。".into()).unwrap();
+        let done = settled(rt, id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        let log = json!([first, report, preview, done.events]).to_string();
+        for body in [ORIGINAL, EDIT, LATEST] {
+            assert!(!log.contains(body));
+        }
+        let session = rt
+            .sessions
+            .durable_snapshot(&citing.session_id)
+            .unwrap()
+            .unwrap();
+        let latest_refs = session
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                crate::SessionEvent::MemoryTrace { references, .. } => Some(references),
+                _ => None,
+            })
+            .unwrap();
+        assert!(latest_refs.iter().any(|r| r.id == note.id
+            && r.updated_at == latest.updated_at
+            && r.provided
+            && r.cited));
+        assert!(rt.teams.delivery_impact(rt, id).unwrap().waves.is_empty());
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn memory_scan_separates_same_named_teams_and_leaves_archived_ledgers_untouched() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let archived = published(rt, &mut rx).await;
+        rt.teams
+            .edit_conversation(
+                rt,
+                &archived.id,
+                crate::projects::ConversationEdit::Archive(true),
+            )
+            .unwrap();
+        let current = published(rt, &mut rx).await;
+        edit(rt, &note, EDIT);
+        let archive_before = rt.teams.read(&archived.id).unwrap();
+        let report = memory_impact(rt, &note.id).unwrap();
+        assert_eq!(report.teams.len(), 2);
+        assert!(!report.incomplete);
+        assert_eq!(report.teams[0].team_id, current.id);
+        assert_eq!(report.teams[1].team_id, archived.id);
+        assert!(report.teams[1].archived && report.teams[1].blocked.is_some());
+        assert_ne!(
+            report.teams[0].lanes[0].session_id,
+            report.teams[1].lanes[0].session_id
+        );
+        let preview = rt.teams.delivery_impact(rt, &archived.id).unwrap();
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &archived.id, &preview.revision)
+            .is_err());
+        assert_eq!(
+            json!(archive_before),
+            json!(rt.teams.read(&archived.id).unwrap())
+        );
+        let broken = rt.workspace_outer.join("teams").join(new_id());
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("team.json"), b"invalid").unwrap();
+        let partial = memory_impact(rt, &note.id).unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(json!(partial.teams), json!(report.teams));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn rollback_to_the_original_content_clears_work_and_deletion_never_wakes_a_worker() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let team = published(rt, &mut rx).await;
+        let changed = edit(rt, &note, EDIT);
+        let before = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert!(!before.waves.is_empty());
+        rt.update_settings(crate::SettingsPatch {
+            memory_inject: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        let disabled = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert!(disabled.waves.is_empty());
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &team.id, &before.revision)
+            .is_err());
+        rt.update_settings(crate::SettingsPatch {
+            memory_inject: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let restored = rt
+            .project_memory
+            .rollback(
+                &note.id,
+                1,
+                &changed.updated_at.to_rfc3339(),
+                Actor::user("panel"),
+            )
+            .unwrap();
+        assert_ne!(restored.updated_at, note.updated_at);
+        assert_eq!(restored.content, ORIGINAL);
+        assert!(memory_impact(rt, &note.id).unwrap().teams.is_empty());
+        let writer = team.agents.iter().find(|a| a.id == "b").unwrap();
+        assert!(crate::synthesis::reusable_result(rt, &team, writer)
+            .unwrap()
+            .is_some());
+        assert!(rt
+            .teams
+            .delivery_impact(rt, &team.id)
+            .unwrap()
+            .waves
+            .is_empty());
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &team.id, &before.revision)
+            .is_err());
+        rt.project_memory
+            .delete(&note.id, &restored.updated_at.to_rfc3339())
+            .unwrap();
+        let deleted = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert!(deleted.lanes.iter().any(|a| a.agent_id == "a"
+            && a.status == "unverified"
+            && a.reasons
+                .iter()
+                .any(|r| r.kind == "memory_deleted"
+                    && r.memory_id.as_deref() == Some(note.id.as_str()))));
+        assert!(deleted.waves.is_empty());
+        assert!(rt
+            .teams
+            .refresh_affected(rt.clone(), &team.id, &deleted.revision)
+            .is_err());
+        assert!(!json!(deleted).to_string().contains(ORIGINAL));
+        assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(team));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn file_backed_delivery_tracks_search_separately_from_public_citations() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        rt.settings.write().approval = crate::ApprovalPolicy::Never;
+        file_tools(rt);
+        let mut writer = role("writer", &[], DeliveryKind::Final);
+        writer.files = vec!["freight.md".into()];
+        let id = start(rt, vec![writer]);
+        worker_tool_reply(
+            request(&mut rx).await,
+            "lookup",
+            SEARCH,
+            json!({"query":TITLE}),
+        );
+        let write = request(&mut rx).await;
+        assert!(write.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["tool_call_id"] == "lookup" && m["content"].to_string().contains(ORIGINAL)));
+        worker_tool_reply(
+            write,
+            "publish",
+            "write_file",
+            json!({"path":"freight.md","content":"本季共完成 14 次配送。"}),
+        );
+        request(&mut rx)
+            .await
+            .reply
+            .send("已提交本季报告。".into())
+            .unwrap();
+        let team = settled(rt, &id).await;
+        assert_eq!(team.status, "completed", "{:?}", team.events);
+        let delivery = crate::synthesis::deliverable(rt, &team).unwrap().unwrap();
+        assert_eq!(delivery.artifacts[0].path, "freight.md");
+        assert!(delivery.memory_references.is_empty());
+        edit(rt, &note, EDIT);
+        let preview = rt.teams.delivery_impact(rt, &id).unwrap();
+        assert_eq!(preview.waves, vec![vec!["writer"]]);
+        let lane = &preview.lanes[0];
+        assert!(lane
+            .reasons
+            .iter()
+            .any(|r| r.kind == "memory_updated" && r.relation.as_deref() == Some("searched")));
+        let report = memory_impact(rt, &note.id).unwrap();
+        assert!(report.teams.iter().any(|t| t.team_id == id
+            && t.lanes.iter().any(|a| a.agent_id == "writer"
+                && a.relation == "searched"
+                && a.version == Some(1))));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_already_synced_search_does_not_keep_an_old_version_in_the_refresh_plan() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let id = start(rt, vec![role("a", &[], DeliveryKind::Independent)]);
+        worker_tool_reply(
+            request(&mut rx).await,
+            "before",
+            SEARCH,
+            json!({"query":TITLE}),
+        );
+        let pending = request(&mut rx).await;
+        assert!(pending.body["messages"].to_string().contains(ORIGINAL));
+        edit(rt, &note, EDIT);
+        worker_tool_reply(pending, "after", SEARCH, json!({"query":TITLE}));
+        let latest = request(&mut rx).await;
+        let body = latest.body["messages"].to_string();
+        assert!(body.contains(EDIT) && !body.contains(ORIGINAL));
+        latest
+            .reply
+            .send("按更新后的规则完成核算。".into())
+            .unwrap();
+        let done = settled(rt, &id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        assert!(rt.teams.delivery_impact(rt, &id).unwrap().waves.is_empty());
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+}
+
 mod delivery_refresh {
     use super::*;
     use crate::synthesis::DeliveryKind::{self, Final, Independent, Supporting};

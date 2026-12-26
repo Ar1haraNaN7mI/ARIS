@@ -26,6 +26,7 @@ pub mod impact;
 mod live;
 mod origin;
 pub use evidence::CollaborationEvidence;
+pub(crate) use history::DeliveryVersion;
 pub use history::Revision;
 pub use live::ActiveTurn;
 pub use origin::Actor;

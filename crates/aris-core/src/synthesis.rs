@@ -81,7 +81,8 @@ pub struct Delivery {
 struct Snapshot {
     team_id: String,
     owner: DeliverySource,
-    // Display-only metadata. Never forward it in worker source packets.
+    // Exact turn metadata for local provenance, including file-producing turns.
+    // Never forward it in worker source packets or label it as a file citation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     memory_references: Vec<crate::project_memory::MemoryReference>,
     sources: Vec<DeliverySource>,
@@ -1451,7 +1452,7 @@ fn answer_references(
     session: &Session,
     owner: &DeliverySource,
 ) -> Vec<crate::project_memory::MemoryReference> {
-    if owner.text.is_empty() || !owner.artifacts.is_empty() || session.id != owner.session_id {
+    if owner.event_id.is_empty() || owner.text.is_empty() || session.id != owner.session_id {
         return vec![];
     }
     session
@@ -1644,12 +1645,16 @@ pub fn deliverable(runtime: &Runtime, team: &Team) -> Result<Option<Delivery>> {
         } else {
             String::new()
         },
+        memory_references: if snapshot.owner.artifacts.is_empty() {
+            snapshot.memory_references
+        } else {
+            vec![]
+        },
         artifacts: snapshot.owner.artifacts,
         sources: snapshot.sources,
         tunnel_ids,
         stale,
         snapshot_at: Some(snapshot.at),
-        memory_references: snapshot.memory_references,
     }))
 }
 

@@ -124,6 +124,9 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
     /// Find replies and retained chat deliveries that received this project's note
+    #[command(
+        after_help = "查看记忆变更后需要核对的团队交付，请运行 aris team memory-impact <MEMORY_ID>"
+    )]
     Impact {
         id: String,
         /// Restrict results to one recorded revision

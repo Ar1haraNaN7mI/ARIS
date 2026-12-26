@@ -1,10 +1,32 @@
-use aris_core::synthesis::impact::{Impact, Reason};
+use aris_core::synthesis::impact::{Impact, MemoryImpact, Reason};
 
 pub(crate) fn parse_revision(value: &str) -> Result<String, String> {
     if value.trim().is_empty() {
         return Err("请先运行 aris team impact 获取预览版本号".into());
     }
     Ok(value.trim().to_owned())
+}
+
+fn relation_label(relation: &str) -> &str {
+    match relation {
+        "cited" => "明确引用",
+        "searched" => "检索命中",
+        "provided" => "仅系统提供",
+        "downstream" => "下游依赖",
+        other => other,
+    }
+}
+
+fn status_label(status: &str) -> &str {
+    match status {
+        "current" => "已是最新",
+        "affected" => "待更新",
+        "review" => "待核对",
+        "unverified" => "依据待核实",
+        "unpublished" => "尚未交付",
+        "active" => "进行中",
+        other => other,
+    }
 }
 
 fn describe(reason: &Reason) -> String {
@@ -20,12 +42,71 @@ fn describe(reason: &Reason) -> String {
         "graph_changed" => "依赖关系已改变",
         "unpublished" => "尚未交付",
         "new_version" => "版本已更新，内容相同",
+        "memory_updated" => "项目记忆已更新",
+        "memory_deleted" => "项目记忆已删除",
+        "memory_conflict" => "项目记忆存在冲突",
+        "memory_expired" => "项目记忆已过期",
+        "memory_unavailable" => "项目记忆无法核实",
+        "memory_provided" => "项目记忆变动，需核对",
+        "memory_merged" => "项目记忆已合并",
         other => other,
     };
     let mut parts = vec![label];
     parts.extend(reason.source_id.as_deref());
     parts.extend(reason.path.as_deref());
+    parts.extend(reason.memory_id.as_deref());
+    parts.extend(reason.relation.as_deref().map(relation_label));
+    let version = match (reason.version, reason.current_version) {
+        (Some(from), Some(to)) if from != to => Some(format!("v{from} → v{to}")),
+        (Some(from), _) => Some(format!("v{from}")),
+        (None, Some(to)) => Some(format!("当前 v{to}")),
+        _ => None,
+    };
+    parts.extend(version.as_deref());
     parts.join(" · ")
+}
+
+pub(crate) fn render_memory(report: &MemoryImpact) -> String {
+    let state = if report.deleted {
+        "已删除"
+    } else {
+        "当前"
+    };
+    let mut lines = vec![
+        format!(
+            "项目记忆 {} · {state} v{}",
+            report.id, report.latest_version
+        ),
+        format!("项目  {}", report.workspace),
+    ];
+    if report.incomplete {
+        lines.push("部分记录无法读取，以下只列出可核对的交付。".into());
+    }
+    if report.teams.is_empty() {
+        lines.push("可查记录中没有需要更新或核对的团队交付。".into());
+    }
+    for team in &report.teams {
+        let archived = if team.archived { " · 已归档" } else { "" };
+        lines.push(format!("\n{} ({}){archived}", team.name, team.team_id));
+        if let Some(reason) = &team.blocked {
+            lines.push(format!("  暂时无法重跑 · {reason}"));
+        }
+        for lane in &team.lanes {
+            let version = lane.version.map(|v| format!(" v{v}")).unwrap_or_default();
+            lines.push(format!(
+                "  {} ({}) · {} · {}{version}",
+                lane.name,
+                lane.agent_id,
+                status_label(&lane.status),
+                relation_label(&lane.relation)
+            ));
+            if !lane.files.is_empty() {
+                lines.push(format!("    文件  {}", lane.files.join("、")));
+            }
+        }
+        lines.push(format!("  查看团队预览  aris team impact {}", team.team_id));
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn render(report: &Impact) -> String {
@@ -43,14 +124,7 @@ pub(crate) fn render(report: &Impact) -> String {
         lines.push(format!("第 {} 批  {}", index + 1, wave.join("、")));
     }
     for lane in &report.lanes {
-        let status = match lane.status.as_str() {
-            "current" => "已是最新",
-            "affected" => "受影响",
-            "unverified" => "待核对",
-            "unpublished" => "尚未交付",
-            "active" => "进行中",
-            other => other,
-        };
+        let status = status_label(&lane.status);
         lines.push(format!("\n{} · {status}", lane.agent_id));
         if !lane.depends_on.is_empty() {
             lines.push(format!("  依赖  {}", lane.depends_on.join("、")));
@@ -77,6 +151,90 @@ mod tests {
     use crate::{team_output::Format, Cli, Commands, TeamCmd};
     use clap::Parser;
     use serde_json::json;
+
+    #[test]
+    fn memory_impact_uses_the_complete_note_id_and_defaults_to_text() {
+        for json in [false, true] {
+            let mut args = vec!["aris", "team", "memory-impact", "note1"];
+            if json {
+                args.push("--json");
+            }
+            assert!(matches!(
+                Cli::try_parse_from(args).unwrap().command,
+                Some(Commands::Team {
+                    action: TeamCmd::MemoryImpact { id, json: flag }
+                }) if id == "note1" && flag == json
+            ));
+        }
+        assert!(Cli::try_parse_from(["aris", "team", "memory-impact"]).is_err());
+        assert!(Cli::try_parse_from([
+            "aris",
+            "team",
+            "memory-impact",
+            "note1",
+            "--revision",
+            "rev1"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn memory_report_distinguishes_exposure_from_evidence_and_downstream_deliveries() {
+        let mut report:MemoryImpact = serde_json::from_value(json!({
+            "workspace":"project", "id":"note1", "latest_version":4,
+            "latest_updated_at":"2026-12-27T01:40:30Z", "deleted":false, "incomplete":false,
+            "teams":[{"team_id":"team1","name":"运费复核","archived":false,"lanes":[
+                {"agent_id":"data","session_id":"s1","name":"数据员","files":["data.md"],"relation":"cited","version":2,"status":"affected"},
+                {"agent_id":"review","session_id":"s2","name":"复核员","files":[],"relation":"searched","version":3,"status":"affected"},
+                {"agent_id":"other","session_id":"s3","name":"美编","files":[],"relation":"provided","version":2,"status":"review"},
+                {"agent_id":"editor","session_id":"s4","name":"主笔","files":["final.md"],"relation":"downstream","status":"affected"}
+            ]},{"team_id":"team2","name":"存档","archived":true,"blocked":"请先恢复会话","lanes":[]}]
+        })).unwrap();
+        let text = render_memory(&report);
+        assert!(text.contains("项目记忆 note1 · 当前 v4"));
+        assert!(text.contains("数据员 (data) · 待更新 · 明确引用 v2"));
+        assert!(text.contains("复核员 (review) · 待更新 · 检索命中 v3"));
+        assert!(text.contains("美编 (other) · 待核对 · 仅系统提供 v2"));
+        assert!(text.contains("主笔 (editor) · 待更新 · 下游依赖\n    文件  final.md"));
+        assert!(text.contains("aris team impact team1"));
+        assert!(text.contains("存档 (team2) · 已归档"));
+        assert!(text.contains("请先恢复会话"));
+        assert!(!text.contains("refresh-affected"));
+
+        report.incomplete = true;
+        report.deleted = true;
+        report.teams.clear();
+        let empty = render_memory(&report);
+        assert!(empty.contains("已删除 v4"));
+        assert!(empty.contains("部分记录无法读取"));
+        assert!(empty.contains("可查记录中没有"));
+        assert!(!empty.contains("aris team impact"));
+    }
+
+    #[test]
+    fn preview_renders_only_memory_metadata_even_when_the_latest_version_is_unknown() {
+        let mut reason: Reason=serde_json::from_value(json!({
+            "kind":"memory_updated","memory_id":"note1","version":2,"current_version":4,"relation":"cited"
+        })).unwrap();
+        assert_eq!(
+            describe(&reason),
+            "项目记忆已更新 · note1 · 明确引用 · v2 → v4"
+        );
+        reason.current_version = None;
+        for (kind, label) in [
+            ("memory_deleted", "已删除"),
+            ("memory_unavailable", "无法核实"),
+            ("memory_conflict", "存在冲突"),
+            ("memory_expired", "已过期"),
+            ("memory_merged", "已合并"),
+            ("memory_provided", "需核对"),
+        ] {
+            reason.kind = kind.into();
+            let text = describe(&reason);
+            assert!(text.contains(label));
+            assert!(text.ends_with(" · v2"));
+        }
+    }
 
     #[test]
     fn impact_defaults_to_text_and_refresh_requires_the_preview_revision() {

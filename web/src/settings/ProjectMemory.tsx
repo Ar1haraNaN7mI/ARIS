@@ -5,6 +5,7 @@ import {
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
+import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
 import "./project-memory.css";
 
@@ -109,6 +110,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
   const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean }>();
   const request = useRef<AbortController | null>(null);
@@ -127,6 +129,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   function clearStatus() {
     setError("");
     setNotice("");
+    setRevised(undefined);
   }
   async function run(operation: Operation, action: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
@@ -183,6 +186,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       setExpanded(result.entry.id);
       setQuery("");
       setDraft(undefined);
+      if (draft.id && draft.id === result.entry.id && draft.updated_at !== result.entry.updated_at)
+        setRevised(result.entry);
       setNotice("已保存到当前项目");
     });
   }
@@ -243,6 +248,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
         <button type="button" className="sc-button" onClick={() => refresh()}>刷新列表</button>
       </div>}
       {notice && <p className="pm-notice" role="status">{notice}</p>}
+      {revised && !draft && <MemoryDeliveries auto token={token} workspace={workspace} current={revised}
+        busy={!!pending} onRefresh={() => refresh()} />}
       {pending === "read" && !snapshot && <p className="sc-description" role="status">正在读取项目记忆…</p>}
       {draft ? (
         <form className="pm-editor" onSubmit={save}>
@@ -323,7 +330,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                 {notices.map(({ issue, other }) => <MemoryNotice key={issue.id} issue={issue} other={other}
                   busy={!!pending || !!remove} dismiss={refresh} />)}
                 {!!notices.length && row.source === "user" && <small className="pm-protected">由你设置，自动整理会保留原文。</small>}
-                <MemoryImpact token={token} workspace={workspace} current={row} busy={!!pending}
+                <MemoryImpact token={token} workspace={workspace} current={row} busy={!!pending} deliveriesVisible={revised?.id === row.id}
                   hint={remove ? "删除前，可查看哪些会话收到过这条记忆" : undefined} onRefresh={() => refresh()} />
                 {remove?.id === row.id ? (
                   <div className="pm-actions">

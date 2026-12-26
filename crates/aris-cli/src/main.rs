@@ -502,6 +502,16 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 找出项目记忆变更后需要更新或核对的团队交付
+    #[command(after_help = "查看收到这条记忆的历史回答，请运行 aris memory impact <MEMORY_ID>")]
+    MemoryImpact {
+        /// 用 aris memory list 或 aris memory history 查看完整记忆 ID
+        #[arg(value_name = "MEMORY_ID")]
+        id: String,
+        /// 输出包含团队、角色、文件和引用版本的 JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// 按预览重跑受影响的角色，等待团队交付
     RefreshAffected {
         id: String,
@@ -2904,6 +2914,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     use anyhow::Context;
     use serde_json::json;
     let preview = matches!(&command, TeamCmd::Impact { json: false, .. });
+    let memory_preview = matches!(&command, TeamCmd::MemoryImpact { json: false, .. });
     let output = match &command {
         TeamCmd::Admin { output, .. }
         | TeamCmd::Run { output, .. }
@@ -2946,6 +2957,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::List => ("teams/list", json!({}), false),
         TeamCmd::Get { id } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
+        TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
         TeamCmd::RefreshAffected { id, revision, .. } => (
             "teams/refreshAffected",
             json!({"id":id,"revision":revision}),
@@ -2995,6 +3007,11 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         let report =
             serde_json::from_value(result["impact"].take()).context("无法读取团队影响预览")?;
         println!("{}", team_impact::render(&report));
+        return Ok(());
+    }
+    if memory_preview {
+        let report = serde_json::from_value(result).context("无法读取记忆变更影响的交付")?;
+        println!("{}", team_impact::render_memory(&report));
         return Ok(());
     }
     if !wait {

@@ -7,8 +7,12 @@ import type { useTeams } from "./useTeams";
 
 export type ImpactReason = {
   kind: "source_updated" | "file_changed" | "file_missing" | "file_unavailable" | "upstream_affected"
-    | "discussion_changed" | "unverified" | "source_unavailable" | "graph_changed" | "unpublished" | "new_version";
+    | "discussion_changed" | "unverified" | "source_unavailable" | "graph_changed" | "unpublished" | "new_version"
+    | "memory_updated" | "memory_merged" | "memory_provided" | "memory_deleted"
+    | "memory_unavailable" | "memory_conflict" | "memory_expired";
   source_id?: string | null; path?: string | null; before?: string | null; after?: string | null;
+  memory_id?: string; relation?: "cited" | "searched" | "provided";
+  version?: number; current_version?: number;
 };
 export type ImpactLane = {
   agent_id: string; session_id: string; run_id?: string | null;
@@ -104,7 +108,7 @@ export function useDeliveryImpact(
     }
   }
   return {
-    key, report, workers, config: state.config, busy, active, blocked, planned, canRefresh,
+    key, token, workspace, report, workers, config: state.config, busy, active, blocked, planned, canRefresh,
     phase: snapshot?.phase, error: snapshot?.error, openAgent, submit,
     reload: () => setAttempt(n => n + 1),
   };

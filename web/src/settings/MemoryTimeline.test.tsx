@@ -216,7 +216,10 @@ it("shows who changed the title and content, rolls back in one click and keeps a
     entry: { ...created.entry, source: "user", updated_at: "2026-10-08T07:20:05.000004Z" } };
   vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [edited, created] })
     .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
-    .mockResolvedValueOnce({ workspace, versions: [restored, edited, created] });
+    .mockResolvedValueOnce({ workspace, versions: [restored, edited, created] })
+    .mockResolvedValueOnce({ workspace, id: restored.entry.id, latest_updated_at: restored.entry.updated_at,
+      latest_version: 3, incomplete: false, deleted: false, teams: [{ team_id: "report", name: "三季度综述", archived: false,
+        lanes: [{ agent_id: "editor", session_id: "editor-1", name: "主编", files: ["Q3.md"], relation: "cited", status: "affected", version: 2 }] }] });
   render(panel);
   fireEvent.click(await screen.findByText("品牌色"));
   fireEvent.click(screen.getByText("版本历史"));
@@ -241,6 +244,10 @@ it("shows who changed the title and content, rolls back in one click and keeps a
   expect(screen.getByText("art-4")).toBeTruthy();
   fireEvent.click(screen.getByText("回滚到 v1"));
   expect(await screen.findByText("回滚至 v1")).toBeTruthy();
+  expect(await screen.findByText("Q3.md")).toBeTruthy();
+  expect(screen.getByText("明确引用 · v2")).toBeTruthy();
+  expect(screen.getByText(/与当前记忆 v3 对照/)).toBeTruthy();
+  expect(rpc).toHaveBeenNthCalledWith(5, "current", "projectMemory/deliveries", { id: created.entry.id }, expect.any(AbortSignal));
   expect(screen.getByText("回滚到 v2")).toBeTruthy();
   expect(within(screen.getAllByRole("listitem")[1]).getByText(edited.entry.title)).toBeTruthy();
   expect(screen.getAllByRole("listitem")).toHaveLength(3);
@@ -344,11 +351,14 @@ it("restores a deleted note with the selected version, leaving the deletion in t
     entry: { ...edited.entry, updated_at: "2026-10-09T07:20:05Z" } };
   vi.mocked(rpc).mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [deleted, edited, created] })
     .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
-    .mockResolvedValueOnce({ workspace, versions: [restored, deleted, edited, created] });
+    .mockResolvedValueOnce({ workspace, versions: [restored, deleted, edited, created] })
+    .mockResolvedValueOnce({ workspace, id: restored.entry.id, latest_updated_at: restored.entry.updated_at,
+      latest_version: 4, incomplete: false, deleted: false, teams: [] });
   render(panel);
   await openTimeline();
   fireEvent.click(await screen.findByText("回滚到 v2"));
   expect(await screen.findByText("回滚至 v2")).toBeTruthy();
+  expect(await screen.findByText("当前交付中未发现需要核对的差异。")).toBeTruthy();
   expect(screen.getByText("删除")).toBeTruthy();
   expect(screen.queryByText("永久清除")).toBeNull();
   expect(screen.queryByText("回滚到 v3")).toBeNull();

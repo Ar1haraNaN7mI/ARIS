@@ -37,6 +37,32 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("opens only a preview when following a memory change to a team without a final owner", async () => {
+  const dependencies = { workspace: "/workspace", roles: [{ agent_id: worker.id, session_id: worker.session_id! }] };
+  vi.mocked(rpc).mockImplementation(async (_token, method) => {
+    if (method === "teams/impact") return { impact: {
+      workspace: "/workspace", team_id: base.id, revision: "check", waves: [[worker.id]],
+      lanes: [{ ...dependencies.roles[0], status: "affected", files: ["Q3.md"], depends_on: [], reasons: [] }],
+    } };
+    return { templates: [] };
+  });
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id} initialOrigin={{ dependencies }} />);
+  await screen.findByRole("button", { name: "只更新受影响角色" });
+  expect(screen.getByRole("dialog", { name: "交付与回滚" })).toBeTruthy();
+  expect(screen.getByText(/Q3.md/)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.filter(call => call[1] === "teams/impact")).toHaveLength(1);
+  expect(mocks.run).not.toHaveBeenCalled();
+  expect(mocks.admin).not.toHaveBeenCalled();
+});
+it.each([["/workspace", "reused"], ["/other", worker.session_id!]])(
+  "rejects moved memory delivery targets from %s with session %s", async (workspace, session_id) => {
+    const dependencies = { workspace, roles: [{ agent_id: worker.id, session_id }] };
+    render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id} initialOrigin={{ dependencies }} />);
+    await screen.findByText(/交付对应的角色会话已变化/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(vi.mocked(rpc).mock.calls.some(call => call[1] === "teams/impact")).toBe(false);
+  });
 it("opens delivery dependencies from the file drawer without a final role and navigates back to the owner", async () => {
   vi.mocked(rpc).mockImplementation(async (_token, method) => {
     if (method === "teams/impact") return { impact: {

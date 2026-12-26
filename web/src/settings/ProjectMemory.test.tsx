@@ -72,18 +72,23 @@ it("searches full content and allows adding a manual memory with both automation
 
 it("edits and deletes against the exact revision shown in this project", async () => {
   const edited = { ...row, content: "北京时间", updated_at: "2026-12-08T10:00:00Z" };
-  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ entry: edited }).mockResolvedValueOnce({ ok: true });
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ entry: edited })
+    .mockResolvedValueOnce({ workspace: initial.workspace, id: edited.id, latest_version: 2,
+      latest_updated_at: edited.updated_at, incomplete: false, deleted: false, teams: [] })
+    .mockResolvedValueOnce({ ok: true });
   render(panel);
   fireEvent.click(await screen.findByText(row.title));
   fireEvent.click(screen.getByText("编辑"));
   fireEvent.change(screen.getByLabelText("内容"), { target: { value: edited.content } });
   fireEvent.click(screen.getByText("保存记忆"));
   expect(await screen.findByText(edited.content)).toBeTruthy();
-  expect(rpc).toHaveBeenLastCalledWith("project-a", "projectMemory/save", {
+  expect(rpc).toHaveBeenNthCalledWith(2, "project-a", "projectMemory/save", {
     id: row.id, updated_at: row.updated_at, title: row.title, content: edited.content,
   }, expect.any(AbortSignal));
+  expect(await screen.findByText("当前交付中未发现需要核对的差异。")).toBeTruthy();
+  expect(rpc).toHaveBeenLastCalledWith("project-a", "projectMemory/deliveries", { id: edited.id }, expect.any(AbortSignal));
   fireEvent.click(screen.getByText("删除"));
-  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenCalledTimes(3);
   fireEvent.click(screen.getByText("确认删除"));
   expect(await screen.findByText("已删除这条项目记忆")).toBeTruthy();
   expect(screen.queryByText(row.title)).toBeNull();
@@ -170,7 +175,10 @@ it("invalidates only the affected review decisions on editing and deleting notes
   const duplicate = { ...merged, kind: "duplicate" };
   const edited = { ...manual, content: "改为小时报表", updated_at: "2026-12-10T12:31:00Z" };
   vi.mocked(rpc).mockResolvedValueOnce({ ...reviewed, review: { issues: [duplicate, conflict, expired] } })
-    .mockResolvedValueOnce({ entry: edited }).mockResolvedValueOnce({ ok: true });
+    .mockResolvedValueOnce({ entry: edited })
+    .mockResolvedValueOnce({ workspace: initial.workspace, id: edited.id, latest_version: 2,
+      latest_updated_at: edited.updated_at, incomplete: false, deleted: false, teams: [] })
+    .mockResolvedValueOnce({ ok: true });
   render(panel);
   fireEvent.click(await screen.findByText(manual.title));
   expect(screen.getByText(duplicate.reason)).toBeTruthy();

@@ -53,6 +53,61 @@ const calls = (method: string) => vi.mocked(rpc).mock.calls.filter(call => call[
 const update = () => screen.queryByRole("button", { name: "只更新受影响角色" });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it("opens the exact prior note only on demand and keeps commands scoped to the reviewed team", async () => {
+  const report = plan();
+  const old = "2026-12-22T09:00:00.123456Z";
+  report.lanes[1].reasons = [{ kind: "memory_updated", memory_id: "scope", relation: "cited",
+    version: 2, current_version: 5, before: old, after: "2026-12-23T09:00:00Z" }];
+  report.lanes[2].reasons = [{ kind: "memory_merged", memory_id: "shipping", relation: "searched",
+    version: 1, current_version: 3, before: old }];
+  respond(report);
+  render(<Final />);
+  await screen.findByText("回答明确引用 ·");
+  expect(screen.getByText(/主动检索命中/)).toBeTruthy();
+  expect(screen.getByText(/v2 → v5/)).toBeTruthy();
+  expect(calls("projectMemory/resolveReferences")).toHaveLength(0);
+  vi.mocked(rpc).mockResolvedValueOnce({workspace: project.workspace, references: [
+    { id: "scope", updated_at: old, version: 2, title: "运量口径", content: "按签收日计算", current: false },
+  ]});
+  fireEvent.click(screen.getByRole("button", { name: /项目记忆 · 明确引用 1\/1/ }));
+  await screen.findByText("按签收日计算");
+  expect(calls("projectMemory/resolveReferences")[0][2]).toEqual({ references: [{ id: "scope", updated_at: old }] });
+  expect(refreshAffected).not.toHaveBeenCalled();
+  fireEvent.click(update()!);
+  expect(refreshAffected).toHaveBeenCalledExactlyOnceWith(team.id, report.revision);
+});
+
+it("keeps a readable final and no automatic work for a note that was only provided", async () => {
+  const report = plan();
+  report.waves = [];
+  for (const lane of report.lanes) { lane.status = "current"; lane.reasons = []; }
+  report.lanes[3].reasons = [{ kind: "memory_provided", relation: "provided", version: 1, current_version: 2 }];
+  respond(report);
+  render(<Final />);
+  await screen.findByText("交付正文");
+  fireEvent.click(screen.getByRole("button", { name: /交付依赖.*记忆变动提醒/ }));
+  expect(screen.getByText("仅提醒")).toBeTruthy();
+  expect(screen.getByText(/仅系统提供，供核对/)).toBeTruthy();
+  expect(update()).toBeNull();
+  expect(refreshAffected).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["memory_deleted", "记忆已删除"], ["memory_conflict", "记忆有冲突"],
+  ["memory_expired", "记忆可能过期"], ["memory_unavailable", "请核对记忆版本"],
+] as const)("does not present an unresolved %s as an up-to-date publication", async (kind, label) => {
+  const report = plan();
+  report.waves = [];
+  for (const lane of report.lanes) { lane.status = "current"; lane.reasons = []; }
+  report.lanes[3].status = "unverified";
+  report.lanes[3].reasons = [{ kind, relation: "cited", memory_id: "scope", version: 2 }];
+  respond(report);
+  render(<Final />);
+  await screen.findByText(new RegExp(label));
+  expect(screen.queryByText("交付正文")).toBeNull();
+  expect(update()).toBeNull();
+});
+
 it("withholds an indirectly outdated final, shows the actual model, sources and parallel batches, and submits once", async () => {
   respond();
   render(<Final />);

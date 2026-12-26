@@ -7,6 +7,7 @@ import {
 import { errorText, rpc } from "../api";
 import { byline, contentOrigin, sourceTarget, type Revision } from "./memoryOrigins";
 import { MemoryImpact } from "./MemoryImpact";
+import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import { CollaborationIcon } from "../CollaborationIcon";
 import type { Destination } from "../ProjectSidebar";
@@ -170,6 +171,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [restored, setRestored] = useState<Entry>();
   const [graph, setGraph] = useState<{ id: string; version?: number; direct?: boolean } | undefined>(
     () => initialGraph && id ? { id, direct: true } : undefined);
   const graphHistory = useMemo(() => graph && versions?.filter(row => row.entry.id === graph.id),
@@ -248,6 +250,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
     setSourceError("");
     setError("");
     setNotice("");
+    setRestored(undefined);
     setPurge("");
     try {
       const mismatch = "当前项目已变化，请重新打开项目记忆。";
@@ -260,8 +263,10 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
           ...(method === "rollback" ? { version: row.version } : { confirm: true }),
         }, signal);
         if (signal.aborted) return;
-        if (result.workspace !== workspace) throw new Error(mismatch);
+        if (result.workspace !== workspace || (method === "rollback" && result.entry?.id !== row.entry.id))
+          throw new Error(mismatch);
         onUpdate(result, result.entry);
+        if (method === "rollback") setRestored(result.entry);
         if (id && method === "purge") { onBack(); return; }
         setVersions(undefined);
         setQuery("");
@@ -399,6 +404,8 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
       <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
     </p>}
     {notice && <p className="pm-notice" role="status">{notice}</p>}
+    {restored && versions && !reference && <MemoryDeliveries auto token={token} workspace={workspace} current={restored}
+      busy={busy} onRefresh={() => void load()} />}
     {!versions && busy && <p className="sc-description" role="status">正在读取版本历史…</p>}
     {visible?.length === 0 && <p className="pm-empty">{versions?.length ? "没有匹配的版本" : "暂无记忆历史"}</p>}
     {!!visible?.length && <ol ref={list} className="mt-list">
@@ -445,7 +452,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&
             <MemoryImpact token={token} workspace={workspace} current={head.entry} version={deleted ? undefined : row.version}
-              busy={busy} onRefresh={() => void load()}
+              busy={busy} deliveriesVisible={restored?.id === head.entry.id} onRefresh={() => void load()}
               hint={deleted ? "查看删除前各版本的记录" : current ? undefined : "回滚前，可对照本版和当前版的记录"} />}
           {!reference && purge === key && <div className="mt-purge">
             <p>将永久清除「{row.entry.title}」的全部 {row.version} 个版本。清除后无法再恢复这条记忆。</p>

@@ -15,6 +15,7 @@ export type Destination = {
   kind: Kind; id?: string | null;
   origin?: {
     session?: string; agent?: string; assistant?: string;
+    dependencies?: { workspace: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
   };
 };
