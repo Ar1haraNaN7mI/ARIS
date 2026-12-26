@@ -64,6 +64,14 @@ pub enum SessionEvent {
         references: Vec<crate::project_memory::MemoryReference>,
         at: DateTime<Utc>,
     },
+    /// Metadata only. The actual updated context stays in the live request.
+    MemoryUpdate {
+        id: String,
+        turn_id: String,
+        stage: crate::project_memory::UpdateStage,
+        changes: Vec<crate::project_memory::Change>,
+        at: DateTime<Utc>,
+    },
     UserMessage {
         id: String,
         text: String,
@@ -134,6 +142,7 @@ impl SessionEvent {
             | Self::ModelReceipt { id, .. }
             | Self::SkillLoaded { id, .. }
             | Self::MemoryTrace { id, .. }
+            | Self::MemoryUpdate { id, .. }
             | Self::UserMessage { id, .. }
             | Self::AssistantMessage { id, .. }
             | Self::AssistantChunk { id, .. }
@@ -160,6 +169,7 @@ impl SessionEvent {
             | SessionEvent::ModelReceipt { at, .. }
             | SessionEvent::SkillLoaded { at, .. }
             | SessionEvent::MemoryTrace { at, .. }
+            | SessionEvent::MemoryUpdate { at, .. }
             | SessionEvent::UserMessage { at, .. }
             | SessionEvent::AssistantMessage { at, .. }
             | SessionEvent::AssistantChunk { at, .. }
@@ -388,7 +398,9 @@ impl Session {
                 .filter(|event| {
                     !matches!(
                         event,
-                        SessionEvent::ModelReceipt { .. } | SessionEvent::MemoryTrace { .. }
+                        SessionEvent::ModelReceipt { .. }
+                            | SessionEvent::MemoryTrace { .. }
+                            | SessionEvent::MemoryUpdate { .. }
                     )
                 })
                 .cloned()
@@ -412,6 +424,10 @@ impl Session {
     /// Project model-visible history from the append-only log.
     /// Chunks are ignored (UI-only); durable assistant/message + tools form the model view.
     pub fn derive_messages(&self, system: &str) -> Vec<ChatMessage> {
+        self.projected_messages(system, false)
+    }
+
+    fn projected_messages(&self, system: &str, suppress_project_tools: bool) -> Vec<ChatMessage> {
         let mut messages = Vec::with_capacity(self.events.len().min(64) + 1);
         messages.push(ChatMessage::system(system));
         let mut original_model = None;
@@ -427,6 +443,24 @@ impl Session {
                 _ => None,
             })
             .flatten();
+        // The update receipt is appended after a response succeeds. While
+        // preparing that request, suppress the superseded tools immediately.
+        // Later searches in the same turn can then be used normally.
+        let latest_refresh = active_turn.and_then(|active| {
+            self.events
+                .iter()
+                .rev()
+                .take_while(|e| !matches!(e, SessionEvent::TurnStart { .. }))
+                .find_map(|e| match e {
+                    SessionEvent::MemoryUpdate {
+                        id,
+                        turn_id,
+                        stage: crate::project_memory::UpdateStage::Refreshed,
+                        ..
+                    } if turn_id == active => Some(id),
+                    _ => None,
+                })
+        });
         let mut replay_search = false;
         let mut prior_pages = std::collections::HashSet::new();
         let mut events = self.events.iter().peekable();
@@ -434,8 +468,13 @@ impl Session {
             match event {
                 SessionEvent::TurnStart { model_id, id, .. } => {
                     original_model = model_id.as_deref();
-                    replay_search = active_turn == Some(id.as_str());
+                    replay_search = active_turn == Some(id.as_str())
+                        && latest_refresh.is_none()
+                        && !suppress_project_tools;
                     prior_pages.clear();
+                }
+                SessionEvent::MemoryUpdate { id, .. } if latest_refresh == Some(id) => {
+                    replay_search = !suppress_project_tools;
                 }
                 SessionEvent::UserMessage { text, .. } => {
                     messages.push(ChatMessage::user(text.clone()));
@@ -619,7 +658,18 @@ impl Session {
         max_chars: Option<usize>,
         include_reasoning: bool,
     ) -> Vec<ChatMessage> {
-        let mut all = self.derive_messages(system);
+        self.messages_for_request(system, max_messages, max_chars, include_reasoning, false)
+    }
+
+    pub(crate) fn messages_for_request(
+        &self,
+        system: &str,
+        max_messages: Option<usize>,
+        max_chars: Option<usize>,
+        include_reasoning: bool,
+        suppress_project_tools: bool,
+    ) -> Vec<ChatMessage> {
+        let mut all = self.projected_messages(system, suppress_project_tools);
         if !include_reasoning {
             for message in all.iter_mut() {
                 message.reasoning_content = None;
@@ -696,7 +746,9 @@ impl Session {
                     ..
                 } => {
                     let status = if *ok { "ok" } else { "err" };
-                    let preview: String = if name == crate::project_results::NAME
+                    let preview: String = if name == crate::project_memory::SEARCH {
+                        "Project memory search. Consult the current version.".into()
+                    } else if name == crate::project_results::NAME
                         || name == "read_file" && pages.remove(call_id.as_str())
                     {
                         "Prior work, not proof of a current delivery.".into()

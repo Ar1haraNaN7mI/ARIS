@@ -19,6 +19,7 @@ import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
+import { appendReviewDraft } from "./memoryTrace";
 import { ProjectSidebar, type Destination, type ProjectNavigation } from "./ProjectSidebar";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { composerDraftKey, readDraft, saveDraft, rememberChat } from "./workspaceConversations";
@@ -276,6 +277,11 @@ export function ChatWorkspace({
             )}
             <Transcript key={currentId} events={events} token={data?.token} workspace={data?.workspace}
               selected={selected} marker={marker}
+              onPrepareReview={data && currentId && snapshot?.session.id === currentId && !pending &&
+                !harness.submitting && !navigation?.busy ? text => {
+                  setDraft(appendReviewDraft(draft, text));
+                  composer.current?.focus();
+                } : undefined}
               running={!!live?.running || snapshot?.state === "running"} />
             {live?.prompt &&
               !events.some(

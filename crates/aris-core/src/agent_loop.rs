@@ -783,6 +783,7 @@ async fn run_turn_inner(
     let mut saved_wait_question = None;
     // Cache tool schemas across steps until registry generation changes.
     let mut tool_gen = u64::MAX;
+    let mut memory_policy = None;
     let mut tool_specs: Arc<[ToolSpec]> = Arc::from([]);
     let mut discovered_mcp_tools = Vec::<String>::new();
     let owner = runtime.tasks.task(&task_id).and_then(|task| task.owner);
@@ -858,7 +859,9 @@ async fn run_turn_inner(
     let mut wait_correction = None;
     let mut public_reply_draft: Option<String> = None;
     let mut private_tool_notes: Vec<String> = Vec::new();
-    let (mut system, turn_context) = turn_prompt.render_for_turn();
+    let (mut system, mut turn_context) = turn_prompt.render_for_turn();
+    let mut reconsidered_actions = false;
+    let mut discarded_actions = false;
     let mut needs_scientific = model_identity.scientific_role
         || (!team_worker
             && (task_goal
@@ -946,11 +949,42 @@ async fn run_turn_inner(
             }
             check_written_files = false;
         }
-        let mut messages = session.read().derive_messages_with_budget(
+        let access = runtime.memory_access();
+        let policy = (
+            access,
+            crate::project_results::enabled(&runtime),
+            runtime
+                .permissions
+                .read()
+                .allows_tool(crate::project_memory::SAVE),
+        );
+        let policy_changed = memory_policy != Some(policy);
+        memory_policy = Some(policy);
+        let memory_update = if _step > 0 || !access.0 {
+            memory_trace.refresh(&runtime)
+        } else {
+            None
+        };
+        if let Some(update) = &memory_update {
+            turn_prompt.set_section("project_memory", update.context.to_string());
+            // Unpublished scratch notes may refer to withdrawn source material.
+            private_tool_notes.clear();
+            public_reply_draft = None;
+        }
+        if policy_changed && !access.0 {
+            turn_prompt.set_section("learn", "");
+            turn_prompt.set_section("continuous_thought", "");
+        }
+        if memory_update.is_some() || (policy_changed && !access.0) {
+            // Keep any scientific workflow already loaded into the system.
+            turn_context = turn_prompt.render_for_turn().1;
+        }
+        let mut messages = session.read().messages_for_request(
             &system,
             context_messages,
             None,
             model_policy.thinking.unwrap_or(base_llm_config.thinking),
+            memory_update.is_some() || !access.0,
         );
         // Crawled pages and long tool batches can evict the current user turn
         // from the bounded history. Keep the actual commission (including its
@@ -983,6 +1017,11 @@ async fn run_turn_inner(
                 .cloned()
                 .map(aris_llm::ChatMessage::assistant),
         );
+        if std::mem::take(&mut discarded_actions) {
+            messages.push(aris_llm::ChatMessage::user(
+                "Project memory changed while you planned the last operation. ARIS discarded that unexecuted batch. Reassess the remaining work against the current reference data. Keep earlier successful receipts and do not repeat completed actions."
+            ));
+        }
         let (inbox, scientific_lane) = crate::tunnel::context(&runtime, &task_id, &mut messages)?;
         if !scientific_loaded && (needs_scientific || scientific_lane) {
             let context = AgentEventContext {
@@ -1068,7 +1107,7 @@ async fn run_turn_inner(
                 .append_computer_observation(&mut messages, &runtime.outer_home);
         }
         let gen = runtime.tools.generation();
-        if gen != tool_gen {
+        if gen != tool_gen || policy_changed {
             tool_gen = gen;
             let mut definitions: Vec<_> = runtime
                 .tools
@@ -1076,15 +1115,9 @@ async fn run_turn_inner(
                 .into_iter()
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
                 .filter(|definition| match definition.name.as_str() {
-                    crate::project_memory::SEARCH => runtime.memory_access().0,
-                    crate::project_results::NAME => crate::project_results::enabled(&runtime),
-                    crate::project_memory::SAVE => {
-                        runtime.memory_access().1
-                            && runtime
-                                .permissions
-                                .read()
-                                .allows_tool(crate::project_memory::SAVE)
-                    }
+                    crate::project_memory::SEARCH => access.0,
+                    crate::project_results::NAME => policy.1,
+                    crate::project_memory::SAVE => access.1 && policy.2,
                     _ => true,
                 })
                 .collect();
@@ -1196,6 +1229,7 @@ async fn run_turn_inner(
                 &mut messages,
                 input_page,
                 tool_page,
+                (memory_trace.watching() && !turn_context.is_empty()).then_some(current_user + 1),
                 &mut indexed_messages,
             )?;
         }
@@ -1319,6 +1353,10 @@ async fn run_turn_inner(
                 return Err(e.into());
             }
         };
+        if let Some(update) = memory_update {
+            update.record(&mut session.write(), &turn_id);
+            runtime.sessions.mark_dirty(&session);
+        }
         let structured_reply = team_worker && crate::public_reply::only_data(&assembled.text);
         let draft = if structured_reply {
             // Preserve native tool/reasoning items when replaying provider
@@ -1343,6 +1381,41 @@ async fn run_turn_inner(
         };
         let needs_tools =
             !tool_calls.is_empty() && assembled.finish_reason == FinishReason::ToolCalls;
+        // A proposed write is still reversible before any tool is dispatched.
+        // Reconsider at most one such batch within the existing step budget.
+        // Pure lookups proceed; their next normal request refreshes the facts.
+        if needs_tools
+            && has_next_step
+            && !reconsidered_actions
+            && memory_trace.watching()
+            && !*cancel_rx.borrow()
+            && !*pause_rx.borrow()
+            && tool_calls.iter().any(|(_, name, _)| {
+                runtime.tools.get(name).is_none_or(|handler| {
+                    handler.definition().metadata.capabilities != [aris_tools::ToolCapability::Read]
+                })
+            })
+            && memory_trace.late_update(&runtime).is_some()
+        {
+            reconsidered_actions = true;
+            discarded_actions = true;
+            session.write().append(SessionEvent::StepEnd {
+                id: step_id.clone(),
+                turn_id: turn_id.clone(),
+                at: Utc::now(),
+            });
+            record_event(
+                &runtime,
+                EventEnvelope::new("step.ended", json!({"reason":"project_memory_changed"}))
+                    .with_source(EventSource::Core)
+                    .with_turn(turn_id.clone())
+                    .with_step(step_id.clone()),
+                Some(&task_id),
+                Some(&run_id),
+            );
+            save_step_checkpoint(&runtime, &session, &task_id, &run_id, _step);
+            continue;
+        }
         if needs_tools {
             if let Some(note) = draft {
                 if !private_tool_notes.contains(&note) {
@@ -1994,6 +2067,13 @@ async fn run_turn_inner(
         return Err(anyhow::anyhow!("{message}"));
     }
 
+    // The streamed final answer or a saved input question has already been
+    // delivered. Signal late changes without reopening or rerunning the task.
+    if completed_response && !*cancel_rx.borrow() && !*pause_rx.borrow() {
+        if let Some(update) = memory_trace.late_update(&runtime) {
+            update.record(&mut session.write(), &turn_id);
+        }
+    }
     session.write().append(SessionEvent::TurnEnd {
         id: turn_id.clone(),
         at: Utc::now(),
@@ -2255,12 +2335,13 @@ fn index_long_messages(
     messages: &mut [aris_llm::ChatMessage],
     input_page: usize,
     tool_page: usize,
+    context_index: Option<usize>,
     cache: &mut HashMap<[u8; 32], String>,
 ) -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
     let mut evidence_reads = std::collections::HashSet::new();
     let mut result_calls = std::collections::HashSet::new();
-    for message in messages {
+    for (index, message) in messages.iter_mut().enumerate() {
         for call in message.tool_calls.iter().flatten() {
             let Some(id) = &call.id else { continue };
             // Gateways may reuse call IDs in later turns. Follow actual native
@@ -2270,7 +2351,10 @@ fn index_long_messages(
             let Some(function) = &call.function else {
                 continue;
             };
-            if function.name.as_deref() == Some(crate::project_results::NAME) {
+            if matches!(
+                function.name.as_deref(),
+                Some(crate::project_results::NAME | crate::project_memory::SEARCH)
+            ) {
                 result_calls.insert(id.clone());
                 continue;
             }
@@ -2303,11 +2387,12 @@ fn index_long_messages(
             // preference even when the caller requests exactly one line.
             continue;
         }
-        let result_page = message.role == aris_llm::Role::Tool
-            && message
-                .tool_call_id
-                .as_ref()
-                .is_some_and(|id| result_calls.remove(id));
+        let result_page = context_index == Some(index)
+            || message.role == aris_llm::Role::Tool
+                && message
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| result_calls.remove(id));
         let inline = match message.role {
             aris_llm::Role::Tool => tool_page,
             aris_llm::Role::User => input_page,
@@ -2649,7 +2734,7 @@ mod tests {
             aris_llm::ChatMessage::tool_result("found", text),
         ];
         let mut cache = HashMap::new();
-        index_long_messages(rt, &session.id, &mut messages, 512, 512, &mut cache).unwrap();
+        index_long_messages(rt, &session.id, &mut messages, 512, 512, None, &mut cache).unwrap();
         assert_eq!(cache.len(), 2);
         let at = chrono::Utc::now();
         session.events.push(SessionEvent::TurnStart {
@@ -2711,7 +2796,7 @@ mod tests {
         let original = format!("{}报告尾部", "中\"\\".repeat(1100));
         let mut cache = HashMap::new();
         let mut user = vec![aris_llm::ChatMessage::user(original.clone())];
-        index_long_messages(rt, &id, &mut user, 512, 512, &mut cache).unwrap();
+        index_long_messages(rt, &id, &mut user, 512, 512, None, &mut cache).unwrap();
         let index: serde_json::Value =
             serde_json::from_str(user[0].text().lines().nth(1).unwrap()).unwrap();
         let ctx = aris_tools::ToolContext {
@@ -2737,7 +2822,7 @@ mod tests {
                 call,
                 aris_llm::ChatMessage::tool_result("same-provider-id", page.clone()),
             ];
-            index_long_messages(rt, &id, &mut messages, 512, 512, &mut cache).unwrap();
+            index_long_messages(rt, &id, &mut messages, 512, 512, None, &mut cache).unwrap();
             let delivered = messages[1].text();
             assert_eq!(delivered, page);
             let (_, record) = delivered.lines().next().unwrap().split_once('|').unwrap();

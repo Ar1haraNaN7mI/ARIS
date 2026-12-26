@@ -7,6 +7,7 @@ import { CollaborationIcon } from "./CollaborationIcon";
 import { ToolIcon } from "./ToolIcon";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
 import { ModelReceipts } from "./ModelReceipts";
+import { MemoryUpdate, UpdateIcon } from "./MemoryReferences";
 import { receiptDuration } from "./receiptSummary";
 import { toolState, toolStateLabels } from "./toolPresentation";
 import { actionLabels, messageAction, type CollaborationAction } from "./collaborationActions";
@@ -31,9 +32,10 @@ const receiptStates: Record<ReceiptState, string> = {
   mismatch: "模型名差异", failed: "有失败", truncated: "有截断", cancelled: "有取消", unknown: "未回传名称", success: "已返回",
 };
 
-function TraceGlyph({ kind, action, failed = false, receiptState }: {
-  kind: TraceKind; action?: CollaborationAction; failed?: boolean; receiptState?: ReceiptState;
+function TraceGlyph({ kind, action, failed = false, receiptState, late }: {
+  kind: TraceKind; action?: CollaborationAction; failed?: boolean; receiptState?: ReceiptState; late?: boolean;
 }) {
+  if (kind === "memory") return <UpdateIcon late={late} />;
   if (kind === "receipt") return <svg className="wt-receipt" width="16" height="16" viewBox="0 0 20 20"
     stroke="currentColor" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M4 2.5h12v15l-3-2-3 2-3-2-3 2z" />
@@ -62,7 +64,8 @@ function anchor(key: string): Element | null {
   return element;
 }
 
-export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, profiles = [], sessions = {}, onSelectAgent, onOpenTunnel }: {
+export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, profiles = [], sessions = {}, token, workspace, onSelectAgent, onOpenTunnel }: {
+  token?: string; workspace?: string;
   teams: Team[]; activeTeamId?: string; selectedAgentId?: string; profiles?: ModelProfile[];
   sessions?: Record<string, SessionResult>; onSelectAgent: (teamId: string, agentId?: string) => void;
   onOpenTunnel?: (teamId: string, tunnelId: string) => void;
@@ -207,6 +210,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   };
   const legend: TraceKind[] = ["reply", "checkpoint", "start", "merge", "artifact", "tool", "model", "wait", "complete", "error", "cancelled", "message"];
   if (visible.some((lane) => lane.nodes.some((node) => node.kind === "receipt"))) legend.push("receipt");
+  if (visible.some((lane) => lane.nodes.some((node) => node.kind === "memory"))) legend.push("memory");
   const actionLegend = new Set<CollaborationAction>();
   for (const lane of visible) for (const node of lane.nodes) if (node.action) actionLegend.add(node.action);
   return <aside className="lp-trajectory wt-panel" aria-label="工作树与泳道">
@@ -276,10 +280,10 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         </svg>
         {columns.flatMap(({ lane, left, width: columnWidth, rail }) => lane.nodes.map((node) =>
           <button type="button" key={node.id} className="wt-node" data-selected={currentDetail?.id === node.id}
-            data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind} data-receipt-state={node.receiptState}
+            data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind} data-receipt-state={node.receiptState} data-update-stage={node.update?.stage}
             style={{ left: rail - 9, top: node.y - 10, width: left + columnWidth - rail + 2, "--lc": lane.color } as CSSProperties}
-            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
-            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} />}</span>
+            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts || node.update ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
+            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} late={node.update?.stage === "late"} />}</span>
             <span className="wt-node-label">
               {node.receipts && node.receiptState ? <>
                 <span>模型回执 · {node.receipts.length} 次</span>
@@ -302,9 +306,10 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
       })}
     </section>}
     {currentDetail && <section key={currentDetail.id} className="wt-detail" aria-label="节点详情" data-kind={currentDetail.kind}>
-      <header><strong>{currentDetail.receipts ? `${targetColumn?.lane.agent.name} · ${clock(currentDetail.at)}` : eventTitle(currentDetail)}</strong>
+      <header><strong>{currentDetail.receipts || currentDetail.update ? `${targetColumn?.lane.agent.name} · ${clock(currentDetail.at)}` : eventTitle(currentDetail)}</strong>
         <button type="button" onClick={() => setDetail(undefined)} aria-label="关闭节点详情">×</button></header>
-      {currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded /> : <>
+      {currentDetail.update ? <MemoryUpdate event={currentDetail.update} workspace={workspace} token={token} />
+        : currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded /> : <>
         <p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p>
         {currentDetail.tool?.name === "project_results" && currentDetail.result !== undefined
           ? <ProjectResultReceipt args={currentDetail.arguments} ok={currentDetail.ok} content={currentDetail.result} />

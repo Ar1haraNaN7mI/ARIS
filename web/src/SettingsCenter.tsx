@@ -1337,7 +1337,7 @@ export function SettingsCenter({
       case "workspace":
       case "tasks":
       case "code-review":
-        return data ? <WorkspaceSettings token={data.token} section={current.id === "code-review" ? "review" : current.id} onChanged={refreshNativeSettings} /> : null;
+        return data ? <WorkspaceSettings token={data.token} workspace={data.workspace} section={current.id === "code-review" ? "review" : current.id} onChanged={refreshNativeSettings} /> : null;
       case "computer":
         return data ? <ComputerSettings token={data.token} onChanged={refreshNativeSettings} /> : null;
       default:

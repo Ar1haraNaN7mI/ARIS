@@ -57,6 +57,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [settings, setSettings] = useState(false);
   const [mode, setMode] = useState<"home" | "team" | "models">("home");
   const [selection, setSelection] = useState("overview");
+  const [reviewDraft, setReviewDraft] = useState<{ project: string; team: string; session: string; text: string }>();
+  // Consume the request once, after selecting its original recipient. It must
+  // never migrate to another project or overwrite a later edit to the draft.
+  useEffect(() => { if (reviewDraft) setReviewDraft(undefined); }, [reviewDraft]);
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
   const [answerOrigin, setAnswerOrigin] = useState<Destination["origin"]>();
   const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
@@ -262,6 +266,12 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             : view === "browser" && agent && data
             ? <div className="lp-content-scroll"><ComputerSettings token={data.token} agentId={agent.session_id || agent.id} /></div>
             : <ProcessChat team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions}
+                onPrepareReview={project && !running && !state.busy && !navigation?.busy && activeTeam.status !== "waiting_input"
+                  ? (actor, text) => {
+                    if (!actor.session_id) return;
+                    selectAgent(actor.id);
+                    setReviewDraft({ project, team: activeTeam.id, session: actor.session_id, text });
+                  } : undefined}
                 jump={answerOrigin && activeTeam.id === initialTeam ? { origin: answerOrigin, clear: () => setAnswerOrigin(undefined) } : undefined}
                 profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />}
           </Suspense>
@@ -280,6 +290,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           {view !== "tunnel" && view !== "delivery" && <div className="lp-composer-wrap">
             {pending && <p className="model-warning" role="status">{pending.question}</p>}
             <MessageComposer key={composerDraftKey(project, activeTeam.id, agent?.id) ?? activeTeam.id} draftKey={composerDraftKey(project, activeTeam.id, agent?.id)} agent={conversation} agents={simple ? undefined : workers}
+              reviewDraft={reviewDraft && reviewDraft.project === project && reviewDraft.team === activeTeam.id ? reviewDraft : undefined}
               recipientLabel={activeTeam.admin ? "ARIS" : "整个团队"} files={activeTeam.files}
               running={!!running && !!agent && !adminBusy} busy={state.busy || !!adminBusy || (!agent && running)}
               onTargetChange={(id) => selectAgent(id || "overview")}
@@ -288,7 +299,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         </> : <><div className="lp-empty-chat"><Emblem size={30} /><p>开始一个新的会话</p><span>直接提问或交代任务，ARIS 会按需协作。</span>{!profiles.length && <button className="aw-button" onClick={() => setMode("models")}>连接 KEI API</button>}</div><div className="lp-composer-wrap"><MessageComposer key={newDraftKey || "new-chat"} draftKey={newDraftKey} newChat initialText={quickGoal} onDraftChange={setQuickGoal} running={false} busy={state.busy} onSend={sendNewGoal} toolbar={<><select aria-label="选择工作流模板" value={templateId} onChange={(event) => setTemplateId(event.target.value)}><option value="">自动安排</option>{templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select><button type="button" className="lp-compose-action" onClick={() => startDraft(selectedTemplate)}>自定义</button></>} />{state.busy && <div className="lp-planning">正在接收消息…</div>}</div></>}
       </>}
     </main>
-    {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
+    {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
     <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={model.model} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
     <Dialog.Root open={details} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && <TeamDetails team={activeTeam} state={state} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>

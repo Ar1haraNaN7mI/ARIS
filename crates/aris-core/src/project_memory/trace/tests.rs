@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    project_memory::{Actor, ChangeKind, Kind, ProjectMemory, UpdateStage},
+    tests::RuntimeFixture,
+};
 use serde_json::json;
 
 fn row(id: &str, title: &str) -> Value {
@@ -23,6 +27,304 @@ fn refs(session: &Session) -> &[MemoryReference] {
         panic!("expected an answer trace")
     };
     references
+}
+
+#[test]
+fn live_memory_updates_follow_edits_rollbacks_and_restores_without_rewriting_past_evidence() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let other = ProjectMemory::open(&rt.outer_home, &rt.workspace_root).unwrap();
+    let old = store.save("货运内部约定", "旧稿专属口径", None).unwrap();
+    let mut trace = MemoryTrace::from_context(&rt.project_context(""));
+    trace.track_turn(store, "session", "turn");
+    let mut chat = Session::new();
+    let edited = other
+        .save(
+            "费用内部约定",
+            "新稿专属口径",
+            Some((&old.id, &old.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+
+    // A reply already in flight only received the old version. Checking for
+    // changes after it returns must not acknowledge a refresh on its behalf.
+    let late = trace.late_update(rt).unwrap();
+    assert!(late.context.is_null());
+    late.record(&mut chat, "turn");
+    let Some(SessionEvent::MemoryUpdate {
+        stage: UpdateStage::Late,
+        changes,
+        turn_id,
+        ..
+    }) = chat.events.last()
+    else {
+        panic!("expected late update")
+    };
+    assert_eq!(turn_id, "turn");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Updated);
+    assert_eq!(changes[0].previous.updated_at, old.updated_at);
+    assert_eq!(
+        changes[0].current.as_ref().unwrap().updated_at,
+        edited.updated_at
+    );
+    answer(&mut chat, &trace, "first", "查看原稿。");
+    let original = refs(&chat).to_vec();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].updated_at, old.updated_at);
+    assert_eq!(store.active_turns(&old.id)[0].references, original);
+
+    let refresh = trace.refresh(rt).unwrap();
+    assert_eq!(refresh.context["entries"], json!([edited]));
+    refresh.record(&mut chat, "turn");
+    let Some(SessionEvent::MemoryUpdate {
+        stage: UpdateStage::Refreshed,
+        changes,
+        ..
+    }) = chat.events.last()
+    else {
+        panic!("expected refresh")
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].previous.id, old.id);
+    assert!(trace.refresh(rt).is_none() && trace.late_update(rt).is_none());
+    let active = store.active_turns(&old.id);
+    assert_eq!(active[0].references.len(), 2);
+    assert!(active[0].references[1].provided);
+    assert_eq!(active[0].references[1].updated_at, edited.updated_at);
+
+    let rollback = other
+        .rollback(
+            &old.id,
+            1,
+            &edited.updated_at.to_rfc3339(),
+            Actor::user("cli"),
+        )
+        .unwrap();
+    assert_eq!(rollback.content, old.content);
+    assert_ne!(rollback.updated_at, old.updated_at);
+    let updated = trace.refresh(rt).unwrap();
+    assert_eq!(updated.context["entries"], json!([rollback]));
+    assert_eq!(
+        updated.context["changes"][0]["previous"],
+        json!({
+            "id":old.id,"updated_at":edited.updated_at
+        })
+    );
+    other
+        .delete(&old.id, &rollback.updated_at.to_rfc3339())
+        .unwrap();
+    let withdrawn = trace.refresh(rt).unwrap();
+    assert_eq!(withdrawn.context["entries"], json!([]));
+    assert_eq!(withdrawn.context["changes"][0]["kind"], "withdrawn");
+    assert!(withdrawn.context["changes"][0].get("current").is_none());
+    assert!(trace.refresh(rt).is_none());
+
+    let deleted_at = other.history(Some(&old.id)).unwrap()[0].entry.updated_at;
+    let restored = other
+        .rollback(&old.id, 2, &deleted_at.to_rfc3339(), Actor::user("panel"))
+        .unwrap();
+    let resumed = trace.refresh(rt).unwrap();
+    assert_eq!(resumed.context["changes"][0]["kind"], "restored");
+    assert_eq!(resumed.context["entries"], json!([restored]));
+    assert!(trace.refresh(rt).is_none());
+    answer(&mut chat, &trace, "last", "查看恢复版本。");
+    assert_eq!(
+        refs(&chat).iter().map(|r| r.updated_at).collect::<Vec<_>>(),
+        [
+            old.updated_at,
+            edited.updated_at,
+            rollback.updated_at,
+            restored.updated_at
+        ]
+    );
+    assert!(
+        matches!(&chat.events[2], SessionEvent::MemoryTrace { references, .. } if references == &original)
+    );
+    let saved = serde_json::to_string(&chat.events).unwrap();
+    assert!(!saved.contains("专属口径") && !saved.contains("内部约定"));
+    let replay = serde_json::to_string(&chat.derive_messages("system")).unwrap();
+    assert!(!replay.contains(&old.id) && !replay.contains("专属口径"));
+}
+
+#[test]
+fn live_memory_updates_follow_search_hits_outside_the_prompt_but_ignore_unseen_and_foreign_notes() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let target = store.save("Aurora", "older", None).unwrap();
+    for n in 0..12 {
+        store.save(&format!("表格 {n}"), "横向", None).unwrap();
+    }
+    let context = rt.project_context("");
+    assert_eq!(context["entries"].as_array().unwrap().len(), 12);
+    assert!(!context.to_string().contains(&target.id));
+    let mut reader = MemoryTrace::from_context(&context);
+    let mut bystander = MemoryTrace::from_context(&context);
+    reader.record_search(&store.recall("Aurora", true).unwrap().to_string());
+    assert!(reader.refresh(rt).is_none());
+    let sibling = rt.workspace_root.join("elsewhere");
+    std::fs::create_dir(&sibling).unwrap();
+    let other = ProjectMemory::open(&rt.outer_home, &sibling).unwrap();
+    other.save("Aurora", "foreign", None).unwrap();
+    store.save("未接触的条目", "unseen", None).unwrap();
+    assert!(reader.refresh(rt).is_none());
+
+    let next = store
+        .save(
+            "Aurora",
+            "newer",
+            Some((&target.id, &target.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    assert!(bystander.refresh(rt).is_none());
+    // A second search sees the edit before the next request. It must not
+    // mask the stale prompt, or produce two copies of the new revision.
+    reader.record_search(&store.recall("Aurora", true).unwrap().to_string());
+    let update = reader.refresh(rt).unwrap();
+    let sent = update.context["entries"].as_array().unwrap();
+    assert_eq!(sent.len(), 13);
+    assert!(sent.contains(&json!(next)));
+    assert!(!sent.iter().any(|row| matches!(
+        row["content"].as_str(),
+        Some("older" | "foreign" | "unseen")
+    )));
+    assert_eq!(update.context["changes"].as_array().unwrap().len(), 1);
+    assert!(reader.refresh(rt).is_none());
+    let mut chat = Session::new();
+    answer(&mut chat, &reader, "review", "参考【记忆：Aurora】。");
+    let seen: Vec<_> = refs(&chat).iter().filter(|r| r.id == target.id).collect();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].searched && !seen[0].provided && !seen[0].cited);
+    assert_eq!(seen[1].updated_at, next.updated_at);
+    assert!(seen[1].searched && seen[1].provided && !seen[1].cited);
+}
+
+#[test]
+fn live_memory_updates_exclude_both_sides_of_a_conflict_and_expired_data_until_dismissal() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    store.save("重试次数", "3", None).unwrap();
+    store
+        .save_as("重试次数:", "5", None, Actor::agent())
+        .unwrap();
+    let expired = store.save("临时优惠", "有效至 2010-01-01", None).unwrap();
+    let stable = store.save("品牌主色", "天青色", None).unwrap();
+    let mut trace = MemoryTrace::from_context(&rt.project_context(""));
+    let review = store.organize("review", vec![]).unwrap().unwrap();
+    let flagged = trace.refresh(rt).unwrap();
+    assert_eq!(flagged.context["entries"], json!([stable]));
+    let changes = flagged.context["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|change| change["kind"] == "flagged"));
+    assert!(trace.refresh(rt).is_none());
+    let mut search = MemoryTrace::default();
+    search.record_search(&store.recall("优惠", true).unwrap().to_string());
+    assert!(search.refresh(rt).is_none());
+    let ledger = store.home().join("organization.json");
+    let bytes = std::fs::read(&ledger).unwrap();
+    std::fs::remove_file(&ledger).unwrap();
+    let mut interrupted = MemoryTrace::from_context(&json!({"entries":[{
+        "id":expired.id,"title":expired.title,"updated_at":expired.updated_at,
+        "needs_confirmation":["expired"]
+    }]}));
+    let missing = interrupted.refresh(rt).unwrap();
+    assert_eq!(missing.context["changes"][0]["kind"], "unavailable");
+    assert_eq!(missing.context["entries"], json!([]));
+    std::fs::write(&ledger, bytes).unwrap();
+    assert_eq!(
+        interrupted.refresh(rt).unwrap().context["changes"][0]["kind"],
+        "flagged"
+    );
+    let issue = review
+        .issues
+        .iter()
+        .find(|i| i.kind == Kind::Expired)
+        .unwrap();
+    store.dismiss(&issue.id).unwrap();
+    let cleared = search.refresh(rt).unwrap();
+    assert_eq!(cleared.context["entries"], json!([expired]));
+    assert_eq!(cleared.context["changes"][0]["kind"], "cleared");
+    assert!(search.refresh(rt).is_none());
+    let issue = review
+        .issues
+        .iter()
+        .find(|i| i.kind == Kind::Conflict)
+        .unwrap();
+    store.dismiss(&issue.id).unwrap();
+    let all = trace.refresh(rt).unwrap();
+    assert_eq!(all.context["total"], 4);
+    assert!(all.context["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["kind"] == "cleared"));
+    assert!(trace.late_update(rt).is_none());
+}
+
+#[test]
+fn live_memory_updates_follow_merge_targets_and_restore_unmerged_entries_once() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let human = store.save("品牌主色", "天青色", None).unwrap();
+    let agent = store
+        .save_as("品牌主色：", "天青色", None, Actor::agent())
+        .unwrap();
+    let mut trace = MemoryTrace::from_context(&rt.project_context(""));
+    let review = store.organize("merge", vec![]).unwrap().unwrap();
+    let merged = trace.refresh(rt).unwrap();
+    assert_eq!(merged.context["entries"], json!([human]));
+    let change = &merged.context["changes"][0];
+    assert_eq!(change["kind"], "merged");
+    assert_eq!(change["previous"]["id"], agent.id);
+    assert_eq!(change["current"]["id"], human.id);
+    assert!(trace.refresh(rt).is_none());
+    store.dismiss(&review.issues[0].id).unwrap();
+    let restored = trace.refresh(rt).unwrap();
+    assert_eq!(restored.context["total"], 2);
+    assert_eq!(restored.context["changes"][0]["kind"], "restored");
+    assert_eq!(restored.context["changes"][0]["current"]["id"], agent.id);
+    assert!(trace.refresh(rt).is_none());
+}
+
+#[test]
+fn live_memory_updates_withhold_notes_while_disabled_or_the_review_index_is_invalid() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let first = store.save("账期", "按周", None).unwrap();
+    let mut trace = MemoryTrace::from_context(&rt.project_context(""));
+    rt.settings.write().memory_inject = false;
+    let disabled = trace.refresh(rt).unwrap();
+    assert_eq!(disabled.context["changes"][0]["kind"], "disabled");
+    assert_eq!(disabled.context["entries"], json!([]));
+    let next = store
+        .save(
+            "账期",
+            "按月",
+            Some((&first.id, &first.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    assert!(trace.refresh(rt).is_none());
+    rt.settings.write().memory_inject = true;
+    assert_eq!(trace.refresh(rt).unwrap().context["entries"], json!([next]));
+
+    store.organize("review", vec![]).unwrap();
+    let path = store.home().join("organization.json");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    let unavailable = trace.refresh(rt).unwrap();
+    assert_eq!(unavailable.context["changes"][0]["kind"], "unavailable");
+    assert_eq!(unavailable.context["entries"], json!([]));
+    assert!(trace.refresh(rt).is_none());
+    std::fs::write(&path, saved).unwrap();
+    let restored = trace.refresh(rt).unwrap();
+    assert_eq!(restored.context["changes"][0]["kind"], "restored");
+    assert_eq!(restored.context["entries"], json!([next]));
+    assert!(trace.refresh(rt).is_none());
 }
 
 #[tokio::test]

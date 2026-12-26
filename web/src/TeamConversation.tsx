@@ -1,11 +1,11 @@
 import { readDraft, saveDraft } from "./workspaceConversations";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { type Team, type TeamAgent } from "./teamTypes";
 import type { SessionEvent, SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
-import { answerReferences } from "./memoryTrace";
-import { MemoryReferences } from "./MemoryReferences";
+import { answerReferences, appendReviewDraft, memoryUpdates } from "./memoryTrace";
+import { MemoryReferences, MemoryUpdate, UpdateIcon } from "./MemoryReferences";
 import { ModelReceipts } from "./ModelReceipts";
 import { receiptGroups } from "./receiptSummary";
 import { sessionTimeline } from "./AgentTranscript";
@@ -13,12 +13,20 @@ import { ToolIcon } from "./ToolIcon";
 import { presentTool, toolState } from "./toolPresentation";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
 
-export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队" }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string }) {
+export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队", reviewDraft }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string; reviewDraft?: { session: string; text: string } }) {
   const [text, setText] = useState(() => readDraft(draftKey) || initialText);
   const [filesOpen, setFilesOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const changeText = (next: string) => { setText(next); saveDraft(draftKey, next); onDraftChange?.(next); };
+  const applied = useRef<typeof reviewDraft>(undefined);
+  useLayoutEffect(() => {
+    if (!reviewDraft || applied.current === reviewDraft || agent?.session_id !== reviewDraft.session || busy || sending) return;
+    applied.current = reviewDraft;
+    changeText(appendReviewDraft(text, reviewDraft.text));
+    setFilesOpen(false);
+    input.current?.focus();
+  });
   const submit = async () => {
     if (!text.trim() || busy || sending) return;
     setFilesOpen(false);
@@ -42,12 +50,13 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
   const [filter, setFilter] = useState("all");
   const agents = conversationAgents(team);
   const entries = [
-    ...team.events.map((event, i) => ({ key: `team-${i}`, at: event.at, agentId: event.agent_id, type: "flow", references: undefined, receipts: undefined, project: undefined, title: event.message, body: "", failed: event.kind.includes("error"), kind: event.kind })),
+    ...team.events.map((event, i) => ({ key: `team-${i}`, at: event.at, agentId: event.agent_id, type: "flow", references: undefined, update: undefined, receipts: undefined, project: undefined, title: event.message, body: "", failed: event.kind.includes("error"), kind: event.kind })),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
       if (!session || session.id !== agent.session_id) return [];
       // Legacy timelines can lack a session ID. Keep the log, omit attribution.
       const references = agent.session_id ? answerReferences(session.events) : undefined;
+      const updates = agent.session_id ? memoryUpdates(session.events) : undefined;
       const groups = agent.session_id ? receiptGroups(session.events) : undefined;
       const receipts = new Map<SessionEvent, SessionEvent[]>();
       for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);
@@ -61,15 +70,15 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
           if (item.result) project.set(item.result, { view, args, result: item.result });
         }
       }
-      return session.events.filter((event) => event.type === "assistant_message"
+      return session.events.map((event, i) => ({ event, update: updates?.get(i) })).filter(({ event, update }) => event.type === "assistant_message"
         ? event.text?.trim() || event.reasoning?.trim()
-        : receipts.has(event) || ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map((event) => ({
+        : update || receipts.has(event) || ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map(({ event, update }) => ({
           key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: event.at,
-          agentId: agent.id, references: references?.get(event),
+          agentId: agent.id, references: references?.get(event), update,
           receipts: receipts.get(event),
           project: project.get(event),
-          type: event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
-          title: event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
+          type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
+          title: update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
           body: event.text || event.content || event.reasoning || (event.arguments ? JSON.stringify(event.arguments, null, 2) : ""),
           failed: event.ok === false, kind: event.type,
         }));
@@ -85,7 +94,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
     <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
       <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
     <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
-      <span className="aw-timeline-icon">{entry.project ? <ToolIcon kind={entry.project.view.kind}
+      <span className="aw-timeline-icon">{entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
         state={entry.project.result && toolState(entry.project.result.ok, true, false)} /> : entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
         entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
       <div className="aw-timeline-item">
@@ -93,7 +102,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
         {entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>
           {agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon />
         </button>}
-        {entry.receipts ? <ModelReceipts events={entry.receipts} /> : entry.body && <details>
+        {entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ? <ModelReceipts events={entry.receipts} /> : entry.body && <details>
           <summary>查看{entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} /> : <pre>{entry.body}</pre>}

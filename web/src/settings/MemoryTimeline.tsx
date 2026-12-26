@@ -29,7 +29,7 @@ type Props = {
 } | {
   id: string;
   initialGraph?: never;
-  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void };
+  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean };
   onUpdate?: never;
 });
 
@@ -275,7 +275,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
       const selected = reference ? result.versions.find(row => row.version === reference.version
         && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
       if (reference && (!selected || result.versions[0]?.action === "deleted"))
-        throw new Error("回答时的记忆版本已不可用，请刷新来源。");
+        throw new Error(reference.update ? "变更时的记忆版本已不可用，请刷新来源。" : "回答时的记忆版本已不可用，请刷新来源。");
       setVersions(result.versions);
       if (scope && !result.versions.some(row => row.entry.id === scope.id)) {
         setQuery(scope.query);
@@ -364,7 +364,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
         </Suspense>}
     </section>;
   }
-  const backLabel = reference ? "返回回答" : scope ? "返回项目时间线" : "返回项目记忆";
+  const backLabel = reference ? reference.update ? "返回变更记录" : "返回回答" : scope ? "返回项目时间线" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
     <div className="pm-heading">
@@ -419,7 +419,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
               <span className="mt-line">
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
-                {referenced && <span className="mt-current">回答时的版本</span>}
+                {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>

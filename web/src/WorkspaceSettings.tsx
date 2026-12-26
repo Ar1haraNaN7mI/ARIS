@@ -3,10 +3,12 @@ import ReactMarkdown from "react-markdown";
 import { errorText, isAbort, rpc } from "./api";
 import type { SessionResult } from "./types";
 import { pendingMcpInput } from "./types";
+import { MemoryUpdate } from "./MemoryReferences";
+import { memoryUpdates } from "./memoryTrace";
 import "./workspace-settings.css";
 
 type Section = "workspace" | "tasks" | "review";
-type Props = { token: string; section: Section; onChanged?: () => void };
+type Props = { token: string; workspace?: string; section: Section; onChanged?: () => void };
 type Workspace = {
   workspace: string;
   outer_home: string;
@@ -58,10 +60,10 @@ function ValueRow({ title, value }: { title: string; value: string }) {
   return <div className="sc-row"><span className="sc-row-title">{title}</span><code className="sc-path">{value}</code></div>;
 }
 
-export function WorkspaceSettings({ token, section, onChanged }: Props) {
+export function WorkspaceSettings({ token, workspace, section, onChanged }: Props) {
   if (section === "workspace") return <WorkspacePanel token={token} />;
-  if (section === "review") return <ReviewPanel token={token} onChanged={onChanged} />;
-  return <TasksPanel token={token} onChanged={onChanged} />;
+  if (section === "review") return <ReviewPanel token={token} workspace={workspace} onChanged={onChanged} />;
+  return <TasksPanel token={token} workspace={workspace} onChanged={onChanged} />;
 }
 
 function WorkspacePanel({ token }: { token: string }) {
@@ -137,20 +139,22 @@ function WorkspacePanel({ token }: { token: string }) {
   </>;
 }
 
-function SessionOutput({ result }: { result: SessionResult | null }) {
+function SessionOutput({ result, token, workspace }: { result: SessionResult | null; token: string; workspace?: string }) {
   if (!result) return null;
-  const events = result.session.events.filter(event => event.type !== "memory_trace");
+  const updates = memoryUpdates(result.session.events);
+  const events = result.session.events.filter(event => event.type !== "memory_trace" && event.type !== "memory_update");
   const answers = events.filter(event => event.type === "assistant_message" && event.text);
   return <div className="ws-result" aria-label="任务输出">
     <div className="ws-item-heading"><strong>任务输出</strong><span className="ws-subtle">{pendingMcpInput(result) ? "等待补充信息" : result.state ? states[result.state] || result.state : "正在创建任务"}</span></div>
     {answers.length ? answers.map(event => <div className="ws-markdown" key={event.id}><ReactMarkdown>{event.text!}</ReactMarkdown></div>) : <p className="sc-description">尚无模型回答。执行中的任务会持续刷新；需要审批时请在主对话中处理。</p>}
+    {Array.from(updates.values()).map(event => <MemoryUpdate key={event.id} event={event} token={token} workspace={workspace} />)}
     <details><summary>执行记录（{events.length}）</summary>
       {events.filter(event => event.type !== "assistant_message").map(event => <div className="ws-event" key={event.id}><b>{event.name || event.type}</b><pre>{event.content || event.text || (event.arguments ? JSON.stringify(event.arguments, null, 2) : "")}</pre></div>)}
     </details>
   </div>;
 }
 
-function TasksPanel({ token, onChanged }: Omit<Props, "section">) {
+function TasksPanel({ token, workspace, onChanged }: Omit<Props, "section">) {
   const op = useOperation();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [prompt, setPrompt] = useState("");
@@ -205,7 +209,7 @@ function TasksPanel({ token, onChanged }: Omit<Props, "section">) {
           {!terminal.has(task.state) && (cancelId === task.id ? <><button className="sc-button sc-danger" disabled={op.busy} onClick={() => control(task, "cancel")}>确认取消任务</button><button className="sc-button" disabled={op.busy} onClick={() => setCancelId(null)}>保留任务</button></> : <button className="sc-button" disabled={op.busy} onClick={() => setCancelId(task.id)}>取消任务</button>)}
         </div>
       </div>)}</div>
-      <SessionOutput result={result} />
+      <SessionOutput result={result} token={token} workspace={workspace} />
       {waitingTask && pending && <form onSubmit={event => {
         event.preventDefault();
         if (!reply.trim() || op.busy) return;
@@ -222,7 +226,7 @@ function TasksPanel({ token, onChanged }: Omit<Props, "section">) {
   </>;
 }
 
-function ReviewPanel({ token, onChanged }: Omit<Props, "section">) {
+function ReviewPanel({ token, workspace, onChanged }: Omit<Props, "section">) {
   const op = useOperation();
   const [scope, setScope] = useState("uncommitted");
   const [reference, setReference] = useState("");
@@ -276,6 +280,6 @@ function ReviewPanel({ token, onChanged }: Omit<Props, "section">) {
       </div>}
     </section>
     <Feedback {...op} />
-    <SessionOutput result={result} />
+    <SessionOutput result={result} token={token} workspace={workspace} />
   </>;
 }

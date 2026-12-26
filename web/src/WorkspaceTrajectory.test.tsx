@@ -68,6 +68,28 @@ function attempt(id: string, turn_id: string, second: number, patch: Partial<Mod
   });
 }
 
+it("draws each real memory update once in the receiving lane and distinguishes a late observation from refresh", () => {
+  const { current, archive, sessions } = fixture();
+  const previous = { id: "budget", updated_at: at(1) };
+  const update = event("observe", "memory_update", 2, { turn_id: "cost-start", stage: "late",
+    changes: [{ kind: "updated", previous, current: { ...previous, updated_at: at(2) } }] });
+  sessions.cost.session.events.splice(1, 0, update, update, event("refresh", "memory_update", 3,
+    { turn_id: "cost-start", stage: "refreshed", changes: update.changes }));
+  const select = vi.fn();
+  const { container } = render(<WorkspaceTrajectory teams={[current, archive]} profiles={profiles} sessions={sessions}
+    activeTeamId={current.id} selectedAgentId="cost" onSelectAgent={select} />);
+  expect(container.querySelectorAll('[data-trace-kind="memory"]')).toHaveLength(2);
+  const late = screen.getByRole("button", { name: "成本核算员 · 记忆变更 · 待核对" });
+  expect(late.querySelector(".wt-marker svg")).toBeTruthy();
+  fireEvent.click(late);
+  expect(select).toHaveBeenCalledWith("current", "cost");
+  const panel = within(screen.getByLabelText("节点详情"));
+  fireEvent.click(panel.getByText(/记忆变更 · 待核对 1 条/));
+  expect(panel.getByText(/本次请求未收到更新/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "成本核算员 · 记忆变更 · 已同步" }));
+  expect(screen.getByLabelText("节点详情").textContent).toContain("已同步 1 条");
+});
+
 describe("role-owned model receipts", () => {
   it("updates a single marker through retries, preserves the chat anchor and exposes every physical attempt", async () => {
     const { current } = fixture();

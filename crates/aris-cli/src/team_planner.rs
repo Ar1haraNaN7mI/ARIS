@@ -929,14 +929,27 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 body["project_memory_receipt"] = receipt;
                 *current = ChatMessage::user(serde_json::to_string(&body)?);
             }
-            // One snapshot per request, shared by a roster retry or answer rewrite.
-            // Only the answer actually published below can cite these entries.
-            let mut memory = runtime.attach_project_context(&mut messages, &request.message)?;
             runtime.attach_project_results(&mut messages, &request.message, Some(&id)).await?;
+            let mut memory = runtime.attach_project_context(&mut messages, &request.message)?;
+            // Rewrites append a draft and an instruction. Refresh the original
+            // request in place, keeping the goal, available roles and receipts.
+            let request_index = messages.len() - 1;
             let deadline = tokio::time::Instant::now() + timeout;
             let mut attempt = 1;
             let mut rewriting_answer = false;
-            let (response, additions, assignments) = loop {
+            let mut reconsidered = false;
+            let (response, additions, assignments, late) = loop {
+                let update = if attempt > 1 || rewriting_answer || reconsidered {
+                    ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
+                    memory.refresh(&runtime)
+                } else {
+                    None
+                };
+                let can_read = runtime.memory_access().0;
+                if update.is_some() || !can_read {
+                    refresh_admin_request(&mut messages, request_index,
+                        update.as_ref().map(|change| &change.context), can_read, rewriting_answer)?;
+                }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 ensure!(!remaining.is_zero(), "Admin planning deadline expired; no roles were created");
                 let output = {
@@ -955,8 +968,26 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                         }
                     }
                 };
-                calls = admin_invocations(&output)?;
-                ensure!(!rewriting_answer || calls.is_empty(), "重写公开答复时收到了额外的派工请求。");
+                if let Some(update) = update {
+                    update.record(&mut admin_session.write(), &turn_id);
+                }
+                let proposed = admin_invocations(&output)?;
+                ensure!(!rewriting_answer || proposed.is_empty(), "重写公开答复时收到了额外的派工请求。");
+                let decision = parse_admin_output(&output, &proposed, &tools, &reserved,
+                    &catalog_public, request.allow_new_roles, &runtime.workspace_root);
+                // Keep the transport receipt but never persist or execute an
+                // obsolete proposal. Malformed calls and drafts follow their
+                // own recovery rules; a replacement roster is still the last.
+                let ready = decision.as_ref().is_ok_and(|(text, _, assignments)| {
+                    !assignments.is_empty() || !aris_core::is_standalone_json_reply(text)
+                });
+                let late = ready.then(|| memory.late_update(&runtime)).flatten();
+                if late.is_some() && attempt == 1 && !rewriting_answer && !reconsidered
+                    && tokio::time::Instant::now() < deadline {
+                    reconsidered = true;
+                    continue;
+                }
+                calls = proposed;
                 if !calls.is_empty() {
                     {
                         let mut s = admin_session.write();
@@ -988,14 +1019,13 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     continue;
                 }
                 ensure!(attempt == 1 || creating, "A truncated creation requires a complete replacement roster; no roles were created");
-                match parse_admin_output(&output, &calls, &tools, &reserved,
-                    &catalog_public, request.allow_new_roles, &runtime.workspace_root) {
+                match decision {
                     Ok((response, additions, assignments)) => {
                         ensure!(!rewriting_answer || assignments.is_empty(), "重写公开答复时收到了额外的派工请求。");
                         if aris_core::is_standalone_json_reply(&response) {
                             if !assignments.is_empty() {
                                 let count = assignments.len();
-                                break (format!("已为 {count} 位智能体分配任务。"), additions, assignments);
+                                break (format!("已为 {count} 位智能体分配任务。"), additions, assignments, late);
                             }
                             ensure!(!rewriting_answer, "管理员尚未生成面向读者的最终答复。");
                             rewriting_answer = true;
@@ -1003,7 +1033,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                             messages.push(ChatMessage::user("Keep mode=answer. Write response as a complete natural-language answer in the user's language using the facts in your draft."));
                             continue;
                         }
-                        break (response, additions, assignments);
+                        break (response, additions, assignments, late);
                     }
                     Err(error) => {
                         if creating {
@@ -1055,6 +1085,9 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                         id:uuid::Uuid::new_v4().to_string(),
                         text:format!("已按管理员的分工声明创建或分派子智能体：{receipt}"), at:chrono::Utc::now(),
                     });
+                }
+                if let Some(update) = late {
+                    update.record(&mut s, &turn_id);
                 }
                 s.append(SessionEvent::TurnEnd {id:turn_id.clone(), at:chrono::Utc::now()});
             }
@@ -1112,6 +1145,31 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         }
     });
     Ok(returned)
+}
+
+fn refresh_admin_request(
+    messages: &mut Vec<ChatMessage>,
+    request_index: usize,
+    context: Option<&Value>,
+    can_read: bool,
+    rewriting: bool,
+) -> Result<()> {
+    let mut body: Value = serde_json::from_str(&messages[request_index].text())?;
+    let fields = body.as_object_mut().context("Missing admin request")?;
+    let removed_results = !can_read && fields.remove("project_results").is_some();
+    let removed_notes = !can_read && fields.remove("project_memory").is_some();
+    if let Some(context) = context {
+        fields.insert("project_memory".into(), context.clone());
+    } else if !removed_results && !removed_notes {
+        return Ok(());
+    }
+    messages[request_index] = ChatMessage::user(serde_json::to_string(&body)?);
+    if rewriting {
+        // The unpublished draft may quote a withdrawn version verbatim.
+        messages.truncate(request_index + 1);
+        messages.push(ChatMessage::user("Keep mode=answer. Write a complete natural-language answer in the user's language from the current request and its updated project context."));
+    }
+    Ok(())
 }
 
 fn append_admin_answer(
@@ -2224,6 +2282,281 @@ mod tests {
 
     async fn reply_fixture(socket: &mut tokio::net::TcpStream, body: String) {
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    }
+
+    async fn pending_admin_request(listener: &TcpListener) -> (tokio::net::TcpStream, Value) {
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = read_fixture_request(&mut socket).await;
+        (socket, request)
+    }
+
+    #[test]
+    fn admin_refresh_removes_candidate_ids_and_drafts_when_memory_is_disabled() {
+        let mut messages = vec![
+            ChatMessage::system("controller"),
+            ChatMessage::user(
+                json!({
+                    "message": "user request", "project_results": {"result_id":"candidate"},
+                    "project_memory_receipt": {"saved":true},
+                    "project_memory":{"entries":[{"content":"withdrawn"}]},
+                })
+                .to_string(),
+            ),
+            ChatMessage::assistant("draft mentions withdrawn"),
+            ChatMessage::user("rewrite"),
+        ];
+        refresh_admin_request(&mut messages, 1, None, false, true).unwrap();
+        let envelope: Value = serde_json::from_str(&messages[1].text()).unwrap();
+        assert_eq!(
+            envelope,
+            json!({"message":"user request","project_memory_receipt":{"saved":true}})
+        );
+        assert_eq!(messages.len(), 3);
+        assert!(!messages[2].text().contains("withdrawn"));
+    }
+
+    async fn planning_with_memory(
+        root: &TestRoot,
+    ) -> (
+        TcpListener,
+        Arc<Runtime>,
+        Team,
+        aris_core::project_memory::Entry,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let runtime = test_runtime(
+            root,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        );
+        runtime
+            .update_settings(aris_core::SettingsPatch {
+                memory_generate: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let note = runtime
+            .project_memory
+            .save("发货口径", "warehouse-v1", None)
+            .unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"按发货口径检查台账"})).unwrap();
+        (listener, runtime, team, note)
+    }
+
+    fn revise_note(
+        runtime: &Runtime,
+        note: &aris_core::project_memory::Entry,
+        value: &str,
+    ) -> aris_core::project_memory::Entry {
+        runtime
+            .project_memory
+            .save(
+                &note.title,
+                value,
+                Some((&note.id, &note.updated_at.to_rfc3339())),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn admin_discards_a_stale_proposal_before_creating_any_workers() {
+        let root = TestRoot::new();
+        let (listener, runtime, team, note) = planning_with_memory(&root).await;
+        let (mut first, initial) = pending_admin_request(&listener).await;
+        assert!(initial["messages"].to_string().contains("warehouse-v1"));
+        revise_note(&runtime, &note, "warehouse-v2");
+        let mut obsolete = one_worker();
+        obsolete["new_agents"][0]["id"] = json!("obsolete");
+        obsolete["assignments"][0]["agent_id"] = json!("obsolete");
+        reply_fixture(&mut first, admin_tool_body("create_sub_agents", obsolete)).await;
+
+        let (mut second, revised) = pending_admin_request(&listener).await;
+        assert_eq!(revised["model"], initial["model"]);
+        let wire = revised["messages"].to_string();
+        assert!(wire.contains("warehouse-v2") && !wire.contains("warehouse-v1"));
+        assert!(wire.contains("按发货口径检查台账") && !wire.contains("obsolete"));
+        assert_eq!(runtime.teams.get(&team.id).unwrap().agents.len(), 1);
+        reply_fixture(
+            &mut second,
+            admin_tool_body("create_sub_agents", one_worker()),
+        )
+        .await;
+        let (mut worker, request) = pending_admin_request(&listener).await;
+        assert!(request["messages"].to_string().contains("warehouse-v2"));
+        reply_fixture(&mut worker, chat_body("核查完成。", "stop")).await;
+        let team = settled(&runtime, &team.id).await;
+        assert_eq!(team.status, "completed", "{:?}", team.events);
+        assert_eq!(team.agents.len(), 2);
+        assert_eq!(team.agents[1].id, "reader");
+        let session = runtime
+            .sessions
+            .get_or_load(&team.admin.unwrap().session_id)
+            .unwrap();
+        let session = session.read();
+        assert_eq!(
+            session
+                .events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::ModelReceipt { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            session
+                .events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::ToolCall { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            session
+                .events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::ToolResult { ok: true, .. }))
+                .count(),
+            1
+        );
+        assert!(!serde_json::to_string(&session.events)
+            .unwrap()
+            .contains("obsolete"));
+    }
+
+    #[tokio::test]
+    async fn admin_marks_a_second_inflight_edit_late_without_another_request_or_false_delivery() {
+        let root = TestRoot::new();
+        let (listener, runtime, team, original) = planning_with_memory(&root).await;
+        let (mut first, _) = pending_admin_request(&listener).await;
+        let sent = revise_note(&runtime, &original, "warehouse-v2");
+        reply_fixture(
+            &mut first,
+            chat_body(r#"{"mode":"answer","response":"旧答复"}"#, "stop"),
+        )
+        .await;
+        let (mut second, wire) = pending_admin_request(&listener).await;
+        assert!(wire["messages"].to_string().contains("warehouse-v2"));
+        let unsent = revise_note(&runtime, &sent, "warehouse-v3");
+        reply_fixture(
+            &mut second,
+            chat_body(r#"{"mode":"answer","response":"新答复"}"#, "stop"),
+        )
+        .await;
+        drop(listener);
+        let team = settled(&runtime, &team.id).await;
+        assert_eq!(team.status, "completed");
+        assert_eq!(team.admin.as_ref().unwrap().response, "新答复");
+        let id = &team.admin.unwrap().session_id;
+        let session: aris_core::Session = serde_json::from_slice(
+            &std::fs::read(
+                runtime
+                    .outer_home
+                    .join("sessions")
+                    .join(format!("{id}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let events = serde_json::to_value(&session.events).unwrap();
+        let log = events.as_array().unwrap();
+        let updates: Vec<_> = log
+            .iter()
+            .filter(|e| e["type"] == "memory_update")
+            .collect();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0]["stage"], "refreshed");
+        assert_eq!(
+            updates[0]["changes"][0]["current"]["updated_at"],
+            json!(sent.updated_at)
+        );
+        assert_eq!(updates[1]["stage"], "late");
+        assert_eq!(
+            updates[1]["changes"][0]["current"]["updated_at"],
+            json!(unsent.updated_at)
+        );
+        let at = log
+            .iter()
+            .position(|e| e["type"] == "memory_trace")
+            .unwrap();
+        assert_eq!(log[at - 1]["type"], "assistant_message");
+        assert_eq!(log[at - 1]["id"], log[at]["assistant_id"]);
+        let refs = log[at]["references"].as_array().unwrap();
+        assert!(refs
+            .iter()
+            .any(|r| r["updated_at"] == json!(sent.updated_at)));
+        assert!(!refs
+            .iter()
+            .any(|r| r["updated_at"] == json!(unsent.updated_at)));
+        assert_eq!(
+            log.iter().filter(|e| e["type"] == "model_receipt").count(),
+            2
+        );
+        assert!(
+            !events.to_string().contains("warehouse-") && !events.to_string().contains("旧答复")
+        );
+        assert!(runtime.project_memory.active_turns(&original.id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn admin_refreshes_the_original_request_during_rewrite_and_truncation_recovery() {
+        for rewrite in [true, false] {
+            let root = TestRoot::new();
+            let (listener, runtime, team, note) = planning_with_memory(&root).await;
+            let (mut first, _) = pending_admin_request(&listener).await;
+            let sent = revise_note(&runtime, &note, "warehouse-v2");
+            let partial = admin_tool_body("create_sub_agents", one_worker()).replace(
+                r#""finish_reason":"tool_calls""#,
+                r#""finish_reason":"length""#,
+            );
+            let initial = if rewrite {
+                chat_body(&json!({"mode":"answer","response":json!({"draft":"warehouse-v1"}).to_string()}).to_string(), "stop")
+            } else {
+                partial.clone()
+            };
+            reply_fixture(&mut first, initial).await;
+            let (mut second, wire) = pending_admin_request(&listener).await;
+            let text = wire["messages"].to_string();
+            assert!(text.contains("按发货口径检查台账") && text.contains("warehouse-v2"));
+            assert!(!text.contains("warehouse-v1"));
+            revise_note(&runtime, &sent, "warehouse-v3");
+            if rewrite {
+                assert!(text.contains("Keep mode=answer"));
+                reply_fixture(
+                    &mut second,
+                    chat_body(r#"{"mode":"answer","response":"已核对。"}"#, "stop"),
+                )
+                .await;
+            } else {
+                assert!(text.contains("complete replacement"));
+                reply_fixture(&mut second, partial).await;
+            }
+            drop(listener);
+            let team = settled(&runtime, &team.id).await;
+            assert_eq!(team.status, if rewrite { "completed" } else { "failed" });
+            assert_eq!(team.agents.len(), 1);
+            let session = runtime
+                .sessions
+                .get_or_load(&team.admin.unwrap().session_id)
+                .unwrap();
+            let session = session.read();
+            assert_eq!(
+                session
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, SessionEvent::ModelReceipt { .. }))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                session
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, SessionEvent::ToolResult { ok: false, .. }))
+                    .count(),
+                if rewrite { 0 } else { 2 }
+            );
+        }
     }
 
     #[tokio::test]

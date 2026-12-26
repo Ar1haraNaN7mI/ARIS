@@ -51,6 +51,9 @@
 .wt-node[data-trace-kind=tool] .wt-node-label { font-size:9px; color:#7d949e; }
 .wt-node[data-trace-kind=tool] .wt-node-label small { display:none; }
 .wt-receipt { color:var(--receipt-color,var(--lc)); background:var(--wt-bg); }
+.wt-node[data-update-stage] .wt-marker svg { background:var(--wt-bg); }
+.wt-node[data-update-stage=refreshed] { color:#0c728b; }
+.wt-node[data-update-stage=late] { color:#995b09; }
 .wt-node[data-receipt-state=success] { --receipt-color:#137561; }
 .wt-node[data-receipt-state=failed] { --receipt-color:#ab3d38; }
 .wt-node[data-receipt-state=mismatch], .wt-node[data-receipt-state=truncated] { --receipt-color:#995b09; }
@@ -80,11 +83,11 @@
 .wt-legend-mark { width:16px; height:16px; display:grid; place-items:center; --lc:#708b99; }
 .wt-empty { margin:30px 18px; color:var(--wt-muted); font-size:11px; line-height:1.8; }
 .wt-detail { flex:none; max-height:220px; overflow:auto; padding:10px 12px; border-top:1px solid var(--wt-line); background:#eff7fa; font-size:10px; }
-.wt-detail[data-kind=receipt] { max-height:min(350px,43%); font-size:12px; scrollbar-width:thin; padding-top:0; }
-.wt-detail[data-kind=receipt] > header { position:sticky; top:0; z-index:1; padding:7px 0 5px; background:#eff7fa; }
-.wt-panel:has(.wt-detail[data-kind=receipt]) .wt-scroll { min-height:58px; }
+.wt-detail:is([data-kind=receipt],[data-kind=memory]) { max-height:min(350px,43%); font-size:12px; scrollbar-width:thin; padding-top:0; }
+.wt-detail:is([data-kind=receipt],[data-kind=memory]) > header { position:sticky; top:0; z-index:1; padding:7px 0 5px; background:#eff7fa; }
+.wt-panel:has(.wt-detail:is([data-kind=receipt],[data-kind=memory])) .wt-scroll { min-height:58px; }
 @media (max-height:740px) {
-  .wt-panel:has(.wt-detail[data-kind=receipt]) .wt-legend { display:none; }
+  .wt-panel:has(.wt-detail:is([data-kind=receipt],[data-kind=memory])) .wt-legend { display:none; }
 }
 .wt-detail header { display:flex; align-items:flex-start; gap:8px; }
 .wt-detail header strong { font-size:11px; line-height:1.6; overflow-wrap:anywhere; }

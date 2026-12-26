@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import { useUiPreferences } from "../uiPreferences";
 import { sessionTimeline } from "../AgentTranscript";
-import { MemoryReferences } from "../MemoryReferences";
+import { MemoryReferences, MemoryUpdate } from "../MemoryReferences";
 import { ModelReceipts } from "../ModelReceipts";
 import { ToolIcon } from "../ToolIcon";
 import { ProjectResultReceipt } from "../ProjectResultReceipt";
@@ -60,8 +60,9 @@ export function Message({ role, text, children, marker }: { role: "user" | "assi
     </article>
   );
 }
-export function Transcript({ events, running, token, workspace, selected, marker }: {
+export function Transcript({ events, running, token, workspace, selected, marker, onPrepareReview }: {
   events: SessionEvent[]; running: boolean; token?: string; workspace?: string;
+  onPrepareReview?: (text: string) => void;
   selected?: SessionEvent; marker?: ReactNode;
 }) {
   const [preferences] = useUiPreferences();
@@ -69,6 +70,8 @@ export function Transcript({ events, running, token, workspace, selected, marker
     <>
       {sessionTimeline(events).map((entry) => {
         const { event } = entry;
+        if (entry.kind === "memory") return <MemoryUpdate key={event.id} event={entry.event} token={token} workspace={workspace}
+          onPrepareReview={running ? undefined : onPrepareReview} />;
         if (entry.kind === "receipts") return <ModelReceipts key={event.id} events={entry.receipts} />;
         if (entry.kind === "message")
           return (

@@ -34,6 +34,7 @@ mod rules;
 pub(crate) mod semantic;
 mod trace;
 pub use review::{Issue, Kind, Review};
+pub use trace::updates::{Change, ChangeKind, MemoryUpdate, UpdateStage};
 pub use trace::{MemoryReference, MemoryTrace, ReferenceKey};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

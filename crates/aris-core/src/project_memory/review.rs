@@ -143,6 +143,21 @@ impl ProjectMemory {
         Ok((entries, review))
     }
 
+    // A missing or damaged review must not silently clear a prior warning
+    // mid-turn. Unlike the editing UI, this projection needs an intact index.
+    pub(super) fn checked_snapshot(&self, reviewed_before: bool) -> Result<(Vec<Entry>, Review)> {
+        if reviewed_before {
+            anyhow::ensure!(
+                self.home.join("organization.json").try_exists()?,
+                "项目记忆复盘记录暂时不可用"
+            );
+        }
+        let entries = self.list()?;
+        let index = entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let review = self.ledger(&index)?.review;
+        Ok((entries, review))
+    }
+
     pub(super) fn review_for(&self, entries: &[Entry]) -> Review {
         let index = entries.iter().map(|e| (e.id.as_str(), e)).collect();
         // A damaged index must never make original notes uneditable.

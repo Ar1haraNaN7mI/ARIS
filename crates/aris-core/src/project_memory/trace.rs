@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub(super) mod updates;
+
 #[derive(Clone, Debug, Deserialize, Serialize, Hash, PartialEq, Eq)]
 pub struct ReferenceKey {
     pub id: String,
@@ -31,6 +33,7 @@ pub struct MemoryTrace {
     items: Vec<(String, MemoryReference)>,
     positions: HashMap<ReferenceKey, usize>,
     live: Option<super::live::Registration>,
+    watched: updates::Watched,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +42,7 @@ struct Row {
     title: String,
     updated_at: DateTime<Utc>,
     #[serde(default)]
-    needs_confirmation: Vec<String>,
+    needs_confirmation: Vec<super::Kind>,
 }
 
 impl MemoryTrace {
@@ -89,6 +92,7 @@ impl MemoryTrace {
     }
 
     fn observe(&mut self, row: Row, searched: bool) {
+        self.watched.observe(&row);
         let key = ReferenceKey {
             id: row.id.clone(),
             updated_at: row.updated_at,

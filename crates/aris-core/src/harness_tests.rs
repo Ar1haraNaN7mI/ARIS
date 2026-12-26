@@ -1954,6 +1954,327 @@ async fn model_receipt_survives_a_failed_first_worker_call_with_learning_off() {
 }
 
 #[tokio::test]
+async fn memory_updates_refresh_an_active_lane_and_leave_a_finished_reply_and_its_trace_alone() {
+    use crate::{project_memory::UpdateStage, SessionEvent};
+    let (fixture, mut requests, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.update_settings(crate::SettingsPatch {
+        memory_generate: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    let old = rt
+        .project_memory
+        .save("定价依据", "旧版快照-4417", None)
+        .unwrap();
+    let team = rt
+        .teams
+        .create(
+            rt,
+            TeamSpec {
+                name: "运价复盘".into(),
+                goal: "平行核对运价".into(),
+                agents: ["reviewer", "editor"]
+                    .into_iter()
+                    .map(|name| {
+                        let mut agent = worker(name, &[]);
+                        agent.delivery = Some(crate::synthesis::DeliveryKind::Independent);
+                        agent
+                    })
+                    .collect(),
+                files: vec![],
+            },
+        )
+        .unwrap();
+    rt.teams.start(rt.clone(), &team.id).unwrap();
+    let a = request(&mut requests).await;
+    let b = request(&mut requests).await;
+    let (active, terminal) = if worker_packet(&a)["agent_id"] == "editor" {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    for req in [&active, &terminal] {
+        assert!(req.body["messages"].to_string().contains("旧版快照-4417"));
+    }
+    worker_tool_reply(
+        active,
+        "old-search",
+        crate::project_memory::SEARCH,
+        json!({"query":"定价依据"}),
+    );
+    let before = request(&mut requests).await;
+    assert_eq!(worker_packet(&before)["agent_id"], "editor");
+    assert!(before.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["tool_call_id"] == "old-search"
+            && m["content"].to_string().contains("旧版快照-4417")));
+    let other =
+        crate::project_memory::ProjectMemory::open(&rt.outer_home, &rt.workspace_root).unwrap();
+    let new = other
+        .save(
+            "新定价依据",
+            "新版快照-8032",
+            Some((&old.id, &old.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    terminal.reply.send("第一轮检查完成。".into()).unwrap();
+    worker_tool_reply(
+        before,
+        "second-search",
+        crate::project_memory::SEARCH,
+        json!({"query":"定价依据"}),
+    );
+    let refreshed = request(&mut requests).await;
+    assert_eq!(worker_packet(&refreshed)["agent_id"], "editor");
+    let messages = refreshed.body["messages"].to_string();
+    assert!(messages.contains("新版快照-8032") && !messages.contains("旧版快照-4417"));
+    assert!(messages.contains("Project memory changed during this task"));
+    worker_tool_reply(
+        refreshed,
+        "new-search",
+        crate::project_memory::SEARCH,
+        json!({"query":"定价依据"}),
+    );
+    let again = request(&mut requests).await;
+    assert!(again.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["tool_call_id"] == "new-search"
+            && m["content"].to_string().contains("新版快照-8032")));
+    assert!(!again.body["messages"].to_string().contains("旧版快照-4417"));
+    again.reply.send("第二轮检查完成。".into()).unwrap();
+    let done = settled(rt, &team.id).await;
+    assert_eq!(done.status, "completed", "{:?}", done.events);
+    assert!(requests.try_recv().is_err());
+    assert!(rt.project_memory.active_turns(&old.id).is_empty());
+    for member in &done.agents {
+        let chat = rt
+            .sessions
+            .durable_snapshot(&member.session_id)
+            .unwrap()
+            .unwrap();
+        let active = member.id == "editor";
+        let notes: Vec<_> = chat
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::MemoryUpdate { stage, changes, .. } => Some((stage, changes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            *notes[0].0,
+            if active {
+                UpdateStage::Refreshed
+            } else {
+                UpdateStage::Late
+            }
+        );
+        assert_eq!(
+            notes[0].1[0].current.as_ref().unwrap().updated_at,
+            new.updated_at
+        );
+        let refs = chat
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                SessionEvent::MemoryTrace { references, .. } => Some(references),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            refs.iter()
+                .any(|r| r.updated_at == new.updated_at && r.provided),
+            active
+        );
+        assert!(refs
+            .iter()
+            .any(|r| r.updated_at == old.updated_at && r.provided));
+        assert_eq!(
+            chat.events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::TurnStart { .. }))
+                .count(),
+            1
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn memory_updates_disabling_reads_mid_chat_rebuilds_tools_and_removes_the_old_prompt() {
+    use crate::{project_memory::UpdateStage, SessionEvent};
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.update_settings(crate::SettingsPatch {
+        memory_generate: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    rt.project_memory
+        .save("服务范围", "仅内区-4419", None)
+        .unwrap();
+    let session = rt.sessions.create();
+    let (tx, mut events) = mpsc::channel(256);
+    let _handle = crate::AgentLoop::new(rt.clone())
+        .run_turn(session.clone(), "核对服务范围".into(), tx)
+        .await
+        .unwrap();
+    let first = request(&mut rx).await;
+    worker_tool_reply(
+        first,
+        "lookup",
+        crate::project_memory::SEARCH,
+        json!({"query":"服务范围"}),
+    );
+    let second = request(&mut rx).await;
+    let has_tool = |req: &Request, name: &str| {
+        req.body["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == name))
+    };
+    assert!(has_tool(&second, crate::project_memory::SEARCH));
+    assert!(has_tool(&second, crate::project_results::NAME));
+    assert!(second.body["messages"].to_string().contains("仅内区-4419"));
+    rt.update_settings(crate::SettingsPatch {
+        memory_inject: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    worker_tool_reply(
+        second,
+        "lookup-again",
+        crate::project_memory::SEARCH,
+        json!({"query":"服务范围"}),
+    );
+    let hidden = request(&mut rx).await;
+    assert!(!has_tool(&hidden, crate::project_memory::SEARCH));
+    assert!(!has_tool(&hidden, crate::project_results::NAME));
+    assert!(!hidden.body["messages"].to_string().contains("仅内区-4419"));
+    hidden.reply.send("请补充本次服务范围。".into()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, crate::AgentEvent::Done) {
+                return;
+            }
+        }
+        panic!("missing turn completion");
+    })
+    .await
+    .unwrap();
+    let chat = session.read();
+    assert!(chat
+        .events
+        .iter()
+        .any(|e| matches!(e,SessionEvent::MemoryUpdate{
+        stage: UpdateStage::Refreshed, changes, ..
+    } if changes.len() == 1 && changes[0].kind == crate::project_memory::ChangeKind::Disabled)));
+    assert!(!chat
+        .fork_clone()
+        .events
+        .iter()
+        .any(|e| matches!(e, SessionEvent::MemoryUpdate { .. })));
+    assert!(!chat.transcript_lines().join("\n").contains("仅内区-4419"));
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn memory_updates_discard_an_unexecuted_write_then_run_the_corrected_action_once() {
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let runtime = &fixture.runtime;
+    runtime.settings.write().approval = crate::ApprovalPolicy::Never;
+    let original = runtime
+        .project_memory
+        .save("校验口径", "按月统计-19", None)
+        .unwrap();
+    let session = runtime.sessions.create();
+    let (tx, _events) = mpsc::channel(256);
+    let _handle = crate::AgentLoop::new(runtime.clone())
+        .run_turn(session.clone(), "请根据口径更新提示语".into(), tx)
+        .await
+        .unwrap();
+    let first = request(&mut rx).await;
+    assert!(first.body["messages"].to_string().contains("按月统计-19"));
+    runtime
+        .project_memory
+        .save(
+            "校验口径",
+            "按周统计-60",
+            Some((&original.id, &original.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    worker_tool_reply(
+        first,
+        "stale",
+        crate::project_memory::SAVE,
+        json!({"title":"过时的写入", "content":"不应执行"}),
+    );
+    let corrected = request(&mut rx).await;
+    let messages = corrected.body["messages"].to_string();
+    assert!(messages.contains("按周统计-60") && !messages.contains("按月统计-19"));
+    assert!(messages.contains("discarded that unexecuted batch"));
+    assert_eq!(runtime.project_memory.list().unwrap().len(), 1);
+    worker_tool_reply(
+        corrected,
+        "accepted",
+        crate::project_memory::SAVE,
+        json!({"title":"提示语", "content":"每周确认一次"}),
+    );
+    let final_request = request(&mut rx).await;
+    assert!(final_request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["tool_call_id"] == "accepted" && m["content"].to_string().contains("saved")));
+    let all = runtime.project_memory.list().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|entry| entry.content == "每周确认一次"));
+    final_request.reply.send("提示语已更新。".into()).unwrap();
+    let review = request(&mut rx).await;
+    assert!(review.body["messages"]
+        .to_string()
+        .contains("memory_updates"));
+    review
+        .reply
+        .send(json!({"summary":"完成","memory_checks":[]}).to_string())
+        .unwrap();
+    let (id, turn) = {
+        let chat = session.read();
+        assert!(!serde_json::to_string(&chat.events)
+            .unwrap()
+            .contains("过时的写入"));
+        assert_eq!(
+            chat.events
+                .iter()
+                .filter(|e| matches!(e, crate::SessionEvent::ToolCall { .. }))
+                .count(),
+            1
+        );
+        let turn = chat
+            .events
+            .iter()
+            .find_map(|e| match e {
+                crate::SessionEvent::TurnStart { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        (chat.id.clone(), turn)
+    };
+    crate::workflow_reviewer::wait_for_revision(runtime, "chat", &id, &turn)
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_memory_search_and_injection_trace_the_same_answer_without_an_extra_round() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let runtime = &fixture.runtime;

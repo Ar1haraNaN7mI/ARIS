@@ -17,11 +17,13 @@ import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { actionLabels, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { MemoryReference, SessionEvent, SessionResult } from "./types";
-import { MemoryReferences } from "./MemoryReferences";
+import { MemoryReferences, MemoryUpdate } from "./MemoryReferences";
+import type { MemoryUpdateEvent } from "./memoryTrace";
+import { pendingMcpInput } from "./types";
 import { ModelReceipts } from "./ModelReceipts";
 import { conversationAgents, messageSource } from "./teamConversationModel";
 
-type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
+type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   for (const event of team.events) {
@@ -46,6 +48,10 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     let firstAdminUser = true;
     const mirroredMessages = new Set<string>();
     for (const item of sessionTimeline(events)) {
+      if (item.kind === "memory") entries.push({
+        id: JSON.stringify([team.id, agent.id, agent.session_id, item.event.id]), at: item.event.at,
+        agent, event: item.event, update: item.event,
+      });
       if (item.kind === "receipts") entries.push({
         id: JSON.stringify([team.id, agent.id, agent.session_id, item.event.id]), at: item.at,
         agent, event: item.event, receipts: item.receipts,
@@ -107,8 +113,9 @@ function recipientsFromReceipt(team: Team, result?: SessionEvent): TeamAgent[] {
     return team.agents.filter((actor) => actor.session_id && actor.session_id !== team.admin?.session_id && recipients.get(actor.id) === actor.session_id);
   } catch { return []; }
 }
-export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace, jump }: {
+export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace, jump, onPrepareReview }: {
   token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[];
+  onPrepareReview?: (actor: TeamAgent, text: string) => void;
   agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void; jump?: AnswerJump;
 }) {
   const entries = useMemo(() => conversationEntries(team, sessions, agentId, profiles), [team, sessions, agentId, profiles]);
@@ -124,6 +131,12 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
     if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.update) return <div key={entry.id} {...attrs}>
+      <MemoryUpdate event={entry.update} owner={agent?.name} token={token} workspace={workspace}
+        onPrepareReview={onPrepareReview && agent?.session_id && sessions[agent.id]?.session.id === agent.session_id
+          && agent.status !== "waiting_input" && !pendingMcpInput(sessions[agent.id])
+          ? text => onPrepareReview(agent, text) : undefined} />
+    </div>;
     if (entry.receipts) return <div key={entry.id} {...attrs}>
       <ModelReceipts events={entry.receipts} owner={agent?.name} />
     </div>;

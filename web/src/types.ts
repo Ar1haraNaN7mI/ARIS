@@ -46,6 +46,12 @@ export type MemoryReference = {
   cited: boolean;
   needs_confirmation?: boolean;
 };
+export type MemoryPointer = Pick<MemoryReference, "id" | "updated_at">;
+export type MemoryChange = {
+  kind: "updated" | "withdrawn" | "flagged" | "cleared" | "merged" | "disabled" | "unavailable" | "restored";
+  previous: MemoryPointer;
+  current?: MemoryPointer;
+};
 export type ModelReceipt = {
   stage: "admin" | "chat" | "worker";
   assigned_model?: string | null;
@@ -87,6 +93,8 @@ export type SessionEvent = {
   turn_id?: string;
   assistant_id?: string;
   references?: MemoryReference[];
+  stage?: "refreshed" | "late";
+  changes?: MemoryChange[];
   receipt?: ModelReceipt;
   profile_id?: string | null;
   model_id?: string | null;

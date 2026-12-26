@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import Markdown from "react-markdown";
 import type { MemoryReference, SessionEvent } from "./types";
-import { answerReferences } from "./memoryTrace";
-import { MemoryReferences } from "./MemoryReferences";
+import { answerReferences, memoryUpdates, type MemoryUpdateEvent } from "./memoryTrace";
+import { MemoryReferences, MemoryUpdate } from "./MemoryReferences";
 import { ModelReceipts } from "./ModelReceipts";
 import { receiptGroups } from "./receiptSummary";
 import type { Team, TeamAgent } from "./teamTypes";
@@ -12,6 +12,7 @@ import { ToolIcon } from "./ToolIcon";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
 
 type TimelineItem =
+  | { kind: "memory"; event: MemoryUpdateEvent }
   | { kind: "receipts"; event: SessionEvent; at: string; receipts: SessionEvent[] }
   | { kind: "message"; event: SessionEvent; references?: MemoryReference[] }
   | { kind: "note"; event: SessionEvent }
@@ -22,6 +23,7 @@ type TimelineItem =
 export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const references = answerReferences(events);
+  const updates = memoryUpdates(events);
   const groups = receiptGroups(events);
   const receipts: SessionEvent[][] = [];
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
@@ -35,7 +37,12 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
     }
     receipts.length = 0;
   };
-  for (const raw of events) {
+  for (const [index, raw] of events.entries()) {
+    if (raw.type === "memory_update") {
+      const event = updates.get(index);
+      if (event) items.push({ kind: "memory", event });
+      continue;
+    }
     if (raw.type === "model_receipt") {
       const group = raw.turn_id && groups.get(raw.turn_id);
       if (group && group[0] === raw) {
@@ -123,6 +130,7 @@ export function SessionTimeline({ events, agentName, running = false, messages, 
   const items = useMemo(() => sessionTimeline(events), [events]);
   return <>{items.map((item) => {
     const { event } = item;
+    if (item.kind === "memory") return <MemoryUpdate key={event.id} event={item.event} token={token} workspace={workspace} />;
     if (item.kind === "receipts") return <ModelReceipts key={event.id} events={item.receipts} />;
     if (item.kind === "tool") return <ToolRecord key={event.id} item={item} running={running} />;
     if (item.kind === "note") return <details className="agent-tool agent-note" key={event.id}><summary>运行记录<Timestamp at={event.at} /></summary><pre>{event.text}</pre></details>;

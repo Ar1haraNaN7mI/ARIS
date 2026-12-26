@@ -6,8 +6,9 @@ import type { SessionEvent, SessionResult } from "./types";
 import { presentSessionEvent, presentTool, type ToolView } from "./toolPresentation";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
 import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSummary";
+import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
-export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt";
+export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel";
 export type TraceNode = {
@@ -18,6 +19,7 @@ export type TraceNode = {
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string;
   identity?: SessionModelIdentity;
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
+  update?: MemoryUpdateEvent;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
   checkpointId?: string; files?: Team["checkpoints"][number]["files"];
@@ -34,7 +36,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
-  tunnel: "角色协商", receipt: "模型回执",
+  tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
   checkpoint: "检查点", merge: "依赖汇合", wait: "等待确认", error: "错误", complete: "阶段完成",
   cancelled: "已停止", model: "模型切换", note: "运行记录",
@@ -82,11 +84,24 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const nodes: TraceNode[] = [];
   const identities = sessionModelIdentities(events, profiles);
   const groups = receiptGroups(events);
+  const updates = memoryUpdates(events);
   const pending = new Map<string, TraceNode>();
   const occurrences = new Map<string, number>();
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
-  for (const raw of events) {
+  for (const [index, raw] of events.entries()) {
+    if (raw.type === "memory_update") {
+      const update = updates.get(index);
+      if (update) {
+        const id = nodeId(team.id, "session", agent.id, agent.session_id || "", raw.type, raw.id);
+        nodes.push({
+          id, revision: id, teamId: team.id, laneId: traceLaneId(team.id, agent.id), agentId: agent.id,
+          at: raw.at, kind: "memory", source: "session", eventId: raw.id, anchorEventId: raw.id, parentIds: [], parentKinds: {}, y: 0,
+          identity: identities.get(raw.id), label: updateLabel(update), detail: updateExplanation(update), update,
+        });
+      }
+      continue;
+    }
     if (raw.type === "model_receipt" && raw.turn_id) {
       const receipts = groups.get(raw.turn_id);
       if (receipts?.at(-1) === raw) {
@@ -281,7 +296,7 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       if (snapshot && agent.session_id && snapshot.session.id === agent.session_id) {
         lane.nodes = sessionNodes(team, agent, snapshot.session.events, profiles);
         if (snapshot.session.events.some((event) => event.type === "tool_call" || event.type === "tool_result")) {
-          toolCoverage.set(agent.id, snapshot.session.events.reduce((at, event) => event.type !== "model_receipt" && compareAt(event.at, at) > 0 ? event.at : at, ""));
+          toolCoverage.set(agent.id, snapshot.session.events.reduce((at, event) => event.type !== "model_receipt" && event.type !== "memory_update" && compareAt(event.at, at) > 0 ? event.at : at, ""));
         }
       }
     }
