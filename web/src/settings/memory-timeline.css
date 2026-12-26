@@ -11,6 +11,25 @@
   overflow-wrap: anywhere;
 }
 .mt-origin strong { font-size: 14px; }
+.mt-compare {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--sc-muted);
+  margin: 2px 0 10px;
+}
+.mt-compare select {
+  flex: 1;
+  min-width: 0;
+  color: var(--sc-text);
+  background: var(--sc-nav);
+  border: 1px solid var(--sc-line);
+  border-radius: 5px;
+  padding: 5px;
+  font-size: inherit;
+}
+.mt-restored { font-size: 12px; color: var(--sc-muted); }
 .mt-origin span, .mt-detail small, .mt-source { color: var(--sc-muted); }
 .mt-list {
   list-style: none;
@@ -99,6 +118,16 @@
 .mt-source dd { margin: 0; }
 .mt-source code { white-space: normal; overflow-wrap: anywhere; }
 .mt-detail .mt-open-source { margin-top: 8px; color: var(--pm-accent); font-size: 12px; }
+.mt-evidence {
+  display: grid;
+  gap: 3px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  background: var(--sc-selected);
+  border-left: 2px solid var(--pm-accent);
+}
+.mt-evidence strong { display: flex; align-items: center; gap: 6px; color: var(--pm-accent); }
+.mt-evidence strong svg { width: 15px; height: 15px; flex: none; }
 @media (max-width: 550px) {
   .mt-record { align-items: flex-start; flex-direction: column; gap: 3px; }
   .mt-summary { width: 100%; }

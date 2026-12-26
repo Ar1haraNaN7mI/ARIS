@@ -21,6 +21,96 @@ const legacy = { version: 1, action: "legacy", actor: { kind: "unknown", via: "l
   entry: { ...created.entry, title: "旧项目约定", id: "previous", content: "保留旧版原文" } };
 const initial = { workspace, entries: [edited.entry], inject: true, generate: true };
 const empty = { ...initial, entries: [] };
+const evidence = { kind: "decision", topic: "供应商筛选", tunnel_id: "tunnel-04", message_id: "proposal-8",
+  related_id: "accept-9", from_name: "资料整理", to_name: "采购审查", at: "2026-10-08T07:19:04Z" };
+const directory = { conversations: [{ id: agent.team_id, kind: "team" }] };
+
+it("finds a decision by participant and verifies the original proposal and acceptance in one thread", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  const row = { ...created, actor: { ...agent, kind: "user", evidence } };
+  const thread = {
+    id: evidence.tunnel_id, decision: { proposal_id: evidence.message_id },
+    messages: [
+      { kind: "proposal", id: evidence.message_id, from: "a", to: "b" },
+      { kind: "accept", id: evidence.related_id, from: "b", to: "a", proposal_id: evidence.message_id },
+    ],
+  };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [row] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ team: { id: agent.team_id, tunnels: [thread] } });
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("时间线"));
+  fireEvent.change(await screen.findByLabelText("搜索记忆历史"), { target: { value: "采购审查" } });
+  fireEvent.click(await screen.findByText(/用户保存 · 双方确认的决定 · 供应商筛选/));
+  expect(screen.getByText("资料整理 ⇄ 采购审查")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看协作原文" }));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace, {
+    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id,
+      tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id, evidence: "decision" },
+  }, undefined, expect.any(AbortSignal)));
+  expect(rpc).toHaveBeenLastCalledWith("current", "teams/get", { id: agent.team_id }, expect.any(AbortSignal));
+});
+
+it("drops a late collaboration lookup if the active project changes", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  let finish!: (response: unknown) => void;
+  const row = { ...created, actor: { ...agent, evidence } };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [row] })
+    .mockResolvedValueOnce(directory)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ ...empty, workspace: "D:\\project" });
+  const { rerender } = render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("时间线"));
+  fireEvent.click(await screen.findByText(/双方确认的决定/));
+  fireEvent.click(screen.getByText("查看协作原文"));
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(4));
+  const signal = vi.mocked(rpc).mock.calls[3][3];
+  rerender(<MemoryNavigation.Provider value={{ busy: false, open }}>
+    <ProjectMemory workspace="D:\project" token="elsewhere" />
+  </MemoryNavigation.Provider>);
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish({ team: { id: agent.team_id, tunnels: [
+    { id: evidence.tunnel_id, decision: { proposal_id: evidence.message_id }, messages: [
+      { id: evidence.message_id, kind: "proposal", from: "a", to: "b" },
+      { id: evidence.related_id, kind: "accept", from: "b", to: "a", proposal_id: evidence.message_id },
+    ] },
+  ] } }));
+  expect(open).not.toHaveBeenCalled();
+  expect(await screen.findByText("添加记忆")).toBeTruthy();
+});
+
+it("keeps a co-work citation in the timeline if the session is archived, thread changed or invite is unrelated", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  const citation = { ...evidence, kind: "cowork_result", message_id: "result-12", related_id: "invite-3" };
+  const row = { ...created, actor: { ...agent, evidence: citation } };
+  const response = (id: string, reply: string) => ({ team: { id: agent.team_id, tunnels: [{ id, messages: [
+    { kind: "cowork_invite", id: citation.related_id, from: "b", to: "a" },
+    { kind: "cowork_result", id: citation.message_id, from: "a", to: "b", reply_to: reply },
+  ] }] } });
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions: [row] })
+    .mockResolvedValueOnce({ conversations: [{ ...directory.conversations[0], archived: true }] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce(response("tunnel-040", citation.related_id))
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce(response(citation.tunnel_id, "invite-30"))
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce(response(citation.tunnel_id, citation.related_id));
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{panel}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("时间线"));
+  fireEvent.click(await screen.findByText(/智能体引用 · 视觉设计 · 协作交付/));
+  expect(screen.getByText("资料整理 → 采购审查")).toBeTruthy();
+  const link = screen.getByRole("button", { name: "查看协作原文" });
+  fireEvent.click(link);
+  expect(await screen.findByText(/来源会话已归档/)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(3);
+  for (let retry = 0; retry < 2; retry++) {
+    fireEvent.click(link);
+    expect(await screen.findByText(/找不到对应的协作通道或消息/)).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+  }
+  fireEvent.click(link);
+  await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace, expect.objectContaining({
+    kind: "team", id: agent.team_id, origin: expect.objectContaining({
+      tunnel: citation.tunnel_id, message: "result-12", related: "invite-3",
+    }),
+  }), undefined, expect.any(AbortSignal)));
+});
 
 it("opens the exact team and worker after verifying current project ownership, only once", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
@@ -101,6 +191,32 @@ it("shows who changed the title and content, rolls back in one click and keeps a
   fireEvent.click(screen.getByRole("button", { name: "返回项目记忆" }));
   expect(screen.getByText("主题色")).toBeTruthy();
   expect(screen.queryByText("品牌色")).toBeNull();
+});
+
+it("compares any earlier live version of the same note and follows successive rollbacks to the original exchange", async () => {
+  const first = { ...created, actor: { ...agent, evidence } };
+  const restore = (version: number, restored_from: number) => ({
+    version, restored_from, action: "rollback", actor: user, entry: {
+      ...first.entry, source: "user", updated_at: "2026-10-08T07:20:0" + version + "Z",
+    },
+  });
+  const latest = restore(5, 4);
+  vi.mocked(rpc).mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ workspace, versions: [latest, restore(4, 1), deleted, edited, legacy, first] });
+  render(<MemoryNavigation.Provider value={{ busy: false, open: vi.fn() }}>{panel}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("时间线"));
+  fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: "主题色" } });
+  fireEvent.click(await screen.findByText("回滚至 v4"));
+  const select = screen.getByLabelText("选择对比版本") as HTMLSelectElement;
+  expect(Array.from(select.options, option => option.value)).toEqual(["4", "2", "1"]);
+  expect(screen.getByText(/内容来自 v1/).textContent).toContain("供应商筛选");
+  expect(screen.getByRole("button", { name: "查看协作原文" })).toBeTruthy();
+  fireEvent.change(select, { target: { value: "2" } });
+  expect(screen.getByText("内容 · v2").nextElementSibling?.textContent).toBe(edited.entry.content);
+  expect(screen.getByText("内容 · v5").nextElementSibling?.textContent).toBe(first.entry.content);
+  fireEvent.change(select, { target: { value: "1" } });
+  expect(screen.getByText("v1 和 v5 的标题与正文相同。")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
 });
 
 it("searches the full feed, attributes user followups and guards a filtered rollback by the latest deletion", async () => {

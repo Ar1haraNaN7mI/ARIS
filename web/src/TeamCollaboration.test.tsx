@@ -67,6 +67,56 @@ it("keeps both speakers and their agreed wording visible after the temporary lan
   expect(select).toHaveBeenCalledWith("a");
 });
 
+it("saves the accepted proposal by reference once and keeps the title on a retry", async () => {
+  const tunnel = { ...channel, decision: { ...channel.decision!, text: channel.messages[0].text } };
+  const mock = vi.mocked(rpc).mockRejectedValueOnce(new Error("同名记忆的来源不同，请更换标题")).mockResolvedValueOnce({ entry: { id: "m" } });
+  const page = render(<TeamTunnelThread token="project" team={team} tunnel={tunnel} onSelectActor={vi.fn()} onSelectTunnel={vi.fn()} />);
+  fireEvent.click(screen.getByText("存为项目记忆"));
+  const form = within(screen.getByRole("form", { name: "保存协作原文" }));
+  expect(form.getByText(tunnel.messages[0].text)).toBeTruthy();
+  expect(mock).not.toHaveBeenCalled();
+  fireEvent.click(form.getByText("确认保存"));
+  expect((await form.findByRole("alert")).textContent).toContain("来源不同");
+  fireEvent.change(form.getByLabelText("记忆标题"), { target: { value: "  对外文案依据 " } });
+  fireEvent.click(form.getByText("确认保存"));
+  expect((await screen.findByRole("status")).textContent).toContain("对外文案依据");
+  expect(mock).toHaveBeenLastCalledWith("project", "projectMemory/saveCollaboration",
+    { team_id: "team", tunnel_id: "tunnel-1", message_id: "q", title: "对外文案依据" }, expect.any(AbortSignal));
+  expect(page.container.querySelector(".lp-memory-save")).toBeNull();
+  expect(mock).toHaveBeenCalledTimes(2);
+});
+
+it("previews exact co-work data without sending a renderer copy and forgets the save on project switch", async () => {
+  const exact = '{"id":9007199254740993}';
+  const tunnel: TeamTunnel = { ...channel, decision: null, messages: [
+    { ...channel.messages[0], kind: "cowork_invite" },
+    { ...channel.messages[1], id: "started", kind: "cowork_accept", reply_to: "q" },
+    { ...channel.messages[1], seq: 3, kind: "cowork_result", reply_to: "q", data: JSON.parse(exact), data_json: exact },
+  ] };
+  const mock = vi.mocked(rpc).mockReturnValueOnce(new Promise(() => {}));
+  const props = { team, tunnel, onSelectActor: vi.fn(), onSelectTunnel: vi.fn() };
+  const page = render(<TeamTunnelThread {...props} token="one" focusMessageId="r" />);
+  const node = page.container.querySelector('article[data-highlighted="true"]')!;
+  expect(node.getAttribute("data-message-id")).toBe("r");
+  fireEvent.click(screen.getByText("存为项目记忆"));
+  expect(screen.getByRole("form").querySelector("pre")?.textContent).toContain(exact);
+  fireEvent.click(screen.getByText("确认保存"));
+  expect(mock.mock.calls[0][2]).toEqual({ team_id: "team", tunnel_id: channel.id, message_id: "r", title: "推广角度 · 协作交付 3" });
+  page.rerender(<TeamTunnelThread {...props} token="two" />);
+  expect(mock.mock.calls[0][3]?.aborted).toBe(true);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(screen.queryByText("记忆来源")).toBeNull();
+  expect(screen.getByText("存为项目记忆")).toBeTruthy();
+});
+
+it("leaves temporary discussions and archived conversations out of manual pinning", () => {
+  const props = { token: "one", onSelectActor: vi.fn(), onSelectTunnel: vi.fn() };
+  const page = render(<TeamTunnelThread {...props} team={team} tunnel={{ ...channel, decision: null }} />);
+  expect(screen.queryByText("存为项目记忆")).toBeNull();
+  page.rerender(<TeamTunnelThread {...props} team={{ ...team, archived: true }} tunnel={channel} />);
+  expect(screen.queryByText("存为项目记忆")).toBeNull();
+});
+
 it("keeps the caption readable and offers the original peer data on demand", async () => {
   const tunnel = { ...channel, messages: [{ ...channel.messages[0], text: "已核对两组数据。", data: { counts: [0, 19], verified: false } }] };
   const page = render(<TeamTunnelThread team={team} tunnel={tunnel} onSelectActor={vi.fn()} onSelectTunnel={vi.fn()} />);

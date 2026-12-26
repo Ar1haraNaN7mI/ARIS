@@ -11,7 +11,13 @@ import { ConversationMenu } from "./ConversationMenu";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
-export type Destination = { kind: Kind; id?: string | null; origin?: { session?: string; agent?: string } };
+export type Destination = {
+  kind: Kind; id?: string | null;
+  origin?: {
+    session?: string; agent?: string;
+    tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
+  };
+};
 export type ProjectNavigation = {
   busy: boolean;
   expanded: Record<string, boolean>;

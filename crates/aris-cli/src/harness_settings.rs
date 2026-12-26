@@ -25,6 +25,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             project_memory_snapshot(runtime)
         }),
         "projectMemory/save" => save_project_memory(runtime, params),
+        "projectMemory/saveCollaboration" => save_collaboration_memory(runtime, params),
         "projectMemory/delete" => delete_project_memory(runtime, params),
         "memory/list" => {
             let state = runtime.learn.list();
@@ -130,6 +131,18 @@ fn purge_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
         .purge(id, updated_at)
         .map_err(internal)?;
     project_memory_snapshot(runtime)
+}
+
+fn save_collaboration_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    let entry = runtime
+        .save_collaboration_memory(
+            required_string(params, "team_id")?,
+            required_string(params, "tunnel_id")?,
+            required_string(params, "message_id")?,
+            required_string(params, "title")?,
+        )
+        .map_err(internal)?;
+    Ok(json!({"entry":entry}))
 }
 
 fn save_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {

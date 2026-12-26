@@ -4,8 +4,10 @@ import {
   ChatBubbleIcon, MagnifyingGlassIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { MemoryNavigation } from "./MemoryNavigation";
+import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
+import { CollaborationIcon } from "../CollaborationIcon";
 import type { Destination } from "../ProjectSidebar";
+import type { Team } from "../teamTypes";
 import type { Entry, Snapshot } from "./ProjectMemory";
 import "./memory-timeline.css";
 
@@ -19,6 +21,11 @@ type Actor = {
   agent_id?: string;
   agent_name?: string;
   model?: string;
+  evidence?: {
+    kind: "decision" | "cowork_result";
+    tunnel_id: string; message_id: string; related_id: string;
+    topic: string; from_name: string; to_name: string; at: string;
+  };
 };
 type Revision = {
   entry: Entry;
@@ -57,6 +64,11 @@ function byline(actor: Actor) {
   const agent = actor.agent_name || actor.agent_id;
   const who = actor.kind === "user" ? "用户" : actor.kind === "agent" ? agent || "智能体" : "来源未知";
   const where = actor.team_name || actor.team_id || actor.session_name || actor.session_id;
+  if (actor.evidence) {
+    const action = actor.kind === "user" ? "用户保存" : actor.kind === "agent" ? "智能体引用" : "来源未知";
+    const kind = actor.evidence.kind === "decision" ? "双方确认的决定" : "协作交付";
+    return [action, actor.kind === "agent" && agent, kind, actor.evidence.topic, where, actor.model].filter(Boolean).join(" · ");
+  }
   return [who, channels[actor.via], where, actor.kind === "user" && agent ? "发给 " + agent : "", actor.model]
     .filter(Boolean).join(" · ");
 }
@@ -73,7 +85,9 @@ function changes(row: Revision, before?: Revision) {
 
 // Compare only the opened version. Strip common ends by code point to keep
 // the cost linear in text length while displaying both complete originals.
-function Difference({ field, before, after }: { field: string; before: string; after: string }) {
+function Difference({ field, before, after, versions }: {
+  field: string; before: string; after: string; versions?: [number, number];
+}) {
   const a = Array.from(before);
   const b = Array.from(after);
   let start = 0, end = 0;
@@ -85,12 +99,20 @@ function Difference({ field, before, after }: { field: string; before: string; a
     {chars.slice(chars.length - end).join("")}
   </>;
   return <div className="mt-difference">
-    <div><small>{field} · 修改前</small><p>{highlighted(a)}</p></div>
-    <div><small>{field} · 修改后</small><p>{highlighted(b)}</p></div>
+    <div><small>{field} · {versions ? "v" + versions[0] : "修改前"}</small><p>{highlighted(a)}</p></div>
+    <div><small>{field} · {versions ? "v" + versions[1] : "修改后"}</small><p>{highlighted(b)}</p></div>
   </div>;
 }
 
 function sourceTarget(actor: Actor): Destination | undefined {
+  if (actor.evidence) {
+    if (!actor.team_id) return;
+    const evidence = actor.evidence;
+    return { kind: "team", id: actor.team_id, origin: {
+      session: actor.session_id, agent: actor.agent_id, evidence: evidence.kind,
+      tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id,
+    } };
+  }
   if (actor.via === "team" && actor.team_id) {
     return { kind: "team", id: actor.team_id, origin: { session: actor.session_id, agent: actor.agent_id } };
   }
@@ -99,28 +121,69 @@ function sourceTarget(actor: Actor): Destination | undefined {
   }
 }
 
-function RevisionDetail({ row, before, onSource, busy, sourceError }: {
-  row: Revision; before?: Revision; onSource?: (target: Destination) => void;
+// Follow only earlier revisions of this note. The rollback itself belongs
+// to the user, while its verbatim text may originate in an agent exchange.
+function contentOrigin(row: Revision, earlier: Revision[]) {
+  if (row.action !== "rollback") return row;
+  const byVersion = new Map(earlier.map(item => [item.version, item]));
+  let source = row;
+  while (source.action === "rollback" && source.restored_from && source.restored_from < source.version) {
+    const target = byVersion.get(source.restored_from);
+    if (!target || target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
+    source = target;
+  }
+  return source;
+}
+
+function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
+  row: Revision; before?: Revision; history: Revision[]; onSource?: (target: Destination) => void;
   busy: boolean; sourceError?: string;
 }) {
-  const { actor, entry } = row;
+  const { entry } = row;
+  const [compare, setCompare] = useState<number>();
+  const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
+    item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
+  const source = useMemo(() => contentOrigin(row, earlier), [row, earlier]);
+  const { actor } = source;
+  const { evidence } = actor;
   const target = sourceTarget(actor);
-  const previous = before?.action !== "deleted" && row.action !== "deleted" ? before?.entry : undefined;
+  const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
+  const previous = base?.entry;
+  const versions: [number, number] | undefined = base && base !== before ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
+    {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(actor)}</p>}
+    {base && earlier.length > 1 && <label className="mt-compare">
+      与 v{row.version} 对比
+      <select aria-label="选择对比版本" value={base.version} disabled={busy}
+        onChange={event => setCompare(Number(event.currentTarget.value))}>
+        {earlier.map(item => <option key={item.version} value={item.version}>
+          v{item.version} · {actions[item.action].label} · {byline(item.actor)}
+        </option>)}
+      </select>
+    </label>}
+    {versions && previous?.title === entry.title && previous.content === entry.content &&
+      <p>v{versions[0]} 和 v{versions[1]} 的标题与正文相同。</p>}
     {previous && previous.title !== entry.title &&
-      <Difference field="标题" before={previous.title} after={entry.title} />}
+      <Difference field="标题" before={previous.title} after={entry.title} versions={versions} />}
     {previous && previous.content !== entry.content
-      ? <Difference field="内容" before={previous.content} after={entry.content} />
+      ? <Difference field="内容" before={previous.content} after={entry.content} versions={versions} />
       : <div className="mt-text"><small>{row.action === "deleted" ? "删除前的内容" : "本版内容"}</small>
           <p>{row.action === "deleted" ? before?.entry.content || entry.content : entry.content}</p></div>}
-    {previous?.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
+    {before?.entry.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
+    {evidence && <div className="mt-evidence">
+      <strong><CollaborationIcon action={evidence.kind === "decision" ? "accept" : "cowork_result"} />
+        {evidence.topic}</strong>
+      <span>{evidence.from_name} {evidence.kind === "decision" ? "⇄" : "→"} {evidence.to_name}</span>
+      <small>{evidence.kind === "decision" ? "双方确认" : "交付成果"} · <Timestamp value={evidence.at} /></small>
+    </div>}
     {(actor.team_id || actor.session_id || actor.agent_id) && <dl className="mt-source">
       {actor.team_id && <><dt>协作会话</dt><dd>{actor.team_name} <code>{actor.team_id}</code></dd></>}
       {actor.session_id && <><dt>会话</dt><dd>{actor.session_name} <code>{actor.session_id}</code></dd></>}
       {actor.agent_id && <><dt>智能体</dt><dd>{actor.agent_name} <code>{actor.agent_id}</code></dd></>}
     </dl>}
     {target && onSource && <button type="button" className="sc-button mt-open-source"
-      disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />打开来源会话</button>}
+      disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
+      {evidence ? "查看协作原文" : "打开来源会话"}</button>}
     {sourceError && <p className="pm-error" role="alert">{sourceError}</p>}
   </div>;
 }
@@ -158,7 +221,9 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
     const term = query.trim().toLocaleLowerCase();
     if (!term) return versions;
     return versions?.filter(row => [row.entry.title, row.entry.content, byline(row.actor), row.actor.session_id,
-      row.actor.agent_id, row.actor.team_id].some(value => value?.toLocaleLowerCase().includes(term)));
+      row.actor.agent_id, row.actor.team_id, row.actor.evidence?.from_name, row.actor.evidence?.to_name,
+      row.actor.evidence?.tunnel_id, row.actor.evidence?.message_id, row.actor.evidence?.related_id]
+      .some(value => value?.toLocaleLowerCase().includes(term)));
   }, [versions, query]);
 
   async function openSource(target: Destination) {
@@ -177,6 +242,12 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
       const source = result.conversations.find(item => item.kind === target.kind && item.id === target.id);
       if (!source) throw new Error("当前项目中找不到来源会话，可能已移除。");
       if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
+      if (target.origin?.evidence) {
+        const { team } = await rpc<{ team: Team }>(token, "teams/get", { id: target.id }, signal);
+        if (signal.aborted) return;
+        if (team?.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
+        if (!resolveMemoryTunnel(team, target)) throw new Error("找不到对应的协作通道或消息，原文可能已移除。");
+      }
       await navigation.open(token, workspace, target, undefined, signal);
     } catch (failure) {
       if (!signal.aborted) setSourceError(errorText(failure));
@@ -305,7 +376,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate }: Props
               <button className="sc-button sc-danger" type="button" onClick={() => void load({ method: "purge", row })}>确认永久清除</button>
             </div>
           </div>}
-          {expanded && <RevisionDetail row={row} before={before}
+          {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
             onSource={navigation && openSource} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
         </li>;
       })}

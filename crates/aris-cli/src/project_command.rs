@@ -202,6 +202,17 @@ fn actor_line(actor: &Actor) -> String {
         actor.agent_id.as_deref(),
     );
     add("模型", actor.model.as_deref(), None);
+    if let Some(e) = &actor.evidence {
+        let kind = if e.kind == "decision" {
+            "确认结论"
+        } else {
+            "协作交付"
+        };
+        parts.push(format!(
+            "{kind} {} → {} · {} · {} · 通道 {} · 原文 {} · 关联 {}",
+            e.from_name, e.to_name, e.topic, e.at, e.tunnel_id, e.message_id, e.related_id
+        ));
+    }
     parts.join(" · ")
 }
 

@@ -1,6 +1,6 @@
 //! Provenance is captured when a revision is committed. Never accept author
 //! fields from a tool request, or resolve old versions against today's roster.
-use super::sensitive;
+use super::{sensitive, CollaborationEvidence};
 use crate::{harness::Team, Runtime, Session, SessionEvent};
 use serde::{Deserialize, Serialize};
 
@@ -22,11 +22,13 @@ pub struct Actor {
     pub agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<CollaborationEvidence>,
 }
 
 // A conversation's title can come from a pasted first message. A stable ID
 // is sufficient to identify it if that title contains credentials.
-fn label(text: &str) -> Option<String> {
+pub(super) fn label(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty() && !sensitive(text)).then(|| text.to_owned())
 }
@@ -43,6 +45,7 @@ impl Actor {
             agent_id: None,
             agent_name: None,
             model: None,
+            evidence: None,
         }
     }
 

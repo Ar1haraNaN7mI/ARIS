@@ -359,7 +359,8 @@ impl TeamStore {
         Uuid::parse_str(id).context("invalid team id")?;
         Ok(self.root.join(id))
     }
-    fn read(&self, id: &str) -> Result<Team> {
+    /// Read the committed, workspace-checked ledger without recovering a run.
+    pub(crate) fn read(&self, id: &str) -> Result<Team> {
         let mut team: Team =
             serde_json::from_slice(&fs::read(self.directory(id)?.join("team.json"))?)?;
         ensure!(team.id == id, "mismatched team id");

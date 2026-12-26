@@ -1080,7 +1080,11 @@ mod tests {
     use crate::harness::TeamSpec;
 
     fn setup() -> (crate::tests::RuntimeFixture, Team, std::fs::File) {
-        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        setup_with_memory(false)
+    }
+
+    fn setup_with_memory(enabled: bool) -> (crate::tests::RuntimeFixture, Team, std::fs::File) {
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), enabled);
         let agents = ["a","b","final","c"].iter().map(|id|serde_json::from_value(json!({
             "id":id,"name":id,"role":"analyst","profile_id":"gpt","delivery":if *id == "final" { Some("final") } else { None }
         })).unwrap()).collect();
@@ -1313,6 +1317,132 @@ mod tests {
         assert!(
             wire::inbox(&current, &b.agent_id, &wire::project_history(&mut [inline])).is_none()
         );
+    }
+
+    #[test]
+    fn project_memory_pins_only_confirmed_decisions_and_preserves_the_original_source() {
+        let (fixture, team, _lease) = setup();
+        let rt = &fixture.runtime;
+        let a = participant(&team, "a");
+        let b = participant(&team, "b");
+        let opened = perform(
+            rt,
+            &a,
+            &json!({"action":"open","to":"b","topic":"统计范围"}),
+        )
+        .unwrap();
+        let tunnel_id = opened["tunnel"]["id"].as_str().unwrap();
+        let proposal = perform(rt, &a, &json!({"action":"propose","tunnel_id":tunnel_id,"text":"以申请人数为分母","data":{"count":25}})).unwrap();
+        let message_id = proposal["tunnel"]["messages"][0]["id"].as_str().unwrap();
+        let save = |title| rt.save_collaboration_memory(&team.id, tunnel_id, message_id, title);
+        assert!(save("申请率").is_err());
+        let receipt = perform(rt, &b, &json!({"action":"accept","tunnel_id":tunnel_id,"proposal_id":message_id,"text":"同意"})).unwrap();
+        let accept_id = receipt["tunnel"]["messages"][0]["id"].as_str().unwrap();
+        let ledger = rt.teams.read(&team.id).unwrap();
+        assert!(rt
+            .save_collaboration_memory(&team.id, tunnel_id, accept_id, "错误引用")
+            .is_err());
+        let stored = save("申请率").unwrap();
+        assert_eq!(stored.content, "以申请人数为分母\n\n{\n  \"count\": 25\n}");
+        assert_eq!(stored.source, "user");
+        assert_eq!(save("申请率").unwrap(), stored);
+        let rows = rt.project_memory.history(Some(&stored.id)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].actor.team_id.as_ref(), Some(&team.id));
+        assert!(rows[0].actor.agent_id.is_none());
+        let source = rows[0].actor.evidence.as_ref().unwrap();
+        assert_eq!(source.kind, "decision");
+        assert_eq!(source.message_id, message_id);
+        assert_eq!(source.related_id, accept_id);
+        assert_eq!(source.at, ledger.tunnels[0].decision.as_ref().unwrap().at);
+        assert_eq!(source.from_name, "a");
+        assert_eq!(source.to_name, "b");
+        assert_eq!(
+            serde_json::to_value(rt.teams.read(&team.id).unwrap()).unwrap(),
+            serde_json::to_value(ledger).unwrap()
+        );
+        rt.project_memory
+            .save("另一条", &stored.content, None)
+            .unwrap();
+        assert!(save("另一条").is_err());
+        rt.teams
+            .mutate(&team.id, |t| {
+                t.tunnels[0].messages[1].session_id = t.agents[2].session_id.clone();
+                Ok(())
+            })
+            .unwrap();
+        assert!(save("异常来源").is_err());
+    }
+
+    #[tokio::test]
+    async fn project_memory_tools_only_cite_own_exchanges_and_keep_exact_co_work_data() {
+        let (fixture, team, _lease) = setup_with_memory(true);
+        let rt = &fixture.runtime;
+        let a = participant(&team, "a");
+        let b = participant(&team, "b");
+        let outsider = participant(&team, "c");
+        let invite = perform(
+            rt,
+            &a,
+            &json!({"action":"invite","to":"b","topic":"归档","text":"确认归档编号"}),
+        )
+        .unwrap();
+        let tunnel_id = invite["tunnel"]["id"].as_str().unwrap();
+        let invite_id = invite["tunnel"]["messages"][0]["id"].as_str().unwrap();
+        perform(
+            rt,
+            &b,
+            &json!({"action":"accept_work","tunnel_id":tunnel_id,"reply_to":invite_id}),
+        )
+        .unwrap();
+        let result = perform(rt,&b,&json!({"action":"complete_work","tunnel_id":tunnel_id,"reply_to":invite_id,"data":{"code":u64::MAX}})).unwrap();
+        let message_id = result["tunnel"]["messages"][0]["id"].as_str().unwrap();
+        let context = |actor: &Actor| ToolContext {
+            agent_id: actor.session_id.clone(),
+            cwd: rt.workspace_root.clone(),
+            workspace_outer: rt.workspace_outer.clone(),
+            outer_home: rt.outer_home.clone(),
+            cancel: tokio::sync::watch::channel(false).1,
+        };
+        let save = rt.tools.get(crate::project_memory::SAVE).unwrap();
+        let mut args =
+            json!({"title":"归档编号","content":"","tunnel_id":tunnel_id,"message_id":message_id});
+        assert!(save.call(args.clone(), &context(&outsider)).await.is_err());
+        args["content"] = json!("非原文");
+        assert!(save.call(args.clone(), &context(&b)).await.is_err());
+        args["content"] = json!("");
+        args["message_id"] = Value::Null;
+        assert!(save.call(args.clone(), &context(&a)).await.is_err());
+        args["message_id"] = json!(message_id);
+        save.call(args.clone(), &context(&a)).await.unwrap();
+        save.call(args.clone(), &context(&b)).await.unwrap();
+        let rows = rt.project_memory.history(None).unwrap();
+        assert_eq!(rows.len(), 1);
+        let v = &rows[0];
+        assert_eq!(v.actor.session_id.as_ref(), Some(&a.session_id));
+        assert_eq!(v.actor.kind, "agent");
+        let e = v.actor.evidence.as_ref().unwrap();
+        assert_eq!(e.kind, "cowork_result");
+        assert_eq!(e.from_name, "b");
+        assert_eq!(e.related_id, invite_id);
+        assert!(v.entry.content.contains("18446744073709551615"));
+        let confirmed = rt
+            .save_collaboration_memory(&team.id, tunnel_id, message_id, "归档编号")
+            .unwrap();
+        assert_eq!(confirmed.source, "user");
+        assert_eq!(confirmed.id, v.entry.id);
+        let versions = rt.project_memory.history(None).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].action, "confirmed");
+        assert_eq!(versions[0].actor.evidence.as_ref(), Some(e));
+        args["id"] = json!(confirmed.id);
+        args["updated_at"] = json!(confirmed.updated_at);
+        assert!(save.call(args, &context(&b)).await.is_err());
+        rt.sessions.get_or_load(&b.session_id).unwrap().write().cwd =
+            Some(rt.outer_home.display().to_string());
+        assert!(rt
+            .save_collaboration_memory(&team.id, tunnel_id, message_id, "跨项目来源")
+            .is_err());
     }
 
     #[test]

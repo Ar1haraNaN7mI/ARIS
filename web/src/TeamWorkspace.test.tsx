@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { TeamWorkspace } from "./TeamWorkspace";
 import { rpc } from "./api";
 import { lastConversation } from "./workspaceConversations";
-import type { Team, TeamAgent } from "./teamTypes";
+import type { Team, TeamAgent, TeamTunnel } from "./teamTypes";
 
 const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, harness: vi.fn(), admin: vi.fn(), message: vi.fn(), run: vi.fn(), create: vi.fn(), select: vi.fn() }));
 vi.mock("./useTeams", () => ({ useTeams: () => mocks.state }));
@@ -37,6 +37,45 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+function withDecision() {
+  const at = base.created_at;
+  const thread: TeamTunnel = {
+    id: "discussion", topic: "方案评审", created_at: at, updated_at: at, status: "closed",
+    participants: ["research", "review"],
+    messages: [
+      { id: "proposed", seq: 1, kind: "proposal", from: "research", to: "review", text: "保留原始数据", at },
+      { id: "agreed", seq: 2, kind: "accept", from: "review", to: "research", text: "核对完成", proposal_id: "proposed", at },
+    ],
+    decision: { proposal_id: "proposed", accepted_by: ["research", "review"], text: "保留原始数据", at },
+  };
+  const team: Team = { ...base, agents: [worker, { ...worker, id: "review", name: "Review", session_id: "s2" }],
+    tunnels: [thread, { ...thread, id: "discussion-2", topic: "另一次评审", decision: null, messages: [] }] };
+  mocks.state = { ...mocks.state, team, teams: [team] };
+}
+it("shows the saved proposal, not the last channel or its acceptance, and clears focus on normal navigation", async () => {
+  withDecision();
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
+    initialOrigin={{ tunnel: "discussion", message: "proposed", related: "agreed", evidence: "decision" }} />);
+  const chooser = await screen.findByLabelText("切换协商通道");
+  const highlighted = () => view.container.querySelectorAll('article[data-highlighted="true"]');
+  expect((chooser as HTMLSelectElement).value).toBe("discussion");
+  expect(highlighted()).toHaveLength(1);
+  expect(highlighted()[0].getAttribute("data-message-id")).toBe("proposed");
+  fireEvent.change(chooser, { target: { value: "discussion-2" } });
+  expect(highlighted()).toHaveLength(0);
+  fireEvent.change(screen.getByLabelText("切换协商通道"), { target: { value: "discussion" } });
+  expect(highlighted()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "对话" }));
+  expect(screen.queryByLabelText("协商全文")).toBeNull();
+});
+it("checks the current team again after navigating and never opens a partial message ID", async () => {
+  withDecision();
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
+    initialOrigin={{ tunnel: "discussion", message: "propo", related: "agreed", evidence: "decision" }} />);
+  expect(await screen.findByText(/协作原文已移除或发生变化/)).toBeTruthy();
+  expect(screen.queryByLabelText("协商全文")).toBeNull();
+  expect(lastConversation("/workspace")?.team).toBe(base.id);
+});
 it("follows a memory source to the original session, never a reused worker ID", async () => {
   const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
     initialOrigin={{ session: worker.session_id!, agent: worker.id }} />);

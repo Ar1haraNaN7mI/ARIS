@@ -1,5 +1,6 @@
 import { composerDraftKey, lastConversation, readDraft, rememberConversation } from "./workspaceConversations";
 import { ProjectSidebar, type ProjectNavigation, type Destination } from "./ProjectSidebar";
+import { resolveMemoryTunnel } from "./settings/MemoryNavigation";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
@@ -51,7 +52,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [mode, setMode] = useState<"home" | "team" | "models">("home");
   const [selection, setSelection] = useState("overview");
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
-  const [tunnelId, setTunnelId] = useState("");
+  const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
   const [mobileNav, setMobileNav] = useState(false);
   const [details, setDetails] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -73,7 +74,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const conversation = selectedAdmin ? admin : agent;
   const pending = agent && pendingMcpInput(activity.sessions[agent.id]);
   const channels = activeTeam?.tunnels || [];
-  const focusedTunnel = channels.find((item) => item.id === tunnelId);
+  const focusedTunnel = channel && channel.project === project && channel.team === activeTeam?.id
+    ? channels.find((item) => item.id === channel.id) : undefined;
   const relatedChannels = agent ? channels.filter((item) => item.participants.includes(agent.id)) : channels;
   const finalAuthor = workers.find((item) => item.delivery === "final");
   const simple = isAdminOnly(activeTeam);
@@ -100,6 +102,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     if (initialTeam === null) { rememberConversation(project); return; }
     const last = initialTeam ? { team: initialTeam, agent: "overview" } : lastConversation(project);
     const saved = last && state.teams.find((item) => item.id === last.team);
+    if (saved?.archived) { setLocalError("来源会话已归档，请先在项目侧栏恢复会话。"); return; }
     if (last && saved) {
       const members = conversationAgents(saved);
       // A role ID can be reused after a roster change. Only open the lane
@@ -114,14 +117,23 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       state.select(saved.id);
       setMode("team");
       setSelection(lane);
+      if (initialTeam && (initialOrigin?.tunnel || initialOrigin?.message)) {
+        const source = resolveMemoryTunnel(saved, { kind: "team", id: initialTeam, origin: initialOrigin });
+        if (source) {
+          setChannel({ ...source, team: initialTeam, project });
+          setView("tunnel");
+        } else {
+          setLocalError("协作原文已移除或发生变化，已打开来源会话。");
+        }
+      }
     }
     if (initialTeam && !saved) setLocalError("此会话已移除或不属于当前项目。");
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
   function selectTeam(id: string, agentId = "overview") { restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
   function selectAgent(id: string) { rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
-  function openTunnel(id: string, channel: string) {
+  function openTunnel(id: string, tunnelId: string) {
     if (activeTeam?.id !== id) selectTeam(id);
-    setTunnelId(channel); setView("tunnel"); setMobileNav(false);
+    setChannel({ id: tunnelId, team: id, project }); setView("tunnel"); setMobileNav(false);
   }
   function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); }
   function startDraft(template?: TeamTemplate) { setSavedDraft(undefined); setInitialTemplate(template); setDraftVersion((value) => value + 1); setCreateOpen(true); setMobileNav(false); }
@@ -194,7 +206,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           {activity.error && <div className="aw-global-error" role="alert">执行记录读取失败：{activity.error}</div>}
           <Suspense fallback={<div className="lp-content-scroll" role="status">正在加载对话…</div>}>
           {view === "tunnel" && focusedTunnel
-            ? <TeamTunnelThread key={focusedTunnel.id} team={activeTeam} tunnel={focusedTunnel} onSelectActor={selectAgent} onSelectTunnel={setTunnelId} />
+            ? <TeamTunnelThread key={focusedTunnel.id} team={activeTeam} tunnel={focusedTunnel}
+                token={data?.token} focusMessageId={channel?.focusMessageId}
+                onSelectActor={selectAgent} onSelectTunnel={id => openTunnel(activeTeam.id, id)} />
             : view === "delivery" && data
             ? <Suspense fallback={<p className="lp-delivery-notice" role="status">正在读取最终交付…</p>}>
                 <TeamDelivery key={activeTeam.id} team={activeTeam} token={data.token} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />

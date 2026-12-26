@@ -296,6 +296,24 @@ impl ProjectMemory {
         let named = entries
             .iter()
             .find(|e| e.title.to_lowercase() == title.to_lowercase());
+        // Retrying a save must not attribute an unrelated note to this
+        // exchange. An explicit user confirmation of an agent note writes
+        // its own revision below and can therefore carry the new source.
+        if let (Some(source), Some(existing)) = (&actor.evidence, named) {
+            if existing.content == content && !(user && existing.source == "agent") {
+                let rows = self.revisions(&existing.id, &state)?;
+                ensure!(
+                    rows.last()
+                        .is_some_and(|row| row.actor.team_id == actor.team_id
+                            && row
+                                .actor
+                                .evidence
+                                .as_ref()
+                                .is_some_and(|prior| prior.same_source(source))),
+                    "同名记忆的来源不同，请更换标题"
+                );
+            }
+        }
         let old = match version {
             Some((id, stamp)) => {
                 let existing = &entries[current(entries, id, stamp)?];
