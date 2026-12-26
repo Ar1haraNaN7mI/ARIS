@@ -88,6 +88,8 @@ impl FsService {
             "{}.tmp",
             path.extension().and_then(|s| s.to_str()).unwrap_or("aris")
         ));
+        // Existing temporary paths can themselves be links into private storage.
+        self.guard.check_write(&tmp)?;
         fs::write(&tmp, content).with_context(|| format!("write temp {}", tmp.display()))?;
         replace_file(&tmp, &path)?;
         Ok(())
@@ -221,7 +223,9 @@ impl FsService {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            entries.push(entry.path());
+            if self.guard.check_read(&entry.path()).is_ok() {
+                entries.push(entry.path());
+            }
         }
         entries.sort();
         Ok(entries)
@@ -235,7 +239,11 @@ impl FsService {
         let matcher = glob::Pattern::new(pattern).context("invalid glob pattern")?;
         let mut hits = Vec::new();
         self.guard.check_read(&root)?;
-        for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(&root)
+            .into_iter()
+            .filter_entry(self.guard.visible_entries(&root))
+            .filter_map(|e| e.ok())
+        {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -315,6 +323,59 @@ mod tests {
             })
             .expect("guard"),
         )
+    }
+
+    #[test]
+    fn project_memory_is_reserved_for_all_file_tools_and_pruned_from_parent_searches() {
+        let root = temp_root("private-memory");
+        let memory = root.join("outer/project-memory");
+        let note = memory.join("project-a/notes.json");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "private-record").unwrap();
+        let service = service(&root);
+        service
+            .write_text("outer/project-memory-backup/notes.json", "sample")
+            .unwrap();
+        assert!(service.read_text(&note).is_err());
+        assert!(service.read_range(&note, None, None).is_err());
+        assert!(service.list_dir(&memory).is_err());
+        assert!(!service.list_dir("outer").unwrap().contains(&memory));
+        assert!(service
+            .write_text(memory.join("other/new.json"), "x")
+            .is_err());
+        assert!(service
+            .edit_replace(&note, "private-record", "x", false)
+            .is_err());
+        assert!(service
+            .apply_patch("*** Delete File: outer/project-memory/project-a/notes.json\n")
+            .is_err());
+        assert_eq!(fs::read_to_string(&note).unwrap(), "private-record");
+        assert_eq!(
+            service.glob(&root, "notes.json", 10).unwrap(),
+            vec![root.join("outer/project-memory-backup/notes.json")]
+        );
+        assert!(!service
+            .grep(&root, "private-record", None, 10, false)
+            .unwrap()
+            .contains("private-record"));
+        assert!(service
+            .grep(&memory, "private-record", None, 10, false)
+            .is_err());
+        assert!(service.glob(&memory, "*", 10).is_err());
+        let mut config = service.guard().config().clone();
+        config.deny_core_writes = false;
+        assert!(PathGuard::new(config).unwrap().check_write(&note).is_err());
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&memory, &alias).unwrap();
+            assert!(service
+                .read_text(alias.join("project-a/notes.json"))
+                .is_err());
+            assert!(service.glob(&alias, "*", 10).is_err());
+            assert!(!service.list_dir(&root).unwrap().contains(&alias));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

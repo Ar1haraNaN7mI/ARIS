@@ -55,6 +55,7 @@ impl ApprovalPolicy {
                 | "plugin_search"
                 | "todo_read"
                 | "learn_recall"
+                | "project_memory_search"
                 | "learn_weights"
         ) || n.starts_with("skill_");
         match self {

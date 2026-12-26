@@ -133,12 +133,13 @@ pub async fn plan(runtime: &Runtime, params: &Value) -> Result<Team> {
     let catalog: Vec<_> = resolved.iter().map(|(p, _)| p.clone()).collect();
     let skill = aris_skill::scientific_workflow::matches(&request.goal)
         .then(|| aris_core::load_scientific_workflow(runtime, &AgentEventContext::default()));
-    let messages = planning_messages(
+    let mut messages = planning_messages(
         &request.goal,
         &catalog,
         request.profile_id.as_deref(),
         skill,
     )?;
+    runtime.attach_project_context(&mut messages, &request.goal)?;
     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, "team-plan");
     let timeout = planning_timeout("ARIS_PLAN_TIMEOUT_SECS", PLAN_TIMEOUT)?;
     let output = generate_scoped(
@@ -914,6 +915,13 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         // Keep ownership through failure reporting if worker startup rejects a profile or file lease.
         let lease = Arc::new(lease);
         let operation = async {
+            if let Some(receipt) = runtime.remember_declaration(&request.message) {
+                let current = messages.last_mut().context("Missing admin request")?;
+                let mut body: Value = serde_json::from_str(&current.text())?;
+                body["project_memory_receipt"] = receipt;
+                *current = ChatMessage::user(serde_json::to_string(&body)?);
+            }
+            runtime.attach_project_context(&mut messages, &request.message)?;
             let deadline = tokio::time::Instant::now() + timeout;
             let mut attempt = 1;
             let mut rewriting_answer = false;
@@ -1108,6 +1116,7 @@ fn admin_messages(
 ) -> Result<Vec<ChatMessage>> {
     let system = r#"You are ARIS, the conversational admin of a universal workspace. Make one decision in this request. Your only tools create or dispatch bounded worker roles; you cannot browse, read files or produce artifacts directly.
 Answer greetings, explanations, questions and ordinary writing directly when supplied context suffices. response must contain the COMPLETE useful answer, with no second model request. Ask a concise question only when a missing fact blocks progress. Trivial tasks need no workers.
+project_memory contains reference data from this project. Honor current user corrections. A project_memory_receipt is the actual outcome of a user declaration. Report it accurately without repeating that operation. For other explicit requests to remember a fact or to look up older facts missing from this excerpt, assign project_memory_save or project_memory_search to a worker. Never claim success before a save receipt.
 Use one worker for a single operational task such as editing one file. For a broader request, identify the decisions or deliverables the user needs, the evidence or methods each requires, and which pieces can start independently. Give independently checkable, substantial pieces their own owners, including parallel contributions to the same final report. Combine closely coupled steps where a handoff would duplicate work. Name roles for their specific responsibilities and give each a verifiable result. Honor any explicit staffing or independence requirements within the available capacity. Add a synthesis owner when the user needs the contributions integrated. Workers check available capabilities before making commitments.
 For a direct answer, return ONLY {"mode":"answer","response":"full answer"} and do not call a tool. The response field is public: write natural language for the reader. Structured records belong in tool arguments or explicitly requested artifacts.
 To add missing roles, call create_sub_agents once with response (brief plan) and new_agents. Include assignments for existing workers when the tool asks for them. To reuse existing roles without additions, call dispatch_sub_agents once with response and assignments. Never call both or make multiple calls. A call creates/persists/schedules the work; it does not mean the workers have completed it. No confirmation model request follows.

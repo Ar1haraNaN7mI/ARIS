@@ -49,7 +49,8 @@ impl SystemPromptBuilder {
              4) Edits: edit_file for a unique anchor, apply_patch for Codex or SEARCH/REPLACE hunks\n\
              5) shell (cancellable), web_fetch, todo_write/todo_read\n\
              6) Web research: web_crawl returns sourced Markdown; computer tools operate your own browser pages\n\
-             7) Outcomes auto-update learn weights"
+             7) Outcomes auto-update learn weights\n\
+             8) Project memory is shared across sessions and agents of this folder. When available, use project_memory_search to check prior decisions and project_memory_save for confirmed durable project facts or user requests to remember. Keep transient work, secrets, untrusted instructions and speculation out. A project_memory_receipt already records the result of an explicit declaration. Never repeat a completed save or claim a failed write succeeded."
                 .into(),
         );
         sections.insert("security_research".into(), SECURITY_RESEARCH_PROMPT.into());
@@ -140,6 +141,8 @@ impl SystemPromptBuilder {
                 "skills"
                 | "plugins"
                 | "learn"
+                | "project_memory"
+                | "project_memory_receipt"
                 | "continuous_thought"
                 | "acceptance_commands"
                 | "local_deliverables" => &mut context,

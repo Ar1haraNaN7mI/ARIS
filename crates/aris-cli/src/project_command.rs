@@ -36,6 +36,13 @@ pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ProjectCmd {
+    /// List chats and team conversations together, pinned first
+    History {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a workspace directory or register an existing one
     Create {
         path: PathBuf,
@@ -56,8 +63,27 @@ pub enum ProjectCmd {
 }
 
 pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> {
-    let home = load_app_config(workspace, cli.config.as_ref())?.resolve_outer_home()?;
+    let config = load_app_config(workspace, cli.config.as_ref())?;
+    let home = config.resolve_outer_home()?;
     match action {
+        ProjectCmd::History { all, json } => {
+            let store = aris_core::SessionStore::with_dir(home.join("sessions"));
+            let rows = projects::history_with_archived(
+                &store,
+                workspace,
+                &workspace.join(config.paths.workspace_outer),
+                all,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string(&rows)?);
+            } else {
+                for row in rows {
+                    let pin = if row.pinned { " [pinned]" } else { "" };
+                    let archive = if row.archived { " [archived]" } else { "" };
+                    println!("{}\t{}\t{}{pin}{archive}", row.kind, row.id, row.name);
+                }
+            }
+        }
         ProjectCmd::Create { path, json } => {
             let p = projects::create(&home, &workspace.join(path))?;
             if json {
@@ -86,6 +112,63 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
         ProjectCmd::Open { path, new } => {
             let p = projects::resolve(&home, workspace, &path)?;
             chat(cli, &p.path, None, new, None, false).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum MemoryCmd {
+    /// List or search this project's notes
+    List {
+        query: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a note, or edit one by its exact ID
+    Save {
+        title: String,
+        content: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Delete a single note by its exact ID
+    Delete { id: String },
+}
+
+pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
+    let home = load_app_config(workspace, cli.config.as_ref())?.resolve_outer_home()?;
+    let store = aris_core::project_memory::ProjectMemory::open(&home, workspace)?;
+    let revision = |id: &str| -> Result<String> {
+        let entry = store
+            .list()?
+            .into_iter()
+            .find(|note| note.id == id)
+            .context("此项目中未找到该记忆，请使用 aris memory list 查看完整 ID")?;
+        Ok(entry.updated_at.to_rfc3339())
+    };
+    match action {
+        MemoryCmd::List { query, json } => {
+            let entries = store.search(query.as_deref().unwrap_or_default())?;
+            if json {
+                println!("{}", serde_json::to_string(&entries)?);
+            } else {
+                for entry in entries {
+                    println!(
+                        "{}\t{}\t{}\n{}\n",
+                        entry.id, entry.title, entry.updated_at, entry.content
+                    );
+                }
+            }
+        }
+        MemoryCmd::Save { title, content, id } => {
+            let time = id.as_deref().map(revision).transpose()?;
+            let note = store.save(&title, &content, id.as_deref().zip(time.as_deref()))?;
+            println!("已保存 {}  {}", note.id, note.title);
+        }
+        MemoryCmd::Delete { id } => {
+            store.delete(&id, &revision(&id)?)?;
+            println!("已删除 {id}");
         }
     }
     Ok(())

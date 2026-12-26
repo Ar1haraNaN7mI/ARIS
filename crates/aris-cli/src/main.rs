@@ -155,6 +155,11 @@ enum Commands {
         #[command(subcommand)]
         action: project_command::ProjectCmd,
     },
+    /// Manage the current project's long-term notes without starting a model
+    Memory {
+        #[command(subcommand)]
+        action: project_command::MemoryCmd,
+    },
     /// Continue this project's chat (interactive without a message)
     Chat {
         message: Option<String>,
@@ -863,6 +868,9 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command.clone() {
         Some(Commands::Project { action }) => {
             project_command::run(&cli, &workspace, action).await?;
+        }
+        Some(Commands::Memory { action }) => {
+            project_command::memory(&cli, &workspace, action)?;
         }
         Some(Commands::Chat {
             message,

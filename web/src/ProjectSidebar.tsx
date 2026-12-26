@@ -1,11 +1,13 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
-import { ChatBubbleIcon, ChevronRightIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReloadIcon, StackIcon } from "@radix-ui/react-icons";
+import { ArchiveIcon, ChatBubbleIcon, ChevronLeftIcon, ChevronRightIcon, DotsHorizontalIcon, DrawingPinFilledIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReloadIcon, ResetIcon, StackIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
-import type { Bootstrap, SessionSummary } from "./types";
+import { isRunningState } from "./events";
+import type { Bootstrap, SessionSummary, ConversationChange } from "./types";
 import type { Team, ModelProfile } from "./teamTypes";
 import { conversationAgents, isAdminOnly, progressAgents } from "./teamConversationModel";
 import { ModelGlyph } from "./ProcessRelay";
 import { ProjectActions } from "./ProjectActions";
+import { ConversationMenu } from "./ConversationMenu";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
@@ -17,7 +19,10 @@ export type ProjectNavigation = {
   open: (token: string, path: string, target?: Destination, name?: string) => Promise<void>;
 };
 type Project = { path: string; name: string; parent: string; available: boolean };
-type Entry = { id: string; kind: Kind; name: string; at: string | null; status?: string | null; team?: Team };
+type Entry = {
+  id: string; kind: Kind; name: string; at: string | null; status?: string | null;
+  pinned?: boolean; archived?: boolean; team?: Team;
+};
 type Props = {
   data?: Bootstrap;
   navigation?: ProjectNavigation;
@@ -31,7 +36,15 @@ type Props = {
   agent?: string;
   onNew: () => void;
   onSelect: (id: string, agent?: string) => void;
+  onChange?: (kind: Kind, id: string, change: ConversationChange) => void;
 };
+
+function sortEntries(a: Entry, b: Entry) {
+  return Number(!!b.pinned) - Number(!!a.pinned)
+    || (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0);
+}
+
+const isBusy = (row: Entry) => isRunningState(row.status) || ["planning", "cancelling"].includes(row.status || "");
 
 function timeLabel(at: string | null) {
   if (!at) return "";
@@ -43,32 +56,38 @@ function timeLabel(at: string | null) {
 }
 
 function currentEntries({ teams, sessions, mode }: Pick<Props, "teams" | "sessions" | "mode">, history: Entry[]) {
-  const rows: Entry[] = mode === "chat" ? history.filter(row => row.kind === "team") : [];
+  const rows: Entry[] = mode === "chat" ? history.filter(row => row.kind === "team" && !row.archived) : [];
   for (const team of teams ?? []) {
+    if (team.archived) continue;
     rows.push({ kind: "team", id: team.id, name: team.name, status: team.status, team,
+      pinned: team.pinned,
       at: [team.events.at(-1)?.at, team.messages?.at(-1)?.at, team.created_at].filter(Boolean).sort().at(-1) ?? null });
   }
   for (const session of sessions ?? []) {
     if (!session.archived) rows.push({ kind: "chat", id: session.id, name: session.name || "新会话",
-      at: session.updated_at, status: session.state });
+      at: session.updated_at, status: session.state, pinned: session.pinned });
   }
-  return rows.sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0));
+  return rows.sort(sortEntries);
 }
 
-function FolderGroup({ project, query, duplicate, go, ...props }: Props & {
+function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...props }: Props & {
   project: Project; query: string; duplicate: boolean; go: (path: string, target: Destination) => void;
+  archive: boolean; showArchive: (path?: string) => void;
 }) {
   const { data, mode, navigation, selected, agent, onSelect, profiles = [], teams, sessions } = props;
   const { path, name, available, parent } = project;
   const active = path === data?.workspace;
   const [history, setHistory] = useState<Entry[]>();
   const [error, setError] = useState("");
+  const [menu, setMenu] = useState<{ entry: Entry; anchor: HTMLButtonElement }>();
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const [revision, retry] = useState(0);
   const [localExpanded, setLocalExpanded] = useState(active);
   const expanded = navigation ? (navigation.expanded[path] ?? active) : localExpanded;
   const open = expanded || !!query;
-  const locked = props.busy || !!navigation?.busy;
-  const read = !!navigation && open && available && (!active || mode === "chat");
+  const locked = props.busy || !!navigation?.busy || restoring;
+  const read = !!navigation && open && available && (archive || !active || mode === "chat");
   const token = data?.token;
   const currentRow = useRef<HTMLButtonElement>(null);
   const folder = useRef<HTMLButtonElement>(null);
@@ -79,24 +98,57 @@ function FolderGroup({ project, query, duplicate, go, ...props }: Props & {
     if (!read || !token) return;
     const abort = new AbortController();
     setError("");
-    void rpc<{ conversations: Entry[] }>(token, "projects/history", { path }, abort.signal)
+    void rpc<{ conversations: Entry[] }>(token, "projects/history", archive ? { path, all: true } : { path }, abort.signal)
       .then(result => { if (!abort.signal.aborted) setHistory(result.conversations ?? []); })
       .catch(reason => { if (!abort.signal.aborted) setError(errorText(reason)); });
     return () => abort.abort();
-  }, [read, token, path, revision]);
+  }, [read, token, path, revision, archive]);
 
-  const rows = useMemo(() => active ? currentEntries({ teams, sessions, mode }, history ?? []) : history ?? [],
-    [active, mode, teams, sessions, history]);
+  const rows = useMemo(() => active && !archive
+    ? currentEntries({ teams, sessions, mode }, history ?? [])
+    : (history ?? []).filter(item => !!item.archived === archive).sort(sortEntries),
+    [active, mode, teams, sessions, history, archive]);
   const matchProject = name.toLowerCase().includes(query);
   const visible = matchProject ? rows : rows.filter(row =>
     [row.name, row.team?.goal, ...row.team?.agents.map(member => member.name) ?? []]
       .some(text => text?.toLowerCase().includes(query)));
-  if (query && !matchProject && !visible.length && (active || history || !available || error)) return null;
+  if (query && !matchProject && !visible.length && !archive && (active || history || !available || error)) return null;
 
   function toggle() {
     if (query) return;
+    if (expanded && archive) showArchive(undefined);
     if (!navigation) setLocalExpanded(!expanded);
     else navigation.setExpanded(old => ({ ...old, [path]: !expanded }));
+  }
+  function toggleArchive() {
+    if (!open) toggle();
+    setRestoreError("");
+    setError("");
+    if (!archive) setHistory(undefined);
+    showArchive(archive ? undefined : path);
+  }
+  async function update(row: Entry, change: ConversationChange) {
+    if (!token) throw new Error("项目连接已断开");
+    const { id, kind } = row;
+    const result = await rpc<{ ok: boolean }>(token, "projects/updateConversation", { path, kind, id, ...change });
+    if (!result.ok) throw new Error("会话状态未保存，请重试。");
+    setHistory(previous => previous?.map(item => item.kind === kind && item.id === id ? { ...item, ...change } : item));
+    if (active) {
+      props.onChange?.(kind, id, change);
+      if (kind === mode && selected === id && "archived" in change && change.archived) props.onNew();
+    }
+  }
+  async function restore(row: Entry) {
+    setRestoring(true);
+    setRestoreError("");
+    try {
+      await update(row, { archived: false });
+      showArchive(undefined);
+    } catch (reason) {
+      setRestoreError(errorText(reason));
+    } finally {
+      setRestoring(false);
+    }
   }
   return <section className={'pr-group' + (active ? " current" : "")} aria-label={path}>
     <div className="pr-header">
@@ -109,29 +161,60 @@ function FolderGroup({ project, query, duplicate, go, ...props }: Props & {
         </svg>
         <span>{name}{duplicate && <small>{parent}</small>}</span>
       </button>
+      {active && <button className="pr-compose" title="项目记忆" aria-label="项目记忆"
+        disabled={locked} onClick={() => window.dispatchEvent(new Event("aris-open-project-memory"))}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" aria-hidden>
+          <path d="M8 4Q5 2 1.5 3v9.25Q5 11 8 13q3-2 6.5-.75V3Q11 2 8 4Zm0 0v9" />
+        </svg>
+      </button>}
+      {available && navigation && <button className="pr-compose" title="已归档会话" aria-label={'查看 ' + name + ' 的归档'}
+        aria-pressed={archive} disabled={locked} onClick={toggleArchive}><ArchiveIcon /></button>}
       {available ? <button className="pr-compose" title="新建会话" aria-label={'在 ' + name + ' 新建会话'}
         disabled={locked} onClick={() => go(path, { kind: mode, id: null })}><Pencil2Icon /></button>
         : <small>未找到</small>}
     </div>
     {available && open && <div className="pr-rows">
+      {archive && <div className="pr-archive-head">
+        <button className="pr-retry" onClick={toggleArchive} disabled={locked}><ChevronLeftIcon />返回会话</button>
+        <span>已归档</span>
+      </div>}
+      {restoreError && archive && <div className="pr-error" role="alert">{restoreError}</div>}
       {visible.map((row, index) => {
+        if (archive) return <div className="pr-archived" key={row.kind + row.id}>
+          {row.kind === "team" ? <StackIcon aria-label="协作会话" /> : <ChatBubbleIcon aria-label="独立聊天" />}
+          <span title={row.name}>{row.name}</span>
+          <button disabled={locked} aria-label={'恢复 ' + row.name} onClick={() => void restore(row)}>
+            <ResetIcon />恢复
+          </button>
+        </div>;
         const item = row.team;
         const current = active && row.kind === mode && selected === row.id;
         const members = item && !isAdminOnly(item) ? (item.admin ? conversationAgents(item) : item.agents) : [];
         const progress = members.length && item ? progressAgents(item) : [];
-        const running = ["running", "planning", "cancelling", "queued"].includes(row.status ?? "");
+        const running = isBusy(row);
         const showAgents = current || !!query || (rows.length === 1 && !selected);
         const selectedMember = current && members.some(member => agent === member.id);
         return <div className="lp-session-group" key={row.kind + row.id}>
-          <button className={'lp-group-heading pr-entry' + (current && !selectedMember ? " selected" : "")}
-            ref={current && !selectedMember ? currentRow : undefined}
-            aria-current={current ? "page" : undefined} title={row.name} disabled={locked}
-            onClick={() => go(path, { kind: row.kind, id: row.id })}>
-            {row.kind === "team" ? <StackIcon aria-label="协作会话" /> : <ChatBubbleIcon aria-label="独立聊天" />}
-            <span>{row.name}</span>
-            {running && <i className="pr-running" aria-label="执行中" />}
-            <small>{progress.length ? progress.filter(member => member.status === "completed").length + "/" + progress.length : timeLabel(row.at)}</small>
-          </button>
+          <div className="pr-entry-wrap">
+            <button className={'lp-group-heading pr-entry' + (current && !selectedMember ? " selected" : "")}
+              ref={current && !selectedMember ? currentRow : undefined}
+              aria-current={current ? "page" : undefined} title={row.name} disabled={locked}
+              onContextMenu={event => {
+                if (!navigation || locked) return;
+                event.preventDefault();
+                setMenu({ entry: row, anchor: event.currentTarget });
+              }}
+              onClick={() => go(path, { kind: row.kind, id: row.id })}>
+              {row.kind === "team" ? <StackIcon aria-label="协作会话" /> : <ChatBubbleIcon aria-label="独立聊天" />}
+              <span>{row.name}</span>
+              {row.pinned && <DrawingPinFilledIcon className="pr-pinned" aria-label="已置顶" />}
+              {running && <i className="pr-running" aria-label="执行中" />}
+              <small>{progress.length ? progress.filter(member => member.status === "completed").length + "/" + progress.length : timeLabel(row.at)}</small>
+            </button>
+            {navigation && <button className="pr-more" title="会话操作" disabled={locked}
+              aria-label={'管理会话 ' + row.name} aria-haspopup="dialog"
+              onClick={event => setMenu({ entry: row, anchor: event.currentTarget })}><DotsHorizontalIcon /></button>}
+          </div>
           {showAgents && item && members.map(member => {
             const model = profiles.find(candidate => candidate.id === member.profile_id);
             return <button className={'lp-session-row' + (current && agent === member.id ? " selected" : "")} key={member.id}
@@ -149,10 +232,13 @@ function FolderGroup({ project, query, duplicate, go, ...props }: Props & {
       {error && <button className="pr-hint pr-retry" title={error} onClick={() => retry(n => n + 1)}>读取失败，重试 <ReloadIcon /></button>}
       {!error && !visible.length && ((active && props.loading) || (read && !history)
         ? <p className="pr-hint">正在读取…</p>
+        : archive ? <p className="pr-hint">{query ? "没有匹配的归档会话" : "暂无归档会话"}</p>
         : <button className="pr-hint pr-retry" disabled={locked} onClick={() => go(path, { kind: mode, id: null })}>
           <PlusIcon />开始第一段对话
         </button>)}
     </div>}
+    {menu && <ConversationMenu name={menu.entry.name} pinned={menu.entry.pinned} running={isBusy(menu.entry)}
+      anchor={menu.anchor} save={change => update(menu.entry, change)} close={() => setMenu(undefined)} />}
   </section>;
 }
 
@@ -160,6 +246,7 @@ export function ProjectSidebar(props: Props) {
   const { data, mode, navigation, onNew, onSelect } = props;
   const [projects, setProjects] = useState<Project[]>([]);
   const [search, setSearch] = useState("");
+  const [archivePath, showArchive] = useState<string>();
   const query = useDeferredValue(search.trim().toLowerCase());
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
@@ -201,6 +288,7 @@ export function ProjectSidebar(props: Props) {
   const folders = projects.some(p => p.path === path) ? projects : [active, ...projects];
   const locked = props.busy || !!navigation?.busy;
   function go(folder: string, target: Destination) {
+    showArchive(undefined);
     setError("");
     setSearch("");
     if (folder === path && target.kind === mode) {
@@ -227,6 +315,7 @@ export function ProjectSidebar(props: Props) {
     {navigation?.busy && <div className="pr-hint" role="status">正在打开项目…</div>}
     <nav className="aw-sidebar-scroll pr-tree" aria-label="项目和会话">
       {folders.map(project => <FolderGroup key={project.path} {...props} project={project} go={go}
+        archive={archivePath === project.path} showArchive={showArchive}
         duplicate={duplicateNames.has(project.name)}
         query={query} />)}
       <div className="pr-no-results pr-hint">没有匹配的项目或会话</div>

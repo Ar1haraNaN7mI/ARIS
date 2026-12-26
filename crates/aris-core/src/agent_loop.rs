@@ -780,6 +780,15 @@ async fn run_turn_inner(
     let mut discovered_mcp_tools = Vec::<String>::new();
     let owner = runtime.tasks.task(&task_id).and_then(|task| task.owner);
     let team_worker = owner.is_some();
+    if chat_turn && !team_worker {
+        if let Some(receipt) = runtime.remember_declaration(&user_text) {
+            turn_prompt.set_section("project_memory_receipt", receipt.to_string());
+        }
+    }
+    let memory = runtime.project_context(&user_text);
+    if !memory.is_null() {
+        turn_prompt.set_section("project_memory", memory.to_string());
+    }
     let mut requested_commands = Vec::new();
     let mut available_renewals = 0;
     if let Some(ref owner) = owner {
@@ -1057,6 +1066,17 @@ async fn run_turn_inner(
                 .definitions()
                 .into_iter()
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
+                .filter(|definition| match definition.name.as_str() {
+                    crate::project_memory::SEARCH => runtime.memory_access().0,
+                    crate::project_memory::SAVE => {
+                        runtime.memory_access().1
+                            && runtime
+                                .permissions
+                                .read()
+                                .allows_tool(crate::project_memory::SAVE)
+                    }
+                    _ => true,
+                })
                 .collect();
             let has_native = definitions
                 .iter()
@@ -1066,6 +1086,10 @@ async fn run_turn_inner(
                 .iter()
                 .filter(|definition| {
                     definition.name == "read_file"
+                        || matches!(
+                            definition.name.as_str(),
+                            crate::project_memory::SEARCH | crate::project_memory::SAVE
+                        )
                         || definition.name == crate::mcp_continuation::REQUEST
                         || (!required_paths.is_empty() && definition.name == "write_file")
                         || (!command_criteria.is_empty() && definition.name == "shell")
@@ -2482,7 +2506,7 @@ mod tests {
             }
         }
         let turn = turn.unwrap();
-        let root = runtime.workspace_outer.join("workflow-reviews");
+        let root = runtime.project_memory.home().join("workflow-reviews");
         let other = root.join("a".repeat(64));
         std::fs::create_dir(&other).unwrap();
         std::fs::write(other.join("subject.json"), "invalid JSON").unwrap();

@@ -37,6 +37,7 @@ import "./settings-center.css";
 
 const ExtensionSettings = lazy(() => import("./ExtensionSettings").then(({ ExtensionSettings }) => ({ default: ExtensionSettings })));
 const WorkspaceSettings = lazy(() => import("./WorkspaceSettings").then(({ WorkspaceSettings }) => ({ default: WorkspaceSettings })));
+const ProjectMemory = lazy(() => import("./settings/ProjectMemory").then(({ ProjectMemory }) => ({ default: ProjectMemory })));
 
 type Characteristic = "default" | "more" | "less";
 type EditableSettings = {
@@ -153,6 +154,15 @@ export function SettingsCenter({
   const [ui, patchUi] = useUiPreferences();
   const [selected, setSelected] = useState("general");
   const [search, setSearch] = useState("");
+  useEffect(() => {
+    function openProjectMemory() {
+      setSelected("project-memory");
+      setSearch("");
+      onOpenChange(true);
+    }
+    window.addEventListener("aris-open-project-memory", openProjectMemory);
+    return () => window.removeEventListener("aris-open-project-memory", openProjectMemory);
+  }, [onOpenChange]);
   useEffect(() => {
     if (open && requestedSection) {
       setSelected(requestedSection);
@@ -584,7 +594,7 @@ export function SettingsCenter({
         <div className="sc-empty">
           <MagnifyingGlassIcon />
           <h3>没有找到相关设置</h3>
-          <p>试试“主题”“记忆”或“启动动画”。</p>
+          <p>试试“主题”“记忆”或“会话”。</p>
         </div>
       );
     switch (current.id) {
@@ -849,7 +859,7 @@ export function SettingsCenter({
                   {bytes(remote?.storage.session_bytes)}
                 </span>
               </Row>
-              <Row title="学习记忆">
+              <Row title="当前项目的记忆与学习记录">
                 <span className="sc-value">
                   {bytes(remote?.storage.memory_bytes)}
                 </span>
@@ -873,12 +883,12 @@ export function SettingsCenter({
               <button
                 className="sc-button"
                 onClick={() => {
-                  setSelected("personalization");
+                  setSelected("project-memory");
                   setSearch("");
                   setManageMemory(true);
                 }}
               >
-                管理记忆
+                管理项目记忆
               </button>
             </div>
           </>
@@ -962,24 +972,28 @@ export function SettingsCenter({
                 disabled={blocked || !draft}
                 placeholder="例如：用中文回复，先给结论，再解释关键依据。"
               />
+              {saveButton({
+                personality: draft?.personality,
+                characteristics: draft?.characteristics || defaultCharacteristics,
+                custom_instructions: draft?.custom_instructions || "",
+              })}
             </Section>
-            <Section title="记忆">
+          </>
+        );
+      case "project-memory":
+        return (
+          <>
+            {data && <ProjectMemory token={data.token} workspace={data.workspace}
+              inject={remote?.effective.memory_inject} generate={remote?.effective.memory_generate} />}
+            <Section title="记忆偏好" description="以下开关适用于本机所有项目。每个项目分别保存自己的记忆，你可以随时手动编辑。">
               {remote?.effective.memory_available === false && (
                 <p className="sc-info">
-                  本机全局配置已关闭学习记忆。以下偏好仍可保存，但当前运行时不会读取或生成记忆。
+                  当前项目配置已关闭自动读写。重新启用后，以下偏好生效。
                 </p>
               )}
-              {remote?.effective.memory_available && (
-                <p className="sc-description">
-                  当前运行时：使用已保存记忆
-                  {remote.effective.memory_inject ? "已开启" : "已关闭"}
-                  ，保存新经验
-                  {remote.effective.memory_generate ? "已开启" : "已关闭"}。
-                </p>
-              )}
-              <Row title="在任务中使用已保存记忆">
+              <Row title="在任务中使用项目记忆" description="让当前项目的会话、管理员和子智能体读取共享记忆与相关经验。">
                 <Toggle
-                  label="在任务中使用已保存记忆"
+                  label="在任务中使用项目记忆"
                   checked={draft?.memory_inject === true}
                   onChange={(memory_inject) =>
                     setDraft(
@@ -989,9 +1003,9 @@ export function SettingsCenter({
                   disabled={blocked || !draft}
                 />
               </Row>
-              <Row title="保存新的任务经验">
+              <Row title="自动保存新记忆" description="允许智能体记下项目约定、任务经验和复盘结果。">
                 <Toggle
-                  label="保存新的任务经验"
+                  label="自动保存新记忆"
                   checked={draft?.memory_generate === true}
                   onChange={(memory_generate) =>
                     setDraft(
@@ -1002,12 +1016,18 @@ export function SettingsCenter({
                   disabled={blocked || !draft}
                 />
               </Row>
+              {saveButton({
+                memory_inject: draft?.memory_inject,
+                memory_generate: draft?.memory_generate,
+              })}
+            </Section>
+            <Section title="项目学习记录">
               <Row
-                title="管理记忆"
+                title="任务经验与复盘"
                 description={
                   memories
                     ? `${memories.total} 条工具经验 · ${memories.feedback_total} 条任务反馈 · ${harnessMemory.length} 条调度与优化记录`
-                    : "读取本机学习记录"
+                    : "读取项目学习记录"
                 }
               >
                 <button
@@ -1022,7 +1042,7 @@ export function SettingsCenter({
                 <div className="sc-memory-manager">
                   <input
                     className="sc-input"
-                    aria-label="搜索记忆"
+                    aria-label="搜索学习记录"
                     placeholder="搜索任务或内容"
                     value={memorySearch}
                     onChange={(event) => setMemorySearch(event.target.value)}
@@ -1069,14 +1089,14 @@ export function SettingsCenter({
                             disabled={blocked}
                             onClick={() =>
                               confirmAction(
-                                "删除这条记忆？",
-                                "该记录将从本机学习数据中移除。",
+                                "删除这条学习记录？",
+                                "该记录将从当前项目的学习数据中移除。",
                                 "memory/delete",
                                 { id: item.id, kind: item.kind },
                               )
                             }
                           >
-                            删除这条记忆
+                            删除这条记录
                           </button>
                         </details>
                       ))}
@@ -1092,14 +1112,14 @@ export function SettingsCenter({
                       {item.alternative && <p><strong>另一候选</strong>　{item.alternative}</p>}
                       {item.evaluation && <p><strong>验证方法</strong>　{item.evaluation}</p>}
                       <button className="sc-button sc-danger" disabled={blocked}
-                        onClick={() => confirmAction("删除这条优化记录？", "该记录将从本机优化记忆中移除。", "memory/delete", { id: item.id, kind: "experiment" })}>
+                        onClick={() => confirmAction("删除这条优化记录？", "该记录将从当前项目的学习数据中移除。", "memory/delete", { id: item.id, kind: "experiment" })}>
                         删除这条记录
                       </button>
                     </details>
                   ))}
                   {memories &&
                     memoryCount === 0 && (
-                      <p className="sc-description">目前没有已保存的记忆。</p>
+                      <p className="sc-description">这个项目还没有学习记录。</p>
                     )}
                   <button
                     className="sc-button sc-danger"
@@ -1110,24 +1130,16 @@ export function SettingsCenter({
                     }
                     onClick={() =>
                       confirmAction(
-                        "清除所有记忆？",
-                        "工具经验、任务反馈、优化记录和学习到的路由权重都会清除。此操作无法撤销。",
+                        "清除当前项目的学习记录？",
+                        "将清除这个项目的工具经验、任务反馈、优化记录和学习到的路由权重。共享的长期记忆会保留。此操作无法撤销。",
                         "memory/clear",
                       )
                     }
                   >
-                    清除全部记忆
+                    清除项目学习记录
                   </button>
                 </div>
               )}
-              {saveButton({
-                personality: draft?.personality,
-                characteristics:
-                  draft?.characteristics || defaultCharacteristics,
-                custom_instructions: draft?.custom_instructions || "",
-                memory_inject: draft?.memory_inject,
-                memory_generate: draft?.memory_generate,
-              })}
             </Section>
           </>
         );

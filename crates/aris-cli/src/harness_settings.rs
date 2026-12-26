@@ -16,6 +16,12 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
     Some(match method {
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
+        "projectMemory/list" => runtime.project_memory.list().map(|entries| {
+            let (inject, generate) = runtime.memory_access();
+            json!({"workspace":runtime.workspace_root,"entries":entries,"inject":inject,"generate":generate})
+        }).map_err(internal),
+        "projectMemory/save" => save_project_memory(runtime, params),
+        "projectMemory/delete" => delete_project_memory(runtime, params),
         "memory/list" => {
             let state = runtime.learn.list();
             Ok(
@@ -65,6 +71,27 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
 
 fn internal(error: impl std::fmt::Display) -> RpcFailure {
     RpcFailure::internal(error.to_string())
+}
+
+fn save_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    let title = required_string(params, "title")?;
+    let content = required_string(params, "content")?;
+    let version = aris_core::project_memory::version(params).map_err(internal)?;
+    let entry = runtime
+        .project_memory
+        .save(title, content, version)
+        .map_err(internal)?;
+    Ok(json!({"entry":entry}))
+}
+
+fn delete_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    let id = required_string(params, "id")?;
+    let updated = required_string(params, "updated_at")?;
+    runtime
+        .project_memory
+        .delete(id, updated)
+        .map_err(internal)?;
+    Ok(json!({"ok":true}))
 }
 
 fn required_string<'a>(params: &'a Value, key: &str) -> std::result::Result<&'a str, RpcFailure> {
@@ -137,6 +164,9 @@ pub(crate) fn snapshot(runtime: &Runtime) -> Result<Value> {
     let mut tool_call_count = 0_u64;
     let mut session_bytes = 0_u64;
     for id in runtime.sessions.try_list_ids()? {
+        if !runtime.session_id_in_project(&id) {
+            continue;
+        }
         let session = runtime.sessions.get_or_load(&id)?;
         let session = session.read();
         session_count += 1;
@@ -156,8 +186,10 @@ pub(crate) fn snapshot(runtime: &Runtime) -> Result<Value> {
                 .join(format!("{id}.json")),
         )?;
     }
-    let memory_bytes = file_bytes(&runtime.outer_home.join("learn/state.json"))?
-        + file_bytes(&runtime.outer_home.join("meta/learn-weights.json"))?;
+    let memory_home = runtime.project_memory.home();
+    let memory_bytes = file_bytes(&memory_home.join("learn/state.json"))?
+        + file_bytes(&memory_home.join("meta/learn-weights.json"))?
+        + file_bytes(&memory_home.join("notes.json"))?;
     let event_bytes = file_bytes(&runtime.outer_home.join("events/events.jsonl"))?;
     let mut plugins = runtime
         .plugins
@@ -208,7 +240,7 @@ fn file_bytes(path: &Path) -> Result<u64> {
     }
 }
 
-fn mutation_guard(
+pub(crate) fn mutation_guard(
     runtime: &Arc<Runtime>,
     id: &str,
 ) -> std::result::Result<SessionTurnGuard, RpcFailure> {
@@ -566,6 +598,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_notes_keep_user_edits_separate_from_automatic_learning() {
+        let f = Fixture::new();
+        let saved = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"定位","content":"面向开发者"}),
+            )
+            .unwrap();
+        let entry = &saved["entry"];
+        let version = json!({"id":entry["id"],"updated_at":entry["updated_at"]});
+        f.call("memory/clear", json!({})).unwrap();
+        let notes = f.call("projectMemory/list", json!({})).unwrap();
+        assert_eq!(notes["workspace"], json!(f.runtime().workspace_root));
+        assert_eq!(notes["entries"][0], *entry);
+        assert!(f
+            .call(
+                "projectMemory/save",
+                json!({"id":entry["id"],"title":"定位","content":"已改"})
+            )
+            .is_err());
+        let next = f.call("projectMemory/save",json!({"id":entry["id"],"updated_at":entry["updated_at"],"title":"定位","content":"开发者和小团队"})).unwrap();
+        assert!(f.call("projectMemory/delete", version).is_err());
+        f.call("projectMemory/delete", next["entry"].clone())
+            .unwrap();
+        assert!(f.runtime().project_memory.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn memory_management_remains_available_with_recall_off_and_persists_deletions() {
         let fixture = Fixture::new();
         let runtime = fixture.runtime();
@@ -589,13 +649,13 @@ mod tests {
                 .unwrap()["deleted"],
             true
         );
-        assert!(aris_core::LearnStore::open(&runtime.outer_home)
+        assert!(aris_core::LearnStore::open(runtime.project_memory.home())
             .list()
             .episodes
             .is_empty());
         let clear = fixture.call("memory/clear", json!({})).unwrap();
         assert_eq!(clear["deleted_feedback"], 1);
-        let reopened = aris_core::LearnStore::open(&runtime.outer_home).list();
+        let reopened = aris_core::LearnStore::open(runtime.project_memory.home()).list();
         assert!(
             reopened.feedback.is_empty()
                 && reopened.weights.is_empty()
@@ -835,11 +895,14 @@ mod tests {
             );
         }
         runtime.learn.try_persist().unwrap();
-        assert!(
-            std::fs::read_to_string(runtime.outer_home.join("meta/learn-weights.json"))
-                .unwrap()
-                .contains("fixture-skill")
-        );
+        assert!(std::fs::read_to_string(
+            runtime
+                .project_memory
+                .home()
+                .join("meta/learn-weights.json")
+        )
+        .unwrap()
+        .contains("fixture-skill"));
         let (_sender, cancel) = tokio::sync::watch::channel(false);
         let ctx = aris_tools::ToolContext {
             agent_id: "operator".into(),

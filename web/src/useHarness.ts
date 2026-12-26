@@ -14,6 +14,7 @@ import {
 import type {
   Approval,
   Bootstrap,
+  ConversationChange,
   EventBatch,
   Envelope,
   LiveTurn,
@@ -50,6 +51,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
   const [notices, setNotices] = useState<HarnessNotice[]>([]);
   const mounted = useRef(false);
   const requestSequence = useRef(0);
+  const listRevision = useRef(0);
   const snapshotVersions = useRef(new Map<string, number>());
   const completedTurns = useRef(new Map<string, { sequence: number; requestId?: number }>());
   const liveRef = useRef(live);
@@ -146,8 +148,9 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
         async function reconcile() {
           if (approvalsDirty) { await refreshApprovals(); approvalsDirty = false; }
           if (!pendingFinished.size || !alive) return;
+          const version = listRevision.current;
           const list = await rpc<{ sessions: SessionSummary[] }>(value.token, "sessions/list", {}, abort.signal);
-          if (!alive) return;
+          if (!alive || version !== listRevision.current) return;
           setSessions(list.sessions);
           for (const [id, event] of pendingFinished) {
             if (!list.sessions.some((session) => session.id === id)) {
@@ -347,11 +350,12 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
       // The turn is already accepted. A sidebar refresh failure must not roll
       // back that submission or encourage the user to send it a second time.
       try {
+        const version = listRevision.current;
         const list = await rpc<{ sessions: SessionSummary[] }>(
           data.token,
           "sessions/list",
         );
-        if (mounted.current) setSessions(list.sessions);
+        if (mounted.current && version === listRevision.current) setSessions(list.sessions);
       } catch (failure) {
         if (mounted.current)
           setEventError(`任务已提交，会话列表稍后刷新：${errorText(failure)}`);
@@ -417,8 +421,9 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
   }
   async function refreshSessions() {
     if (!data) return;
+    const version = ++listRevision.current;
     const result = await rpc<{ sessions: SessionSummary[] }>(data.token, "sessions/list");
-    if (!mounted.current) return;
+    if (!mounted.current || version !== listRevision.current) return;
     setSessions(result.sessions);
     setCurrentId((id) => !id || result.sessions.some((item) => item.id === id) ? id : result.sessions[0]?.id);
     const ids = new Set(result.sessions.map((item) => item.id));
@@ -430,6 +435,22 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
     }
     setSnapshots((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))));
     mutateLive((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))));
+  }
+  function applyConversationChange(id: string, change: ConversationChange) {
+    listRevision.current++;
+    if ("archived" in change) {
+      if (change.archived) {
+        setSessions(items => items.filter(item => item.id !== id));
+        setNotices(items => items.filter(item => item.sessionId !== id));
+        setCurrentId(current => current === id ? undefined : current);
+      } else {
+        void refreshSessions().catch(reason => {
+          if (mounted.current) setError(errorText(reason));
+        });
+      }
+    } else {
+      setSessions(items => items.map(item => item.id === id ? { ...item, ...change } : item));
+    }
   }
   return {
     data,
@@ -451,6 +472,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
     stop,
     resolveApproval,
     refreshSessions,
+    applyConversationChange,
     notices,
     dismissNotice: (id: number) => setNotices((previous) => previous.filter((item) => item.id !== id)),
     reconnect: () => setRetry((value) => value + 1),

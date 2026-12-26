@@ -4,6 +4,7 @@ import {
   BarChartIcon,
   BellIcon,
   BoxIcon,
+  ReaderIcon,
   CheckIcon,
   CodeIcon,
   DesktopIcon,
@@ -76,6 +77,13 @@ export const categories: Category[] = [
     keywords: "会话 恢复 删除 档案",
   },
   {
+    id: "project-memory",
+    label: "项目记忆",
+    english: "Project memory",
+    icon: ReaderIcon,
+    keywords: "长期记忆 共享 智能体 经验 学习 复盘 任务反馈 记住",
+  },
+  {
     id: "storage",
     label: "存储",
     english: "Storage",
@@ -88,7 +96,7 @@ export const categories: Category[] = [
     english: "Personalization",
     icon: MagicWandIcon,
     keywords:
-      "记忆 自定义 指令 风格 暖 热情 标题 列表 表情 warmth enthusiasm emoji",
+      "自定义 指令 风格 暖 热情 标题 列表 表情 warmth enthusiasm emoji",
   },
   {
     id: "keyboard",

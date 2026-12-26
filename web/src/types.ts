@@ -24,10 +24,15 @@ export type Plugin = {
   tool_count: number;
   status: string;
 };
+export type ConversationChange =
+  | { name: string }
+  | { pinned: boolean }
+  | { archived: boolean };
 export type SessionSummary = {
   id: string;
   name: string | null;
   archived: boolean;
+  pinned?: boolean;
   updated_at: string | null;
   event_count: number;
   task_id: string | null;

@@ -9,6 +9,7 @@ export function presentSessionEvent(event: SessionEvent): SessionEvent {
 }
 
 const tools = {
+  project_memory_save: ["memorySave", "写入项目记忆"], project_memory_search: ["memorySearch", "查找项目记忆"],
   skill_load: ["skillLoad", "加载技能"], skill_search: ["skillSearch", "搜索技能"],
   skill_recommend: ["skillRecommend", "推荐技能"], skill_list: ["catalog", "技能目录"],
   plugin_search: ["pluginSearch", "搜索插件"], plugin_list: ["catalog", "插件目录"],
@@ -56,6 +57,7 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
     mcp ? ["mcpRun", "MCP"] :
     name.startsWith("browser_") ? ["browser", "操作浏览器"] : ["tool", name || "工具调用"]);
   const target = kind === "skillLoad" && typeof fields.name === "string" ? fields.name :
+    kind === "memorySave" && typeof fields.title === "string" ? fields.title :
     mcp ? `${mcp[1]}.${mcp[2]}` : kind === "mcpSearch" && typeof fields.query === "string" ? fields.query :
     plugin ? name.replace(/^plugin(?:\.|__?)/, "") : kind === "browser" ? name : "";
   const label = target ? `${action} · ${target}` : action;

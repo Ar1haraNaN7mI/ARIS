@@ -242,6 +242,10 @@ pub struct AdminAssignment {
 pub struct Team {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub goal: String,
     pub status: String,
     pub agents: Vec<TeamAgent>,
@@ -355,31 +359,36 @@ impl TeamStore {
         Ok(self.root.join(id))
     }
     fn read(&self, id: &str) -> Result<Team> {
-        let team: Team = serde_json::from_slice(&fs::read(self.directory(id)?.join("team.json"))?)?;
+        let mut team: Team =
+            serde_json::from_slice(&fs::read(self.directory(id)?.join("team.json"))?)?;
         ensure!(team.id == id, "mismatched team id");
+        if team.status == "archived" {
+            team.archived = true;
+            team.status = "idle".into();
+        }
         // Validate before recovery can interrupt tasks, migrate identities or
         // hand a controller a transcript from a different workspace.
-        let runtime = self.runtime.lock().upgrade();
-        if let Some(runtime) = runtime {
-            let foreign =
-                |sid: &str| foreign_team_session(&runtime.sessions, &runtime.workspace_root, sid);
-            if team.admin.as_ref().is_some_and(|a| foreign(&a.session_id))
-                || team.agents.iter().any(|agent| {
-                    foreign(&agent.session_id)
-                        || agent
-                            .task_id
-                            .as_deref()
-                            .and_then(|id| runtime.tasks.task(id))
-                            .and_then(|t| t.owner)
-                            .is_some_and(|owner| {
-                                foreign_workspace(&self.workspace, &owner.workspace)
-                            })
-                })
-            {
-                return Err(ForeignTeam.into());
-            }
+        if let Some(runtime) = self.runtime.lock().upgrade() {
+            self.ensure_workspace(&runtime, &team)?;
         }
         Ok(team)
+    }
+    fn ensure_workspace(&self, runtime: &Runtime, team: &Team) -> Result<()> {
+        let foreign = |sid: &str| foreign_team_session(&runtime.sessions, &self.workspace, sid);
+        if team.admin.as_ref().is_some_and(|a| foreign(&a.session_id))
+            || team.agents.iter().any(|agent| {
+                foreign(&agent.session_id)
+                    || agent
+                        .task_id
+                        .as_deref()
+                        .and_then(|id| runtime.tasks.task(id))
+                        .and_then(|t| t.owner)
+                        .is_some_and(|owner| foreign_workspace(&self.workspace, &owner.workspace))
+            })
+        {
+            return Err(ForeignTeam.into());
+        }
+        Ok(())
     }
     fn state_lock(&self, id: &str) -> Result<File> {
         let file = OpenOptions::new()
@@ -577,6 +586,9 @@ impl TeamStore {
         }
     }
     pub fn list(&self) -> Result<Vec<Team>> {
+        self.list_with_archived(false)
+    }
+    pub fn list_with_archived(&self, include_archived: bool) -> Result<Vec<Team>> {
         let mut teams = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -584,6 +596,7 @@ impl TeamStore {
                 let id = entry.file_name().to_string_lossy().into_owned();
                 if Uuid::parse_str(&id).is_ok() {
                     match self.get(&id) {
+                        Ok(team) if team.archived && !include_archived => continue,
                         Ok(team) => teams.push(team),
                         Err(error) if error.is::<ForeignTeam>() => continue,
                         Err(error) => return Err(error),
@@ -593,6 +606,49 @@ impl TeamStore {
         }
         teams.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Ok(teams)
+    }
+
+    pub(crate) fn edit_conversation(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+        edit: crate::projects::ConversationEdit,
+    ) -> Result<()> {
+        use crate::projects::ConversationEdit;
+        ensure!(
+            self.directory(id)?.symlink_metadata()?.is_dir(),
+            "项目中没有这段协作会话"
+        );
+        // The same lease covers the interval between accepting a turn and
+        // recording "planning" or "running" in team.json.
+        let _lease = matches!(edit, ConversationEdit::Archive(true))
+            .then(|| {
+                self.run_lock(id)
+                    .context("会话正在执行，请在任务结束后归档")
+            })
+            .transpose()?;
+        self.mutate(id, |team| {
+            if self.runtime.lock().upgrade().is_none() {
+                self.ensure_workspace(runtime, team)?;
+            }
+            match edit {
+                ConversationEdit::Rename(name) => team.name = name.trim().to_owned(),
+                ConversationEdit::Pin(value) => team.pinned = value,
+                ConversationEdit::Archive(value) => {
+                    ensure!(
+                        !value
+                            || (!matches!(
+                                team.status.as_str(),
+                                "planning" | "running" | "cancelling"
+                            ) && !self.active_runs.lock().contains_key(id)),
+                        "会话正在执行，请在任务结束后归档"
+                    );
+                    team.archived = value;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
     pub(crate) fn mutate(
         &self,
@@ -889,6 +945,8 @@ impl TeamStore {
         let mut team = Team {
             id: new_id(),
             name: spec.name,
+            pinned: false,
+            archived: false,
             goal: spec.goal,
             status: "idle".into(),
             agents: spec.agents,
@@ -1224,6 +1282,7 @@ impl TeamStore {
     }
     pub fn reserve_admin(&self, id: &str, admin: TeamAdmin, lease: File) -> Result<(Team, File)> {
         let team = self.mutate(id, |team| {
+            ensure!(!team.archived, "请先恢复已归档的会话");
             ensure!(
                 !matches!(team.status.as_str(), "running" | "cancelling" | "planning"),
                 "Wait for the current team operation before asking the admin"
@@ -1457,6 +1516,7 @@ impl TeamStore {
     ) -> Result<Team> {
         ensure!(!text.trim().is_empty(), "message is required");
         self.mutate(id, |team| {
+            ensure!(!team.archived, "请先恢复已归档的会话");
             ensure!(team.status != "planning" && !(team.status == "cancelling" && team.admin.as_ref().is_some_and(|a| a.phase == "planning")),
                 "Wait for the admin to finish planning, or cancel it first");
             // A controller can already own the lease while preparing its
@@ -1541,6 +1601,7 @@ impl TeamStore {
     ) -> Result<Team> {
         let lease = lease.into();
         let team = self.get(id)?;
+        ensure!(!team.archived, "请先恢复已归档的会话");
         let file_leases = self.artifact_leases(&team)?;
         let scheduling = crate::reviewer_policy::for_execution(&runtime);
         let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
@@ -2560,6 +2621,8 @@ mod tests {
         Team {
             id: new_id(),
             name: "test".into(),
+            pinned: false,
+            archived: false,
             goal: "research".into(),
             status: "idle".into(),
             agents,
@@ -2576,6 +2639,51 @@ mod tests {
             tunnel_turns: HashMap::new(),
         }
     }
+    #[tokio::test]
+    async fn project_team_edits_preserve_workers_and_wait_for_the_execution_lease() {
+        use crate::projects::{edit_conversation, history_with_archived, ConversationEdit::*};
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let rt = &fixture.runtime;
+        let mut worker = agent("research", &[], &[]);
+        worker.session_id = rt.sessions.create().read().id.clone();
+        let sid = worker.session_id.clone();
+        let mut original = team(vec![worker]);
+        original.status = "completed".into();
+        rt.teams.save(&original).unwrap();
+        let edit = |kind: &str, id: &str, change| {
+            edit_conversation(
+                rt,
+                &rt.workspace_root,
+                &rt.workspace_outer,
+                kind,
+                id,
+                change,
+            )
+        };
+        assert!(edit("chat", &sid, Archive(true)).is_err());
+        let id = &original.id;
+        let lease = rt.teams.run_lock(id).unwrap();
+        edit("team", id, Pin(true)).unwrap();
+        assert!(edit("team", id, Archive(true)).is_err());
+        drop(lease);
+        edit("team", id, Rename("项目阶段一".into())).unwrap();
+        edit("team", id, Archive(true)).unwrap();
+        assert!(rt.teams.list().unwrap().is_empty());
+        assert!(rt.teams.chat_message(id, None, "follow up").is_err());
+        let all =
+            history_with_archived(&rt.sessions, &rt.workspace_root, &rt.workspace_outer, true)
+                .unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].archived && all[0].pinned);
+        edit("team", id, Archive(false)).unwrap();
+        let saved = rt.teams.list().unwrap().pop().unwrap();
+        assert_eq!(saved.name, "项目阶段一");
+        assert!(saved.pinned && !saved.archived);
+        assert_eq!(saved.status, original.status);
+        assert_eq!(saved.agents[0].session_id, sid);
+        assert_eq!(saved.events.len(), original.events.len());
+    }
+
     #[tokio::test]
     async fn copied_team_cannot_recover_or_rebind_another_projects_controller() {
         let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
@@ -3218,7 +3326,11 @@ mod tests {
             )
             .unwrap();
         // Neither top-level finalizer had a chance to run after these commits.
-        assert!(!runtime.workspace_outer.join("workflow-reviews").exists());
+        assert!(!runtime
+            .project_memory
+            .home()
+            .join("workflow-reviews")
+            .exists());
         for _ in 0..2 {
             let reopened = Runtime::bootstrap(
                 runtime.config.clone(),
@@ -3239,7 +3351,7 @@ mod tests {
                     .is_null()
             );
             assert_eq!(
-                std::fs::read_dir(reopened.workspace_outer.join("review-intents"))
+                std::fs::read_dir(reopened.project_memory.home().join("review-intents"))
                     .unwrap()
                     .count(),
                 0

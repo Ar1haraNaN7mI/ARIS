@@ -41,7 +41,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             aris_core::templates::delete(&runtime.outer_home, string(params, "id")?)?;
             json!({"deleted":true})
         }
-        "teams/list" => json!({"teams":runtime.teams.list()?}),
+        "teams/list" => json!({"teams":runtime.teams.list_with_archived(params["all"] == true)?}),
         "teams/get" => json!({"team":runtime.teams.get(string(params,"id")?)?}),
         "teams/deliverable" => {
             let team = runtime.teams.get(string(params, "id")?)?;

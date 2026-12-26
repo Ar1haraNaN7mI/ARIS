@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isAbort, rpc } from "./api";
 import type { KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
+import type { ConversationChange } from "./types";
 
 export function stableTeams(previous: Team[], incoming: Team[]): Team[] {
   const byId = new Map(previous.map((team) => [team.id, team]));
@@ -75,7 +76,20 @@ export function useTeams(token?: string) {
     } catch (failure) { if (alive.current) setError(errorText(failure)); }
     finally { operation.current = false; generation.current++; if (alive.current) { setBusy(false); setRevision((value) => value + 1); } }
   }
+  function applyConversationChange(id: string, change: ConversationChange) {
+    // Ignore a poll that began before the metadata write was acknowledged.
+    generation.current++;
+    if ("archived" in change) {
+      if (change.archived) {
+        setTeams(items => items.filter(item => item.id !== id));
+        select(current => current === id ? undefined : current);
+      } else setRevision(value => value + 1);
+    } else {
+      setTeams(items => items.map(item => item.id === id ? { ...item, ...change } : item));
+    }
+  }
   return {
+    applyConversationChange,
     teams, selectedId, select, config, refreshConfig, busy, loading, pollError, error: error || pollError,
     team: teams.find((item) => item.id === selectedId),
     retry: () => { setError(""); setRevision((value) => value + 1); },

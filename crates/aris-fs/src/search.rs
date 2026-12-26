@@ -79,10 +79,11 @@ impl FsService {
             return Ok("(zero matches requested)\n".into());
         }
         let mut unreadable = 0;
+        let visible = self.guard().visible_entries(&root);
         let entries = WalkDir::new(&root)
             .sort_by_file_name()
             .into_iter()
-            .filter_entry(searchable_entry);
+            .filter_entry(|entry| searchable_entry(entry) && visible(entry));
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,

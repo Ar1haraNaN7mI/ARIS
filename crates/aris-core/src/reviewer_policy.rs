@@ -111,7 +111,10 @@ fn lock_file(dir: &Path) -> Result<File> {
 }
 
 pub fn clear(runtime: &Runtime) -> Result<()> {
-    let dir = runtime.outer_home.join("learn/workflow-scheduling-v1");
+    let dir = runtime
+        .project_memory
+        .home()
+        .join("learn/workflow-scheduling-v1");
     let lock = lock_file(&dir)?;
     fs2::FileExt::lock_exclusive(&lock)?;
     let receipts = dir.join("evaluations");
@@ -129,7 +132,10 @@ pub fn active(runtime: &Runtime) -> Result<ActivePolicy> {
     if !runtime.config.learn.enabled || !runtime.settings.read().memory_inject {
         return Ok(ActivePolicy::default());
     }
-    let dir = runtime.outer_home.join("learn/workflow-scheduling-v1");
+    let dir = runtime
+        .project_memory
+        .home()
+        .join("learn/workflow-scheduling-v1");
     if !dir.try_exists()? {
         return Ok(ActivePolicy::default());
     }
@@ -518,7 +524,10 @@ pub fn assess(
             "当前记忆设置未启用策略学习和应用。".into(),
         ));
     }
-    let dir = runtime.outer_home.join("learn/workflow-scheduling-v1");
+    let dir = runtime
+        .project_memory
+        .home()
+        .join("learn/workflow-scheduling-v1");
     let case = ReplayCase::from_run(team);
     let id = format!("{:x}", Sha256::digest(review_id.as_bytes()));
     let lock = lock_file(&dir)?;
@@ -614,7 +623,11 @@ mod tests {
         let stored = active(&f.runtime).unwrap();
         assert_eq!(stored.policy, r.active);
         // Simulate a stop after atomic activation and before receipt materialization.
-        let dir = f.runtime.outer_home.join("learn/workflow-scheduling-v1");
+        let dir = f
+            .runtime
+            .project_memory
+            .home()
+            .join("learn/workflow-scheduling-v1");
         let receipt = dir.join(format!("evaluations/{:x}.json", Sha256::digest(b"first")));
         fs::remove_file(&receipt).unwrap();
         let retried = assess(&f.runtime, "first", &good, None).unwrap();

@@ -99,6 +99,72 @@ pub struct Conversation {
     pub name: String,
     pub at: String,
     pub status: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+/// Changing the title or pin should never alter the last conversation turn.
+pub enum ConversationEdit {
+    Rename(String),
+    Pin(bool),
+    Archive(bool),
+}
+
+/// Inactive projects use their existing ledgers and the host's shared session
+/// store. Editing a sidebar entry must not start plugins, schedulers or recovery.
+pub fn edit_conversation(
+    runtime: &Runtime,
+    workspace: &Path,
+    workspace_outer: &Path,
+    kind: &str,
+    id: &str,
+    edit: ConversationEdit,
+) -> Result<()> {
+    let root = dunce::canonicalize(workspace)?;
+    ensure!(root == workspace, "项目目录已变更，请重新打开");
+    if let ConversationEdit::Rename(name) = &edit {
+        ensure!(
+            !name.trim().is_empty() && !name.chars().any(char::is_control),
+            "请填写有效的会话名称"
+        );
+    }
+    let team_dir = workspace_outer.join("teams");
+    let inactive;
+    let teams = if root == runtime.workspace_root {
+        Some(runtime.teams.as_ref())
+    } else if team_dir.try_exists()? {
+        inactive = crate::harness::TeamStore::open(team_dir, root.clone())?;
+        Some(&inactive)
+    } else {
+        None
+    };
+    match kind {
+        "team" => teams
+            .context("项目中没有这段协作会话")?
+            .edit_conversation(runtime, id, edit),
+        "chat" => {
+            // Never resolve a stale sidebar id as another chat's title or prefix.
+            let session = runtime.sessions.get_or_load(id)?;
+            ensure!(
+                in_project(session.read().cwd.as_deref(), &root),
+                "项目中没有这段独立聊天"
+            );
+            ensure!(
+                !runtime.tasks.is_team_session(id)
+                    && !teams
+                        .map(|store| store.owns_session(id))
+                        .transpose()?
+                        .unwrap_or(false),
+                "项目中没有这段独立聊天"
+            );
+            runtime.sessions.commit_change(&session, |chat| match edit {
+                ConversationEdit::Rename(name) => chat.rename(name),
+                ConversationEdit::Pin(pinned) => chat.pinned = pinned,
+                ConversationEdit::Archive(archived) => chat.archived = archived,
+            })
+        }
+        _ => bail!("未知会话类型"),
+    }
 }
 
 // Deserialize only the metadata. In particular, skip agent outputs, prompts,
@@ -121,6 +187,8 @@ struct TeamSummary {
     status: String,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    pinned: bool,
     created_at: DateTime<Utc>,
     agents: Vec<Member>,
     admin: Option<Member>,
@@ -146,6 +214,15 @@ pub fn history(
     store: &crate::SessionStore,
     workspace: &Path,
     workspace_outer: &Path,
+) -> Result<Vec<Conversation>> {
+    history_with_archived(store, workspace, workspace_outer, false)
+}
+
+pub fn history_with_archived(
+    store: &crate::SessionStore,
+    workspace: &Path,
+    workspace_outer: &Path,
+    include_archived: bool,
 ) -> Result<Vec<Conversation>> {
     let root = dunce::canonicalize(workspace)?;
     let mut owned = HashSet::new();
@@ -180,7 +257,8 @@ pub fn history(
             .iter()
             .any(|id| crate::harness::foreign_team_session(store, &root, id));
         owned.extend(members);
-        if foreign || team.archived || team.status == "archived" {
+        let archived = team.archived || team.status == "archived";
+        if foreign || (archived && !include_archived) {
             continue;
         }
         let at = team
@@ -194,9 +272,11 @@ pub fn history(
             name: team.name,
             at: at.to_rfc3339_opts(SecondsFormat::Nanos, true),
             status: Some(team.status),
+            pinned: team.pinned,
+            archived,
         });
     }
-    for chat in store.matching_summaries(false, false, |s| {
+    for chat in store.matching_summaries(include_archived, false, |s| {
         !owned.contains(&s.id) && in_project(s.cwd.as_deref(), &root)
     })? {
         rows.push(Conversation {
@@ -205,10 +285,17 @@ pub fn history(
             name: chat.title,
             at: chat.at.to_rfc3339_opts(SecondsFormat::Nanos, true),
             status: None,
+            pinned: chat.pinned,
+            archived: chat.archived,
         });
     }
     // UTC with fixed fractional precision keeps lexical and temporal order identical.
-    rows.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    rows.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.at.cmp(&a.at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     Ok(rows)
 }
 
@@ -383,7 +470,54 @@ mod tests {
         assert_eq!(rows[1].kind, "chat");
         assert_eq!(rows[1].id, "chat");
         assert_eq!(rows[1].name, "Compare designs");
+        let all = history_with_archived(&store, work, &outer, true).unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all.iter().filter(|row| row.archived).count(), 2);
+        assert!(!all.iter().any(|row| row.id == "former"));
         assert_eq!(fs::read_dir(teams.join(current)).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn project_chat_edits_persist_without_changing_the_transcript_or_targeting_a_prefix() {
+        use ConversationEdit::*;
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let rt = &fixture.runtime;
+        let path = create(&rt.outer_home, &rt.workspace_root.join("other"))
+            .unwrap()
+            .path;
+        let outer = path.join(".aris");
+        let mut chat = Session::new();
+        chat.cwd = Some(path.to_string_lossy().into_owned());
+        chat.append(crate::SessionEvent::UserMessage {
+            id: "first".into(),
+            text: "保存历史".into(),
+            at: "2026-01-01T00:00:02Z".parse().unwrap(),
+        });
+        let id = chat.id.clone();
+        rt.sessions.insert(chat);
+        let edit = |id: &str, change| edit_conversation(rt, &path, &outer, "chat", id, change);
+        let other_id = rt.sessions.create().read().id.clone();
+        assert!(edit(&other_id, Archive(true)).is_err());
+        assert!(edit(&id[..8], Pin(true)).is_err());
+        assert!(edit(&id, Rename("  ".into())).is_err());
+        assert!(edit(&id, Rename("a\nb".into())).is_err());
+        let title = "实验对照组".repeat(128);
+        edit(&id, Rename(title.clone())).unwrap();
+        edit(&id, Pin(true)).unwrap();
+        edit(&id, Archive(true)).unwrap();
+        let saved = crate::SessionStore::with_dir(rt.outer_home.join("sessions"));
+        assert!(history(&saved, &path, &outer).unwrap().is_empty());
+        let rows = history_with_archived(&saved, &path, &outer, true).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].pinned && rows[0].archived);
+        assert_eq!(rows[0].name, title);
+        assert_eq!(rows[0].id, id);
+        edit(&id, Archive(false)).unwrap();
+        edit(&id, Pin(false)).unwrap();
+        let chat = saved.get_or_load(&id).unwrap();
+        assert!(!chat.read().archived && !chat.read().pinned);
+        assert_eq!(chat.read().events.len(), 1);
+        assert!(!outer.exists());
     }
 
     #[tokio::test]

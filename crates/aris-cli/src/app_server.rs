@@ -369,7 +369,7 @@ pub(crate) fn session_summaries(runtime: &Runtime, all: bool) -> Vec<Value> {
             let snapshot = session.read();
             let task = runtime.tasks.task_for_session(&id);
             Some(json!({
-                "id":id,"name":name,"archived":archived,"updated_at":snapshot.last_activity_at(),
+                "id":id,"name":name,"archived":archived,"pinned":snapshot.pinned,"updated_at":snapshot.last_activity_at(),
                 "event_count":snapshot.events.len(),"task_id":task.as_ref().map(|task| &task.id),
                 "state":task.map(|task| task.state),
             }))
@@ -421,6 +421,7 @@ fn session_result(
     } = &*session;
     let snapshot = json!({
         "schema_version":schema_version, "id":id, "name":name, "archived":archived,
+        "pinned": session.pinned,
         "goal":goal, "goal_paused":goal_paused, "personality":personality, "cwd":cwd,
         "events":&events[offset..],
         "pending_mcp":pending_mcp.as_ref().map(|checkpoint| json!({
@@ -649,6 +650,9 @@ async fn handle_scoped_request(
                 .sessions
                 .get_or_load(&session_id)
                 .map_err(|err| RpcFailure::internal(err.to_string()))?;
+            if project_only && session.read().archived {
+                return Err(RpcFailure::invalid_params("请先恢复已归档的会话"));
+            }
             if session.read().goal_paused {
                 session.write().goal_paused = false;
                 runtime.sessions.persist_now(&session);
@@ -981,6 +985,9 @@ async fn handle_scoped_request(
                 .sessions
                 .get_or_load(&session_id)
                 .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
+            if project_only && session.read().archived {
+                return Err(RpcFailure::invalid_params("请先恢复已归档的会话"));
+            }
             if wait {
                 run_agent(runtime, agent, task_id, session, prompt, session_guard).await
             } else {

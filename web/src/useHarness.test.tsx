@@ -48,6 +48,38 @@ const snapshot = {
   state: null,
 };
 describe("Harness request lifecycle", () => {
+  it("keeps conversation edits ahead of stale list responses and restores without selecting a different chat", async () => {
+    let stale!: (value: { sessions: Bootstrap["sessions"] }) => void;
+    let reads = 0;
+    const restored = { ...data.sessions[0], name: "核对样本", pinned: true };
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "sessions/get") return snapshot;
+      if (method === "approvals/list") return { approvals: [] };
+      if (method === "events/wait") return new Promise(() => {});
+      if (method === "sessions/list") {
+        if (++reads === 1) return new Promise(resolve => { stale = resolve; });
+        return { sessions: [restored] };
+      }
+      throw new Error(method);
+    });
+    const { result } = renderHook(() => useHarness(data));
+    await waitFor(() => expect(result.current.currentId).toBe("s1"));
+    const pending = result.current.refreshSessions();
+    act(() => {
+      result.current.applyConversationChange("s1", { name: "核对样本" });
+      result.current.applyConversationChange("s1", { pinned: true });
+    });
+    await act(async () => { stale({ sessions: data.sessions }); await pending; });
+    expect(result.current.sessions).toEqual([restored]);
+    expect(result.current.currentId).toBe("s1");
+    act(() => result.current.applyConversationChange("s1", { archived: true }));
+    expect(result.current.sessions).toEqual([]);
+    expect(result.current.currentId).toBeUndefined();
+    act(() => result.current.applyConversationChange("s1", { archived: false }));
+    await waitFor(() => expect(result.current.sessions).toEqual([restored]));
+    expect(result.current.currentId).toBeUndefined();
+  });
+
   it("keeps an explicitly blank chat empty and skips foreign-only event pages", async () => {
     const cursors: number[] = [];
     vi.mocked(api.rpc).mockImplementation(async (_token, method, params) => {

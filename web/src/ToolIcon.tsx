@@ -4,6 +4,8 @@ import type { CollaborationAction } from "./collaborationActions";
 import "./ToolIcon.css";
 
 const paths: Record<ToolKind, string> = {
+  memorySave: "M4 2h12v16l-6-3-6 3z M7 8h6m-3-3v6",
+  memorySearch: "M8 16H3V3h12v4M6 6h6M6 9h3 M16 13a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Zm-1 2.5 3 3",
   mcpInput: "M3 3h14v10H9l-5 4v-4H3z M8 6a2 2 0 1 1 3 1.7Q10 8 10 9 M10 11h.1",
   mcpRun: "M3 7h5v6H3z M13 2h5v5h-5z M13 13h5v5h-5z M8 10h2.5V4.5H13m-2.5 5.5v5.5H13",
   mcpSearch: "M2 3h4v4H2z M2 13h4v4H2z M4 7v6m0-3h4 M14 5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z M17 13l2.5 3",

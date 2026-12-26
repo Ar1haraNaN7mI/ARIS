@@ -76,7 +76,7 @@ export function ChatWorkspace({
   }
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.isComposing || !(event.ctrlKey || event.metaKey)) return;
+      if (event.isComposing || !(event.ctrlKey || event.metaKey) || document.querySelector('.pr-conversation-menu, .pr-rename-dialog')) return;
       if (event.key === ",") { event.preventDefault(); setSettingsOpen((value) => !value); }
       else if (!settingsOpen && event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault(); newChat();
@@ -142,6 +142,7 @@ export function ChatWorkspace({
         <button className="outline-button" disabled={harness.submitting || navigation?.busy} onClick={() => onTeams(data)}>← 返回协作工作台</button>
         <ProjectSidebar data={data} navigation={navigation} mode="chat" busy={harness.submitting}
           sessions={sessions} selected={currentId}
+          onChange={(kind, id, change) => { if (kind === "chat") harness.applyConversationChange(id, change); }}
           onNew={newChat}
           onSelect={id => { harness.selectSession(id); setSidebar(false); }} />
         <div className="sidebar-bottom">
@@ -156,7 +157,7 @@ export function ChatWorkspace({
             <span className={`status-dot ${!data ? "offline" : ""}`} />
           </div>
           <SettingsCenter harness={harness} open={settingsOpen} requestedSection={settingsSection}
-            onOpenChange={(open) => { setSettingsOpen(open); if (!open) setSettingsSection(undefined); }} />
+            onOpenChange={(open) => { setSettingsOpen(open); if (open) setSidebar(false); else setSettingsSection(undefined); }} />
         </div>
       </aside>
       <div className="workspace">

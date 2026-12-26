@@ -159,6 +159,8 @@ pub struct Session {
     #[serde(default)]
     pub archived: bool,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub goal: Option<String>,
     #[serde(default)]
     pub goal_paused: bool,
@@ -229,6 +231,7 @@ impl Session {
             id: Uuid::new_v4().to_string(),
             name: None,
             archived: false,
+            pinned: false,
             goal: None,
             goal_paused: false,
             personality: None,
@@ -245,6 +248,7 @@ impl Session {
             id,
             name: None,
             archived: false,
+            pinned: false,
             goal: None,
             goal_paused: false,
             personality: None,
@@ -337,6 +341,7 @@ impl Session {
             id: Uuid::new_v4().to_string(),
             name: self.name.as_ref().map(|n| format!("{n} (fork)")),
             archived: false,
+            pinned: false,
             goal: self.goal.clone(),
             goal_paused: self.goal_paused,
             personality: self.personality.clone(),
@@ -630,6 +635,7 @@ impl Session {
             id: self.id.clone(),
             name: self.name.clone(),
             archived: self.archived,
+            pinned: self.pinned,
             goal: self.goal.clone(),
             goal_paused: self.goal_paused,
             personality: self.personality.clone(),
@@ -707,6 +713,7 @@ pub(crate) struct SessionSummary {
     pub id: String,
     pub cwd: Option<String>,
     pub archived: bool,
+    pub pinned: bool,
     pub title: String,
     pub at: DateTime<Utc>,
     display_name: String,
@@ -725,6 +732,7 @@ impl SessionSummary {
             id: chat.id.clone(),
             cwd: chat.cwd.clone(),
             archived: chat.archived,
+            pinned: chat.pinned,
             title: title.unwrap_or(&display_name).to_owned(),
             at: chat
                 .last_activity_at()
@@ -1094,7 +1102,7 @@ impl SessionStore {
         })
     }
 
-    fn commit_change(
+    pub(crate) fn commit_change(
         &self,
         session: &Arc<RwLock<Session>>,
         change: impl FnOnce(&mut Session),

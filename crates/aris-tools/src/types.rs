@@ -348,10 +348,23 @@ impl ToolMetadata {
 
     pub fn for_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
-            "read_file" | "list_dir" | "glob" | "grep" | "todo_read" | "skill_list"
-            | "skill_search" | "skill_recommend" | "skill_load" | "plugin_list"
-            | "plugin_search" | "learn_recall" | "learn_weights" => Self::read_only(),
-            "write_file" | "edit_file" | "apply_patch" | "todo_write" => Self::write(),
+            "read_file"
+            | "list_dir"
+            | "glob"
+            | "grep"
+            | "todo_read"
+            | "skill_list"
+            | "skill_search"
+            | "skill_recommend"
+            | "skill_load"
+            | "plugin_list"
+            | "plugin_search"
+            | "learn_recall"
+            | "learn_weights"
+            | "project_memory_search" => Self::read_only(),
+            "write_file" | "edit_file" | "apply_patch" | "todo_write" | "project_memory_save" => {
+                Self::write()
+            }
             "shell" => Self::process(),
             "web_fetch" => Self::network(),
             "plugin_install" | "plugin_reload" | "plugin_unload" => Self::plugin_default(),

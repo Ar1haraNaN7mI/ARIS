@@ -85,7 +85,7 @@ fn hash(s: &str) -> String {
 }
 
 fn root(runtime: &Runtime) -> PathBuf {
-    runtime.workspace_outer.join("workflow-reviews")
+    runtime.project_memory.home().join("workflow-reviews")
 }
 
 // All workspace reviewers sharing an ARIS home commit learning through this lease.
@@ -96,13 +96,21 @@ fn learning_lease(runtime: &Runtime) -> Result<File> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(runtime.outer_home.join("learn/workflow-commit.lock"))?;
+        .open(
+            runtime
+                .project_memory
+                .home()
+                .join("learn/workflow-commit.lock"),
+        )?;
     fs2::FileExt::lock_exclusive(&lock)?;
     Ok(lock)
 }
 
 fn last_clear(runtime: &Runtime) -> Result<Option<DateTime<Utc>>> {
-    let file = runtime.outer_home.join("learn/workflow-cleared-at.json");
+    let file = runtime
+        .project_memory
+        .home()
+        .join("learn/workflow-cleared-at.json");
     match File::open(file) {
         Ok(file) => Ok(Some(serde_json::from_reader(file)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -116,7 +124,10 @@ pub fn clear_memory(runtime: &Runtime) -> Result<crate::learn::LearnState> {
     let now = Utc::now();
     let cutoff = last_clear(runtime)?.map_or(now, |old| old.max(now));
     crate::settings::atomic_write(
-        &runtime.outer_home.join("learn/workflow-cleared-at.json"),
+        &runtime
+            .project_memory
+            .home()
+            .join("learn/workflow-cleared-at.json"),
         &serde_json::to_vec(&cutoff)?,
     )?;
     runtime.learn.clear()?;
@@ -846,7 +857,11 @@ async fn model_assessment(
         };
         crate::load_scientific_workflow(runtime, &context)
     });
-    let messages = review_messages(facts, history, skill)?;
+    let mut messages = review_messages(facts, history, skill)?;
+    runtime.attach_project_context(
+        &mut messages,
+        &serde_json::to_string(&facts.get("workflow"))?,
+    )?;
     let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let options = aris_llm::LlmRequestOptions {
@@ -1222,7 +1237,10 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
 }
 
 fn job_dirs(runtime: &Runtime) -> Result<Vec<PathBuf>> {
-    let base = root(runtime);
+    scan_jobs(root(runtime))
+}
+
+fn scan_jobs(base: PathBuf) -> Result<Vec<PathBuf>> {
     if !base.is_dir() {
         return Ok(Vec::new());
     }
@@ -1350,10 +1368,24 @@ pub async fn wait_for_team(runtime: &Runtime, team: &Team) -> Result<()> {
 
 pub fn get(runtime: &Runtime, kind: Option<&str>, id: Option<&str>) -> Result<Value> {
     let mut matches = Vec::new();
-    for path in job_dirs(runtime)? {
+    // Completed pre-isolation reviews remain readable with verified session
+    // ownership. Never drain old copied queues into the new learning store.
+    let mut paths = job_dirs(runtime)?;
+    let legacy = runtime.workspace_outer.join("workflow-reviews");
+    if legacy.is_dir() {
+        paths.extend(
+            scan_jobs(legacy.clone())?
+                .into_iter()
+                .filter(|dir| dir.join("result.json").is_file()),
+        );
+    }
+    for path in paths {
         let Some(sub) = subject_for_scan(&path) else {
             continue;
         };
+        if path.starts_with(&legacy) && !runtime.session_id_in_project(&sub.session_id) {
+            continue;
+        }
         let retain = match (kind, id) {
             (Some("session"), Some(id)) => sub.session_id == id,
             (Some(kind), Some(id)) => sub.subject_kind == kind && sub.subject_id == id,
@@ -1672,7 +1704,7 @@ mod tests {
     #[test]
     fn independent_stores_share_review_memory_and_can_forget_it() {
         let fixture = RuntimeFixture::new(crate::SessionSettings::default(), true);
-        let home = &fixture.runtime.outer_home;
+        let home = fixture.runtime.project_memory.home();
         let left = LearnStore::open(home);
         let right = LearnStore::open(home);
         let record = |store: &LearnStore, id: &str| {

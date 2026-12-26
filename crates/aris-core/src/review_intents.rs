@@ -44,7 +44,7 @@ enum Intent {
 }
 
 fn dir(runtime: &Runtime) -> PathBuf {
-    runtime.workspace_outer.join("review-intents")
+    runtime.project_memory.home().join("review-intents")
 }
 fn path(runtime: &Runtime, key: &str) -> PathBuf {
     dir(runtime).join(format!("{:x}.json", Sha256::digest(key.as_bytes())))

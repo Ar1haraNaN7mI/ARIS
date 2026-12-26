@@ -64,11 +64,14 @@ impl PathGuard {
     }
 
     pub fn decide_write(&self, path: &Path) -> PathDecision {
+        let resolved = self.resolve_path(path);
+        let canonical = canonicalize_for_policy(&resolved);
+        if self.is_project_memory(&canonical) {
+            return PathDecision::Deny("Project memory is managed by ARIS memory tools".into());
+        }
         if !self.config.deny_core_writes {
             return PathDecision::Allow;
         }
-        let resolved = self.resolve_path(path);
-        let canonical = canonicalize_for_policy(&resolved);
         if starts_with_platform(
             &canonical,
             &canonicalize_for_policy(&self.config.outer_home.join("mcp.toml")),
@@ -147,17 +150,28 @@ impl PathGuard {
     }
 
     pub fn check_read(&self, path: &Path) -> Result<()> {
-        let path = self.resolve_path(path);
-        if path.exists() || path.parent().map(|p| p.exists()).unwrap_or(false) {
-            Ok(())
-        } else if path.components().any(|c| matches!(c, Component::ParentDir))
-            && !self.is_outer_path(&path)
-        {
-            // Still allow reads; only writes are tightly guarded.
-            Ok(())
-        } else {
-            Ok(())
+        if self.is_project_memory(&canonicalize_for_policy(&self.resolve_path(path))) {
+            bail!("Project memory is managed by ARIS memory tools");
         }
+        Ok(())
+    }
+
+    fn is_project_memory(&self, canonical: &Path) -> bool {
+        starts_with_platform(
+            canonical,
+            &canonicalize_for_policy(&self.config.outer_home.join("project-memory")),
+        )
+    }
+
+    /// WalkDir doesn't follow descendant symlinks. Resolve the root once (it
+    /// may itself be a junction) and prune the private subtree before descent.
+    pub(crate) fn visible_entries(&self, root: &Path) -> impl Fn(&walkdir::DirEntry) -> bool {
+        let memory = canonicalize_for_policy(&self.config.outer_home.join("project-memory"));
+        let hidden = memory
+            .strip_prefix(canonicalize_for_policy(root))
+            .ok()
+            .map(|suffix| root.join(suffix));
+        move |entry| hidden.as_deref() != Some(entry.path())
     }
 }
 

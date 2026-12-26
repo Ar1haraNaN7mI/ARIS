@@ -28,6 +28,7 @@ pub mod model_usage;
 pub mod permissions;
 pub mod policy;
 mod project_checks;
+pub mod project_memory;
 pub mod projects;
 mod public_reply;
 pub use public_reply::only_data as is_standalone_json_reply;
@@ -126,6 +127,7 @@ pub struct Runtime {
     pub sessions: Arc<SessionStore>,
     pub prompt: Arc<RwLock<SystemPromptBuilder>>,
     pub learn: Arc<LearnStore>,
+    pub project_memory: project_memory::ProjectMemory,
     pub(crate) reviewer_drain: tokio::sync::Mutex<()>,
     pub ctm: Arc<ContinuousThought>,
     pub skills: RwLock<Option<Arc<SkillCatalog>>>,
@@ -202,7 +204,6 @@ impl Runtime {
         std::fs::create_dir_all(outer_home.join("skills"))?;
         std::fs::create_dir_all(outer_home.join("plugins"))?;
         std::fs::create_dir_all(outer_home.join("meta"))?;
-        std::fs::create_dir_all(outer_home.join("learn"))?;
         std::fs::create_dir_all(outer_home.join("sessions"))?;
         std::fs::create_dir_all(outer_home.join("rules"))?;
         std::fs::create_dir_all(&workspace_outer)?;
@@ -212,7 +213,9 @@ impl Runtime {
         media::register(&tools, &config, &workspace_root, &outer_home)?;
 
         let pipeline = Arc::new(DefaultPipeline::new(tools.clone()));
-        let (sessions, events, event_notify, tasks, workers, scheduler, learn) = match owner {
+        let project_memory = project_memory::ProjectMemory::open(&outer_home, &workspace_root)?;
+        let learn = Arc::new(LearnStore::open(project_memory.home()));
+        let (sessions, events, event_notify, tasks, workers, scheduler) = match owner {
             Some(host) => (
                 Arc::new(host.sessions.project_view(workspace_root.clone())),
                 host.events.clone(),
@@ -220,7 +223,6 @@ impl Runtime {
                 host.tasks.clone(),
                 host.workers.clone(),
                 host.scheduler.clone(),
-                Arc::new(host.learn.project_view()),
             ),
             None => {
                 let sessions = Arc::new(SessionStore::for_workspace(
@@ -250,16 +252,7 @@ impl Runtime {
                     std::time::Duration::from_secs(config.agent.scheduler_poll_secs.max(1)),
                     config.agent.scheduler_max_concurrency.max(1),
                 ));
-                let learn = Arc::new(LearnStore::open(&outer_home));
-                (
-                    sessions,
-                    events,
-                    event_notify,
-                    tasks,
-                    workers,
-                    scheduler,
-                    learn,
-                )
+                (sessions, events, event_notify, tasks, workers, scheduler)
             }
         };
         let prompt = Arc::new(RwLock::new(SystemPromptBuilder::default_sections()));
@@ -298,6 +291,7 @@ impl Runtime {
             sessions,
             prompt,
             learn,
+            project_memory,
             reviewer_drain: tokio::sync::Mutex::new(()),
             ctm,
             skills: RwLock::new(None),
@@ -328,6 +322,7 @@ impl Runtime {
         }
         runtime.teams.attach_runtime(&runtime);
         tunnel::register(&runtime);
+        project_memory::register(&runtime);
 
         runtime
             .prompt

@@ -90,18 +90,6 @@ impl LearnStore {
         }
     }
 
-    /// Share the durable memory and its write lock. The project's own config
-    /// gates recall and recording without changing other projects' switches.
-    pub(crate) fn project_view(&self) -> Self {
-        Self {
-            path: self.path.clone(),
-            state: self.state.clone(),
-            dirty: self.dirty.clone(),
-            retrieval_enabled: AtomicBool::new(false),
-            generation_enabled: AtomicBool::new(false),
-        }
-    }
-
     pub fn set_enabled(&self, retrieval: bool, generation: bool) {
         self.retrieval_enabled.store(retrieval, Ordering::Release);
         self.generation_enabled.store(generation, Ordering::Release);

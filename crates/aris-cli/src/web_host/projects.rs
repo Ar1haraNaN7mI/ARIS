@@ -60,6 +60,20 @@ fn project_path(params: &Value) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn conversation_edit(params: &Value) -> Result<projects::ConversationEdit> {
+    use projects::ConversationEdit;
+    match (
+        params.get("name"),
+        params.get("pinned"),
+        params.get("archived"),
+    ) {
+        (Some(Value::String(name)), None, None) => Ok(ConversationEdit::Rename(name.clone())),
+        (None, Some(Value::Bool(value)), None) => Ok(ConversationEdit::Pin(*value)),
+        (None, None, Some(Value::Bool(value))) => Ok(ConversationEdit::Archive(*value)),
+        _ => anyhow::bail!("请指定一项有效的会话操作"),
+    }
+}
+
 // A copied config or directory junction must not reopen a sibling's team ledgers.
 // Resolve existing ancestors without creating any directories during history reads.
 fn project_outer(root: &Path, directory: &str) -> Result<PathBuf> {
@@ -150,12 +164,14 @@ pub(super) async fn dispatch(host: &Host, method: &str, params: Value) -> Result
             })
             .await?
         }
-        "projects/history" => {
+        "projects/history" | "projects/updateConversation" => {
             let path = project_path(&params)?;
             let mounted = host.mounted_project(&path);
+            let updating = method == "projects/updateConversation";
             tokio::task::spawn_blocking(move || {
-                let outer = if let Some((_, runtime)) = mounted {
-                    runtime.workspace_outer.clone()
+                let (runtime, outer) = if let Some((_, runtime)) = mounted {
+                    let outer = runtime.workspace_outer.clone();
+                    (runtime, outer)
                 } else {
                     ensure!(
                         projects::list(&owner.outer_home)?
@@ -164,13 +180,50 @@ pub(super) async fn dispatch(host: &Host, method: &str, params: Value) -> Result
                         "请先打开此项目"
                     );
                     ensure!(path.is_dir(), "项目文件夹不存在");
-                    project_outer(
+                    let outer = project_outer(
                         &path,
                         &crate::load_app_config(&path, None)?.paths.workspace_outer,
-                    )?
+                    )?;
+                    (owner, outer)
                 };
-                let mut rows = projects::history(&owner.sessions, &path, &outer)?;
-                rows.retain(|row| row.kind != "chat" || !owner.tasks.is_team_session(&row.id));
+                if updating {
+                    let id = params["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .context("缺少会话 ID")?;
+                    let kind = params["kind"].as_str().context("缺少会话类型")?;
+                    let edit = conversation_edit(&params)?;
+                    // Share the turn reservation used by settings and chat submission.
+                    // Pinning and renaming don't interfere with an active turn.
+                    let _guard = if kind == "chat"
+                        && matches!(edit, projects::ConversationEdit::Archive(true))
+                    {
+                        Some(
+                            crate::harness_settings::mutation_guard(&runtime, id).map_err(
+                                |error| {
+                                    if error.code == -32003 {
+                                        anyhow::anyhow!(
+                                            "会话仍有待执行的任务，请暂停或结束任务后再归档"
+                                        )
+                                    } else {
+                                        anyhow::anyhow!(error.message)
+                                    }
+                                },
+                            )?,
+                        )
+                    } else {
+                        None
+                    };
+                    projects::edit_conversation(&runtime, &path, &outer, kind, id, edit)?;
+                    return Ok(json!({"ok":true}));
+                }
+                let mut rows = projects::history_with_archived(
+                    &runtime.sessions,
+                    &path,
+                    &outer,
+                    params["all"] == true,
+                )?;
+                rows.retain(|row| row.kind != "chat" || !runtime.tasks.is_team_session(&row.id));
                 Ok(json!({"conversations":rows}))
             })
             .await?
@@ -228,6 +281,16 @@ pub(super) async fn dispatch(host: &Host, method: &str, params: Value) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_conversation_edit_accepts_one_typed_field() {
+        assert!(conversation_edit(&json!({"name":"新标题"})).is_ok());
+        assert!(conversation_edit(&json!({"pinned":false})).is_ok());
+        assert!(conversation_edit(&json!({"archived":true})).is_ok());
+        assert!(conversation_edit(&json!({"archived":"false"})).is_err());
+        assert!(conversation_edit(&json!({"archived":true,"name":"其他"})).is_err());
+        assert!(conversation_edit(&json!({})).is_err());
+    }
+
     #[test]
     fn creation_is_one_new_child_only() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

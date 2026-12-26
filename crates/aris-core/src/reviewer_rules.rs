@@ -264,7 +264,7 @@ fn open_lock(dir: &Path) -> Result<File> {
 }
 
 pub fn clear(runtime: &Runtime) -> Result<()> {
-    let dir = runtime.outer_home.join("learn/edit-recovery-v1");
+    let dir = runtime.project_memory.home().join("learn/edit-recovery-v1");
     let lock = open_lock(&dir)?;
     fs2::FileExt::lock_exclusive(&lock)?;
     let path = dir.join("state.json");
@@ -366,7 +366,7 @@ pub fn assess(
     if observations.is_empty() {
         return Ok(vec![]);
     }
-    let dir = runtime.outer_home.join("learn/edit-recovery-v1");
+    let dir = runtime.project_memory.home().join("learn/edit-recovery-v1");
     let lock = open_lock(&dir)?;
     fs2::FileExt::lock_exclusive(&lock)?;
     let mut state = read(&dir)?;
@@ -422,7 +422,7 @@ pub(crate) fn apply(
     if !runtime.config.learn.enabled || !runtime.settings.read().memory_inject {
         return Ok(false);
     }
-    let dir = runtime.outer_home.join("learn/edit-recovery-v1");
+    let dir = runtime.project_memory.home().join("learn/edit-recovery-v1");
     if !dir.try_exists()? {
         return Ok(false);
     }
