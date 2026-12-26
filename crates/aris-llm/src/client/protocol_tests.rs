@@ -1,7 +1,11 @@
 use super::{fallback_config, DeepSeekClient};
-use crate::{ChatMessage, LlmBackend, LlmConfig, LlmEndpoint, LlmProtocol};
+use crate::{
+    AttemptRoute, AttemptStatus, ChatMessage, LlmBackend, LlmConfig, LlmEndpoint, LlmProtocol,
+};
+use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn plugin_names_round_trip_over_http_in_history_stream_events_and_final_calls() {
@@ -166,6 +170,198 @@ fn kei(base: &str, protocol: Option<LlmProtocol>) -> LlmConfig {
         ..Default::default()
     }
     .with_protocol(protocol)
+}
+
+#[tokio::test]
+async fn each_http_attempt_has_one_receipt_across_protocol_retry_and_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for (path, model, status, key, body) in [
+            ("responses", "gpt-6.2-sol", 404, "rejected", "{}"),
+            (
+                "chat/completions",
+                "gpt-6.2-sol",
+                429,
+                "limited",
+                r#"{"error":"not for the receipt"}"#,
+            ),
+            (
+                "chat/completions",
+                "alt-model",
+                200,
+                "accepted",
+                r#"{"model":"different-model","choices":[{"message":{"content":"private answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}"#,
+            ),
+        ] {
+            let (mut stream, request) = receive_json(&listener, path).await;
+            assert_eq!(request["model"], model);
+            stream.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nX-OneAPI-Request-ID: {key}\r\nX-Gateway-Request-ID: edge-{key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let mut config = kei(&base, None);
+    let mut alternate = LlmEndpoint::new(&base);
+    alternate.model = Some("alt-model".into());
+    alternate.protocol = Some(LlmProtocol::ChatCompletions);
+    config.fallbacks.push(alternate);
+    let client = DeepSeekClient::new(config).unwrap();
+    let receipts = Mutex::new(vec![]);
+    let (tx, _rx) = mpsc::channel(8);
+    let result = client
+        .stream_chat_cancellable_with_receipts(
+            &[ChatMessage::user("private question")],
+            &[],
+            tx,
+            None,
+            None,
+            |receipt| receipts.lock().push(receipt),
+        )
+        .await
+        .unwrap();
+    server.await.unwrap();
+    let rows = receipts.into_inner();
+    assert_eq!(rows.len(), 3);
+    for (i, (route, protocol, status, key)) in [
+        (
+            AttemptRoute::Primary,
+            LlmProtocol::Responses,
+            404,
+            "rejected",
+        ),
+        (
+            AttemptRoute::ProtocolRetry,
+            LlmProtocol::ChatCompletions,
+            429,
+            "limited",
+        ),
+        (
+            AttemptRoute::Fallback,
+            LlmProtocol::ChatCompletions,
+            200,
+            "accepted",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = &rows[i];
+        assert!(!r.kei_gateway);
+        assert_eq!(r.attempt, i as u32 + 1);
+        assert_eq!(r.route, route);
+        assert_eq!(r.usage.protocol, protocol);
+        assert_eq!(r.http_status, Some(status));
+        assert_eq!(r.usage.request_id.as_deref(), Some(key));
+        assert_eq!(
+            r.usage.gateway_request_id.as_deref(),
+            Some(format!("edge-{key}").as_str())
+        );
+        assert_eq!(r.metered, i == 2);
+        assert_eq!(
+            r.status,
+            if i == 2 {
+                AttemptStatus::Success
+            } else {
+                AttemptStatus::Failed
+            }
+        );
+    }
+    assert_eq!(rows[0].usage.reported_model, None);
+    assert_eq!(rows[2].usage, result.usage);
+    assert_eq!(rows[2].usage.requested_model.as_deref(), Some("alt-model"));
+    assert_eq!(
+        rows[2].usage.reported_model.as_deref(),
+        Some("different-model")
+    );
+    assert_eq!(rows[2].usage.input_tokens, Some(12));
+    let data = serde_json::to_string(&rows).unwrap();
+    for forbidden in [&base, "private", "not for the receipt", "fixture"] {
+        assert!(!data.contains(forbidden));
+    }
+}
+
+#[tokio::test]
+async fn partial_responses_and_failures_preserve_metering_and_redact_echoed_secrets() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for body in [
+            r#"{"id":"resp-1","status":"incomplete","output":[],"usage":{"input_tokens":123}}"#,
+            r#"{"id":"resp-2","status":"incomplete","output":[{"type":"function_call","call_id":"t1","name":"test","arguments":"{"}]}"#,
+            r#"{"id":"id-TEST_CREDENTIAL","status":"failed","model":"TEST_CREDENTIAL","error":{"message":"private failure"}}"#,
+            r#"{"id":"\nunsafe\n","status":"completed","model":"\tunsafe","output":[]}"#,
+            "invalid",
+        ] {
+            let (mut stream, _) = receive_json(&listener, "responses").await;
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nX-Request-ID: TEST_CREDENTIAL\r\nX-Gateway-Request-ID: https://example.invalid/api\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let mut config = kei(&base, Some(LlmProtocol::Responses));
+    config.api_key = "TEST_CREDENTIAL".into();
+    let client = DeepSeekClient::new(config).unwrap();
+    for (expected, metered) in [
+        (AttemptStatus::Truncated, true),
+        (AttemptStatus::Truncated, true),
+        (AttemptStatus::Failed, true),
+        (AttemptStatus::Success, true),
+        (AttemptStatus::Failed, false),
+    ] {
+        let receipts = Mutex::new(vec![]);
+        let (tx, _rx) = mpsc::channel(8);
+        let result = client
+            .stream_chat_cancellable_with_receipts(
+                &[ChatMessage::user("test")],
+                &[],
+                tx,
+                None,
+                None,
+                |receipt| receipts.lock().push(receipt),
+            )
+            .await;
+        let rows = receipts.into_inner();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.status, expected);
+        assert_eq!(row.metered, metered);
+        assert_eq!(
+            row.metered,
+            result.is_ok() || result.as_ref().unwrap_err().usage().is_some()
+        );
+        let data = serde_json::to_string(row).unwrap();
+        for forbidden in ["TEST_CREDENTIAL", "unsafe", "private failure", "https://"] {
+            assert!(!data.contains(forbidden), "{data}");
+        }
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn preflight_failures_do_not_create_attempts() {
+    let mut config = kei("http://127.0.0.1:1/v1", None);
+    config.api_key.clear();
+    let client = DeepSeekClient::new(config).unwrap();
+    client.set_send_local_api_key(true);
+    for (key, cancelled, base) in [
+        ("", false, "http://127.0.0.1:1/v1"),
+        ("invalid\nheader", false, "http://127.0.0.1:1/v1"),
+        ("present", true, "http://127.0.0.1:1/v1"),
+        ("present", false, "ftp://127.0.0.1:1/v1"),
+    ] {
+        client.set_base_url(base);
+        client.set_api_key(key);
+        let (tx, _rx) = mpsc::channel(8);
+        let (_signal, cancel) = tokio::sync::watch::channel(cancelled);
+        let result = client
+            .stream_chat_cancellable_with_receipts(
+                &[ChatMessage::user("test")],
+                &[],
+                tx,
+                Some(cancel),
+                None,
+                |_| panic!("no HTTP request was sent"),
+            )
+            .await;
+        assert!(result.is_err());
+    }
 }
 
 #[test]

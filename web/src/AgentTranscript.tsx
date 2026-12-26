@@ -3,11 +3,14 @@ import Markdown from "react-markdown";
 import type { MemoryReference, SessionEvent } from "./types";
 import { answerReferences } from "./memoryTrace";
 import { MemoryReferences } from "./MemoryReferences";
+import { ModelReceipts } from "./ModelReceipts";
+import { receiptGroups } from "./receiptSummary";
 import type { Team, TeamAgent } from "./teamTypes";
 import { useAgentSession } from "./useAgentSession";
 import { presentSessionEvent } from "./toolPresentation";
 
 type TimelineItem =
+  | { kind: "receipts"; event: SessionEvent; at: string; receipts: SessionEvent[] }
   | { kind: "message"; event: SessionEvent; references?: MemoryReference[] }
   | { kind: "note"; event: SessionEvent }
   | { kind: "tool"; event: SessionEvent; result?: SessionEvent; turnEnded: boolean };
@@ -17,11 +20,35 @@ type TimelineItem =
 export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const references = answerReferences(events);
+  const groups = receiptGroups(events);
+  const receipts: SessionEvent[][] = [];
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
-  const finishTurn = () => { for (const tool of pending.values()) tool.turnEnded = true; pending.clear(); };
+  // The first receipt stays the anchor throughout streaming. The group
+  // follows the turn's messages, including turns that end with only tools.
+  const flushReceipts = (end?: SessionEvent) => {
+    for (const group of receipts) {
+      const event = group[0];
+      const at = end && end.id === event.turn_id ? end.at : group.at(-1)!.at;
+      items.push({ kind: "receipts", event, at, receipts: group });
+    }
+    receipts.length = 0;
+  };
   for (const raw of events) {
+    if (raw.type === "model_receipt") {
+      const group = raw.turn_id && groups.get(raw.turn_id);
+      if (group && group[0] === raw) {
+        receipts.push(group);
+        groups.delete(raw.turn_id!);
+      }
+      continue;
+    }
     const event = presentSessionEvent(raw);
-    if (event.type === "turn_start" || event.type === "turn_end") { finishTurn(); continue; }
+    if (event.type === "turn_start" || event.type === "turn_end") {
+      flushReceipts(event.type === "turn_end" ? event : undefined);
+      for (const tool of pending.values()) tool.turnEnded = true;
+      pending.clear();
+      continue;
+    }
     if (event.type === "user_message" || event.type === "assistant_message") {
       if (event.type === "assistant_message" && !event.text?.trim() && !event.reasoning?.trim()) continue;
       items.push({ kind: "message", event, references: references.get(raw) });
@@ -35,6 +62,7 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
       else items.push({ kind: "tool", event, result: event, turnEnded: true });
     } else if (event.type === "system_note") items.push({ kind: "note", event });
   }
+  flushReceipts();
   return items;
 }
 
@@ -88,6 +116,7 @@ export function SessionTimeline({ events, agentName, running = false, messages, 
   const items = useMemo(() => sessionTimeline(events), [events]);
   return <>{items.map((item) => {
     const { event } = item;
+    if (item.kind === "receipts") return <ModelReceipts key={event.id} events={item.receipts} />;
     if (item.kind === "tool") return <ToolRecord key={event.id} item={item} running={running} />;
     if (item.kind === "note") return <details className="agent-tool agent-note" key={event.id}><summary>运行记录<Timestamp at={event.at} /></summary><pre>{event.text}</pre></details>;
     const user = event.type === "user_message";

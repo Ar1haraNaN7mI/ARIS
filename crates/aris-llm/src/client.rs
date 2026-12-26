@@ -3,7 +3,7 @@ use crate::transport::{
     cancelled, configured_timeout, http_error, read_json_body, stream_error, ModelProgress,
 };
 use crate::types::*;
-use crate::ModelUsage;
+use crate::{attempt::Attempt, AttemptRoute, AttemptStatus, ModelUsage};
 use anyhow::Context;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -225,20 +225,38 @@ impl DeepSeekClient {
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
         options: Option<LlmRequestOptions>,
     ) -> Result<AssembledResponse, LlmError> {
-        let names = ProviderTools::new(tools);
-        let history = names.history(messages);
-        self.stream_wire_chat(&history, &names, tx, cancel, options)
+        self.stream_wire_chat(messages, tools, tx, cancel, options, None)
+            .await
+    }
+
+    /// Emit a transport receipt for every attempted request, including
+    /// automatic protocol retries and fallback routes. The callback runs
+    /// synchronously, and may run when the request future is dropped.
+    pub async fn stream_chat_cancellable_with_receipts(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        tx: mpsc::Sender<LlmEvent>,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        options: Option<LlmRequestOptions>,
+        on_receipt: impl Fn(crate::AttemptReceipt) + Send + Sync,
+    ) -> Result<AssembledResponse, LlmError> {
+        self.stream_wire_chat(messages, tools, tx, cancel, options, Some(&on_receipt))
             .await
     }
 
     async fn stream_wire_chat(
         &self,
         messages: &[ChatMessage],
-        names: &ProviderTools<'_>,
+        tools: &[ToolSpec],
         tx: mpsc::Sender<LlmEvent>,
         mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
         options: Option<LlmRequestOptions>,
+        on_receipt: Option<&crate::attempt::Reporter<'_>>,
     ) -> Result<AssembledResponse, LlmError> {
+        let names = ProviderTools::new(tools);
+        let history = names.history(messages);
+        let messages = history.as_ref();
         let tools = names.specs.as_ref();
         let config = self.config();
         if config.base_url.trim().is_empty() {
@@ -266,13 +284,21 @@ impl DeepSeekClient {
 
         // Fail over only before consuming a stream. Once deltas have been
         // emitted, retrying could duplicate visible output and tool calls.
-        let mut response = None;
         let mut last_error = None;
+        let mut request_count: u32 = 0;
+        let mut protocol_retry = false;
         let mut routes: std::collections::VecDeque<_> = std::iter::once((primary, true))
             .chain(fallbacks)
             .enumerate()
             .collect();
         while let Some((attempt, (mut endpoint, own_credential))) = routes.pop_front() {
+            let route = if std::mem::take(&mut protocol_retry) {
+                AttemptRoute::ProtocolRetry
+            } else if attempt == 0 {
+                AttemptRoute::Primary
+            } else {
+                AttemptRoute::Fallback
+            };
             let mut request_options = options.clone();
             if primary_route != (endpoint.protocol, endpoint.cache_family()) {
                 if let Some(settings) = request_options.as_mut() {
@@ -345,15 +371,38 @@ impl DeepSeekClient {
             ) {
                 request = request.bearer_auth(&endpoint.api_key);
             }
-            let sent = tokio::select! {
+            // Missing credentials, local request construction errors and
+            // pre-cancelled calls are not HTTP attempts.
+            let request = match request.json(&body).build() {
+                Ok(request) => request,
+                Err(error) => {
+                    last_error = Some(http_error(error, "building request"));
+                    continue;
+                }
+            };
+            let (sent, mut record) = tokio::select! {
                 biased;
                 _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
-                result = request.json(&body).send() => result,
+                result = async {
+                    request_count = request_count.saturating_add(1);
+                    let record = Attempt::start(
+                        on_receipt,
+                        &endpoint.api_key,
+                        body["model"].as_str().unwrap_or(&endpoint.model),
+                        endpoint.protocol,
+                        route,
+                        request_count,
+                        crate::attempt::kei_target(&url, request.url()),
+                    );
+                    (self.http.execute(request).await,record)
+                } => result,
             };
+            if let Ok(candidate) = &sent {
+                record.headers(candidate);
+            }
             match sent {
                 Ok(candidate) if candidate.status().is_success() => {
                     let replay_route = endpoint.replay_route();
-                    response = Some((candidate, endpoint.model, endpoint.protocol, replay_route));
                     if attempt > 0 {
                         tracing::info!(
                             backend = endpoint.backend.label(),
@@ -361,7 +410,25 @@ impl DeepSeekClient {
                             "LLM request succeeded on fallback endpoint"
                         );
                     }
-                    break;
+                    let result = match endpoint.protocol {
+                        LlmProtocol::Responses => {
+                            crate::responses::consume(
+                                candidate,
+                                &mut record.usage,
+                                &names,
+                                tx,
+                                cancel,
+                                self.progress_timeout,
+                            )
+                            .await
+                        }
+                        LlmProtocol::ChatCompletions => {
+                            self.consume_chat(candidate, &mut record.usage, &names, tx, cancel)
+                                .await
+                        }
+                    };
+                    record.complete(&result);
+                    return result.map(|r| r.bind_reasoning(replay_route));
                 }
                 Ok(candidate) => {
                     let status = candidate.status();
@@ -371,6 +438,7 @@ impl DeepSeekClient {
                         && endpoint.is_kei_gpt()
                         && crate::cache::explicit_url_protocol(&base_url).is_none()
                     {
+                        record.finish(AttemptStatus::Failed);
                         tracing::info!(%status, model = %endpoint.model, "KEI Responses unavailable; using Chat Completions");
                         endpoint.protocol = LlmProtocol::ChatCompletions;
                         endpoint.auto_protocol = false;
@@ -382,6 +450,7 @@ impl DeepSeekClient {
                             .as_ref()
                             .and_then(crate::cache::compatible_chat_fields);
                         routes.push_front((attempt, (endpoint, own_credential)));
+                        protocol_retry = true;
                         continue;
                     }
                     let description = if endpoint.protocol == LlmProtocol::Responses {
@@ -393,6 +462,10 @@ impl DeepSeekClient {
                         };
                         format!("{status}: {text}")
                     };
+                    record.finish(match status.as_u16() {
+                        408 | 504 => AttemptStatus::Timeout,
+                        _ => AttemptStatus::Failed,
+                    });
                     last_error = Some(LlmError::Api(description));
                     if !routes.is_empty() {
                         tracing::warn!(
@@ -402,7 +475,18 @@ impl DeepSeekClient {
                         );
                     }
                 }
+                Err(error) if error.is_builder() => {
+                    // execute() validates the URI and scheme after build().
+                    record.not_dispatched();
+                    request_count -= 1;
+                    last_error = Some(http_error(error, "building request"));
+                }
                 Err(error) => {
+                    record.finish(if error.is_timeout() {
+                        AttemptStatus::Timeout
+                    } else {
+                        AttemptStatus::Failed
+                    });
                     if !routes.is_empty() {
                         tracing::warn!(
                             backend = endpoint.backend.label(),
@@ -414,27 +498,20 @@ impl DeepSeekClient {
                 }
             }
         }
-        let (response, model, protocol, replay_route) = response.ok_or_else(|| {
-            last_error.unwrap_or_else(|| LlmError::Http("no LLM endpoint configured".into()))
-        })?;
+        Err(last_error.unwrap_or_else(|| LlmError::Http("no LLM endpoint configured".into())))
+    }
 
-        if protocol == LlmProtocol::Responses {
-            return crate::responses::consume(
-                response,
-                model,
-                names,
-                tx,
-                cancel,
-                self.progress_timeout,
-            )
-            .await
-            .map(|r| r.bind_reasoning(replay_route));
-        }
+    async fn consume_chat(
+        &self,
+        response: reqwest::Response,
+        usage: &mut ModelUsage,
+        names: &ProviderTools<'_>,
+        tx: mpsc::Sender<LlmEvent>,
+        mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<AssembledResponse, LlmError> {
         // A few OpenAI-compatible local servers ignore `stream=true` unless a
         // feature flag is enabled and return one JSON completion instead. It
         // is still safe to expose that response through the same event API.
-        let mut usage = ModelUsage::new(&model, LlmProtocol::ChatCompletions)
-            .with_request_id(response.headers());
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -455,11 +532,10 @@ impl DeepSeekClient {
             return assemble_non_stream_response(
                 &String::from_utf8_lossy(&payload),
                 tx,
-                usage,
+                usage.clone(),
                 names,
             )
-            .await
-            .map(|r| r.bind_reasoning(replay_route));
+            .await;
         }
 
         let mut stream = response.bytes_stream().eventsource();
@@ -514,7 +590,7 @@ impl DeepSeekClient {
             if chunk.error.is_some() || event.event == "error" {
                 return Err(LlmError::ResponseError(
                     "Chat Completions API reported a failed response",
-                    Box::new(usage),
+                    Box::new(usage.clone()),
                 ));
             }
             let Some(choice) = chunk.choices.first() else {
@@ -633,8 +709,8 @@ impl DeepSeekClient {
         let _ = tx.send(LlmEvent::Finished(finish.clone())).await;
 
         Ok(AssembledResponse {
-            usage,
-            replay_route: (!reasoning.is_empty()).then_some(replay_route),
+            usage: usage.clone(),
+            replay_route: None,
             provider_items: None,
             text,
             reasoning: if reasoning.is_empty() {

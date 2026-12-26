@@ -46,6 +46,33 @@ export type MemoryReference = {
   cited: boolean;
   needs_confirmation?: boolean;
 };
+export type ModelReceipt = {
+  stage: "admin" | "chat" | "worker";
+  assigned_model?: string | null;
+  call_id: string;
+  attempt: number;
+  route: "primary" | "protocol_retry" | "fallback";
+  status: "success" | "truncated" | "failed" | "timeout" | "cancelled";
+  elapsed_ms: number;
+  http_status?: number | null;
+  metered?: boolean;
+  kei_gateway?: boolean;
+  kei_request_id?: string | null;
+  usage: {
+    model: string;
+    protocol: "chat_completions" | "responses";
+    requested_model?: string | null;
+    reported_model?: string | null;
+    request_id?: string | null;
+    gateway_request_id?: string | null;
+    upstream_request_id?: string | null;
+    response_id?: string | null;
+    input_tokens?: number | null;
+    output_tokens?: number | null;
+    cache_read_tokens?: number | null;
+    cache_write_tokens?: number | null;
+  };
+};
 export type SessionEvent = {
   id: string;
   type: string;
@@ -60,6 +87,7 @@ export type SessionEvent = {
   turn_id?: string;
   assistant_id?: string;
   references?: MemoryReference[];
+  receipt?: ModelReceipt;
   profile_id?: string | null;
   model_id?: string | null;
   family?: string | null;

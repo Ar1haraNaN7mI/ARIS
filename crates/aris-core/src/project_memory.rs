@@ -278,7 +278,7 @@ impl Runtime {
     }
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text.to_lowercase().replace('：', ":");
     if lower.contains("bearer ")
         || lower.contains("-----begin private key")

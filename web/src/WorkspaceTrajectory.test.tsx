@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
-import { projectWorkspaceTrace } from "./workspaceTrace";
+import { newTraceNodes, projectWorkspaceTrace } from "./workspaceTrace";
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
-import type { SessionEvent, SessionResult } from "./types";
+import type { ModelReceipt, SessionEvent, SessionResult } from "./types";
 
 // The animation transport needs browser layout/canvas; these tests exercise the
 // real projection and interactive component, without running its visual effects.
@@ -56,6 +56,128 @@ function fixture(): { current: Team; archive: Team; sessions: Record<string, Ses
 }
 
 const headers = (container: HTMLElement) => Array.from(container.querySelectorAll<HTMLButtonElement>(".wt-lane-head[data-lane-team][data-lane-agent]"));
+
+function attempt(id: string, turn_id: string, second: number, patch: Partial<ModelReceipt> = {}) {
+  return event(id, "model_receipt", second, {
+    turn_id, receipt: {
+      stage: "worker", assigned_model: "original", call_id: "primary-call", route: "primary",
+      attempt: 1, elapsed_ms: 250, status: "success", http_status: 200,
+      usage: { model: "original", protocol: "responses", requested_model: "original", reported_model: "original" },
+      ...patch,
+    },
+  });
+}
+
+describe("role-owned model receipts", () => {
+  it("updates a single marker through retries, preserves the chat anchor and exposes every physical attempt", async () => {
+    const { current } = fixture();
+    const owner = current.agents[0];
+    const select = vi.fn();
+    // The first frame predates the retry. Older completed tasks are not replayed.
+    current.events = current.events.filter(e => e.at <= at(2));
+    current.status = "running";
+    owner.status = "running";
+    const start = event("t", "turn_start", 1, { model_id: "original" });
+    const rejected = attempt("rejected", "t", 2, { status: "failed", http_status: 400,
+      usage: { model: "original", requested_model: "original", protocol: "responses", request_id: "first-id" } });
+    const retry = attempt("recovery", "t", 3, { attempt: 2, route: "protocol_retry", elapsed_ms: 750,
+      usage: { model: "returned", requested_model: "original", reported_model: "returned", protocol: "chat_completions",
+        gateway_request_id: "gw-second", input_tokens: 42, cache_read_tokens: 0 } });
+    const trace = (events: SessionEvent[]) => ({ teams: [current], activeTeamId: current.id, selectedAgentId: owner.id,
+      profiles, onSelectAgent: select, sessions: { [owner.id]: session(owner, events) } });
+    const first = trace([start, rejected]);
+    const view = render(<WorkspaceTrajectory {...first} />);
+    const button = screen.getByRole("button", { name: /成本核算员 · 模型回执 · 1 次.*1 次失败/ });
+    expect(button.dataset.receiptState).toBe("failed");
+    expect(button.querySelector(".wt-marker svg.wt-receipt")).toBeTruthy();
+    expect(view.container.querySelector(".wt-legend .wt-receipt")).toBeTruthy();
+    fireEvent.click(button);
+    expect(select).toHaveBeenCalledWith(current.id, owner.id);
+    const detail = screen.getByRole("region", { name: "节点详情" });
+    expect(await within(detail).findByText("first-id")).toBeTruthy();
+    const updated = trace([start, rejected, retry, retry]);
+    view.rerender(<WorkspaceTrajectory {...updated} />);
+    expect(screen.getByRole("button", { name: /成本核算员 · 模型回执 · 2 次.*1 次模型名有差异.*1 次失败/ })).toBe(button);
+    expect(button.dataset.receiptState).toBe("mismatch");
+    expect(button.textContent).toContain("1 s");
+    expect(screen.getByRole("region", { name: "节点详情" })).toBe(detail);
+    expect(within(detail).getAllByRole("listitem")).toHaveLength(2);
+    for (const text of ["切换协议重试", "Chat Completions", "gw-second", "缓存读取 0", "输入 42", "失败 · HTTP 400"]) {
+      expect(detail.textContent).toContain(text);
+    }
+    expect(detail.textContent).toContain("returned");
+    expect(detail.textContent).not.toContain("gpt-6.2-astra");
+    const project = (data: typeof first) => projectWorkspaceTrace([current], profiles, current.id, data.sessions).lanes;
+    const history = new Map();
+    expect(newTraceNodes(project(first), history)).toEqual([]);
+    expect(newTraceNodes(project(updated), history)).toMatchObject([{ kind: "receipt", eventId: "recovery", anchorEventId: "rejected", durationMs: 1000 }]);
+    expect(newTraceNodes(project(updated), history)).toHaveLength(0);
+  });
+
+  it("separates an independent Admin, two same-model roles and multiple turns without a turn header", () => {
+    const { current, archive } = fixture();
+    current.admin = { session_id: "standalone", profile_id: "same-model", model_id: "controller", family: "gpt", phase: "answered", response: "" };
+    const admin = projectWorkspaceTrace([current]).lanes.find(l => l.kind === "admin")!.agent;
+    const [cost, score] = current.agents;
+    const sessions = {
+      [admin.id]: session(admin, [attempt("shared-id", "same-turn", 1, { stage: "admin", assigned_model: "controller" })]),
+      [cost.id]: session(cost, [attempt("shared-id", "same-turn", 1), attempt("next", "other-turn", 2, { status: "cancelled" })]),
+      [score.id]: session(score, [attempt("shared-id", "same-turn", 1, { status: "timeout" })]),
+    };
+    const { lanes } = projectWorkspaceTrace([current, archive], profiles, current.id, sessions);
+    const receipts = lanes.flatMap(lane => lane.nodes.filter(n => n.receipts));
+    expect(new Set(receipts.map(n => n.id)).size).toBe(4);
+    expect(receipts.map(n => [n.teamId, n.agentId, n.receiptState])).toEqual([
+      [current.id, admin.id, "mismatch"], [current.id, cost.id, "success"], [current.id, cost.id, "cancelled"],
+      [current.id, score.id, "failed"],
+    ]);
+    expect(receipts[0].detail).toContain("controller");
+    expect(receipts[1].detail).not.toContain("controller");
+  });
+
+  it("discards stale detail and hover state when a role ID is reused with another session", () => {
+    const { current } = fixture();
+    const owner = current.agents[0];
+    const first = attempt("same-event", "same-turn", 3);
+    const props = { teams: [current], activeTeamId: current.id, selectedAgentId: owner.id, profiles, onSelectAgent: vi.fn(),
+      sessions: { [owner.id]: session(owner, [first]) } };
+    const view = render(<WorkspaceTrajectory {...props} />);
+    const button = screen.getByRole("button", { name: /成本核算员 · 模型回执/ });
+    fireEvent.click(button);
+    fireEvent.mouseEnter(button);
+    expect(screen.getByRole("tooltip").textContent).toContain("original");
+    expect(screen.getByRole("region", { name: "节点详情" })).toBeTruthy();
+    const replacement = { ...owner, session_id: "replacement" };
+    const teams = [{ ...current, agents: [replacement] }];
+    view.rerender(<WorkspaceTrajectory {...props} teams={teams} />);
+    expect(view.container.querySelector(".wt-receipt")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("region", { name: "节点详情" })).toBeNull();
+    const next = attempt("same-event", "same-turn", 4, { usage: { protocol: "responses", model: "fallback-name" } });
+    view.rerender(<WorkspaceTrajectory {...props} teams={teams} sessions={{ [owner.id]: session(replacement, [next]) }} />);
+    const node = screen.getByRole("button", { name: /成本核算员 · 模型回执/ });
+    expect(node.dataset.receiptState).toBe("unknown");
+    fireEvent.mouseEnter(node);
+    expect(screen.getByRole("tooltip").textContent).not.toContain("fallback-name");
+    expect(screen.queryByRole("region", { name: "节点详情" })).toBeNull();
+  });
+
+  it("never uses a receipt to hide a newer tool summary or to imply a delivery", () => {
+    const { current } = fixture();
+    const owner = current.agents[0];
+    current.events = [
+      { at: at(3), kind: "tool", message: "waiting-tool", agent_id: owner.id },
+      { at: at(5), kind: "agent_started", message: "writer", agent_id: "writer" },
+    ];
+    const log = [event("prior", "tool_result", 1, { name: "search", ok: true }),
+      event("broken", "model_receipt", 2), attempt("usage", "turn", 4, { status: "truncated" })];
+    const { lanes } = projectWorkspaceTrace([current], profiles, current.id, { [owner.id]: session(owner, log) });
+    expect(lanes[0].nodes.map(n => n.kind)).toEqual(["tool", "tool", "receipt"]);
+    expect(lanes[0].nodes[1].label).toBe("waiting-tool");
+    expect(lanes[0].nodes[2].receiptState).toBe("truncated");
+    expect(lanes[2].nodes[0].parentIds).toHaveLength(0);
+  });
+});
 
 describe("role-owned workspace trajectory", () => {
   it("keeps three roles on the same model distinct and selects each exact role", () => {

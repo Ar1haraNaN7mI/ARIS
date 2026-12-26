@@ -1,0 +1,39 @@
+.rc-receipts {
+  --rc-accent: #0b728b;
+  --rc-alert: #9a5b13;
+  --rc-error: #ac4640;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  margin: 4px 0 10px;
+}
+:root[data-theme="dark"] .rc-receipts { --rc-accent: #86d7eb; --rc-alert: #f4c486; --rc-error: #f6a59d; }
+.transcript > .rc-receipts { margin-inline: 7px; }
+.rc-receipts .rc-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  text-align: left;
+  line-height: inherit;
+  font: inherit;
+  border: 0;
+  padding: 3px 4px;
+  margin-left: -4px;
+  color: inherit;
+  border-radius: 5px;
+  background: transparent;
+}
+.rc-receipts .rc-toggle:hover, .rc-receipts .rc-toggle:focus-visible { color: var(--rc-accent); background: var(--soft); }
+.rc-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.rc-receipts svg { width: 13px; height: 13px; flex: none; }
+.rc-owner { color: var(--rc-accent); }
+.rc-receipts b { font-weight: 550; }
+.rc-receipts .rc-warning { color: var(--rc-alert); }
+.rc-receipts .rc-failure { color: var(--rc-error); }
+.wt-detail .rc-receipts, .aw-timeline-item .rc-receipts { font-size: 11px; margin-bottom: 2px; }

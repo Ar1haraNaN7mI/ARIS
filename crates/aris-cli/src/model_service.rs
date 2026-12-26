@@ -162,6 +162,7 @@ async fn probe(runtime: &Runtime) -> RpcResult {
     config.thinking = false;
     config.max_tokens = 16;
     config.extra_body = None;
+    let record = runtime.model_call("connection-test", Some(&config.model), None, None);
     let client =
         DeepSeekClient::new(config).map_err(|_| RpcFailure::internal("无法创建模型连接"))?;
     client.set_send_local_api_key(runtime.llm.sends_local_api_key());
@@ -169,21 +170,20 @@ async fn probe(runtime: &Runtime) -> RpcResult {
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let started = Instant::now();
     let messages = vec![ChatMessage::user("Reply with OK.")];
-    let result = tokio::time::timeout(
-        Duration::from_secs(25),
-        client.stream_chat(&messages, &[], tx),
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let result = tokio::time::timeout_at(
+        deadline,
+        client.stream_chat_cancellable_with_receipts(
+            &messages,
+            &[],
+            tx,
+            None,
+            None,
+            aris_core::model_usage::until_deadline(deadline, record),
+        ),
     )
     .await;
     drain.abort();
-    if let Ok(transport) = &result {
-        let usage = match transport {
-            Ok(response) => Some(&response.usage),
-            Err(error) => error.usage(),
-        };
-        if let Some(usage) = usage {
-            runtime.record_model_usage(usage, "connection-test", None);
-        }
-    }
     match result {
         Ok(Ok(response)) if !response.text.trim().is_empty() => Ok(
             json!({"ok":true,"latency_ms":started.elapsed().as_millis(),"message":"已收到当前模型的真实回复；未发送聊天记录。"}),

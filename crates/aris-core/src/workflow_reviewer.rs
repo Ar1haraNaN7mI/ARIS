@@ -860,6 +860,7 @@ async fn model_assessment(
     facts: &BTreeMap<String, Value>,
     history: Vec<Value>,
 ) -> Result<(Assessment, Vec<Issue>)> {
+    let record = runtime.model_call("reviewer", Some(&config.model), Some(session), None);
     let client = aris_llm::OpenAiCompatibleClient::new(config)?;
     let skill = scientific_review(facts).then(|| {
         let context = crate::AgentEventContext {
@@ -887,7 +888,8 @@ async fn model_assessment(
         body["project_memory"] = semantic::packet(&batch);
         messages[1] = aris_llm::ChatMessage::user(serde_json::to_string(&body)?);
     }
-    let response = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    let response = tokio::time::timeout_at(deadline, async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let options = aris_llm::LlmRequestOptions {
             cache_scope: Some(aris_llm::prompt_cache_scope(
@@ -896,21 +898,21 @@ async fn model_assessment(
             )),
             ..Default::default()
         };
-        let request =
-            client.stream_chat_cancellable_with_options(&messages, &[], tx, None, Some(options));
+        let request = client.stream_chat_cancellable_with_receipts(
+            &messages,
+            &[],
+            tx,
+            None,
+            Some(options),
+            crate::model_usage::until_deadline(deadline, record),
+        );
         let drain = async { while rx.recv().await.is_some() {} };
         let (res, ()) = tokio::join!(request, drain);
         res
     })
     .await
     .context("review timed out")?
-    .inspect_err(|error| {
-        if let Some(usage) = error.usage() {
-            runtime.record_model_usage(usage, "reviewer", Some(session));
-        }
-    })
     .context("review model request failed")?;
-    runtime.record_model_usage(&response.usage, "reviewer", Some(session));
     ensure!(
         response.tool_calls.is_empty() && response.finish_reason != aris_llm::FinishReason::Length,
         "review response incomplete"

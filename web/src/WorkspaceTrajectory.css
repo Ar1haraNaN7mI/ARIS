@@ -50,6 +50,12 @@
 .wt-node-label small { display:block; font:9px/12px ui-monospace,monospace; color:var(--wt-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .wt-node[data-trace-kind=tool] .wt-node-label { font-size:9px; color:#7d949e; }
 .wt-node[data-trace-kind=tool] .wt-node-label small { display:none; }
+.wt-receipt { color:var(--receipt-color,var(--lc)); background:var(--wt-bg); }
+.wt-node[data-receipt-state=success] { --receipt-color:#137561; }
+.wt-node[data-receipt-state=failed] { --receipt-color:#ab3d38; }
+.wt-node[data-receipt-state=mismatch], .wt-node[data-receipt-state=truncated] { --receipt-color:#995b09; }
+.wt-node[data-receipt-state=cancelled], .wt-node[data-receipt-state=unknown] { --receipt-color:#637985; }
+.wt-node[data-receipt-state] small { color:var(--receipt-color); margin-top:1px; }
 .wt-node[data-agent-current=true] .wt-node-label > span { color:#284b60; }
 .wt-node:hover .wt-node-label > span,.wt-node:focus-visible .wt-node-label > span { color:var(--lc); }
 .wt-node:focus-visible { outline:1px solid var(--lc); outline-offset:2px; }
@@ -74,6 +80,12 @@
 .wt-legend-mark { width:16px; height:16px; display:grid; place-items:center; --lc:#708b99; }
 .wt-empty { margin:30px 18px; color:var(--wt-muted); font-size:11px; line-height:1.8; }
 .wt-detail { flex:none; max-height:220px; overflow:auto; padding:10px 12px; border-top:1px solid var(--wt-line); background:#eff7fa; font-size:10px; }
+.wt-detail[data-kind=receipt] { max-height:min(350px,43%); font-size:12px; scrollbar-width:thin; padding-top:0; }
+.wt-detail[data-kind=receipt] > header { position:sticky; top:0; z-index:1; padding:7px 0 5px; background:#eff7fa; }
+.wt-panel:has(.wt-detail[data-kind=receipt]) .wt-scroll { min-height:58px; }
+@media (max-height:740px) {
+  .wt-panel:has(.wt-detail[data-kind=receipt]) .wt-legend { display:none; }
+}
 .wt-detail header { display:flex; align-items:flex-start; gap:8px; }
 .wt-detail header strong { font-size:11px; line-height:1.6; overflow-wrap:anywhere; }
 .wt-detail header button { margin-left:auto; border:0; background:transparent; font-size:16px; }
@@ -82,5 +94,6 @@
 .wt-detail summary { cursor:pointer; margin:8px 0; color:#567888; }
 .wt-panel .wt-open-session { padding:4px 0; border:0; background:transparent; color:#3d7d9b; font-size:10px; }
 .wt-tooltip { position:fixed; z-index:70; width:238px; pointer-events:none; background:#f9fcfd; border:1px solid #d6e5ec; border-radius:8px; padding:11px 12px; box-shadow:0 6px 24px #29445b12; color:#355365; }
+.wt-tooltip p { white-space:pre-line; }
 .wt-tooltip strong { display:block; font-size:11px; line-height:1.5; }.wt-tooltip small { display:block; color:#93a6b0; font:9px/1.8 ui-monospace,monospace; margin:4px 0; }.wt-tooltip p { font-size:10px; line-height:1.7; overflow-wrap:anywhere; margin:0; max-height:100px; overflow:hidden; }
 @media(max-width:700px) { .wt-legend { grid-template-columns:repeat(3,minmax(0,1fr)); }.wt-tooltip { display:none; } }

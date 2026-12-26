@@ -4,6 +4,7 @@ import Markdown from "react-markdown";
 import { useUiPreferences } from "../uiPreferences";
 import { sessionTimeline } from "../AgentTranscript";
 import { MemoryReferences } from "../MemoryReferences";
+import { ModelReceipts } from "../ModelReceipts";
 import { ToolIcon } from "../ToolIcon";
 import { presentTool, toolState, toolStateLabels } from "../toolPresentation";
 import { actionLabels, toolAction } from "../collaborationActions";
@@ -65,6 +66,7 @@ export function Transcript({ events, running, token, workspace, selected, marker
     <>
       {sessionTimeline(events).map((entry) => {
         const { event } = entry;
+        if (entry.kind === "receipts") return <ModelReceipts key={event.id} events={entry.receipts} />;
         if (entry.kind === "message")
           return (
             <div key={event.id}>

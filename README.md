@@ -233,6 +233,24 @@ aris models
 
 在设置里为档案填写 KEI 返回的模型 ID。新建档案默认自动选协议，导入档案沿用 KEI 提供的协议。在「API 协议」里也可以手动选 Chat Completions 或 Responses。工具和图像能力由实际模型通道决定。
 
+### 每轮模型回执
+
+在普通聊天、Admin 或子智能体泳道中展开「模型回执」，可查看本轮每次请求的协议、线路、耗时、HTTP 状态、用量和编号。一次模型调用可能先尝试首选线路，再切换协议或使用备用线路。每次尝试单独记录，共用一个调用 ID。界面累计的是请求用时，工具执行和等待时间另计。
+
+排查模型名时，按「指派模型 → 请求模型 → 回执模型」依次核对。前两项不同，先看有没有切换备用线路。后两项不同，点「查看 KEI 日志」核对转发记录。回执展示服务端报告的名称，无法单凭名称判断实际使用的模型权重。缺失的读数显示「未回传」，明确返回的 0 保留为 0。
+
+只有经 HTTPS 直连 `kei-code.com` 且收到可核对的 `X-Oneapi-Request-Id` 时，ARIS 才提供 KEI 使用日志链接。点击后用当前账号权限查询该编号，时间范围覆盖请求前后各十分钟。其他网关可复制回执中的编号自行查询。上游编号优先取 `X-Upstream-Request-Id`，缺失时使用与 KEI 请求编号不同的 `X-Request-Id`。
+
+```powershell
+aris receipts --attempts
+aris receipts --turn <轮次ID> --json
+aris receipts --session <会话ID> --mismatched
+```
+
+这些命令只读当前项目的记录。`--attempts` 列出升级后由 ARIS 发起的 HTTP 尝试，包括失败、截断、超时和取消。`--turn` 和 `--mismatched` 自动开启逐次明细。后者只保留能确认名称有差异的记录。JSON 中的 `transport.assigned_model`、`usage.requested_model`、`usage.reported_model` 分别对应三项名称。兼容字段 `usage.model` 可能沿用请求名。
+
+独立规划、复盘、优化和连接测试的请求只记在项目账本中。分叉会话保留对话，原来的回执和记忆引用记录归原会话。默认的 `aris receipts` 和 `aris cache-stats` 沿用已有用量记录，单独留存的失败尝试不会重复计入用量。升级前的记录按原字段展示。
+
 ### 上下文缓存与用量
 
 继续同一个会话或泳道时，ARIS 会带上历史消息和工具结果。系统规则、角色说明和工具顺序保持稳定。每轮只发送匹配的技能名称和插件 ID，模型按需读取完整说明。检索到的记忆、用户偏好和验收命令保留原文。切换模型时，新模型可以接着读原对话和工具回执，并在自己的通道上积累缓存。新产生的模型专属推理数据只在原模型、原接口和原凭据下回放。
@@ -245,11 +263,11 @@ aris models
 | DeepSeek | 复用相同的历史前缀和对话边界，读取上游报告的命中与未命中 token。[DeepSeek 缓存规则](https://api-docs.deepseek.com/guides/kv_cache/) |
 | GLM / Kimi | 沿用两家的自动前缀缓存，并从其兼容接口的用量回执读取命中数。[GLM 缓存说明](https://docs.z.ai/guides/capabilities/cache) · [Kimi 缓存说明](https://platform.kimi.ai/docs/guide/context-caching) |
 
-在项目目录执行 `aris receipts`，可逐笔对照发送的模型名、KEI 返回的模型名与请求 ID。`aris receipts --session <会话ID> --json` 可导出一条会话的原始用量和路由标识。缺字段的历史回执保留为空。
+在项目目录执行 `aris receipts --session <会话ID> --json` 可导出一条会话的原始用量和路由标识。
 
 在工作区执行 `aris cache-stats` 可按模型和协议查看用量。用 `aris cache-stats --session <会话ID> --json` 检查单个会话。命中率按上游同时提供两项计数的请求计算，即缓存读取 token 总和除以对应输入 token 总和。输出会列出可计算的请求数，缺少读数时显示「未报告」。首次请求、前缀变化、缓存过期和 KEI 上游路由都会影响实际结果。
 
-KEI 的 GPT 泳道还会在 `x-codex-turn-metadata` 中发送稳定的会话和线程标识，让 Codex RS 号池能识别连续请求。KEI 的渠道路由键和号池的会话标识承担不同职责。用量事件会保存 KEI 请求 ID、Responses 的响应 ID，以及网关实际返回的 `x-gateway-request-id` 和不同的 `x-request-id`。遇到某轮缓存突然降到零，可用这些编号分别核查 KEI 账单、号池选用的账号与上游请求。比较版本时应同时记录全程命中率、续问命中率和每次续问未由缓存读取的 token 数。冷启动在短会话里占比尤其高。
+KEI 的 GPT 泳道还会在 `x-codex-turn-metadata` 中发送稳定的会话和线程标识，让 Codex RS 号池能识别连续请求。KEI 的渠道路由键和号池的会话标识承担不同职责。遇到某轮缓存突然降到零，可用模型回执提供的编号核查 KEI 账单和可访问的上游日志。比较版本时应同时记录全程命中率、续问命中率和每次续问未由缓存读取的 token 数。冷启动在短会话里占比尤其高。
 
 `python scripts/benchmark_prompt_cache.py` 会离线校验固定台账和计分规则。设置环境变量 `KEI_API_KEY` 后，加 `--live --model gpt-6.2-sol --output cache.json` 会调用 KEI，在两个空白会话中各核对六笔订单。默认以全程输入 token 加权验收 90%，计入首轮、续问和后台复盘。每轮核对答案、落盘的模型复盘报告和对应的用量回执，并记录从答复结束到复盘完成的秒数。报告按前台与复盘分别列出缓存读取量和未命中量。使用 `--disable-learning --gate followups` 可单独验收前台续问。
 

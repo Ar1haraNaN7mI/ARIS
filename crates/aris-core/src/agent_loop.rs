@@ -1223,14 +1223,24 @@ async fn run_turn_inner(
         });
         let sent_tools = tools_for_llm.clone();
         memory_trace.track_turn(&runtime.project_memory, &session_id, &turn_id);
+        let receipt_runtime = runtime.clone();
+        let receipt_session = session_id.clone();
+        let receipt_turn = turn_id.clone();
+        let assigned = model_identity.model_id.clone();
         let llm_task = tokio::spawn(async move {
             let stream_cancel = cancel_for_llm.clone();
-            let request = llm.stream_chat_cancellable_with_options(
+            let request = llm.stream_chat_cancellable_with_receipts(
                 &messages,
                 &tools_for_llm,
                 llm_tx,
                 Some(stream_cancel),
                 request_options,
+                receipt_runtime.model_call(
+                    if team_worker { "worker" } else { "chat" },
+                    assigned.as_deref(),
+                    Some(&receipt_session),
+                    Some(&receipt_turn),
+                ),
             );
             // Some gateways do not send response headers until generation has
             // finished. Cancellation must also interrupt that first-byte wait.
@@ -1286,13 +1296,6 @@ async fn run_turn_inner(
                 break;
             }
             Err(e) => {
-                if let Some(usage) = e.usage() {
-                    runtime.record_model_usage(
-                        usage,
-                        if team_worker { "worker" } else { "chat" },
-                        Some(&session_id),
-                    );
-                }
                 record_event(
                     &runtime,
                     EventEnvelope::new("turn.failed", json!({"error": e.to_string()}))
@@ -1306,11 +1309,6 @@ async fn run_turn_inner(
                 return Err(e.into());
             }
         };
-        runtime.record_model_usage(
-            &assembled.usage,
-            if team_worker { "worker" } else { "chat" },
-            Some(&session_id),
-        );
         let structured_reply = team_worker && crate::public_reply::only_data(&assembled.text);
         let draft = if structured_reply {
             // Preserve native tool/reasoning items when replaying provider
@@ -2353,7 +2351,9 @@ struct TerminalTurnReview<'a> {
 
 impl TerminalTurnReview<'_> {
     fn finish(&self, lease: &RunLease, task_state: TaskState, run_state: RunState) {
-        if task_state == TaskState::Failed && self.tracked {
+        // A failed first request can be the only record after TurnStart.
+        // Workers and chats with learning off need it on disk as well.
+        if task_state == TaskState::Failed {
             self.runtime.sessions.persist_now(self.session);
         }
         if let Err(err) = lease.finish(task_state, run_state) {

@@ -8,6 +8,7 @@ mod harness_settings;
 mod kei_import;
 mod local_mcp;
 mod mcp_server;
+mod model_receipts;
 mod model_service;
 mod project_command;
 mod sim_optimizer;
@@ -185,6 +186,15 @@ enum Commands {
     Receipts {
         #[arg(long)]
         session: Option<String>,
+        /// Include each HTTP attempt, including rejected routes and cancellations
+        #[arg(long)]
+        attempts: bool,
+        /// Select the exact turn, including all its HTTP attempts
+        #[arg(long)]
+        turn: Option<String>,
+        /// Show only confirmed assigned/requested or requested/reported differences
+        #[arg(long)]
+        mismatched: bool,
         #[arg(long)]
         json: bool,
     },
@@ -880,17 +890,35 @@ async fn run(cli: Cli) -> Result<()> {
         }) => {
             project_command::chat(&cli, &workspace, message, new, session.as_deref(), json).await?;
         }
-        Some(Commands::Receipts { session, json }) => {
+        Some(Commands::Receipts {
+            session,
+            attempts,
+            turn,
+            mismatched,
+            json,
+        }) => {
             let config = load_app_config(&workspace, config_path.as_ref())?;
-            let rows = aris_core::model_usage::receipts(
-                &config.resolve_outer_home()?,
-                &workspace,
-                session.as_deref(),
-            )?;
+            let home = config.resolve_outer_home()?;
+            let detailed = attempts || turn.is_some() || mismatched;
+            let mut rows = if detailed {
+                aris_core::model_usage::attempts(
+                    &home,
+                    &workspace,
+                    session.as_deref(),
+                    turn.as_deref(),
+                )?
+            } else {
+                aris_core::model_usage::receipts(&home, &workspace, session.as_deref())?
+            };
+            if mismatched {
+                rows.retain(model_receipts::mismatch);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else if rows.is_empty() {
                 println!("当前项目没有匹配的模型回执。");
+            } else if detailed {
+                model_receipts::write_attempts(std::io::stdout().lock(), &rows)?;
             } else {
                 println!("时间\t请求模型\t返回模型\t请求 ID");
                 for row in rows {

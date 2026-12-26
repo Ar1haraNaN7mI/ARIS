@@ -1,11 +1,13 @@
 import { readDraft, saveDraft } from "./workspaceConversations";
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon } from "@radix-ui/react-icons";
+import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { type Team, type TeamAgent } from "./teamTypes";
-import type { SessionResult } from "./types";
+import type { SessionEvent, SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
 import { answerReferences } from "./memoryTrace";
 import { MemoryReferences } from "./MemoryReferences";
+import { ModelReceipts } from "./ModelReceipts";
+import { receiptGroups } from "./receiptSummary";
 
 export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队" }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string }) {
   const [text, setText] = useState(() => readDraft(draftKey) || initialText);
@@ -34,28 +36,55 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
 
 export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; onSelectAgent: (id: string) => void }) {
   const [filter, setFilter] = useState("all");
+  const agents = conversationAgents(team);
   const entries = [
-    ...team.events.map((event, i) => ({ key: `team-${i}`, at: event.at, agentId: event.agent_id, type: "flow", references: undefined, title: event.message, body: "", failed: event.kind.includes("error"), kind: event.kind })),
-    ...conversationAgents(team).flatMap((agent) => {
+    ...team.events.map((event, i) => ({ key: `team-${i}`, at: event.at, agentId: event.agent_id, type: "flow", references: undefined, receipts: undefined, title: event.message, body: "", failed: event.kind.includes("error"), kind: event.kind })),
+    ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
       if (!session || session.id !== agent.session_id) return [];
       // Legacy timelines can lack a session ID. Keep the log, omit attribution.
       const references = agent.session_id ? answerReferences(session.events) : undefined;
+      const groups = agent.session_id ? receiptGroups(session.events) : undefined;
+      const receipts = new Map<SessionEvent, SessionEvent[]>();
+      for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);
       return session.events.filter((event) => event.type === "assistant_message"
         ? event.text?.trim() || event.reasoning?.trim()
-        : ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map((event) => ({
-          key: `${agent.id}-${event.id}`, at: event.at, agentId: agent.id, references: references?.get(event),
-          type: event.type.startsWith("tool_") ? "tool" : "message",
-          title: event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
+        : receipts.has(event) || ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map((event) => ({
+          key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: event.at,
+          agentId: agent.id, references: references?.get(event),
+          receipts: receipts.get(event),
+          type: event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
+          title: event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
           body: event.text || event.content || event.reasoning || (event.arguments ? JSON.stringify(event.arguments, null, 2) : ""),
           failed: event.ok === false, kind: event.type,
         }));
     }),
   ].sort((a, b) => a.at.localeCompare(b.at));
   const visible = entries.filter((event) => filter === "all" || event.type === filter);
-  return <section className="aw-timeline-view"><div className="aw-timeline-heading"><div><h2>完整执行记录</h2><p>团队调度、每位智能体的消息与工具结果，按实际发生时间展示。</p></div><span>{entries.length} 条记录</span></div><div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{[["all", "全部"], ["flow", "流程"], ["message", "消息"], ["tool", "工具"]].map(([id, name]) => <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div><ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}><span className="aw-timeline-icon">{entry.type === "tool" ? <CodeIcon /> : entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span><div className="aw-timeline-item"><div><strong>{entry.title}</strong><time>{formatTime(entry.at)}</time></div>{entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>{team.agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon /></button>}{entry.body && <details><summary>查看{entry.type === "tool" ? "参数与结果" : "消息内容"}</summary><pre>{entry.body}</pre>
-      {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
-    </details>}</div></li>)}</ol>{!visible.length && <p className="aw-empty">此类型尚无记录。</p>}</section>;
+  const filters = [["all", "全部"], ["flow", "流程"], ["message", "消息"], ["tool", "工具"], ["receipt", "回执"]];
+  return <section className="aw-timeline-view">
+    <div className="aw-timeline-heading">
+      <div><h2>完整执行记录</h2><p>按时间查看团队调度、智能体消息、工具结果和模型回执。</p></div>
+      <span>{entries.length} 条记录</span>
+    </div>
+    <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
+      <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
+    <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
+      <span className="aw-timeline-icon">{entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
+        entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
+      <div className="aw-timeline-item">
+        <div><strong>{entry.title}</strong><time>{formatTime(entry.at)}</time></div>
+        {entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>
+          {agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon />
+        </button>}
+        {entry.receipts ? <ModelReceipts events={entry.receipts} /> : entry.body && <details>
+          <summary>查看{entry.type === "tool" ? "参数与结果" : "消息内容"}</summary><pre>{entry.body}</pre>
+          {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
+        </details>}
+      </div>
+    </li>)}</ol>
+    {!visible.length && <p className="aw-empty">此类型尚无记录。</p>}
+  </section>;
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {

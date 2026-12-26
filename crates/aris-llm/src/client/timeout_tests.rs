@@ -1,5 +1,6 @@
 use super::DeepSeekClient;
-use crate::{ChatMessage, LlmBackend, LlmConfig, LlmEndpoint, LlmProtocol};
+use crate::{AttemptStatus, ChatMessage, LlmBackend, LlmConfig, LlmEndpoint, LlmProtocol};
+use parking_lot::Mutex;
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -132,6 +133,54 @@ async fn accept_request(listener: TcpListener) -> TcpStream {
 }
 
 #[tokio::test]
+async fn dropping_inflight_futures_preserves_partial_stream_evidence_exactly_once() {
+    for protocol in [LlmProtocol::ChatCompletions, LlmProtocol::Responses] {
+        let (client, listener) = fixture(protocol, Duration::from_secs(5)).await;
+        let server = tokio::spawn(async move {
+            let mut socket = accept_request(listener).await;
+            let body=match protocol {
+                LlmProtocol::Responses=>concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-part\",\"model\":\"partial\",\"usage\":{\"input_tokens\":31}}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\n\n"
+                ),
+                LlmProtocol::ChatCompletions=>"data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}],\"model\":\"partial\",\"usage\":{\"prompt_tokens\":31}}\n\n",
+            };
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nX-Request-Id: started\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let receipts = Mutex::new(vec![]);
+        let question = [ChatMessage::user("test")];
+        {
+            let request = client.stream_chat_cancellable_with_receipts(
+                &question,
+                &[],
+                tx,
+                None,
+                None,
+                |row| receipts.lock().push(row),
+            );
+            tokio::select! {
+                result=request => panic!("unexpected completion: {result:?}"),
+                event=rx.recv()=>assert!(matches!(event,Some(crate::LlmEvent::TextDelta(_)))),
+            }
+        }
+        server.abort();
+        let rows = receipts.into_inner();
+        assert_eq!(rows.len(), 1);
+        let receipt = &rows[0];
+        assert_eq!(receipt.status, AttemptStatus::Cancelled);
+        assert_eq!(receipt.http_status, Some(200));
+        assert!(receipt.elapsed_ms >= 20);
+        assert!(!receipt.metered);
+        assert_eq!(receipt.usage.request_id.as_deref(), Some("started"));
+        assert_eq!(receipt.usage.reported_model.as_deref(), Some("partial"));
+        assert_eq!(receipt.usage.input_tokens, Some(31));
+    }
+}
+
+#[tokio::test]
 async fn cancel_interrupts_headers_and_partial_json_without_waiting_for_transport_timeout() {
     for protocol in [LlmProtocol::ChatCompletions, LlmProtocol::Responses] {
         for headers in [false, true] {
@@ -206,12 +255,31 @@ async fn slow_stream_is_allowed_to_progress_and_idle_stream_reports_the_stage() 
                     .unwrap();
             });
             let (tx, _rx) = mpsc::channel(16);
+            let receipts = Mutex::new(vec![]);
             let result = tokio::time::timeout(
                 Duration::from_secs(5),
-                client.stream_chat(&[ChatMessage::user("test")], &[], tx),
+                client.stream_chat_cancellable_with_receipts(
+                    &[ChatMessage::user("test")],
+                    &[],
+                    tx,
+                    None,
+                    None,
+                    |row| receipts.lock().push(row),
+                ),
             )
             .await
             .unwrap();
+            let rows = receipts.into_inner();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].status,
+                if stalls {
+                    AttemptStatus::Timeout
+                } else {
+                    AttemptStatus::Success
+                }
+            );
+            assert_eq!(rows[0].metered, !stalls);
             if stalls {
                 assert!(result
                     .unwrap_err()
@@ -245,12 +313,25 @@ async fn silent_endpoint_reports_header_or_body_timeout() {
                 std::future::pending::<()>().await;
             });
             let (tx, _rx) = mpsc::channel(8);
+            let receipts = Mutex::new(vec![]);
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
-                client.stream_chat(&[ChatMessage::user("test")], &[], tx),
+                client.stream_chat_cancellable_with_receipts(
+                    &[ChatMessage::user("test")],
+                    &[],
+                    tx,
+                    None,
+                    None,
+                    |row| receipts.lock().push(row),
+                ),
             )
             .await
             .unwrap();
+            let rows = receipts.into_inner();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].status, AttemptStatus::Timeout);
+            assert!(!rows[0].metered);
+            assert_eq!(rows[0].http_status, headers.then_some(200));
             let message = result.unwrap_err().to_string();
             assert!(
                 message.contains("timed out") && message.contains(phase),

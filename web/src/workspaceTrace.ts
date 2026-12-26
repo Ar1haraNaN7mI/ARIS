@@ -5,8 +5,10 @@ import { actionLabels, messageAction, toolAction, type CollaborationAction } fro
 import type { SessionEvent, SessionResult } from "./types";
 import { presentSessionEvent, presentTool, type ToolView } from "./toolPresentation";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
+import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSummary";
 
-export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel";
+export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt";
+export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel";
 export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
@@ -15,6 +17,7 @@ export type TraceNode = {
   action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean;
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string;
   identity?: SessionModelIdentity;
+  receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
   checkpointId?: string; files?: Team["checkpoints"][number]["files"];
@@ -31,7 +34,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
-  tunnel: "角色协商",
+  tunnel: "角色协商", receipt: "模型回执",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
   checkpoint: "检查点", merge: "依赖汇合", wait: "等待确认", error: "错误", complete: "阶段完成",
   cancelled: "已停止", model: "模型切换", note: "运行记录",
@@ -52,14 +55,46 @@ function toolFile(argumentsValue: unknown): string | undefined {
   return typeof path === "string" && path.trim() ? path : undefined;
 }
 
+// One stable marker per turn. Each arriving attempt revises the marker and
+// moves it to that attempt's timestamp without creating extra lane entries.
+function receiptNode(team: Team, agent: TeamAgent, receipts: ReceiptEvent[]): TraceNode {
+  const last = receipts[receipts.length - 1];
+  const { receipt, turn_id: turnId } = last;
+  const { total, elapsedMs, mismatched, failed, cancelled, truncated, unknown } = receiptSummary(receipts);
+  const id = nodeId(team.id, "receipt", agent.id, agent.session_id!, turnId);
+  const issues = [
+    mismatched && `${mismatched} 次模型名有差异`, failed && `${failed} 次失败`, truncated && `${truncated} 次截断`,
+    cancelled && `${cancelled} 次取消`, unknown && `${unknown} 次未返回模型名`,
+  ].filter(Boolean);
+  const receiptState: ReceiptState = mismatched ? "mismatch" : failed ? "failed" : truncated ? "truncated" :
+    cancelled ? "cancelled" : unknown ? "unknown" : "success";
+  const label = [`模型回执 · ${total} 次`, ...issues].join(" · ");
+  const detail = [`最近一次指派 ${receipt.assigned_model || "未记录"}`,
+    `请求 ${receipt.usage.requested_model || "未记录"}`, `回执 ${receipt.usage.reported_model || "未提供"}`].join("\n");
+  return {
+    id, revision: `${id}/${key(last.id)}`, teamId: team.id, laneId: traceLaneId(team.id, agent.id), agentId: agent.id,
+    at: last.at, kind: "receipt", source: "session", eventId: last.id, anchorEventId: receipts[0].id,
+    label, detail, durationMs: elapsedMs, receipts, receiptState, parentIds: [], parentKinds: {}, y: 0,
+  };
+}
+
 function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], profiles: ModelProfile[]): TraceNode[] {
   const nodes: TraceNode[] = [];
   const identities = sessionModelIdentities(events, profiles);
+  const groups = receiptGroups(events);
   const pending = new Map<string, TraceNode>();
   const occurrences = new Map<string, number>();
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
   for (const raw of events) {
+    if (raw.type === "model_receipt" && raw.turn_id) {
+      const receipts = groups.get(raw.turn_id);
+      if (receipts?.at(-1) === raw) {
+        nodes.push(receiptNode(team, agent, receipts));
+        groups.delete(raw.turn_id);
+      }
+      continue;
+    }
     const event = presentSessionEvent(raw);
     if (event.type === "turn_start" || event.type === "turn_end") { closeTurn(); continue; }
     if (!["user_message", "assistant_message", "tool_call", "tool_result", "system_note"].includes(event.type)) continue;
@@ -245,7 +280,7 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       if (snapshot && agent.session_id && snapshot.session.id === agent.session_id) {
         lane.nodes = sessionNodes(team, agent, snapshot.session.events, profiles);
         if (snapshot.session.events.some((event) => event.type === "tool_call" || event.type === "tool_result")) {
-          toolCoverage.set(agent.id, snapshot.session.events.reduce((at, event) => compareAt(event.at, at) > 0 ? event.at : at, ""));
+          toolCoverage.set(agent.id, snapshot.session.events.reduce((at, event) => event.type !== "model_receipt" && compareAt(event.at, at) > 0 ? event.at : at, ""));
         }
       }
     }

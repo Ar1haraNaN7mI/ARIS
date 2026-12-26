@@ -5,9 +5,11 @@ import { statusLabels } from "./teamTypes";
 import { AgentGlyph } from "./AgentGlyph";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { ToolIcon } from "./ToolIcon";
+import { ModelReceipts } from "./ModelReceipts";
+import { receiptDuration } from "./receiptSummary";
 import { toolState, toolStateLabels } from "./toolPresentation";
 import { actionLabels, messageAction, type CollaborationAction } from "./collaborationActions";
-import { newTraceNodes, projectWorkspaceTrace, traceLabels, type TraceHistory, type TraceKind, type TraceNode } from "./workspaceTrace";
+import { newTraceNodes, projectWorkspaceTrace, traceLabels, type ReceiptState, type TraceHistory, type TraceKind, type TraceNode } from "./workspaceTrace";
 import { createLightLayer, type LightLayer } from "./vendor/lancer-light-ui/src/index";
 import "./vendor/lancer-light-ui/src/running-border.css";
 import "./WorkspaceTrajectory.css";
@@ -24,7 +26,18 @@ function eventTitle(node: TraceNode) {
   return node.label.startsWith(label) ? node.label : `${label} · ${node.label}`;
 }
 
-function TraceGlyph({ kind, action, failed = false }: { kind: TraceKind; action?: CollaborationAction; failed?: boolean }) {
+const receiptStates: Record<ReceiptState, string> = {
+  mismatch: "模型名差异", failed: "有失败", truncated: "有截断", cancelled: "有取消", unknown: "未回传名称", success: "已返回",
+};
+
+function TraceGlyph({ kind, action, failed = false, receiptState }: {
+  kind: TraceKind; action?: CollaborationAction; failed?: boolean; receiptState?: ReceiptState;
+}) {
+  if (kind === "receipt") return <svg className="wt-receipt" width="16" height="16" viewBox="0 0 20 20"
+    stroke="currentColor" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 2.5h12v15l-3-2-3 2-3-2-3 2z" />
+    <path d={receiptState === "failed" ? "M8 7l4 4m0-4-4 4" : receiptState === "mismatch" ? "M10 5.5V9m0 2.5v.2" : "M7.5 6h5m-5 3h5m-5 3h2.5"} />
+  </svg>;
   if (failed || kind === "error") return <span className="wt-glyph wt-error">×</span>;
   if (action) return <CollaborationIcon action={action} />;
   if (kind === "complete") return <span className="wt-glyph wt-complete">✓</span>;
@@ -57,8 +70,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const [scope, setScope] = useState<"team" | "all">("team");
   const focused = scope === "team" && !!activeTeamId;
   const [showTeamEvents, setShowTeamEvents] = useState(false);
-  const [detail, setDetail] = useState<TraceNode>();
-  const [tip, setTip] = useState<{ node: TraceNode; x: number; y: number }>();
+  const [detail, setDetail] = useState<string>();
+  const [tip, setTip] = useState<{ id: string; x: number; y: number }>();
   const [width, setWidth] = useState(450);
   const scroll = useRef<HTMLDivElement>(null);
   const heads = useRef<HTMLDivElement>(null);
@@ -84,8 +97,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     return { columns, positions };
   }, [visible, minimumWidth, canvasWidth]);
   const height = visible.reduce((bottom, lane) => Math.max(bottom, lane.height), 280);
-  const currentDetail = detail && detail.teamId === activeTeamId && detail.agentId === selectedAgentId
-    ? positions.get(detail.id)?.node : undefined;
+  // Resolve from the current frame so an open receipt list updates in place.
+  // Changing role sessions must also discard a hovered, now stale tooltip.
+  const record = detail ? positions.get(detail)?.node : undefined;
+  const currentDetail = record && record.teamId === activeTeamId && record.agentId === selectedAgentId ? record : undefined;
+  const hovered = tip ? positions.get(tip.id)?.node : undefined;
   const visibleTeams = teams.filter((team) => !focused || team.id === activeTeamId);
   const activeTunnels = visibleTeams.flatMap((team) => (team.tunnels || []).flatMap((tunnel) => {
     if (tunnel.status !== "open") return [];
@@ -180,14 +196,16 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const showTip = (node: TraceNode, element: HTMLElement) => {
     const bounds = element.getBoundingClientRect();
     const panel = scroll.current?.getBoundingClientRect();
-    setTip({ node, x: Math.max(8, (panel?.left || bounds.left) - 248), y: Math.max(48, Math.min(innerHeight - 170, bounds.top - 12)) });
+    setTip({ id: node.id, x: Math.max(8, (panel?.left || bounds.left) - 248), y: Math.max(48, Math.min(innerHeight - 170, bounds.top - 12)) });
   };
   const choose = (node: TraceNode) => {
+    setTip(undefined);
     setShowTeamEvents(false);
     if (node.tunnelId && onOpenTunnel) { setDetail(undefined); onOpenTunnel(node.teamId, node.tunnelId); return; }
-    setDetail(node); if (node.agentId) onSelectAgent(node.teamId, node.agentId);
+    setDetail(node.id); if (node.agentId) onSelectAgent(node.teamId, node.agentId);
   };
   const legend: TraceKind[] = ["reply", "checkpoint", "start", "merge", "artifact", "tool", "model", "wait", "complete", "error", "cancelled", "message"];
+  if (visible.some((lane) => lane.nodes.some((node) => node.kind === "receipt"))) legend.push("receipt");
   const actionLegend = new Set<CollaborationAction>();
   for (const lane of visible) for (const node of lane.nodes) if (node.action) actionLegend.add(node.action);
   return <aside className="lp-trajectory wt-panel" aria-label="工作树与泳道">
@@ -257,11 +275,19 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         </svg>
         {columns.flatMap(({ lane, left, width: columnWidth, rail }) => lane.nodes.map((node) =>
           <button type="button" key={node.id} className="wt-node" data-selected={currentDetail?.id === node.id}
-            data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind}
+            data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind} data-receipt-state={node.receiptState}
             style={{ left: rail - 9, top: node.y - 10, width: left + columnWidth - rail + 2, "--lc": lane.color } as CSSProperties}
-            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
-            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} />}</span>
-            <span className="wt-node-label"><span>{node.tool && !node.action && node.kind === "tool" && node.source === "session" ? node.tool.label : node.label}</span><small>{node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small></span>
+            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
+            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} />}</span>
+            <span className="wt-node-label">
+              {node.receipts && node.receiptState ? <>
+                <span>模型回执 · {node.receipts.length} 次</span>
+                <small>{receiptStates[node.receiptState]} · {receiptDuration(node.durationMs!)}</small>
+              </> : <>
+                <span>{node.tool && !node.action && node.kind === "tool" && node.source === "session" ? node.tool.label : node.label}</span>
+                <small>{node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small>
+              </>}
+            </span>
           </button>))}
       </div>}
     </div>
@@ -274,11 +300,25 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         </div>;
       })}
     </section>}
-    {currentDetail && <section className="wt-detail" aria-label="节点详情"><header><strong>{eventTitle(currentDetail)}</strong><button type="button" onClick={() => setDetail(undefined)} aria-label="关闭节点详情">×</button></header><p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p><pre>{currentDetail.detail}</pre>{currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}{currentDetail.result !== undefined && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}{currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}</section>}
+    {currentDetail && <section key={currentDetail.id} className="wt-detail" aria-label="节点详情" data-kind={currentDetail.kind}>
+      <header><strong>{currentDetail.receipts ? `${targetColumn?.lane.agent.name} · ${clock(currentDetail.at)}` : eventTitle(currentDetail)}</strong>
+        <button type="button" onClick={() => setDetail(undefined)} aria-label="关闭节点详情">×</button></header>
+      {currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded /> : <>
+        <p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p>
+        <pre>{currentDetail.detail}</pre>
+        {currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}
+        {currentDetail.result !== undefined && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}
+      </>}
+      {currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}
+    </section>}
     <footer className="wt-legend"><strong>图例 · 真实事件</strong>
       {legend.map((kind) => <span key={kind}><span className="wt-legend-mark"><TraceGlyph kind={kind} /></span>{traceLabels[kind]}</span>)}
       {Array.from(actionLegend).map((action) => <span key={`action-${action}`}><span className="wt-legend-mark"><CollaborationIcon size={14} action={action} /></span>{actionLabels[action]}</span>)}
     </footer>
-    {tip && <aside className="wt-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}><strong>{eventTitle(tip.node)}</strong><small>{clock(tip.node.at)} · {tip.node.source === "session" ? "会话记录" : tip.node.source === "checkpoint" ? "保存的检查点" : "工作流记录"}</small><p>{tip.node.detail.slice(0, 260)}</p></aside>}
+    {tip && hovered && <aside className="wt-tooltip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
+      <strong>{eventTitle(hovered)}</strong>
+      <small>{clock(hovered.at)} · {hovered.source === "session" ? "会话记录" : hovered.source === "checkpoint" ? "保存的检查点" : "工作流记录"}</small>
+      <p>{hovered.detail.slice(0, 260)}</p>
+    </aside>}
   </aside>;
 }

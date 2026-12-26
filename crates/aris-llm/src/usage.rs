@@ -23,7 +23,8 @@ pub struct ModelUsage {
     /// The returned HTTP x-gateway-request-id, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_request_id: Option<String>,
-    /// The returned HTTP x-request-id when distinct from request_id.
+    /// The returned x-upstream-request-id, falling back to x-request-id
+    /// when distinct from request_id.
     /// Its source depends on which intermediaries supplied or relayed the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_request_id: Option<String>,
@@ -54,7 +55,14 @@ impl ModelUsage {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_request_id(mut self, headers: &reqwest::header::HeaderMap) -> Self {
+        self.observe_headers(headers);
+        self
+    }
+
+    /// Returns whether request_id came from an explicit x-oneapi-request-id.
+    pub(crate) fn observe_headers(&mut self, headers: &reqwest::header::HeaderMap) -> bool {
         let header_id =
             |name: &'static str| {
                 headers.get(name)?.to_str().ok().filter(|value| {
@@ -62,14 +70,13 @@ impl ModelUsage {
                 })
             };
         let returned_id = header_id("x-request-id");
-        self.request_id = header_id("x-oneapi-request-id")
-            .or(returned_id)
-            .map(str::to_owned);
+        let oneapi = header_id("x-oneapi-request-id");
+        self.request_id = oneapi.or(returned_id).map(str::to_owned);
         self.gateway_request_id = header_id("x-gateway-request-id").map(str::to_owned);
-        self.upstream_request_id = returned_id
-            .filter(|id| Some(*id) != self.request_id.as_deref())
+        self.upstream_request_id = header_id("x-upstream-request-id")
+            .or_else(|| returned_id.filter(|id| Some(*id) != self.request_id.as_deref()))
             .map(str::to_owned);
-        self
+        oneapi.is_some()
     }
 
     /// Gateways can send cumulative snapshots on several chunks or only on the

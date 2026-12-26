@@ -1,7 +1,9 @@
 //! OpenAI-compatible streaming client for DeepSeek and local open-source
 //! inference servers.
 
+mod attempt;
 mod cache;
+pub use attempt::{AttemptReceipt, AttemptRoute, AttemptStatus};
 mod client;
 mod responses;
 mod tool_names;

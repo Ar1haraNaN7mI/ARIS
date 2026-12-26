@@ -1,6 +1,6 @@
-use crate::{EventEnvelope, EventSource, Runtime};
+use crate::{EventEnvelope, EventSource, Runtime, SessionEvent};
 use anyhow::{Context, Result};
-use aris_llm::{LlmProtocol, ModelUsage};
+use aris_llm::{AttemptReceipt, AttemptRoute, AttemptStatus, LlmProtocol, ModelUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -9,8 +9,130 @@ use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 const EVENT_TYPE: &str = "model.usage";
+const ATTEMPT_EVENT: &str = "model.attempt";
+
+/// Frozen when ARIS issues a logical call. A retried protocol or a secondary
+/// route shares the call id but has its own one-based HTTP attempt number.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Transport {
+    pub call_id: String,
+    pub assigned_model: Option<String>,
+    pub attempt: u32,
+    pub route: AttemptRoute,
+    pub status: AttemptStatus,
+    pub elapsed_ms: u64,
+    pub http_status: Option<u16>,
+    pub metered: bool,
+    #[serde(default)]
+    pub kei_gateway: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kei_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ModelReceipt {
+    pub stage: String,
+    pub usage: ModelUsage,
+    #[serde(flatten)]
+    pub transport: Transport,
+}
+
+/// Distinguish an outer task budget expiring from explicit cancellation.
+/// Both drop the transport future, often before any response header arrives.
+pub fn until_deadline(
+    deadline: tokio::time::Instant,
+    emit: impl Fn(AttemptReceipt),
+) -> impl Fn(AttemptReceipt) {
+    move |mut attempt| {
+        if attempt.status == AttemptStatus::Cancelled && tokio::time::Instant::now() >= deadline {
+            attempt.status = AttemptStatus::Timeout;
+        }
+        emit(attempt);
+    }
+}
 
 impl Runtime {
+    /// Bind the call to its original session handle. Lookups by current agent,
+    /// elapsed time or model name can misattribute an overlapping worker's data.
+    pub fn model_call<'a>(
+        &'a self,
+        stage: &str,
+        assigned_model: Option<&str>,
+        session_id: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
+        let call_id = uuid::Uuid::new_v4().to_string();
+        let target = turn_id.and_then(|_| self.sessions.get(session_id?));
+        let session_id = session_id.map(str::to_owned);
+        let turn_id = turn_id.map(str::to_owned);
+        let stage = stage.to_owned();
+        let assigned_model = assigned_model
+            .filter(|m| {
+                !m.is_empty()
+                    && !m.contains("://")
+                    && !m.chars().any(char::is_control)
+                    && !crate::project_memory::sensitive(m)
+            })
+            .map(str::to_owned);
+        let workspace = self
+            .workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| self.workspace_root.clone());
+        move |attempt| {
+            let transport = Transport {
+                call_id: call_id.clone(),
+                assigned_model: assigned_model.clone(),
+                attempt: attempt.attempt,
+                route: attempt.route,
+                status: attempt.status,
+                elapsed_ms: attempt.elapsed_ms,
+                http_status: attempt.http_status,
+                metered: attempt.metered,
+                kei_gateway: attempt.kei_gateway,
+                kei_request_id: attempt.kei_request_id,
+            };
+            // One durable envelope per HTTP attempt. Rejections, cancellations
+            // and protocol retries with no usage keep the old counters intact.
+            let mut event = EventEnvelope::new(
+                if attempt.metered {
+                    EVENT_TYPE
+                } else {
+                    ATTEMPT_EVENT
+                },
+                json!({"workspace": workspace, "session_id":session_id,"stage":stage,
+                    "usage":attempt.usage,"transport":transport}),
+            )
+            .with_source(EventSource::Model);
+            event.turn_id = turn_id.clone();
+            if let (Some(session), Some(turn)) = (&target, &turn_id) {
+                let mut chat = session.write();
+                let current = chat.events.iter().rev().find(|e| {
+                    matches!(
+                        e,
+                        SessionEvent::TurnStart { .. } | SessionEvent::TurnEnd { .. }
+                    )
+                });
+                if matches!(current, Some(SessionEvent::TurnStart{id,..}) if id == turn) {
+                    chat.append(SessionEvent::ModelReceipt {
+                        id: event.event_id.clone(),
+                        turn_id: turn.clone(),
+                        at: event.occurred_at,
+                        receipt: Box::new(ModelReceipt {
+                            stage: stage.clone(),
+                            usage: attempt.usage,
+                            transport,
+                        }),
+                    });
+                    drop(chat);
+                    self.sessions.mark_dirty(session);
+                }
+            }
+            if let Err(error) = self.record_event(event) {
+                tracing::warn!(%error, "Could not persist model receipt");
+            }
+        }
+    }
+
     pub fn record_model_usage(&self, usage: &ModelUsage, stage: &str, session: Option<&str>) {
         let workspace = self
             .workspace_root
@@ -35,10 +157,16 @@ pub struct ProviderReceipt {
     pub session_id: Option<String>,
     pub stage: Option<String>,
     pub usage: ModelUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct TimedReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub occurred_at: Option<String>,
     pub payload: ProviderReceipt,
 }
@@ -49,6 +177,7 @@ fn visit_receipts(
     outer_home: &Path,
     workspace: &Path,
     session: Option<&str>,
+    include_unmetered: bool,
     mut visit: impl FnMut(TimedReceipt),
 ) -> Result<()> {
     #[derive(Deserialize)]
@@ -85,7 +214,9 @@ fn visit_receipts(
                     .with_context(|| format!("invalid event at {}:{number}", log.display()))
             }
         };
-        if header.event_type != EVENT_TYPE {
+        if header.event_type != EVENT_TYPE
+            && !(include_unmetered && header.event_type == ATTEMPT_EVENT)
+        {
             continue;
         }
         let receipt: TimedReceipt = serde_json::from_slice(&line)
@@ -107,7 +238,24 @@ pub fn receipts(
     session: Option<&str>,
 ) -> Result<Vec<TimedReceipt>> {
     let mut rows = Vec::new();
-    visit_receipts(outer_home, workspace, session, |receipt| rows.push(receipt))?;
+    visit_receipts(outer_home, workspace, session, false, |receipt| {
+        rows.push(receipt)
+    })?;
+    Ok(rows)
+}
+
+pub fn attempts(
+    outer_home: &Path,
+    workspace: &Path,
+    session: Option<&str>,
+    turn: Option<&str>,
+) -> Result<Vec<TimedReceipt>> {
+    let mut rows = Vec::new();
+    visit_receipts(outer_home, workspace, session, true, |r| {
+        if r.payload.transport.is_some() && turn.is_none_or(|id| r.turn_id.as_deref() == Some(id)) {
+            rows.push(r);
+        }
+    })?;
     Ok(rows)
 }
 
@@ -117,7 +265,7 @@ pub fn cache_stats(
     session: Option<&str>,
 ) -> Result<Vec<ModelCacheStats>> {
     let mut groups = BTreeMap::new();
-    visit_receipts(outer_home, workspace, session, |receipt| {
+    visit_receipts(outer_home, workspace, session, false, |receipt| {
         let row = receipt.payload;
         let group = groups
             .entry((row.usage.model.clone(), row.usage.protocol))
@@ -190,6 +338,187 @@ impl ModelCacheStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attempt(n: u32, status: AttemptStatus) -> AttemptReceipt {
+        let ok = status == AttemptStatus::Success;
+        let id = format!("receipt-{n}");
+        AttemptReceipt {
+            usage: serde_json::from_value(json!({
+                "protocol": "responses", "model": if ok {"provider"} else {"target"},
+                "requested_model":"target","reported_model":ok.then_some("provider"),
+                "request_id":id,"input_tokens":ok.then_some(240),
+                "cache_read_tokens":ok.then_some(0)
+            }))
+            .unwrap(),
+            route: if n == 1 {
+                AttemptRoute::Primary
+            } else {
+                AttemptRoute::Fallback
+            },
+            attempt: n,
+            status,
+            elapsed_ms: 45,
+            http_status: Some(if ok { 200 } else { 429 }),
+            metered: ok,
+            kei_gateway: true,
+            kei_request_id: Some(id),
+        }
+    }
+
+    #[test]
+    fn receipts_keep_call_turn_and_workspace_without_double_counting_or_replay() {
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let rt = &fixture.runtime;
+        let session = rt.sessions.create();
+        let sid = session.read().id.clone();
+        let start = |id: &str| SessionEvent::TurnStart {
+            id: id.into(),
+            at: chrono::Utc::now(),
+            model_id: Some("assigned".into()),
+            profile_id: None,
+            family: None,
+        };
+        session.write().append(start("t"));
+        let cursor = session.read().event_delta(None).2;
+        let emit = rt.model_call("worker", Some("assigned"), Some(&sid), Some("t"));
+        emit(attempt(1, AttemptStatus::Failed));
+        emit(attempt(2, AttemptStatus::Success));
+        let emit_next = rt.model_call("worker", Some("assigned"), Some(&sid), Some("t"));
+        emit_next(attempt(1, AttemptStatus::Success));
+        // A background review shares the session ID, but cannot inject an event into that turn.
+        rt.model_call("reviewer", Some("review-model"), Some(&sid), None)(attempt(
+            1,
+            AttemptStatus::Success,
+        ));
+        let rows = attempts(&rt.outer_home, &rt.workspace_root, Some(&sid), Some("t")).unwrap();
+        assert_eq!(rows.len(), 3);
+        let meta = |i: usize| rows[i].payload.transport.as_ref().unwrap();
+        assert_eq!(meta(0).call_id, meta(1).call_id);
+        assert_ne!(meta(0).call_id, meta(2).call_id);
+        assert_eq!(meta(0).attempt, 1);
+        assert_eq!(meta(1).attempt, 2);
+        assert_eq!(meta(1).assigned_model.as_deref(), Some("assigned"));
+        assert_eq!(meta(1).kei_request_id.as_deref(), Some("receipt-2"));
+        assert!(!meta(0).metered && meta(1).metered);
+        assert_eq!(
+            rows[1].payload.usage.reported_model.as_deref(),
+            Some("provider")
+        );
+        assert!(
+            attempts(&rt.outer_home, &rt.workspace_root, Some("other"), None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(attempts(&rt.outer_home, &rt.outer_home, None, None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            attempts(&rt.outer_home, &rt.workspace_root, Some(&sid), None)
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            receipts(&rt.outer_home, &rt.workspace_root, Some(&sid))
+                .unwrap()
+                .len(),
+            3
+        );
+        let stats = cache_stats(&rt.outer_home, &rt.workspace_root, Some(&sid)).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(
+            (
+                stats[0].requests,
+                stats[0].input_tokens,
+                stats[0].cache_read_tokens
+            ),
+            (3, Some(720), Some(0))
+        );
+        rt.sessions.persist_now_result(&session).unwrap();
+        let mut saved = rt.sessions.durable_snapshot(&sid).unwrap().unwrap();
+        let (offset, reset, _) = saved.event_delta(Some(&cursor));
+        assert!(!reset);
+        assert_eq!(saved.events.len() - offset, 3);
+        for (record, row) in saved.events[offset..].iter().zip(&rows) {
+            let SessionEvent::ModelReceipt {
+                id,
+                turn_id,
+                receipt,
+                ..
+            } = record
+            else {
+                panic!("wrong kind")
+            };
+            assert_eq!(Some(id), row.event_id.as_ref());
+            assert_eq!(turn_id, "t");
+            assert_eq!(receipt.stage, "worker");
+            let event = serde_json::to_value(record).unwrap();
+            assert_eq!(event["type"], "model_receipt");
+            assert_eq!(
+                event["receipt"]["call_id"],
+                row.payload.transport.as_ref().unwrap().call_id
+            );
+            assert_eq!(
+                event["receipt"]["usage"]["request_id"],
+                json!(row.payload.usage.request_id)
+            );
+            assert!(event["receipt"].get("workspace").is_none());
+        }
+        assert!(saved.transcript_lines().is_empty());
+        saved.append(SessionEvent::MemoryTrace {
+            id: "trace".into(),
+            turn_id: "t".into(),
+            assistant_id: "previous".into(),
+            references: vec![],
+            at: chrono::Utc::now(),
+        });
+        saved.append(SessionEvent::UserMessage {
+            id: "user".into(),
+            text: "continue".into(),
+            at: chrono::Utc::now(),
+        });
+        let full = saved.fork_clone();
+        let (edit, text) = saved.fork_from_last_user().unwrap();
+        assert_eq!(text, "continue");
+        assert_eq!(full.events.len(), 2);
+        assert_eq!(edit.events.len(), 1);
+        assert!(matches!(
+            full.events.last(),
+            Some(SessionEvent::UserMessage { .. })
+        ));
+        assert!(matches!(
+            edit.events.last(),
+            Some(SessionEvent::TurnStart { .. })
+        ));
+        assert!(!serde_json::to_string(&saved.derive_messages("unchanged"))
+            .unwrap()
+            .contains("receipt-"));
+        session.write().append(start("new-turn"));
+        emit(attempt(3, AttemptStatus::Cancelled));
+        assert!(
+            matches!(session.read().events.last(),Some(SessionEvent::TurnStart{id,..}) if id=="new-turn")
+        );
+    }
+
+    #[test]
+    fn dropped_operations_keep_user_cancellation_separate_from_the_outer_deadline() {
+        use std::cell::Cell;
+        let now = tokio::time::Instant::now();
+        for (deadline, expected) in [
+            (now, AttemptStatus::Timeout),
+            (
+                now + std::time::Duration::from_secs(60),
+                AttemptStatus::Cancelled,
+            ),
+        ] {
+            let result = Cell::new(None);
+            let emit = until_deadline(deadline, |a| result.set(Some(a.status)));
+            emit(attempt(1, AttemptStatus::Cancelled));
+            assert_eq!(result.get(), Some(expected));
+            emit(attempt(1, AttemptStatus::Success));
+            assert_eq!(result.get(), Some(AttemptStatus::Success));
+        }
+    }
 
     #[test]
     fn reading_usage_is_read_only_and_scopes_an_in_progress_log() {

@@ -41,6 +41,13 @@ pub enum SessionEvent {
         turn_id: String,
         at: DateTime<Utc>,
     },
+    /// Transport evidence for the UI. Never replay it as a model message.
+    ModelReceipt {
+        id: String,
+        turn_id: String,
+        receipt: Box<crate::model_usage::ModelReceipt>,
+        at: DateTime<Utc>,
+    },
     /// Runtime-loaded skill, kept out of model-authored tool-call history.
     SkillLoaded {
         id: String,
@@ -124,6 +131,7 @@ impl SessionEvent {
             | Self::TurnEnd { id, .. }
             | Self::StepStart { id, .. }
             | Self::StepEnd { id, .. }
+            | Self::ModelReceipt { id, .. }
             | Self::SkillLoaded { id, .. }
             | Self::MemoryTrace { id, .. }
             | Self::UserMessage { id, .. }
@@ -149,6 +157,7 @@ impl SessionEvent {
             | SessionEvent::TurnEnd { at, .. }
             | SessionEvent::StepStart { at, .. }
             | SessionEvent::StepEnd { at, .. }
+            | SessionEvent::ModelReceipt { at, .. }
             | SessionEvent::SkillLoaded { at, .. }
             | SessionEvent::MemoryTrace { at, .. }
             | SessionEvent::UserMessage { at, .. }
@@ -356,6 +365,10 @@ impl Session {
 
     /// Fork this session into a new id with copied events.
     pub fn fork_clone(&self) -> Session {
+        self.fork_prefix(self.events.len())
+    }
+
+    fn fork_prefix(&self, end: usize) -> Session {
         Session {
             schema_version: SESSION_SCHEMA_VERSION,
             id: Uuid::new_v4().to_string(),
@@ -368,7 +381,18 @@ impl Session {
             cwd: self.cwd.clone(),
             pending_mcp: None,
             compacted_scientific: self.compacted_scientific,
-            events: self.events.clone(),
+            // Copy the conversation, but keep request accounting and memory
+            // impact tied to the session that actually produced each answer.
+            events: self.events[..end]
+                .iter()
+                .filter(|event| {
+                    !matches!(
+                        event,
+                        SessionEvent::ModelReceipt { .. } | SessionEvent::MemoryTrace { .. }
+                    )
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -382,9 +406,7 @@ impl Session {
             SessionEvent::UserMessage { text, .. } => text.clone(),
             _ => return None,
         };
-        let mut forked = self.fork_clone();
-        forked.events = self.events[..idx].to_vec();
-        Some((forked, text))
+        Some((self.fork_prefix(idx), text))
     }
 
     /// Project model-visible history from the append-only log.

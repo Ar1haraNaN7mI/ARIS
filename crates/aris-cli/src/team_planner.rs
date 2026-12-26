@@ -149,7 +149,7 @@ pub async fn plan(runtime: &Runtime, params: &Value) -> Result<Team> {
         &[],
         timeout,
         Some(scope),
-        |usage| runtime.record_model_usage(usage, "planner", None),
+        runtime.model_call("planner", Some(&selected.1.model), None, None),
     )
     .await?;
     let spec = parse_plan(
@@ -219,9 +219,10 @@ pub(crate) async fn generate_scoped(
     tools: &[ToolSpec],
     timeout: Duration,
     cache_scope: Option<String>,
-    record_usage: impl FnOnce(&aris_llm::ModelUsage),
+    record: impl Fn(aris_llm::AttemptReceipt) + Send + Sync,
 ) -> Result<AssembledResponse> {
     let client = OpenAiCompatibleClient::new(config)?;
+    let deadline = tokio::time::Instant::now() + timeout;
     let operation = async {
         let (tx, mut rx) = mpsc::channel(8);
         let options = Some(LlmRequestOptions {
@@ -229,17 +230,15 @@ pub(crate) async fn generate_scoped(
             parallel_tool_calls: (!tools.is_empty()).then_some(false),
             ..Default::default()
         });
-        let future =
-            client.stream_chat_cancellable_with_options(messages, tools, tx, None, options);
+        let future = client.stream_chat_cancellable_with_receipts(
+            messages,
+            tools,
+            tx,
+            None,
+            options,
+            aris_core::model_usage::until_deadline(deadline, record),
+        );
         let (response, ()) = tokio::join!(future, async { while rx.recv().await.is_some() {} });
-        match &response {
-            Ok(response) => record_usage(&response.usage),
-            Err(error) => {
-                if let Some(usage) = error.usage() {
-                    record_usage(usage);
-                }
-            }
-        }
         let response = match response {
             Err(aris_llm::LlmError::IncompleteToolCalls(tool_calls, usage)) => AssembledResponse {
                 usage: *usage,
@@ -270,7 +269,7 @@ pub(crate) async fn generate_scoped(
         );
         Ok(response)
     };
-    tokio::time::timeout(timeout, operation)
+    tokio::time::timeout_at(deadline, operation)
         .await
         .with_context(|| {
             format!(
@@ -937,7 +936,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, &session_id);
                     memory.track_turn(&runtime.project_memory, &session_id, &turn_id);
                     let future = generate_scoped(config.clone(), &messages, allowed_tools, remaining, Some(scope),
-                        |usage| runtime.record_model_usage(usage, "admin", Some(&session_id)));
+                        runtime.model_call("admin", Some(&config.model), Some(&session_id), Some(&turn_id)));
                     tokio::pin!(future);
                     loop {
                         tokio::select! {
@@ -1641,13 +1640,15 @@ mod tests {
             stage: &str,
         ) -> Result<AssembledResponse> {
             let (url, server) = mock_server(body, content_type).await;
+            let config = test_config(url, protocol);
+            let record = runtime.model_call(stage, Some(&config.model), None, None);
             let result = generate_scoped(
-                test_config(url, protocol),
+                config,
                 &[ChatMessage::user("plan")],
                 &[],
                 Duration::from_secs(5),
                 None,
-                |usage| runtime.record_model_usage(usage, stage, None),
+                record,
             )
             .await;
             server.await.unwrap();
@@ -2780,6 +2781,31 @@ mod tests {
             .iter()
             .all(|agent| agent.depends_on.is_empty() && agent.status == "completed"));
         assert_ne!(team.agents[1].session_id, team.agents[2].session_id);
+        for agent in &team.agents[1..] {
+            let rows = aris_core::model_usage::attempts(
+                &runtime.outer_home,
+                &runtime.workspace_root,
+                Some(&agent.session_id),
+                None,
+            )
+            .unwrap();
+            let workers: Vec<_> = rows
+                .iter()
+                .filter(|r| r.payload.stage.as_deref() == Some("worker"))
+                .collect();
+            assert_eq!(workers.len(), 1);
+            assert!(workers[0].turn_id.is_some());
+            assert_eq!(
+                workers[0]
+                    .payload
+                    .transport
+                    .as_ref()
+                    .unwrap()
+                    .assigned_model
+                    .as_deref(),
+                Some("exact-writer-model")
+            );
+        }
         let persisted_team: Team = serde_json::from_slice(
             &std::fs::read(
                 runtime
@@ -3212,6 +3238,49 @@ mod tests {
             assert_eq!(receipts, vec![false, recover]);
             {
                 let session = session.read();
+                let attempts: Vec<_> = session
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        SessionEvent::ModelReceipt {
+                            turn_id, receipt, ..
+                        } => Some((turn_id, receipt)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(attempts.len(), 2);
+                assert_eq!(attempts[0].0, attempts[1].0);
+                assert_eq!(
+                    attempts[0].1.transport.status,
+                    aris_llm::AttemptStatus::Truncated
+                );
+                assert_eq!(
+                    attempts[1].1.transport.status,
+                    if recover {
+                        aris_llm::AttemptStatus::Success
+                    } else {
+                        aris_llm::AttemptStatus::Truncated
+                    }
+                );
+                assert_ne!(
+                    attempts[0].1.transport.call_id,
+                    attempts[1].1.transport.call_id
+                );
+                for (_, receipt) in &attempts {
+                    assert_eq!(receipt.stage, "admin");
+                    assert_eq!(
+                        receipt.transport.assigned_model.as_deref(),
+                        Some("exact-writer-model")
+                    );
+                }
+                let rows = aris_core::model_usage::attempts(
+                    &runtime.outer_home,
+                    &runtime.workspace_root,
+                    Some(&session.id),
+                    Some(attempts[0].0),
+                )
+                .unwrap();
+                assert_eq!(rows.len(), attempts.len());
                 let mut traces = 0;
                 for (i, event) in session.events.iter().enumerate() {
                     let SessionEvent::MemoryTrace {
@@ -3406,6 +3475,18 @@ mod tests {
         assert_eq!(team.admin.unwrap().phase, "cancelled");
         assert_eq!(team.agents.len(), 1);
         assert!(runtime.project_memory.active_turns(&note.id).is_empty());
+        let rows = aris_core::model_usage::attempts(
+            &runtime.outer_home,
+            &runtime.workspace_root,
+            Some(&active[0].session_id),
+            Some(&active[0].turn_id),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].payload.transport.as_ref().unwrap().status,
+            aris_llm::AttemptStatus::Cancelled
+        );
         server.abort();
     }
 

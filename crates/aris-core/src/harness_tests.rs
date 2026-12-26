@@ -1771,6 +1771,31 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 }
 
 #[tokio::test]
+async fn model_receipt_survives_a_failed_first_worker_call_with_learning_off() {
+    let (fixture, mut rx, server) = fixture().await;
+    let rt = &fixture.runtime;
+    let team = start_short_admin_dispatch(rt, vec![worker("check", &[])]);
+    let failed = request(&mut rx).await;
+    failed
+        .reply
+        .send("LOCAL_TOOL_FIXTURE:{invalid".into())
+        .unwrap();
+    let end = settled(rt, &team.id).await;
+    assert_eq!(end.status, "failed");
+    let sid = &end.agents[0].session_id;
+    let saved = rt.sessions.durable_snapshot(sid).unwrap().unwrap();
+    let rows =
+        crate::model_usage::attempts(&rt.outer_home, &rt.workspace_root, Some(sid), None).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(saved.events.iter().any(|event| matches!(event,
+        crate::SessionEvent::ModelReceipt { id, turn_id, receipt, .. }
+            if Some(id) == rows[0].event_id.as_ref() && Some(turn_id) == rows[0].turn_id.as_ref()
+                && receipt.stage == "worker" && receipt.transport.status == aris_llm::AttemptStatus::Failed
+    )));
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_memory_search_and_injection_trace_the_same_answer_without_an_extra_round() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let runtime = &fixture.runtime;
@@ -1883,6 +1908,32 @@ async fn project_memory_search_and_injection_trace_the_same_answer_without_an_ex
     crate::workflow_reviewer::wait_for_revision(runtime, "chat", &sid, &turn)
         .await
         .unwrap();
+    // The two model calls around a memory search belong to this answer.
+    // The review shares the session, but is not part of the user's turn.
+    let rows = crate::model_usage::attempts(
+        &runtime.outer_home,
+        &runtime.workspace_root,
+        Some(&sid),
+        Some(&turn),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .all(|r| r.payload.stage.as_deref() == Some("chat")));
+    assert_ne!(
+        rows[0].payload.transport.as_ref().unwrap().call_id,
+        rows[1].payload.transport.as_ref().unwrap().call_id
+    );
+    assert_eq!(
+        session
+            .read()
+            .events
+            .iter()
+            .filter(|e| matches!(e, crate::SessionEvent::ModelReceipt { .. }))
+            .count(),
+        2
+    );
     assert!(rx.try_recv().is_err());
     server.abort();
 }

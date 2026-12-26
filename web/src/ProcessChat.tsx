@@ -17,9 +17,10 @@ import { CollaborationIcon } from "./CollaborationIcon";
 import { actionLabels, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { MemoryReference, SessionEvent, SessionResult } from "./types";
 import { MemoryReferences } from "./MemoryReferences";
+import { ModelReceipts } from "./ModelReceipts";
 import { conversationAgents, messageSource } from "./teamConversationModel";
 
-type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
+type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   for (const event of team.events) {
@@ -44,6 +45,10 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     let firstAdminUser = true;
     const mirroredMessages = new Set<string>();
     for (const item of sessionTimeline(events)) {
+      if (item.kind === "receipts") entries.push({
+        id: JSON.stringify([team.id, agent.id, agent.session_id, item.event.id]), at: item.at,
+        agent, event: item.event, receipts: item.receipts,
+      });
       if (item.kind === "message" && item.event.type === "user_message" && item.event.text) {
         if (isAdmin) {
           const originalGoal = firstAdminUser && item.event.text.trim() === team.goal.trim() && Math.abs(Date.parse(item.event.at) - Date.parse(team.created_at)) < 5000;
@@ -110,7 +115,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
   const members = conversationAgents(team);
   const activeAgents = members.filter((agent) => agent.status === "running" && (!agentId || agent.id === agentId));
   const session = members.find(agent => agent.id === agentId)?.session_id;
-  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
+  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(
     JSON.stringify([team.id, agentId]), session, agentId ? sessions[agentId] : undefined, jump, version);
   return <div className="lp-chat-scroll" {...scrollProps}><div className="lp-chat-content">{entries.map((entry) => {
@@ -118,6 +123,9 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
     if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.receipts) return <div key={entry.id} {...attrs}>
+      <ModelReceipts events={entry.receipts} owner={agent?.name} />
+    </div>;
     if (entry.user && entry.source && entry.source !== "user") return <details className="lp-note lp-dispatch-note" key={entry.id}><summary><span>{entry.source === "admin" ? "ARIS · 分工安排" : "任务指令"}{entry.recipient && ` · ${entry.recipient}`}</span><time>{formatTime(entry.at)}</time></summary><pre>{entry.user}</pre></details>;
     if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}><div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div><div className="lp-user-bubble">{entry.user}</div></article>;
     if (entry.tool) {

@@ -188,14 +188,12 @@ pub(crate) fn request_body(
 
 pub(crate) async fn consume(
     response: reqwest::Response,
-    model: String,
+    usage: &mut crate::ModelUsage,
     names: &ProviderTools<'_>,
     tx: mpsc::Sender<LlmEvent>,
     mut cancel: Option<watch::Receiver<bool>>,
     progress_timeout: std::time::Duration,
 ) -> Result<AssembledResponse, LlmError> {
-    let mut usage = crate::ModelUsage::new(&model, crate::LlmProtocol::Responses)
-        .with_request_id(response.headers());
     if response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -205,7 +203,7 @@ pub(crate) async fn consume(
         let body = read_json_body(response, &mut cancel, progress_timeout).await?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|error| LlmError::Api(format!("Invalid Responses JSON: {error}")))?;
-        let result = assemble(&value, usage, names)?;
+        let result = assemble(&value, usage.clone(), names)?;
         emit_complete(&result, &tx).await;
         return Ok(result);
     }
@@ -249,7 +247,7 @@ pub(crate) async fn consume(
         }
         match kind {
             "response.created" | "response.in_progress" => {
-                observe_response(&mut usage, &value["response"]);
+                observe_response(usage, &value["response"]);
             }
             "response.output_text.delta" => {
                 let delta = value["delta"].as_str().unwrap_or_default();
@@ -288,7 +286,7 @@ pub(crate) async fn consume(
                     .push_str(value["delta"].as_str().unwrap_or_default());
             }
             "response.completed" | "response.incomplete" => {
-                let mut result = assemble(&value["response"], usage, names)?;
+                let mut result = assemble(&value["response"], usage.clone(), names)?;
                 if result.text.is_empty() {
                     result.text = text.clone();
                 }
@@ -320,7 +318,7 @@ pub(crate) async fn consume(
             }
             "response.failed" | "error" => {
                 if let Some(response) = value.get("response") {
-                    observe_response(&mut usage, response);
+                    observe_response(usage, response);
                 } else {
                     // An error event can carry usage and an unrelated event ID.
                     usage.observe(
@@ -331,7 +329,7 @@ pub(crate) async fn consume(
                 }
                 return Err(LlmError::ResponseError(
                     "Responses API reported a failed response; inspect the gateway request log",
-                    Box::new(usage),
+                    Box::new(usage.clone()),
                 ));
             }
             _ => {}
