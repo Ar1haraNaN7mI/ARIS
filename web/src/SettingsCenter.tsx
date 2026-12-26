@@ -171,6 +171,17 @@ export function SettingsCenter({
   }, [open, requestedSection]);
   const [remote, setRemote] = useState<SettingsSnapshot>();
   const [draft, setDraft] = useState<EditableSettings>();
+  const shownModel = useRef(data?.model);
+  useEffect(() => {
+    const prior = shownModel.current;
+    shownModel.current = data?.model;
+    if (!open || !prior || !data || prior === data.model) return;
+    const { name, backend } = data.model;
+    setRemote(previous => previous && {
+      ...previous, effective: { ...previous.effective, model: name, backend },
+    });
+    setDraft(previous => previous?.model === prior.name ? { ...previous, model: name } : previous);
+  }, [data?.model, open]);
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
   const [memories, setMemories] = useState<Memories>();
   const [manageMemory, setManageMemory] = useState(false);
@@ -790,7 +801,9 @@ export function SettingsCenter({
           </>
         );
       case "model-service":
-        return data ? <KeiSettingsPanel token={data.token} onChanged={refreshNativeSettings} /> : null;
+        return data ? <KeiSettingsPanel token={data.token} onChanged={published => {
+          if (!published?.effective_model) return refreshNativeSettings();
+        }} /> : null;
       case "archived":
         return (
           <Section description="归档会话保留记录，可随时恢复到侧栏。">

@@ -85,6 +85,7 @@ fn update(runtime: &Runtime, params: &Value) -> RpcResult {
         .backend
         .parse::<LlmBackend>()
         .map_err(RpcFailure::invalid_params)?;
+    let _guard = crate::team_service::KEI_WRITE.lock();
     runtime
         .update_settings(SettingsPatch {
             backend: Some(backend),
@@ -97,6 +98,13 @@ fn update(runtime: &Runtime, params: &Value) -> RpcResult {
             ..Default::default()
         })
         .map_err(internal)?;
+    if backend == LlmBackend::Kei {
+        if let Ok(config) =
+            aris_core::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)
+        {
+            runtime.refresh_kei_projects(&config);
+        }
+    }
     Ok(snapshot(runtime))
 }
 
@@ -110,19 +118,32 @@ struct CredentialPatch {
 fn credential(runtime: &Runtime, params: &Value) -> RpcResult {
     let input: CredentialPatch = serde_json::from_value(params.clone())
         .map_err(|_| RpcFailure::invalid_params("Expected action and optional key"))?;
+    let _guard = crate::team_service::KEI_WRITE.lock();
+    let current = runtime.llm.config();
+    let direct = current.backend != LlmBackend::Kei || current.model_family.is_none();
+    let previous = aris_core::resolve_api_key_for_backend(&runtime.outer_home, LlmBackend::Kei);
     match input.action.as_str() {
         "save" => {
             let key = input
                 .key
                 .ok_or_else(|| RpcFailure::invalid_params("key is required"))?;
             aris_core::save_api_key(&runtime.outer_home, &key).map_err(internal)?;
-            runtime.llm.set_api_key(key.trim());
+            runtime.rotate_shared_kei_key(&previous, key.trim());
+            if direct {
+                runtime.llm.set_api_key(key.trim());
+            }
         }
         "clear" if input.key.is_none() => {
             aris_core::clear_api_key(&runtime.outer_home).map_err(internal)?;
-            runtime.llm.clear_api_key();
+            runtime.rotate_shared_kei_key(&previous, "");
+            if direct {
+                runtime.llm.clear_api_key();
+            }
         }
         _ => return Err(RpcFailure::invalid_params("action must be save or clear")),
+    }
+    if let Ok(config) = aris_core::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei) {
+        runtime.refresh_kei_projects(&config);
     }
     Ok(snapshot(runtime))
 }

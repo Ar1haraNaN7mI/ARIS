@@ -3,6 +3,7 @@ import { ApiError, bootstrap, errorText, isAbort, rpc } from "./api";
 import { pendingMcpInput } from "./types";
 import { deliverNotice, noticeForEvent, type HarnessNotice } from "./notifications";
 import { acceptVisualProfile } from "./visualStyle";
+import { watchKei } from "./keiSync";
 import {
   acceptTurn,
   beginTurn,
@@ -25,6 +26,22 @@ import type {
 
 export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, observeSessions = true, initialSession?: string | null) {
   const [data, setData] = useState<Bootstrap>();
+  useEffect(() => {
+    const token = data?.token;
+    if (!token) return;
+    return watchKei(token, ({ effective_model: model }) => {
+      if (!model) return;
+      // Keep the selected conversation, drafts, event cursor and approval
+      // observer untouched when only the gateway or its credentials change.
+      setData(old => {
+        if (!old || old.token !== token) return old;
+        const status = model.ready ? "ready" : "missing_credentials";
+        if (old.status === status && old.model.name === model.name && old.model.backend === model.backend &&
+          old.model.local === model.local && old.model.ready === model.ready) return old;
+        return { ...old, model, status };
+      });
+    }, true);
+  }, [data?.token]);
   useEffect(() => { if (data) acceptVisualProfile(data.profile); }, [data?.profile]);
   useEffect(() => {
     if (!latestProfile) return;

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { rpc } from "./api";
+import { attachImport, keiChanged } from "./keiSync";
 
 type DesktopWindow = Window & { __ARIS_DESKTOP__?: boolean; ipc?: { postMessage?: (message: string) => void } };
 type Status = {
@@ -33,6 +34,7 @@ export function KeiImport({ token, disabled, onActive, onCompleted }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const request = useRef<AbortController | null>(null);
+  const live = useRef(false);
   const completion = useRef(onCompleted);
   completion.current = onCompleted;
 
@@ -48,6 +50,7 @@ export function KeiImport({ token, disabled, onActive, onCompleted }: Props) {
     const { signal } = controller;
     const desktop = window as DesktopWindow;
     const opening = action === "start" || action === "restart";
+    if (opening) live.current = true;
     let popup = opening && !desktop.__ARIS_DESKTOP__ ? window.open("about:blank", "_blank") : null;
     if (popup) popup.opener = null;
     let timer: ReturnType<typeof setTimeout>;
@@ -62,6 +65,7 @@ export function KeiImport({ token, disabled, onActive, onCompleted }: Props) {
     onActive(true);
 
     function stop() {
+      live.current = false;
       popup?.close();
       popup = null;
       setOperation(undefined);
@@ -94,12 +98,17 @@ export function KeiImport({ token, disabled, onActive, onCompleted }: Props) {
         }
       }
       if (next) {
+        live.current = true;
         setWaiting(next);
         setOperation(undefined);
         timer = setTimeout(() => void follow(false, next), 1500);
         return;
       }
       if (!initial && result.status === "completed") {
+        live.current = false;
+        // Publish the confirmed import before the panel can close. The
+        // workspace keeps the shared read alive while this view unmounts.
+        keiChanged(token);
         setWaiting(undefined);
         setOperation("refresh");
         if (desktop.__ARIS_DESKTOP__) desktop.ipc?.postMessage?.(JSON.stringify({ event: "aris-imported", version: 1 }));
@@ -164,8 +173,12 @@ export function KeiImport({ token, disabled, onActive, onCompleted }: Props) {
   }
 
   useEffect(() => {
+    const release = attachImport(token);
     run("resume");
-    return () => request.current?.abort();
+    return () => {
+      request.current?.abort();
+      release(live.current);
+    };
   }, [token]);
 
   return <>

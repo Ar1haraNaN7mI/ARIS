@@ -122,6 +122,7 @@ pub struct Runtime {
     pub outer_home: PathBuf,
     pub workspace_outer: PathBuf,
     pub llm: Arc<DeepSeekClient>,
+    kei_binding: Mutex<Option<kei::ChatBinding>>,
     pub tools: Arc<ToolRegistry>,
     pub pipeline: Arc<DefaultPipeline>,
     pub sessions: Arc<SessionStore>,
@@ -286,6 +287,7 @@ impl Runtime {
             outer_home,
             workspace_outer,
             llm: Arc::new(llm),
+            kei_binding: Mutex::new(None),
             tools,
             pipeline,
             sessions,
@@ -336,26 +338,8 @@ impl Runtime {
             runtime.llm.set_thinking(thinking);
         }
         runtime.apply_model_service(&settings);
-        if runtime.llm.config().backend == aris_llm::LlmBackend::Kei {
-            if let Ok(kei) = kei::load_kei_config(&runtime.outer_home, &runtime.config.kei) {
-                let current = runtime.llm.config();
-                let selected = kei
-                    .profiles
-                    .iter()
-                    .find(|p| !p.model.is_empty() && p.model == current.model)
-                    .or_else(|| {
-                        if current.model.is_empty() {
-                            kei.profiles.iter().find(|p| !p.model.is_empty())
-                        } else {
-                            None
-                        }
-                    });
-                if let Some(profile) = selected {
-                    if let Ok(config) = profile.resolve(&kei, &current, &runtime.outer_home) {
-                        runtime.llm.replace_config(config);
-                    }
-                }
-            }
+        if let Ok(kei) = kei::load_kei_config(&runtime.outer_home, &runtime.config.kei) {
+            runtime.refresh_kei_chat(&kei);
         }
         runtime.sync_personalization();
 
@@ -591,6 +575,7 @@ impl Runtime {
     // Apply shared preferences through each workspace's own clients and tool
     // registry. Unrelated changes must not reset its selected KEI profile.
     fn apply_settings_patch(&self, patch: &SettingsPatch, next: &SessionSettings) {
+        self.detach_changed_kei_profile(patch);
         if let Some(model) = next.model.as_ref().filter(|_| patch.model.is_some()) {
             self.set_model(model.clone());
         }

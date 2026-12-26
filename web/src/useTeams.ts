@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isAbort, rpc } from "./api";
+import { readKei, watchKei } from "./keiSync";
 import type { KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
 import type { ConversationChange } from "./types";
@@ -13,7 +14,8 @@ export function stableTeams(previous: Team[], incoming: Team[]): Team[] {
 export function useTeams(token?: string) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [selectedId, select] = useState<string>();
-  const [config, setConfig] = useState<KeiConfig>();
+  const [gateway, setGateway] = useState<{ token: string; config: KeiConfig }>();
+  const config = gateway && gateway.token === token ? gateway.config : undefined;
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,14 +57,18 @@ export function useTeams(token?: string) {
     document.addEventListener("visibilitychange", visible);
     return () => { abort.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
   }, [token, revision]);
-  const refreshConfig = useCallback(async () => {
-    if (!token) return;
+  const refreshConfig = useCallback(async (published?: KeiConfig) => {
+    if (!token || published) return;
     try {
-      const next = await rpc<KeiConfig>(token, "kei/config");
-      if (alive.current) setConfig(next);
+      await readKei(token);
     } catch (failure) { if (alive.current) setError(errorText(failure)); }
   }, [token]);
-  useEffect(() => { void refreshConfig(); }, [refreshConfig]);
+  useEffect(() => {
+    if (!token) return;
+    const stop = watchKei(token, next => setGateway({ token, config: next }), true);
+    void refreshConfig();
+    return stop;
+  }, [token, refreshConfig]);
   async function act(method: string, params: Record<string, unknown>) {
     if (!token || operation.current) return;
     operation.current = true;

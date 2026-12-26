@@ -79,23 +79,11 @@ impl ModelProfileConfig {
         };
         ensure!(!model.is_empty(), "Profile '{}' needs a real KEI model ID; configure kei.profiles[].model or KEI_MODEL_{} (see aris models)", self.id, self.family.id().to_ascii_uppercase());
         let key_env = self.api_key_env.as_deref().unwrap_or(&gateway.api_key_env);
-        let api_key = nonempty_env(key_env)
-            .or_else(|| crate::credentials::load_named_api_key(outer_home, key_env))
-            .or_else(|| {
-                if key_env == "KEI_API_KEY" {
-                    nonempty_env("ARIS_API_KEY")
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                if self.api_key_env.is_none() {
-                    crate::credentials::load_api_key(outer_home)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
+        let api_key = match self.api_key_env.as_deref() {
+            None => gateway.key(outer_home),
+            Some(name) => named_key(outer_home, name),
+        }
+        .unwrap_or_default();
         ensure!(
             !api_key.is_empty(),
             "KEI credentials are missing; set {key_env} or run aris config set-api-key <KEY>"
@@ -178,6 +166,16 @@ impl Default for KeiConfig {
 }
 
 impl KeiConfig {
+    /// An explicit credential reference must never fall back to a different
+    /// account if its own key disappears.
+    pub fn key(&self, outer_home: &Path) -> Option<String> {
+        if self.api_key_env == "KEI_API_KEY" {
+            let key = crate::credentials::resolve_api_key_for_backend(outer_home, LlmBackend::Kei);
+            return (!key.trim().is_empty()).then_some(key);
+        }
+        named_key(outer_home, &self.api_key_env)
+    }
+
     pub fn profile(&self, id: &str) -> Result<ModelProfileConfig> {
         let id = if id == "codex" { "gpt" } else { id };
         self.profiles
@@ -218,9 +216,8 @@ impl KeiConfig {
     pub async fn discover_models(&self, outer_home: &Path) -> Result<Vec<String>> {
         let base = self.resolved_base_url();
         validate_gateway_url(&base)?;
-        let key = nonempty_env(&self.api_key_env)
-            .or_else(|| crate::credentials::load_named_api_key(outer_home, &self.api_key_env))
-            .or_else(|| crate::credentials::load_api_key(outer_home))
+        let key = self
+            .key(outer_home)
             .context("KEI credentials missing; set KEI_API_KEY")?;
         let response = reqwest::Client::new()
             .get(format!("{}/models", api_root(&base)))
@@ -250,6 +247,202 @@ impl KeiConfig {
         ids.sort();
         ids.dedup();
         Ok(ids)
+    }
+}
+
+fn named_key(outer_home: &Path, name: &str) -> Option<String> {
+    nonempty_env(name)
+        .or_else(|| crate::credentials::load_named_api_key(outer_home, name))
+        .or_else(|| {
+            (name == "KEI_API_KEY")
+                .then(|| nonempty_env("ARIS_API_KEY"))
+                .flatten()
+        })
+        .filter(|key| !key.trim().is_empty() && !key.chars().any(char::is_control))
+}
+
+// Keep the profile ID as well as the upstream name: two profiles can point
+// to the same model on different accounts. Never retain a second key here.
+pub(crate) struct ChatBinding {
+    profile_id: String,
+    model: String,
+    family: ModelFamily,
+    endpoint: String,
+    fixed: bool,
+}
+
+impl crate::Runtime {
+    /// Clear profile-only fields before a connection edit can expose them to
+    /// a different service. Unmanaged clients keep their own configuration.
+    pub(crate) fn detach_changed_kei_profile(&self, patch: &crate::SettingsPatch) {
+        let mut binding = self.kei_binding.lock();
+        let Some(old) = binding.as_ref() else { return };
+        if patch
+            .backend
+            .is_some_and(|backend| backend != LlmBackend::Kei)
+            || patch
+                .model
+                .as_ref()
+                .is_some_and(|model| model != &old.model)
+            || patch
+                .base_url
+                .as_ref()
+                .is_some_and(|url| url.trim_end_matches('/') != old.endpoint.trim_end_matches('/'))
+        {
+            let mut current = self.llm.config();
+            current.api_key.clear();
+            current.model_family = None;
+            current.extra_body = None;
+            self.llm.replace_config(current.with_protocol(None));
+            *binding = None;
+        }
+    }
+
+    /// Direct KEI clients may use the legacy shared file without a profile.
+    /// Only follow its rotation when the prior value was actually inherited.
+    pub fn rotate_shared_kei_key(&self, previous: &str, next: &str) {
+        for project in self.scheduler.loaded_projects() {
+            if project.outer_home != self.outer_home || std::ptr::eq(self, project.as_ref()) {
+                continue;
+            }
+            let current = project.llm.config();
+            if current.backend == LlmBackend::Kei
+                && current.model_family.is_none()
+                && current.api_key == previous
+                && current.base_url.trim_end_matches('/') == LlmBackend::Kei.default_base_url()
+            {
+                project.llm.set_api_key(next);
+            }
+        }
+    }
+
+    /// Swap the defaults used to start the next turn. Running turns have their
+    /// own frozen client, and team roles continue to resolve their own profiles.
+    pub fn refresh_kei_projects(&self, gateway: &KeiConfig) {
+        self.refresh_kei_chat(gateway);
+        for project in self.scheduler.loaded_projects() {
+            if !std::ptr::eq(self, project.as_ref()) && self.outer_home == project.outer_home {
+                project.refresh_kei_chat(gateway);
+            }
+        }
+    }
+
+    pub fn refresh_kei_chat(&self, gateway: &KeiConfig) {
+        let settings = self.settings.read();
+        let mut binding = self.kei_binding.lock();
+        let current = self.llm.config();
+        if current.backend != LlmBackend::Kei {
+            *binding = None;
+            return;
+        }
+        // A model or service changed outside KEI (TUI, direct endpoint or
+        // command-line overrides) is not permission to switch to the first profile.
+        if binding.as_ref().is_some_and(|old| {
+            old.model != current.model
+                || old.endpoint != current.base_url
+                || current.model_family != Some(old.family)
+        }) {
+            *binding = None;
+        }
+        let previous = binding.as_ref();
+        if previous.is_none()
+            && !current.api_key.is_empty()
+            && !current.model.is_empty()
+            && current.api_key
+                != crate::resolve_api_key_for_backend(&self.outer_home, LlmBackend::Kei)
+        {
+            // A direct client supplied its own credential. Even an exact
+            // model-name match does not transfer it into a shared profile.
+            return;
+        }
+        let fixed = previous.map_or(!current.model.is_empty(), |old| old.fixed)
+            || settings
+                .model
+                .as_deref()
+                .is_some_and(|name| !name.is_empty());
+        let endpoint_is_explicit = settings.base_url.is_some()
+            || (previous.is_none()
+                && current.base_url.trim_end_matches('/')
+                    != LlmBackend::Kei.default_base_url().trim_end_matches('/'));
+        let eligible = |profile: &&ModelProfileConfig| {
+            !profile.model.trim().is_empty()
+                && (!fixed || profile.model.trim() == current.model)
+                && (!endpoint_is_explicit
+                    || profile
+                        .base_url
+                        .clone()
+                        .unwrap_or_else(|| gateway.resolved_base_url())
+                        .trim_end_matches('/')
+                        == current.base_url.trim_end_matches('/'))
+        };
+        let mut candidates: Vec<_> = gateway.profiles.iter().filter(eligible).collect();
+        candidates.sort_by_key(|p| p.id != "gpt");
+        let locked =
+            previous.and_then(|old| candidates.iter().copied().find(|p| p.id == old.profile_id));
+        if fixed && previous.is_some() && locked.is_none() {
+            // A pinned binding has gone away. Keep its identity visible but
+            // do not reuse its stale key or jump to a different account.
+            self.llm.clear_api_key();
+            return;
+        }
+        let mut defaults = current.clone();
+        if previous.is_some() {
+            defaults.temperature = settings.temperature.unwrap_or(self.config.llm.temperature);
+            defaults.max_tokens = settings.max_tokens.unwrap_or(self.config.llm.max_tokens);
+            defaults.thinking = settings.thinking.unwrap_or(self.config.llm.thinking);
+        }
+        let profile = locked.or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .find(|p| p.resolve(gateway, &defaults, &self.outer_home).is_ok())
+                // Do not pin a fresh, unconfigured workspace to a broken
+                // placeholder before its first usable import arrives.
+                .or_else(|| candidates.first().copied().filter(|_| fixed))
+        });
+        let Some(profile) = profile else {
+            if previous.is_some() {
+                // The last active profile was removed. A later import can
+                // attach a new default without resurrecting this account.
+                defaults.model.clear();
+                defaults.model_family = None;
+                defaults.api_key.clear();
+                defaults.base_url = settings
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| self.config.to_llm_config(String::new()).base_url);
+                self.llm.replace_config(defaults);
+                *binding = None;
+                self.sync_model_optimization();
+            }
+            return;
+        };
+        let next = profile
+            .resolve(gateway, &defaults, &self.outer_home)
+            .unwrap_or_else(|_| {
+                let mut unavailable = defaults;
+                unavailable.model = profile.model.clone();
+                unavailable.model_family = Some(profile.family);
+                unavailable.base_url = profile
+                    .base_url
+                    .clone()
+                    .unwrap_or_else(|| gateway.resolved_base_url());
+                unavailable.api_key.clear();
+                unavailable.fallbacks.clear();
+                unavailable
+            });
+        *binding = Some(ChatBinding {
+            profile_id: profile.id.clone(),
+            model: next.model.clone(),
+            family: profile.family,
+            endpoint: next.base_url.clone(),
+            fixed,
+        });
+        let switched = current.model != next.model;
+        self.llm.replace_config(next);
+        if switched {
+            self.sync_model_optimization();
+        }
     }
 }
 

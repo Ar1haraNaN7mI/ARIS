@@ -5,7 +5,10 @@ export type ModelProfile = {
   base_url?: string; api_key_env?: string; thinking?: boolean;
   max_tokens?: number; temperature?: number; extra_body?: Record<string, unknown>;
 };
-export type KeiConfig = { base_url: string; profiles: ModelProfile[]; configured: boolean };
+export type KeiConfig = {
+  base_url: string; profiles: ModelProfile[]; configured: boolean;
+  revision?: string; effective_model?: import("./types").Bootstrap["model"];
+};
 export type TunnelMessage = {
   id: string; seq: number; from: string; to: string; text: string; at: string;
   data?: unknown;

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { KeiImport } from "./KeiImport";
+import { keiChanged, readKei, watchKei } from "./keiSync";
 import { PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import { familyLabels, type KeiConfig, type ModelFamily, type ModelProfile } from "./teamTypes";
 
-type Props = { token: string; onChanged?: () => void | Promise<void> };
+type Props = { token: string; onChanged?: (published?: KeiConfig) => void | Promise<void> };
 
 // Import can fill in an existing placeholder profile, including its private
 // credential reference. Replay just the user's changed fields on top of it.
@@ -43,7 +44,7 @@ function KeiPanel({ token, onChanged }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const stored = useRef<KeiConfig | undefined>(undefined);
-  const generation = useRef(0);
+  const deferred = useRef<KeiConfig | undefined>(undefined);
   const mutation = useRef<AbortController | null>(null);
   const locked = busy || importActive;
 
@@ -53,22 +54,25 @@ function KeiPanel({ token, onChanged }: Props) {
   }
 
   async function read(signal: AbortSignal, imported?: string) {
-    const revision = ++generation.current;
-    const loaded = await rpc<KeiConfig>(token, "kei/config", {}, signal);
-    if (signal.aborted || revision !== generation.current) return;
-    apply(loaded);
+    const loaded = await readKei(token);
+    if (signal.aborted || !loaded) return;
     if (imported) {
       setModels([]);
       setError("");
       setNotice(imported);
     }
-    await onChanged?.();
+    await onChanged?.(loaded);
   }
 
   useEffect(() => {
     const controller = new AbortController();
+    const stop = watchKei(token, next => {
+      if (mutation.current) { deferred.current = next; return; }
+      apply(next);
+      setModels([]);
+    });
     void read(controller.signal).catch(e => { if (!controller.signal.aborted) setError(errorText(e)); });
-    return () => { controller.abort(); mutation.current?.abort(); };
+    return () => { stop(); controller.abort(); mutation.current?.abort(); };
   }, [token]);
 
   async function perform(action: (signal: AbortSignal) => Promise<void>) {
@@ -78,12 +82,24 @@ function KeiPanel({ token, onChanged }: Props) {
     setBusy(true); setError(""); setNotice("");
     try {
       await action(controller.signal);
-      if (!controller.signal.aborted) await onChanged?.();
+      if (!controller.signal.aborted) await onChanged?.(stored.current);
     } catch (e) {
-      if (!controller.signal.aborted) setError(errorText(e));
+      if (!controller.signal.aborted) {
+        setError(errorText(e));
+        // The server may have rejected a stale revision. Rebase only the
+        // changed controls; keep the user's key draft out of the snapshot.
+        void readKei(token, true).catch(() => {});
+      }
     } finally {
       mutation.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) {
+        if (deferred.current && deferred.current !== stored.current) {
+          apply(deferred.current);
+          setModels([]);
+        }
+        deferred.current = undefined;
+        setBusy(false);
+      }
     }
   }
   function patchProfile(index: number, patch: Partial<ModelProfile>) {
@@ -100,15 +116,19 @@ function KeiPanel({ token, onChanged }: Props) {
     {!config ? <p className="subtle">正在读取连接配置…</p> : <>
       <label className="aris-field">API Base URL<input value={config.base_url} placeholder="https://your-gateway.example/v1" onChange={(e) => setConfig({ ...config, base_url: e.target.value })} /></label>
       <div className="kei-key-row"><label className="aris-field">API Key <small>{config.configured ? "已配置 · 不显示已保存密钥" : "尚未配置"}</small><input type="password" autoComplete="new-password" value={key} placeholder="输入新密钥" onChange={(e) => setKey(e.target.value)} /></label><button className="outline-button" disabled={locked || !key.trim()} onClick={() => void perform(async signal => {
-        await rpc(token, "kei/credential", { api_key: key }, signal);
+        const saved = await rpc<KeiConfig>(token, "kei/credential", { api_key: key, revision: config.revision }, signal);
         if (signal.aborted) return;
+        keiChanged(token, saved);
+        apply(saved);
         setKey(current => current === key ? "" : current);
-        setConfig((c) => c && { ...c, configured: true }); setNotice("密钥已保存。");
+        setModels([]);
+        setNotice("密钥已保存。");
       })}>保存密钥</button></div>
       <div className="aris-split-heading"><h3>模型档案 <span>{config.profiles.length}</span></h3><button className="outline-button" disabled={locked} onClick={() => void perform(async signal => {
         // Save the endpoint first so discovery uses precisely the visible gateway.
-        const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles }, signal);
+        const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles, revision: config.revision }, signal);
         if (signal.aborted) return;
+        keiChanged(token, saved);
         apply(saved, config);
         const result = await rpc<{ models: { id: string }[] }>(token, "kei/models", {}, signal);
         if (signal.aborted) return;
@@ -129,8 +149,9 @@ function KeiPanel({ token, onChanged }: Props) {
       </fieldset>)}</div>
       <div className="inline-actions"><button className="outline-button" onClick={() => setConfig({ ...config, profiles: [...config.profiles, { id: `model-${crypto.randomUUID().slice(0, 8)}`, name: "新模型", family: "gpt", model: "" }] })}><PlusIcon />添加模型</button>
       <button className="solid-button" disabled={locked || !config.base_url.trim() || config.profiles.some((p) => !p.name.trim())} onClick={() => void perform(async signal => {
-        const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles }, signal);
+        const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles, revision: config.revision }, signal);
         if (signal.aborted) return;
+        keiChanged(token, saved);
         apply(saved, config);
         setNotice("网关与模型档案已保存。");
       })}>{busy ? "正在处理…" : "保存配置"}</button></div>

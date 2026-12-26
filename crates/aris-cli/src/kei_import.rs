@@ -1,7 +1,7 @@
 //! Browser-mediated KEI import. Only an expiring authorization code crosses the URL.
 use anyhow::{ensure, Context, Result};
 use aris_core::{
-    kei::{load_kei_config, save_kei_config, ModelFamily, ModelProfileConfig},
+    kei::{load_kei_config, ModelFamily, ModelProfileConfig},
     Runtime,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -368,12 +368,10 @@ fn save_bundle(runtime: &Runtime, pending: &Pending, bundle: ImportBundle) -> Re
             && bundle.api_key.len() <= 4096,
         "Invalid imported API key"
     );
+    let _guard = crate::team_service::KEI_WRITE.lock();
     let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
     config.base_url = bundle.base_url.clone();
-    let credential_name = format!(
-        "ARIS_KEY_{}",
-        uuid::Uuid::new_v4().simple().to_string().to_uppercase()
-    );
+    let credential_name = crate::team_service::new_credential_name();
     config.api_key_env = credential_name.clone();
     let count = bundle.models.len();
     for model in bundle.models {
@@ -390,39 +388,14 @@ fn save_bundle(runtime: &Runtime, pending: &Pending, bundle: ImportBundle) -> Re
             &credential_name,
         );
     }
-    config.validate()?;
-    aris_core::credentials::save_named_api_key(
-        &runtime.outer_home,
-        &credential_name,
-        &bundle.api_key,
-    )?;
-    // A manually bound shortcut can refer to a credential that is unavailable
-    // on this machine. Leave it intact and activate a usable imported profile.
-    let defaults = runtime.llm.config();
-    let resolved = config
-        .profiles
-        .iter()
-        .find(|p| p.id == "gpt" && !p.model.is_empty())
-        .or_else(|| config.profiles.iter().find(|p| !p.model.is_empty()))
-        .and_then(|p| p.resolve(&config, &defaults, &runtime.outer_home).ok())
-        .or_else(|| {
-            config
-                .profiles
-                .iter()
-                .filter(|p| p.api_key_env.as_deref() == Some(credential_name.as_str()))
-                .find_map(|p| p.resolve(&config, &defaults, &runtime.outer_home).ok())
-        })
-        .context("No usable KEI model was imported")?;
-    // Publish only after local validation, before changing the live client.
-    save_kei_config(&runtime.outer_home, &config)?;
-    runtime.llm.replace_config(resolved);
+    crate::team_service::publish_kei(runtime, &config, Some(&bundle.api_key))?;
     Ok(count)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aris_core::AppConfig;
+    use aris_core::{kei::save_kei_config, AppConfig};
     use aris_llm::DeepSeekClient;
     use aris_tools::ToolRegistry;
     use std::sync::Arc;
@@ -579,12 +552,23 @@ mod tests {
     async fn reimport_rotates_the_automatic_alias_and_keeps_both_sets_of_tuning() {
         let root = tempfile::tempdir().unwrap();
         let rt = project(&root, "first", None);
+        let sibling = project(&root, "second", Some(&rt));
+        let local = project(&root, "local", Some(&rt));
+        local.llm.set_backend(aris_llm::LlmBackend::Ollama);
+        local.llm.set_model("local-model");
+        local.llm.set_api_key("local-credential");
+        rt.start_scheduler();
+        sibling.start_scheduler();
+        local.start_scheduler();
         let import = || {
             let first = start(&rt).unwrap();
             Exchange::claim(&rt, first["import_id"].as_str().unwrap()).unwrap()
         };
         let old = import();
         old.finish(&rt, Ok(bundle(&old))).unwrap();
+        let active_turn = sibling.llm.config();
+        assert_eq!(active_turn.model, "offline-model");
+        assert_eq!(active_turn.protocol, aris_llm::LlmProtocol::Responses);
         let mut config = load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
         for p in config
             .profiles
@@ -609,6 +593,14 @@ mod tests {
         assert_ne!(after.api_key_env, config.api_key_env);
         assert_eq!(after.profiles.len(), config.profiles.len());
         assert_eq!(rt.llm.config().api_key, "rotated-offline-key");
+        assert_eq!(active_turn.api_key, "offline-test-key");
+        assert_eq!(sibling.llm.config().api_key, "rotated-offline-key");
+        assert_eq!(
+            sibling.llm.config().protocol,
+            aris_llm::LlmProtocol::ChatCompletions
+        );
+        assert_eq!(local.llm.config().model, "local-model");
+        assert_eq!(local.llm.config().api_key, "local-credential");
         let imported: Vec<_> = after
             .profiles
             .iter()
@@ -622,6 +614,192 @@ mod tests {
             expected.vision = true;
             assert_eq!(json!(p), json!(expected));
         }
+    }
+
+    async fn kei(rt: &Arc<Runtime>, method: &str, params: Value) -> Result<Value> {
+        crate::team_service::dispatch(rt.clone(), method, &params)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shared_settings_and_key_rotation_refresh_chat_and_reject_stale_updates() {
+        let root = tempfile::tempdir().unwrap();
+        let a = project(&root, "first", None);
+        let b = project(&root, "second", Some(&a));
+        a.start_scheduler();
+        b.start_scheduler();
+        let key = kei(&a, "kei/credential", json!({"api_key":"offline-a"}))
+            .await
+            .unwrap();
+        let first = kei(
+            &a,
+            "kei/update",
+            json!({
+                "revision":key["revision"],
+                "profiles":[{"id":"gpt","family":"gpt","model":"first","protocol":"responses",
+                    "extra_body":{"private":"server-only-value"},"instructions":"server-only-text"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(first["revision"].is_string());
+        assert_ne!(key["revision"], first["revision"]);
+        assert!(!first.to_string().contains("offline-a"));
+        assert!(!first.to_string().contains("server-only"));
+        assert_eq!(first["effective_model"]["name"], "first");
+        assert_eq!(first["effective_model"]["ready"], true);
+        assert_eq!(b.llm.config().api_key, "offline-a");
+        assert_eq!(b.llm.config().model, "first");
+        assert_eq!(
+            crate::team_service::kei_status(&b).unwrap()["revision"],
+            first["revision"]
+        );
+
+        let mut profiles = first["profiles"].clone();
+        profiles[0]["model"] = json!("second");
+        let next = kei(
+            &b,
+            "kei/update",
+            json!({"revision":first["revision"],"profiles":profiles}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(a.llm.config().model, "second");
+        let private = load_kei_config(&a.outer_home, &a.config.kei)
+            .unwrap()
+            .profile("gpt")
+            .unwrap();
+        assert_eq!(private.instructions, "server-only-text");
+        assert_eq!(private.extra_body.unwrap()["private"], "server-only-value");
+        let rotated = kei(
+            &b,
+            "kei/credential",
+            json!({"api_key":"offline-b","revision":next["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(rotated["revision"], next["revision"]);
+        assert_eq!(a.llm.config().api_key, "offline-b");
+        assert!(!rotated.to_string().contains("offline-b"));
+        assert!(kei(
+            &a,
+            "kei/update",
+            json!({"profiles":[],"revision":next["revision"]})
+        )
+        .await
+        .is_err());
+        assert!(kei(&a, "kei/credential", json!({"api_key":"invalid\nkey"}))
+            .await
+            .is_err());
+        assert!(kei(
+            &a,
+            "kei/update",
+            json!({"base_url":"https://user:secret@invalid.test/v1"})
+        )
+        .await
+        .is_err());
+        assert_eq!(a.llm.config().api_key, "offline-b");
+        assert_eq!(
+            crate::team_service::kei_status(&a).unwrap()["revision"],
+            rotated["revision"]
+        );
+
+        // Missing named references must not silently use an unrelated global key.
+        std::fs::write(
+            a.outer_home.join("credentials.env"),
+            "KEI_API_KEY=unrelated\n",
+        )
+        .unwrap();
+        let config = load_kei_config(&a.outer_home, &a.config.kei).unwrap();
+        std::fs::remove_file(a.outer_home.join("credentials.d").join(&config.api_key_env)).unwrap();
+        let missing = crate::team_service::kei_status(&a).unwrap();
+        assert_ne!(missing["revision"], rotated["revision"]);
+        assert_eq!(missing["configured"], false);
+        assert_eq!(missing["effective_model"]["ready"], false);
+        assert!(a.llm.config().api_key.is_empty());
+        assert_eq!(a.llm.config().model, "second");
+    }
+
+    #[tokio::test]
+    async fn pinned_chat_preserves_the_selected_profile_and_its_own_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let a = project(&root, "first", None);
+        let b = project(&root, "second", Some(&a));
+        a.start_scheduler();
+        b.start_scheduler();
+        b.llm.set_model("pinned");
+        let name = crate::team_service::new_credential_name();
+        aris_core::credentials::save_named_api_key(&a.outer_home, &name, "private-key").unwrap();
+        kei(&a, "kei/credential", json!({"api_key":"default-key"}))
+            .await
+            .unwrap();
+        let profiles = json!([
+            {"id":"gpt","family":"gpt","model":"default"},
+            {"id":"mine","family":"gemini","model":"pinned","api_key_env":name,
+             "base_url":"https://personal.invalid/v1"}
+        ]);
+        kei(&a, "kei/update", json!({"profiles":profiles}))
+            .await
+            .unwrap();
+        assert_eq!(a.llm.config().model, "default");
+        assert_eq!(b.llm.config().model, "pinned");
+        assert_eq!(b.llm.config().api_key, "private-key");
+        kei(&a, "kei/credential", json!({"api_key":"next-default"}))
+            .await
+            .unwrap();
+        assert_eq!(a.llm.config().api_key, "next-default");
+        assert_eq!(b.llm.config().api_key, "private-key");
+        // Another account offers the same upstream model ID. Do not take it.
+        kei(
+            &a,
+            "kei/update",
+            json!({"profiles":[profiles[0],
+            {"id":"other","family":"gemini","model":"pinned"}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(b.llm.config().model, "pinned");
+        assert!(!b.llm.is_ready());
+        kei(&a, "kei/update", json!({"profiles":profiles}))
+            .await
+            .unwrap();
+        assert_eq!(b.llm.config().api_key, "private-key");
+    }
+
+    #[tokio::test]
+    async fn switching_services_drops_imported_secrets_and_keeps_direct_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let a = project(&root, "first", None);
+        let b = project(&root, "second", Some(&a));
+        let c = project(&root, "third", Some(&a));
+        a.start_scheduler();
+        b.start_scheduler();
+        c.start_scheduler();
+        c.llm.set_model("offline-model");
+        c.llm.set_api_key("independent-key");
+        a.rotate_shared_kei_key("", "shared-key");
+        assert_eq!(b.llm.config().api_key, "shared-key");
+        assert_eq!(c.llm.config().api_key, "independent-key");
+        a.rotate_shared_kei_key("shared-key", "");
+
+        let first = start(&a).unwrap();
+        let claim = Exchange::claim(&a, first["import_id"].as_str().unwrap()).unwrap();
+        claim.finish(&a, Ok(bundle(&claim))).unwrap();
+        assert_eq!(b.llm.config().api_key, "offline-test-key");
+        assert_eq!(c.llm.config().api_key, "independent-key");
+        let params = json!({"backend":"ollama","base_url":"http://127.0.0.1:11434/v1",
+            "model":"local-model","temperature":0.4,"max_tokens":2048,"thinking":false});
+        crate::model_service::dispatch(&a, "model/update", &params)
+            .await
+            .unwrap()
+            .unwrap();
+        for rt in [&a, &b] {
+            assert!(rt.llm.config().api_key.is_empty());
+            assert!(rt.llm.config().model_family.is_none());
+            assert_eq!(rt.llm.config().model, "local-model");
+        }
+        assert_eq!(c.llm.config().api_key, "independent-key");
     }
 
     #[test]

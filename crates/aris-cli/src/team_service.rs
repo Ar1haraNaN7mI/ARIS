@@ -5,7 +5,12 @@ use aris_core::{
     Runtime,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+// An import, an editor save and a credential rotation share the same local
+// configuration file. Serialize the read/compare/write step, never HTTP.
+pub(crate) static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
     value
@@ -125,43 +130,60 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             json!({"accepted":true,"team":runtime.teams.start(runtime.clone(),id)?})
         }
         "kei/config" => kei_status(&runtime)?,
-        "kei/update" => {
+        "kei/update" | "kei/credential" => {
+            let _guard = KEI_WRITE.lock();
             let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-            if let Some(url) = params.get("base_url") {
-                config.base_url = url
-                    .as_str()
-                    .context("base_url must be a string")?
-                    .to_owned();
+            if let Some(revision) = params.get("revision") {
+                anyhow::ensure!(
+                    revision.as_str() == Some(config_revision(&runtime, &config)?.as_str()),
+                    "KEI 配置已被其他窗口更新，请刷新后重试"
+                );
             }
-            if let Some(profiles) = params.get("profiles") {
-                config.profiles = serde_json::from_value(profiles.clone())?;
-            }
-            save_kei_config(&runtime.outer_home, &config)?;
-            if let Some(profile) = config
-                .profiles
-                .iter()
-                .find(|p| p.id == "gpt" && !p.model.is_empty())
-                .or_else(|| config.profiles.iter().find(|p| !p.model.is_empty()))
-            {
-                if let Ok(resolved) =
-                    profile.resolve(&config, &runtime.llm.config(), &runtime.outer_home)
-                {
-                    runtime.llm.replace_config(resolved);
+            if method == "kei/credential" {
+                config.api_key_env = new_credential_name();
+                publish_kei(&runtime, &config, Some(string(params, "api_key")?))?;
+            } else {
+                if let Some(url) = params.get("base_url") {
+                    config.base_url = url
+                        .as_str()
+                        .context("base_url must be a string")?
+                        .to_owned();
+                    aris_core::kei::validate_gateway_url(&config.base_url)?;
                 }
+                if let Some(profiles) = params.get("profiles") {
+                    // Keep private server-only fields when the settings form
+                    // round-trips the public subset of an existing profile.
+                    let mut next: Vec<aris_core::kei::ModelProfileConfig> =
+                        serde_json::from_value(profiles.clone())?;
+                    for (raw, p) in profiles
+                        .as_array()
+                        .context("profiles must be an array")?
+                        .iter()
+                        .zip(&mut next)
+                    {
+                        if let Some(old) = config.profiles.iter().find(|old| old.id == p.id) {
+                            if raw.get("extra_body").is_none() {
+                                p.extra_body = old.extra_body.clone();
+                            }
+                            if raw.get("instructions").is_none() {
+                                p.instructions = old.instructions.clone();
+                            }
+                        }
+                    }
+                    config.profiles = next;
+                }
+                publish_kei(&runtime, &config, None)?;
             }
-            kei_status(&runtime)?
-        }
-        "kei/credential" => {
-            aris_core::save_api_key(&runtime.outer_home, string(params, "api_key")?)?;
-            let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-            config.api_key_env = "KEI_API_KEY".into();
-            save_kei_config(&runtime.outer_home, &config)?;
-            kei_status(&runtime)?
+            config_snapshot(&runtime, &config)?
         }
         "kei/models" => {
             let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-            let key = kei_key(&runtime, &config)?;
-            let base = config.base_url.trim_end_matches('/');
+            let key = config
+                .key(&runtime.outer_home)
+                .context("请先配置 KEI API 密钥")?;
+            let resolved = config.resolved_base_url();
+            aris_core::kei::validate_gateway_url(&resolved)?;
+            let base = aris_core::kei::api_root(&resolved);
             let url = if base.ends_with("/v1") {
                 format!("{base}/models")
             } else {
@@ -190,24 +212,103 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
         _ => anyhow::bail!("unknown ARIS method: {method}"),
     })
 }
-fn kei_key(runtime: &Runtime, config: &KeiConfig) -> Result<String> {
-    std::env::var(&config.api_key_env)
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .or_else(|| {
-            aris_core::credentials::load_named_api_key(&runtime.outer_home, &config.api_key_env)
-        })
-        .or_else(|| {
-            std::env::var("ARIS_API_KEY")
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-        })
-        .or_else(|| aris_core::load_api_key(&runtime.outer_home))
-        .context("Set KEI_API_KEY or save an API key in ARIS model settings")
-}
-pub fn kei_status(runtime: &Runtime) -> Result<Value> {
-    let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-    Ok(
-        json!({"base_url":config.base_url,"profiles":config.profiles,"configured":kei_key(runtime,&config).is_ok()}),
+
+pub(crate) fn new_credential_name() -> String {
+    format!(
+        "ARIS_KEY_{}",
+        uuid::Uuid::new_v4().simple().to_string().to_uppercase()
     )
+}
+
+// Called with KEI_WRITE held. Stage each new credential under a fresh name,
+// then publish a single atomic document. Existing references remain usable.
+pub(crate) fn publish_kei(runtime: &Runtime, config: &KeiConfig, key: Option<&str>) -> Result<()> {
+    config.validate()?;
+    if let Some(value) = key {
+        aris_core::credentials::save_named_api_key(
+            &runtime.outer_home,
+            &config.api_key_env,
+            value,
+        )?;
+    }
+    if let Err(err) = save_kei_config(&runtime.outer_home, config) {
+        if key.is_some() {
+            let _ = std::fs::remove_file(
+                runtime
+                    .outer_home
+                    .join("credentials.d")
+                    .join(&config.api_key_env),
+            );
+        }
+        return Err(err);
+    }
+    runtime.refresh_kei_projects(config);
+    Ok(())
+}
+
+fn public_profiles(config: &KeiConfig) -> Result<Value> {
+    let mut profiles = serde_json::to_value(&config.profiles)?;
+    if let Some(rows) = profiles.as_array_mut() {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            row.remove("extra_body");
+            row.remove("instructions");
+        }
+    }
+    Ok(profiles)
+}
+
+fn config_revision(runtime: &Runtime, config: &KeiConfig) -> Result<String> {
+    // The token covers public settings and file change stamps, never key
+    // material or a digest of the secret. New keys have fresh references.
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(
+        &config.base_url,
+        &config.api_key_env,
+        public_profiles(config)?,
+    ))?);
+    let refs: std::collections::BTreeSet<_> = config
+        .profiles
+        .iter()
+        .filter_map(|p| p.api_key_env.as_deref())
+        .chain(std::iter::once(config.api_key_env.as_str()))
+        .collect();
+    let files = refs.into_iter().filter_map(|name| {
+        if name == "KEI_API_KEY" {
+            Some(aris_core::credentials::credentials_path(
+                &runtime.outer_home,
+            ))
+        } else if name.starts_with("ARIS_KEY_") {
+            Some(runtime.outer_home.join("credentials.d").join(name))
+        } else {
+            None
+        }
+    });
+    for path in files.chain(std::iter::once(runtime.outer_home.join("kei.json"))) {
+        let stamp = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|t| t.as_nanos())
+            .unwrap_or_default();
+        digest.update(stamp.to_le_bytes());
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
+fn config_snapshot(runtime: &Runtime, config: &KeiConfig) -> Result<Value> {
+    let model = runtime.llm.config();
+    Ok(
+        json!({"base_url":config.base_url,"profiles":public_profiles(config)?,
+        "configured":config.key(&runtime.outer_home).is_some(),
+        "revision":config_revision(runtime,config)?,
+        "effective_model":{"name":model.model,"backend":model.backend.label(),
+        "ready":runtime.llm.is_ready(),"local":model.backend.is_local()}}),
+    )
+}
+
+pub fn kei_status(runtime: &Runtime) -> Result<Value> {
+    let _guard = KEI_WRITE.lock();
+    let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
+    runtime.refresh_kei_chat(&config);
+    config_snapshot(runtime, &config)
 }
