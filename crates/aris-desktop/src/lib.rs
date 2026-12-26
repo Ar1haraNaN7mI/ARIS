@@ -9,6 +9,16 @@ use std::time::Duration;
 #[cfg(any(windows, test))]
 use url::Url;
 
+#[cfg(windows)]
+mod project_folder;
+#[cfg(windows)]
+pub use project_folder::pick_project_folder;
+
+#[cfg(not(windows))]
+pub fn pick_project_folder(_initial: Option<&std::path::Path>) -> Result<Option<PathBuf>> {
+    anyhow::bail!("当前系统请直接输入项目文件夹的完整路径。")
+}
+
 pub struct DesktopOptions {
     pub instance_key: String,
     pub url: String,

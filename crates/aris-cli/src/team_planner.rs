@@ -828,6 +828,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         // not create abandoned controller sessions for an existing team.
         runtime.sessions.create()
     };
+    runtime.check_chat_workspace(&admin_session)?;
     let request_id = uuid::Uuid::new_v4().to_string();
     let session_id = admin_session.read().id.clone();
     let scientific_workflow = team.scientific_goal()
@@ -881,7 +882,9 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     {
         let mut s = admin_session.write();
         s.name = Some(format!("{} / ARIS", team.name));
-        s.cwd = Some(runtime.workspace_root.to_string_lossy().into());
+        if s.cwd.as_deref().is_none_or(|p| !Path::new(p).is_absolute()) {
+            s.cwd = Some(runtime.workspace_root.to_string_lossy().into());
+        }
         s.append(SessionEvent::TurnStart {
             id: turn_id.clone(),
             at: chrono::Utc::now(),

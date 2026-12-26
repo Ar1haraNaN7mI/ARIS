@@ -26,6 +26,14 @@ export function rememberConversation(project?: string, team?: string, agent = "o
   if (project) store(key(project, "last"), team ? JSON.stringify({ team, agent }) : "");
 }
 
+export function lastChat(project?: string) {
+  return (project && stored(key(project, "independent"))) || undefined;
+}
+
+export function rememberChat(project: string, id?: string) {
+  store(key(project, "independent"), id || "");
+}
+
 export function composerDraftKey(project?: string, team = "", agent = "") {
   return project ? key(project, "draft", team, agent) : undefined;
 }

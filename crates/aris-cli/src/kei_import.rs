@@ -127,6 +127,20 @@ struct ImportBundle {
     models: Vec<ImportedModel>,
 }
 
+pub fn pending_for(runtime: &Runtime, raw_path: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{raw_path}")) else {
+        return false;
+    };
+    states()
+        .lock()
+        .get(&key(runtime))
+        .and_then(|entry| entry.pending.as_ref())
+        .is_some_and(|pending| {
+            url.query_pairs()
+                .any(|(k, v)| k == "state" && v == pending.state)
+        })
+}
+
 pub async fn callback(runtime: &Runtime, raw_path: &str) -> Result<usize> {
     let parsed = reqwest::Url::parse(&format!("http://127.0.0.1{raw_path}"))?;
     let query: HashMap<_, _> = parsed.query_pairs().into_owned().collect();

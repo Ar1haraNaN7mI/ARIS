@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,8 +61,8 @@ pub struct LearnState {
 
 pub struct LearnStore {
     path: PathBuf,
-    state: RwLock<LearnState>,
-    dirty: AtomicBool,
+    state: Arc<RwLock<LearnState>>,
+    dirty: Arc<AtomicBool>,
     retrieval_enabled: AtomicBool,
     generation_enabled: AtomicBool,
 }
@@ -82,10 +83,22 @@ impl LearnStore {
         }
         Self {
             path,
-            state: RwLock::new(state),
-            dirty: AtomicBool::new(false),
+            state: Arc::new(RwLock::new(state)),
+            dirty: Arc::new(AtomicBool::new(false)),
             retrieval_enabled: AtomicBool::new(true),
             generation_enabled: AtomicBool::new(true),
+        }
+    }
+
+    /// Share the durable memory and its write lock. The project's own config
+    /// gates recall and recording without changing other projects' switches.
+    pub(crate) fn project_view(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            state: self.state.clone(),
+            dirty: self.dirty.clone(),
+            retrieval_enabled: AtomicBool::new(false),
+            generation_enabled: AtomicBool::new(false),
         }
     }
 

@@ -216,6 +216,7 @@ dependencies = [
  "serde_json",
  "tao",
  "url",
+ "windows",
  "wry",
 ]
 

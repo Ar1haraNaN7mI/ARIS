@@ -94,7 +94,7 @@ it("keeps a simple answer as one normal admin conversation without subroles", as
   const view = render(<TeamWorkspace onChat={vi.fn()} />);
   fireEvent.click(view.container.querySelector(".lp-group-heading")!);
   expect(view.container.querySelectorAll(".lp-session-row")).toHaveLength(0);
-  expect(screen.queryByText(/个子任务/)).toBeNull(); expect(screen.getByText("Direct answer")).toBeTruthy();
+  expect(screen.queryByText(/个子任务/)).toBeNull(); expect(await screen.findByText("Direct answer")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("发送给ARIS"), { target: { value: "Continue" } });
   fireEvent.keyDown(screen.getByLabelText("发送给ARIS"), { key: "Enter" });
   await waitFor(() => expect(mocks.admin).toHaveBeenCalledWith("Continue", "t", undefined));

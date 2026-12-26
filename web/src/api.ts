@@ -62,8 +62,12 @@ async function startupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
     signal?.removeEventListener("abort", cancel);
   }
 }
-export const bootstrap = (signal?: AbortSignal) =>
-  startupRead<Bootstrap>("/api/harness/bootstrap", signal);
+export async function bootstrap(signal?: AbortSignal, workspace?: string) {
+  const root = await startupRead<Bootstrap>("/api/harness/bootstrap", signal);
+  return workspace && workspace !== root.workspace
+    ? rpc<Bootstrap>(root.token, "projects/open", { path: workspace }, signal)
+    : root;
+}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 

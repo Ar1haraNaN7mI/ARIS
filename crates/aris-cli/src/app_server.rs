@@ -27,9 +27,8 @@ const MAX_INFLIGHT_RPC: usize = 64;
 type SessionTurnKeys = std::collections::HashSet<(usize, String)>;
 static SESSION_TURNS: OnceLock<parking_lot::Mutex<SessionTurnKeys>> = OnceLock::new();
 
-/// Reserve a session before returning an accepted response. Retaining the Arc
-/// makes the runtime address unique for the entire lease, including task errors
-/// and cancellation. No parking_lot guard is held across an await.
+/// Project runtimes share a task store. Key the lease by that shared store so
+/// a second view of the same session cannot start a concurrent turn.
 pub(crate) struct SessionTurnGuard {
     runtime: Arc<Runtime>,
     session_id: String,
@@ -40,7 +39,7 @@ impl SessionTurnGuard {
         runtime: &Arc<Runtime>,
         session_id: &str,
     ) -> std::result::Result<Self, RpcFailure> {
-        let key = (Arc::as_ptr(runtime) as usize, session_id.to_owned());
+        let key = (Arc::as_ptr(&runtime.tasks) as usize, session_id.to_owned());
         if !SESSION_TURNS
             .get_or_init(Default::default)
             .lock()
@@ -61,10 +60,10 @@ impl SessionTurnGuard {
 
 impl Drop for SessionTurnGuard {
     fn drop(&mut self) {
-        SESSION_TURNS
-            .get_or_init(Default::default)
-            .lock()
-            .remove(&(Arc::as_ptr(&self.runtime) as usize, self.session_id.clone()));
+        SESSION_TURNS.get_or_init(Default::default).lock().remove(&(
+            Arc::as_ptr(&self.runtime.tasks) as usize,
+            self.session_id.clone(),
+        ));
     }
 }
 
@@ -334,7 +333,7 @@ pub(crate) async fn dispatch_http(runtime: Arc<Runtime>, method: &str, params: V
     if !params.is_null() && !params.is_object() {
         return json!({"error":{"code":-32602,"message":"params must be an object"}});
     }
-    match handle_request(runtime, method, params).await {
+    match handle_scoped_request(runtime, method, params, true).await {
         Ok(mut result) => {
             // Endpoint URLs can contain embedded credentials; the browser needs
             // model readiness, not connection secrets or fallback URLs.
@@ -446,6 +445,16 @@ async fn handle_request(
     method: &str,
     params: Value,
 ) -> std::result::Result<Value, RpcFailure> {
+    // Existing stdio/TCP clients monitor all tasks and events under this home.
+    handle_scoped_request(runtime, method, params, false).await
+}
+
+async fn handle_scoped_request(
+    runtime: Arc<Runtime>,
+    method: &str,
+    params: Value,
+    project_only: bool,
+) -> std::result::Result<Value, RpcFailure> {
     if let Some(result) = crate::model_service::dispatch(&runtime, method, &params).await {
         return result;
     }
@@ -522,6 +531,12 @@ async fn handle_request(
         "sessions/get" => {
             let id = required_string(&params, "id")?;
             let session = resolve_session(&runtime, &id)?;
+            let session_id = session.read().id.clone();
+            if project_only && !runtime.session_id_in_project(&session_id) {
+                return Err(RpcFailure::invalid_params(
+                    "session not found in this project",
+                ));
+            }
             Ok(session_result(
                 &runtime,
                 &session,
@@ -582,12 +597,13 @@ async fn handle_request(
                 .filter(|task| {
                     all || !matches!(task.state, TaskState::Completed | TaskState::Cancelled)
                 })
+                .filter(|task| !project_only || runtime.task_in_project(task))
                 .collect();
             Ok(json!({"tasks": tasks}))
         }
         "tasks/get" => {
             let id = required_string(&params, "id")?;
-            let task = resolve_task(&runtime, &id)?;
+            let task = resolve_task(&runtime, &id, project_only)?;
             let runs: Vec<_> = runtime
                 .tasks
                 .runs()
@@ -604,7 +620,7 @@ async fn handle_request(
             let wait = optional_bool(&params, "wait")?.unwrap_or(false);
             let agent = turn_agent(&runtime, &params)?;
             let id = required_string(&params, "id")?;
-            let task = resolve_task(&runtime, &id)?;
+            let task = resolve_task(&runtime, &id, project_only)?;
             if let Some(owner) = &task.owner {
                 return Err(RpcFailure::invalid_params(format!(
                     "Continue this subagent with teams/message (id={}, agent_id={}, cascade=false)",
@@ -677,7 +693,7 @@ async fn handle_request(
         }
         "tasks/verify" => {
             let id = required_string(&params, "id")?;
-            let task = resolve_task(&runtime, &id)?;
+            let task = resolve_task(&runtime, &id, project_only)?;
             let clear = optional_bool(&params, "clear")?.unwrap_or(false);
             let criterion = params.get("criterion").and_then(Value::as_str);
             if !clear
@@ -716,7 +732,7 @@ async fn handle_request(
         }
         "tasks/pause" => {
             let id = required_string(&params, "id")?;
-            let task = resolve_task(&runtime, &id)?;
+            let task = resolve_task(&runtime, &id, project_only)?;
             if matches!(
                 task.state,
                 TaskState::Queued
@@ -736,7 +752,7 @@ async fn handle_request(
         }
         "tasks/cancel" => {
             let id = required_string(&params, "id")?;
-            let task = resolve_task(&runtime, &id)?;
+            let task = resolve_task(&runtime, &id, project_only)?;
             let updated = if matches!(task.state, TaskState::Completed | TaskState::Cancelled) {
                 task
             } else {
@@ -749,11 +765,7 @@ async fn handle_request(
         "events/read_after" => {
             let sequence = optional_u64(&params, "sequence")?.unwrap_or(0);
             let limit = event_limit(&params)?;
-            let (events, latest_sequence) = read_event_batch(&runtime, sequence, limit)?;
-            Ok(json!({
-                "events": events,
-                "latest_sequence": latest_sequence,
-            }))
+            wait_for_events(&runtime, sequence, limit, None, project_only).await
         }
         "events/wait" => {
             let sequence = optional_u64(&params, "sequence")?.unwrap_or(0);
@@ -761,15 +773,39 @@ async fn handle_request(
             let timeout_ms = optional_u64(&params, "timeout_ms")?
                 .unwrap_or(30_000)
                 .min(120_000);
-            wait_for_events(&runtime, sequence, limit, timeout_ms).await
+            wait_for_events(&runtime, sequence, limit, Some(timeout_ms), project_only).await
         }
-        "approvals/list" => Ok(json!({"approvals": runtime.approvals.pending()})),
+        "approvals/list" => {
+            let mut pending = runtime.approvals.pending();
+            if project_only {
+                pending.retain(|approval| {
+                    in_project(
+                        &runtime,
+                        approval.task_id.as_deref(),
+                        approval.run_id.as_deref(),
+                    )
+                });
+            }
+            Ok(json!({"approvals": pending}))
+        }
         "approvals/resolve" => {
             let request_id = required_string(&params, "request_id")?;
             let allow = params
                 .get("allow")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| RpcFailure::invalid_params("allow must be boolean"))?;
+            if project_only
+                && !runtime.approvals.pending().iter().any(|approval| {
+                    approval.request_id == request_id
+                        && in_project(
+                            &runtime,
+                            approval.task_id.as_deref(),
+                            approval.run_id.as_deref(),
+                        )
+                })
+            {
+                return Err(RpcFailure::invalid_params("approval request not found"));
+            }
             if !runtime.resolve_approval_request(&request_id, allow) {
                 return Err(RpcFailure::invalid_params("approval request not found"));
             }
@@ -877,29 +913,58 @@ async fn handle_request(
         }
         "agent/turn" => {
             let agent = turn_agent(&runtime, &params)?;
-            require_api_key(&runtime)?;
             let wait = optional_bool(&params, "wait")?.unwrap_or(false);
             let prompt = required_string(&params, "prompt")?;
             let task_id = params
                 .get("task_id")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            if task_id
-                .as_deref()
-                .and_then(|id| runtime.tasks.task(id))
+            let requested_task = task_id.as_deref().and_then(|id| runtime.tasks.task(id));
+            if project_only
+                && task_id.is_some()
+                && !requested_task
+                    .as_ref()
+                    .is_some_and(|task| runtime.task_in_project(task))
+            {
+                return Err(RpcFailure::invalid_params("task not found in this project"));
+            }
+            if requested_task
+                .as_ref()
                 .is_some_and(|task| task.owner.is_some())
             {
                 return Err(RpcFailure::invalid_params(
                     "Continue a subagent's task with teams/message",
                 ));
             }
+            require_api_key(&runtime)?;
             let session = if let Some(session_id) = params.get("session_id").and_then(Value::as_str)
             {
                 resolve_session(&runtime, session_id)?
+            } else if let Some(id) = requested_task
+                .as_ref()
+                .filter(|_| project_only)
+                .and_then(|task| task.session_id.as_deref())
+            {
+                resolve_session(&runtime, id)?
             } else {
                 runtime.sessions.create()
             };
             let session_id = session.read().id.clone();
+            if project_only {
+                if !runtime.session_id_in_project(&session_id) {
+                    return Err(RpcFailure::invalid_params(
+                        "session not found in this project",
+                    ));
+                }
+                if requested_task
+                    .as_ref()
+                    .is_some_and(|task| task.session_id.as_deref() != Some(session_id.as_str()))
+                {
+                    return Err(RpcFailure::invalid_params(
+                        "task does not belong to this session",
+                    ));
+                }
+            }
             if runtime.tasks.is_team_session(&session_id)
                 || runtime
                     .teams
@@ -987,22 +1052,89 @@ fn read_event_batch(
     Ok((events, latest_sequence))
 }
 
+/// An unbound notification belongs to the whole host. A reference to a
+/// missing task or run is still scoped and must never become a broadcast.
+fn in_project(runtime: &Runtime, task_id: Option<&str>, run_id: Option<&str>) -> bool {
+    let task = match (task_id, run_id) {
+        (Some(id), _) => runtime.tasks.task(id),
+        (None, Some(id)) => runtime
+            .tasks
+            .run(id)
+            .and_then(|run| runtime.tasks.task(&run.task_id)),
+        (None, None) => return true,
+    };
+    task.is_some_and(|task| runtime.task_in_project(&task))
+}
+
+fn retain_project_events(runtime: &Runtime, events: &mut Vec<aris_protocol::EventEnvelope>) {
+    // Resolve ownership once per task per page. Streaming token events often
+    // refer to the same task hundreds of times.
+    let mut tasks = std::collections::HashMap::new();
+    let canonical_root = std::cell::OnceCell::new();
+    events.retain(|event| {
+        let field = |key: &str| event.payload.get(key).and_then(Value::as_str);
+        if let Some(id) = event.task_id.as_deref().or_else(|| field("task_id")) {
+            return *tasks.entry(id.to_owned()).or_insert_with(|| {
+                // The durable task.created event wakes listeners just before
+                // the in-memory projection inserts the task.
+                runtime
+                    .tasks
+                    .task(id)
+                    .or_else(|| {
+                        if event.event_type != "task.created" {
+                            return None;
+                        }
+                        serde_json::from_value::<TaskRecord>(event.payload.clone())
+                            .ok()
+                            .filter(|task| task.id == id)
+                    })
+                    .is_some_and(|task| runtime.task_in_project(&task))
+            });
+        }
+        if let Some(id) = event.run_id.as_deref().or_else(|| field("run_id")) {
+            return in_project(runtime, None, Some(id));
+        }
+        if let Some(path) = field("workspace") {
+            // Model receipts use std's verbatim Windows path, whereas the
+            // runtime keeps a normal drive-letter path.
+            let path = std::path::Path::new(path);
+            return path == runtime.workspace_root.as_path()
+                || canonical_root
+                    .get_or_init(|| runtime.workspace_root.canonicalize().ok())
+                    .as_deref()
+                    == Some(path);
+        }
+        if let Some(id) = field("session_id") {
+            return runtime.session_id_in_project(id);
+        }
+        field("team_id").is_none_or(|id| runtime.teams.get(id).is_ok())
+    });
+}
+
 async fn wait_for_events(
     runtime: &Runtime,
     sequence: u64,
     limit: usize,
-    timeout_ms: u64,
+    timeout_ms: Option<u64>,
+    project_only: bool,
 ) -> std::result::Result<Value, RpcFailure> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or_default());
     loop {
-        let (events, latest_sequence) = read_event_batch(runtime, sequence, limit)?;
-        if !events.is_empty() || timeout_ms == 0 || Instant::now() >= deadline {
-            let timed_out = events.is_empty();
-            return Ok(json!({
-                "events": events,
-                "latest_sequence": latest_sequence,
-                "timed_out": timed_out,
-            }));
+        let (mut events, latest_sequence) = read_event_batch(runtime, sequence, limit)?;
+        if !events.is_empty() || Instant::now() >= deadline {
+            // Scan progress precedes filtering. The global head can be many
+            // pages ahead, so using it as the next cursor would lose events.
+            let next_sequence = events.last().map_or(sequence, |event| event.sequence);
+            let mut result = json!({"latest_sequence":latest_sequence});
+            if timeout_ms.is_some() {
+                result["timed_out"] = json!(events.is_empty());
+            }
+            if project_only {
+                result["next_sequence"] = json!(next_sequence);
+                retain_project_events(runtime, &mut events);
+            }
+            result["events"] = json!(events);
+            return Ok(result);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         // Wake immediately for events produced by this runtime, while keeping
@@ -1179,17 +1311,20 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn resolve_task(runtime: &Runtime, query: &str) -> std::result::Result<TaskRecord, RpcFailure> {
-    let tasks = runtime.tasks.tasks();
+fn resolve_task(
+    runtime: &Runtime,
+    query: &str,
+    project_only: bool,
+) -> std::result::Result<TaskRecord, RpcFailure> {
+    let mut tasks = runtime.tasks.tasks();
+    tasks.retain(|task| {
+        task.id.starts_with(query) && (!project_only || runtime.task_in_project(task))
+    });
     if let Some(task) = tasks.iter().find(|task| task.id == query) {
         return Ok(task.clone());
     }
-    let matches: Vec<_> = tasks
-        .iter()
-        .filter(|task| task.id.starts_with(query))
-        .collect();
-    match matches.as_slice() {
-        [task] => Ok((*task).clone()),
+    match tasks.as_slice() {
+        [task] => Ok(task.clone()),
         [] => Err(RpcFailure::invalid_params(format!(
             "task not found: {query}"
         ))),
@@ -1627,6 +1762,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_skips_foreign_tasks_without_losing_the_next_event_page() {
+        let (runtime, root) = test_runtime("project-scope");
+        let local = runtime.sessions.create().read().id.clone();
+        let other = runtime.sessions.create();
+        other.write().cwd = Some(root.join("other").to_string_lossy().into_owned());
+        let foreign = other.read().id.clone();
+        let mut task = TaskRecord::new(GoalSpec::new("other project")).unwrap();
+        task.session_id = Some(foreign.clone());
+        let start = runtime.events.latest_sequence();
+        let task = runtime.tasks.create_task(task).unwrap();
+        let hidden = runtime
+            .record_system_event("agent.done", &json!({"session_id":foreign}))
+            .unwrap();
+        runtime
+            .record_system_event("test.global", &json!({}))
+            .unwrap();
+        runtime
+            .record_system_event("agent.done", &json!({"session_id":local}))
+            .unwrap();
+
+        let first = dispatch_http(
+            runtime.clone(),
+            "events/wait",
+            json!({"sequence":start,"limit":2,"timeout_ms":0}),
+        )
+        .await;
+        assert_eq!(first["result"]["events"], json!([]));
+        assert_eq!(first["result"]["next_sequence"], hidden.sequence);
+        let second = dispatch_http(
+            runtime.clone(),
+            "events/read_after",
+            json!({"sequence":hidden.sequence}),
+        )
+        .await;
+        assert_eq!(second["result"]["events"][0]["event_type"], "test.global");
+        assert_eq!(
+            second["result"]["events"][1]["payload"]["session_id"],
+            local
+        );
+        let list = dispatch_http(runtime.clone(), "tasks/list", json!({"all":true})).await;
+        assert_eq!(list["result"]["tasks"], json!([]));
+        for (method, params) in [
+            ("tasks/cancel", json!({"id":task.id})),
+            (
+                "agent/turn",
+                json!({"session_id":local, "task_id":task.id, "prompt":"continue"}),
+            ),
+        ] {
+            let response = dispatch_http(runtime.clone(), method, params).await;
+            assert_eq!(response["error"]["code"], -32602);
+        }
+        let legacy = handle_request(runtime.clone(), "tasks/get", json!({"id":task.id}))
+            .await
+            .unwrap();
+        assert_eq!(legacy["task"]["id"], task.id);
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn events_wait_wakes_after_a_new_durable_event() {
         let (runtime, root) = test_runtime("event-wait");
         let sequence = runtime.events.latest_sequence();
@@ -1638,7 +1833,7 @@ mod tests {
                 .expect("event");
         });
 
-        let response = wait_for_events(&runtime, sequence, 10, 1000)
+        let response = wait_for_events(&runtime, sequence, 10, Some(1000), false)
             .await
             .expect("wait response");
         assert_eq!(response["timed_out"], false);

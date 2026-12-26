@@ -2528,7 +2528,7 @@ async fn run_event_follow(
 
 async fn boot_full(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
     let (config, outer_home, workspace_outer) = load_paths(workspace, config_path)?;
-    boot_from_config(workspace, config, outer_home, workspace_outer).await
+    boot_from_config(workspace, config, outer_home, workspace_outer, None).await
 }
 
 async fn boot_foreground(workspace: &Path, config_path: Option<&PathBuf>) -> Result<Boot> {
@@ -2536,13 +2536,13 @@ async fn boot_foreground(workspace: &Path, config_path: Option<&PathBuf>) -> Res
     // A one-shot command owns its requested turn. Leave queue dispatch to
     // long-lived hosts so the scheduler cannot race a manual resume here.
     config.agent.scheduler_enabled = false;
-    boot_from_config(workspace, config, outer_home, workspace_outer).await
+    boot_from_config(workspace, config, outer_home, workspace_outer, None).await
 }
 
 async fn boot_tui(workspace: &Path, config_path: Option<&PathBuf>, cli: &Cli) -> Result<Boot> {
     let (config, outer_home, workspace_outer) = load_paths(workspace, config_path)?;
     let _ = cli;
-    boot_from_config(workspace, config, outer_home, workspace_outer).await
+    boot_from_config(workspace, config, outer_home, workspace_outer, None).await
 }
 
 async fn boot_from_config(
@@ -2550,6 +2550,7 @@ async fn boot_from_config(
     config: AppConfig,
     outer_home: PathBuf,
     workspace_outer: PathBuf,
+    owner: Option<&Runtime>,
 ) -> Result<Boot> {
     // Optional at boot — empty key is OK; configure later via CLI/TUI.
     let llm_config = config.to_llm_config(String::new());
@@ -2574,7 +2575,11 @@ async fn boot_from_config(
     let tools = Arc::new(ToolRegistry::new());
     register_builtin_tools(&tools, fs);
 
-    let runtime = Runtime::bootstrap(config, workspace.to_path_buf(), llm, tools.clone())?;
+    let runtime = if let Some(owner) = owner {
+        Runtime::bootstrap_project(config, workspace.to_path_buf(), llm, tools.clone(), owner)?
+    } else {
+        Runtime::bootstrap(config, workspace.to_path_buf(), llm, tools.clone())?
+    };
     register_learn_tools(&tools, runtime.learn.clone());
 
     let skills = Arc::new(SkillCatalog::new(runtime.outer_home.join("meta")));

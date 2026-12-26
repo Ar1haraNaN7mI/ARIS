@@ -1,0 +1,99 @@
+.project-sidebar {
+  --pr-accent: #087b96;
+  --pr-hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --pr-selected: #def2f7;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  letter-spacing: normal;
+}
+:root[data-theme="dark"] .project-sidebar {
+  --pr-accent: #8bdeef;
+  --pr-selected: #21434c;
+}
+.harness .sidebar:has(.project-sidebar) { padding-inline: 0; }
+.harness .sidebar > :is(.outline-button, .sidebar-bottom) { margin-inline: 12px; }
+.harness .sidebar > .brand { margin: 0 16px 18px; }
+.project-sidebar .aw-search, .project-sidebar .lp-new-chat {
+  height: 30px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+.project-sidebar .aw-search input { color: var(--ink); font-size: 12px; }
+.project-sidebar .aw-search:focus-within { border-color: var(--pr-accent); }
+.project-sidebar .aw-search input:focus-visible { outline: none; }
+.project-sidebar .pr-tree { padding: 0 7px 14px; scroll-padding: 8px; }
+.pr-tree .pr-group { padding: 4px 0; }
+.pr-header { display: flex; align-items: center; gap: 2px; }
+.pr-header small { color: var(--muted); flex: none; font-size: 10px; }
+.pr-header button, .project-sidebar .pr-entry, .pr-error button, .pr-retry {
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  text-align: left;
+  border-radius: 6px;
+  cursor: pointer;
+  color: inherit;
+}
+.pr-header .pr-folder { flex: 1; gap: 6px; height: auto; min-height: 30px; padding: 5px 3px; }
+.pr-folder span, .pr-folder small, .project-sidebar .pr-entry span {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pr-folder span { font-size: 12px; font-weight: 600; }
+.pr-folder span small { direction: rtl; font-weight: 400; }
+.pr-folder svg, .pr-entry svg { flex: none; color: var(--muted); }
+.pr-folder .pr-arrow { width: 12px; transition: transform .14s ease; }
+.pr-folder[aria-expanded="true"] .pr-arrow { transform: rotate(90deg); }
+.pr-group.current .pr-folder-icon { color: var(--pr-accent); fill: var(--pr-selected); }
+.pr-header .pr-compose {
+  color: var(--muted);
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+}
+.pr-compose:hover, .pr-folder:hover, .pr-entry:hover { background: var(--pr-hover); }
+.project-sidebar .pr-rows { margin-left: 9px; border-left: 1px solid var(--line); padding-left: 5px; }
+.project-sidebar .lp-session-group { margin: 1px 0; content-visibility: auto; contain-intrinsic-block-size: auto 32px; }
+.project-sidebar .pr-entry { padding: 7px 6px; gap: 6px; justify-content: flex-start; min-height: 31px; }
+.project-sidebar .pr-entry span { flex: 1; font-size: 12px; font-weight: 400; }
+.project-sidebar .pr-entry svg { width: 13px; height: 13px; }
+.project-sidebar .pr-entry small { color: var(--muted); font-size: 10px; }
+.project-sidebar .pr-entry.selected { background: var(--pr-selected); color: var(--pr-accent); }
+.project-sidebar .pr-entry.selected span { font-weight: 600; }
+.project-sidebar .pr-entry.selected svg { color: currentColor; }
+.pr-running { width: 6px; height: 6px; border-radius: 50%; background: var(--pr-accent); }
+.project-sidebar .lp-session-row { padding: 5px 7px 5px 18px; gap: 4px; border-radius: 5px; }
+.project-sidebar .lp-session-row strong { font-size: 11.5px; }
+.project-sidebar .lp-session-row small { color: var(--muted); margin-top: 1px; }
+.pr-tree .pr-group ~ .pr-no-results { display: none; }
+.project-sidebar .pr-hint, .project-sidebar .pr-error {
+  margin: 4px 8px 6px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.project-sidebar .pr-error { color: #c45445; display: flex; justify-content: space-between; }
+.project-sidebar .pr-error button { flex: none; }
+.pr-retry { gap: 4px; }
+.pr-chat-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.conversation-top .pr-chat-title + span { flex: none; }
+.pr-switch-error {
+  position: fixed; z-index: 120; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 10px; align-items: center; padding: 10px 14px; max-width: 90%;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 9px; box-shadow: 0 4px 20px #1e445424; font-size: 13px;
+}
+.pr-switch-error button { flex: none; color: var(--muted); border: none; background: transparent; }
+@media (prefers-reduced-motion: reduce) { .pr-folder .pr-arrow { transition: none; } }

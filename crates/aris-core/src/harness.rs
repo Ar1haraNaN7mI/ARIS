@@ -300,6 +300,32 @@ struct ActiveTeam {
 #[error("team is finalizing the completed run")]
 struct FinalizingTeam;
 
+#[derive(Debug, thiserror::Error)]
+#[error("team belongs to another project")]
+struct ForeignTeam;
+
+fn foreign_workspace(workspace: &Path, cwd: &str) -> bool {
+    let path = Path::new(cwd);
+    path.is_absolute()
+        && dunce::simplified(path) != dunce::simplified(workspace)
+        && !dunce::canonicalize(path).is_ok_and(|p| p == dunce::simplified(workspace))
+}
+
+/// A copied .aris directory can still reference the original project's
+/// transcripts. Legacy controllers without an absolute cwd rely on the ledger.
+pub(crate) fn foreign_team_session(
+    store: &crate::SessionStore,
+    workspace: &Path,
+    session_id: &str,
+) -> bool {
+    !session_id.is_empty()
+        && store
+            .session_cwd(session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|cwd| foreign_workspace(workspace, &cwd))
+}
+
 pub struct TeamStore {
     root: PathBuf,
     workspace: PathBuf,
@@ -329,9 +355,31 @@ impl TeamStore {
         Ok(self.root.join(id))
     }
     fn read(&self, id: &str) -> Result<Team> {
-        Ok(serde_json::from_slice(&fs::read(
-            self.directory(id)?.join("team.json"),
-        )?)?)
+        let team: Team = serde_json::from_slice(&fs::read(self.directory(id)?.join("team.json"))?)?;
+        ensure!(team.id == id, "mismatched team id");
+        // Validate before recovery can interrupt tasks, migrate identities or
+        // hand a controller a transcript from a different workspace.
+        let runtime = self.runtime.lock().upgrade();
+        if let Some(runtime) = runtime {
+            let foreign =
+                |sid: &str| foreign_team_session(&runtime.sessions, &runtime.workspace_root, sid);
+            if team.admin.as_ref().is_some_and(|a| foreign(&a.session_id))
+                || team.agents.iter().any(|agent| {
+                    foreign(&agent.session_id)
+                        || agent
+                            .task_id
+                            .as_deref()
+                            .and_then(|id| runtime.tasks.task(id))
+                            .and_then(|t| t.owner)
+                            .is_some_and(|owner| {
+                                foreign_workspace(&self.workspace, &owner.workspace)
+                            })
+                })
+            {
+                return Err(ForeignTeam.into());
+            }
+        }
+        Ok(team)
     }
     fn state_lock(&self, id: &str) -> Result<File> {
         let file = OpenOptions::new()
@@ -535,7 +583,11 @@ impl TeamStore {
             if entry.file_type()?.is_dir() {
                 let id = entry.file_name().to_string_lossy().into_owned();
                 if Uuid::parse_str(&id).is_ok() {
-                    teams.push(self.get(&id)?);
+                    match self.get(&id) {
+                        Ok(team) => teams.push(team),
+                        Err(error) if error.is::<ForeignTeam>() => continue,
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -2524,6 +2576,57 @@ mod tests {
             tunnel_turns: HashMap::new(),
         }
     }
+    #[tokio::test]
+    async fn copied_team_cannot_recover_or_rebind_another_projects_controller() {
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let runtime = &fixture.runtime;
+        let chat = runtime.sessions.create();
+        let sid = chat.read().id.clone();
+        let elsewhere = runtime.outer_home.to_string_lossy().into_owned();
+        chat.write().cwd = Some(elsewhere.clone());
+        let mut copied = team(vec![]);
+        copied.status = "planning".into();
+        copied.admin = Some(
+            serde_json::from_value(serde_json::json!({
+                "request_id":new_id(),"session_id":sid,"profile_id":"test","model_id":"test",
+                "family":"test","phase":"planning","response":""
+            }))
+            .unwrap(),
+        );
+        runtime.teams.save(&copied).unwrap();
+        let file = runtime
+            .teams
+            .directory(&copied.id)
+            .unwrap()
+            .join("team.json");
+        let before = fs::read(&file).unwrap();
+        runtime.teams.reconcile_tasks(&runtime.tasks).unwrap();
+        assert!(runtime
+            .teams
+            .get(&copied.id)
+            .unwrap_err()
+            .is::<ForeignTeam>());
+        assert!(runtime.teams.list().unwrap().is_empty());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(chat.read().cwd.as_deref(), Some(elsewhere.as_str()));
+
+        copied.admin = None;
+        copied.status = "idle".into();
+        let mut worker = agent("writer", &[], &[]);
+        worker.session_id = sid;
+        copied.agents.push(worker);
+        runtime.teams.save(&copied).unwrap();
+        assert!(runtime
+            .teams
+            .get(&copied.id)
+            .unwrap_err()
+            .is::<ForeignTeam>());
+        for legacy in [None, Some(".".to_owned())] {
+            chat.write().cwd = legacy;
+            assert!(runtime.teams.get(&copied.id).is_ok());
+        }
+    }
+
     #[test]
     fn scientific_exchanges_apply_to_both_participants_and_their_delivery_chain() {
         let mut t = team(vec![

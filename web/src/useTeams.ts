@@ -76,7 +76,7 @@ export function useTeams(token?: string) {
     finally { operation.current = false; generation.current++; if (alive.current) { setBusy(false); setRevision((value) => value + 1); } }
   }
   return {
-    teams, selectedId, select, config, refreshConfig, busy, loading, error: error || pollError,
+    teams, selectedId, select, config, refreshConfig, busy, loading, pollError, error: error || pollError,
     team: teams.find((item) => item.id === selectedId),
     retry: () => { setError(""); setRevision((value) => value + 1); },
     create: (draft: TeamDraft) => act("teams/create", draft),

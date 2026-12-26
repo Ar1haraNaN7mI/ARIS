@@ -1,8 +1,10 @@
 //! Projects refer to real workspace directories. Transcripts stay in the session store.
-use crate::{Runtime, Session, SessionEvent};
+use crate::{Runtime, Session};
 use anyhow::{bail, ensure, Context, Result};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,11 +84,132 @@ pub fn resolve(outer_home: &Path, workspace: &Path, path_or_name: &Path) -> Resu
     register(outer_home, &project.path)
 }
 
-fn in_project(session: &Session, root: &Path) -> bool {
-    session.cwd.as_deref().is_some_and(|cwd| {
-        let path = Path::new(cwd);
-        path.is_absolute() && (path == root || dunce::canonicalize(path).is_ok_and(|p| p == root))
-    })
+fn same_workspace(path: &Path, root: &Path) -> bool {
+    path.is_absolute() && (path == root || dunce::canonicalize(path).is_ok_and(|p| p == root))
+}
+
+fn in_project(cwd: Option<&str>, root: &Path) -> bool {
+    cwd.is_some_and(|cwd| same_workspace(Path::new(cwd), root))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Conversation {
+    pub kind: &'static str,
+    pub id: String,
+    pub name: String,
+    pub at: String,
+    pub status: Option<String>,
+}
+
+// Deserialize only the metadata. In particular, skip agent outputs, prompts,
+// checkpoints and message bodies, and never acquire a team run or state lock.
+#[derive(Deserialize)]
+struct Member {
+    #[serde(default)]
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct Activity {
+    at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct TeamSummary {
+    id: String,
+    name: String,
+    status: String,
+    #[serde(default)]
+    archived: bool,
+    created_at: DateTime<Utc>,
+    agents: Vec<Member>,
+    admin: Option<Member>,
+    #[serde(default)]
+    events: Vec<Activity>,
+    #[serde(default)]
+    messages: Vec<Activity>,
+}
+
+fn read_team_summary(entry: &fs::DirEntry) -> Result<TeamSummary> {
+    let bytes = fs::read(entry.path().join("team.json"))?;
+    let team: TeamSummary = serde_json::from_slice(&bytes)?;
+    ensure!(
+        entry.file_name().to_str() == Some(team.id.as_str()),
+        "mismatched team id"
+    );
+    Ok(team)
+}
+
+/// Inspect an inactive project without bootstrapping its runtime. Opening a
+/// TeamStore would create files and reading teams through it can recover runs.
+pub fn history(
+    store: &crate::SessionStore,
+    workspace: &Path,
+    workspace_outer: &Path,
+) -> Result<Vec<Conversation>> {
+    let root = dunce::canonicalize(workspace)?;
+    let mut owned = HashSet::new();
+    let mut rows = Vec::new();
+    let teams = match fs::read_dir(workspace_outer.join("teams")) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    for entry in teams.into_iter().flatten() {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+        {
+            continue;
+        }
+        let team = match read_team_summary(&entry) {
+            Ok(team) => team,
+            Err(error) => {
+                tracing::warn!(path = %entry.path().display(), %error, "skipping unreadable team");
+                continue;
+            }
+        };
+        // Members of archived teams must never reappear as ordinary chats.
+        let members = team
+            .agents
+            .into_iter()
+            .chain(team.admin)
+            .map(|m| m.session_id)
+            .collect::<Vec<_>>();
+        let foreign = members
+            .iter()
+            .any(|id| crate::harness::foreign_team_session(store, &root, id));
+        owned.extend(members);
+        if foreign || team.archived || team.status == "archived" {
+            continue;
+        }
+        let at = team
+            .events
+            .into_iter()
+            .chain(team.messages)
+            .fold(team.created_at, |last, event| last.max(event.at));
+        rows.push(Conversation {
+            kind: "team",
+            id: team.id,
+            name: team.name,
+            at: at.to_rfc3339_opts(SecondsFormat::Nanos, true),
+            status: Some(team.status),
+        });
+    }
+    for chat in store.matching_summaries(false, false, |s| {
+        !owned.contains(&s.id) && in_project(s.cwd.as_deref(), &root)
+    })? {
+        rows.push(Conversation {
+            kind: "chat",
+            id: chat.id,
+            name: chat.title,
+            at: chat.at.to_rfc3339_opts(SecondsFormat::Nanos, true),
+            status: None,
+        });
+    }
+    // UTC with fixed fractional precision keeps lexical and temporal order identical.
+    rows.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    Ok(rows)
 }
 
 /// Read the project sidebar without starting model clients, background workers or approval recovery.
@@ -98,30 +221,48 @@ pub fn list_chats(
 ) -> Result<Vec<(String, String, bool)>> {
     let root = dunce::canonicalize(workspace)?;
     let mut chats = Vec::new();
-    for (id, mut title, archived) in
-        store.matching_summaries(include_archived, true, |s| in_project(s, &root))?
-    {
-        if teams.owns_session(&id)? {
+    for chat in store.matching_summaries(include_archived, true, |s| {
+        in_project(s.cwd.as_deref(), &root)
+    })? {
+        if teams.owns_session(&chat.id)? {
             continue;
         }
-        let chat = store.get_or_load(&id)?;
-        let chat = chat.read();
-        if chat.name.is_none() {
-            if let Some(first) = chat.events.iter().find_map(|e| match e {
-                SessionEvent::UserMessage { text, .. } => text.trim().lines().next(),
-                _ => None,
-            }) {
-                title = first.to_owned();
-            }
-        }
-        chats.push((id, title, archived));
+        chats.push((chat.id, chat.title, chat.archived));
     }
     Ok(chats)
 }
 
 impl Runtime {
     pub fn session_in_project(&self, session: &Session) -> bool {
-        in_project(session, &self.workspace_root)
+        in_project(session.cwd.as_deref(), &self.workspace_root)
+    }
+
+    /// Scope events and history to the selected workspace. A legacy session
+    /// without an absolute cwd needs a matching team ledger to establish ownership.
+    pub fn session_id_in_project(&self, id: &str) -> bool {
+        let Ok(cwd) = self.sessions.session_cwd(id) else {
+            return false;
+        };
+        match cwd
+            .as_deref()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+        {
+            Some(path) => same_workspace(path, &self.workspace_root),
+            None => self.teams.owns_session(id).unwrap_or(false),
+        }
+    }
+
+    /// Team tasks carry their own durable binding, even if the transcript is
+    /// unavailable. Ordinary tasks inherit their project's session directory.
+    pub fn task_in_project(&self, task: &crate::TaskRecord) -> bool {
+        match &task.owner {
+            Some(owner) => same_workspace(Path::new(&owner.workspace), &self.workspace_root),
+            None => task
+                .session_id
+                .as_deref()
+                .is_some_and(|id| self.session_id_in_project(id)),
+        }
     }
 
     pub fn check_chat_workspace(&self, chat: &parking_lot::RwLock<Session>) -> Result<()> {
@@ -191,6 +332,59 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn history_reads_inactive_teams_and_ordinary_chats_without_recovery() {
+        let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), false);
+        let work = &fixture.runtime.workspace_root;
+        let outer = work.join("inactive");
+        let store = crate::SessionStore::new();
+        assert!(history(&store, work, &outer).unwrap().is_empty());
+        assert!(!outer.exists());
+
+        for id in ["worker", "admin", "former", "chat", "archived", "elsewhere"] {
+            let mut chat = Session::with_id(id.to_owned());
+            let cwd = if id == "elsewhere" { &outer } else { work };
+            chat.cwd = Some(cwd.to_string_lossy().into_owned());
+            chat.archived = id == "archived";
+            chat.append(crate::SessionEvent::UserMessage {
+                id: "first".into(),
+                text: "  Compare designs\nFollow-up".into(),
+                at: "2026-01-01T00:00:02Z".parse().unwrap(),
+            });
+            store.insert(chat);
+        }
+        let teams = outer.join("teams");
+        let broken = teams.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("team.json"), "{").unwrap();
+        let mut current = String::new();
+        for archived in [true, false] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let directory = teams.join(&id);
+            fs::create_dir(&directory).unwrap();
+            let record = serde_json::json!({
+                "id": id, "name": "Research", "status": "running", "archived": archived,
+                "created_at": "2026-01-01T00:00:00Z",
+                "events": [{"at": "2026-01-01T08:00:03+08:00"}],
+                "agents": [{"session_id": if archived { "former" } else { "worker" }}],
+                "admin": {"session_id": "admin"}
+            });
+            fs::write(directory.join("team.json"), record.to_string()).unwrap();
+            if !archived {
+                current = id;
+            }
+        }
+        let rows = history(&store, work, &outer).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, "team");
+        assert_eq!(rows[0].id, current);
+        assert_eq!(rows[0].status.as_deref(), Some("running"));
+        assert_eq!(rows[1].kind, "chat");
+        assert_eq!(rows[1].id, "chat");
+        assert_eq!(rows[1].name, "Compare designs");
+        assert_eq!(fs::read_dir(teams.join(current)).unwrap().count(), 1);
+    }
 
     #[tokio::test]
     async fn registered_name_resolves_against_the_selected_workspace() {

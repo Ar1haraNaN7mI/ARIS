@@ -700,15 +700,58 @@ fn trim_messages_by_chars(mut messages: Vec<ChatMessage>, max_chars: usize) -> V
     selected
 }
 
+type SessionIndex = Arc<RwLock<HashMap<String, Arc<RwLock<Session>>>>>;
+
+#[derive(Clone)]
+pub(crate) struct SessionSummary {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub archived: bool,
+    pub title: String,
+    pub at: DateTime<Utc>,
+    display_name: String,
+}
+
+impl SessionSummary {
+    fn from_chat(chat: &Session, modified: impl FnOnce() -> Option<DateTime<Utc>>) -> Self {
+        let display_name = chat.display_name();
+        let title = chat.name.as_deref().or_else(|| {
+            chat.events.iter().find_map(|e| match e {
+                SessionEvent::UserMessage { text, .. } => text.trim().lines().next(),
+                _ => None,
+            })
+        });
+        Self {
+            id: chat.id.clone(),
+            cwd: chat.cwd.clone(),
+            archived: chat.archived,
+            title: title.unwrap_or(&display_name).to_owned(),
+            at: chat
+                .last_activity_at()
+                .or_else(modified)
+                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+            display_name,
+        }
+    }
+}
+
+struct CachedSummary {
+    modified: std::time::SystemTime,
+    bytes: u64,
+    row: SessionSummary,
+}
+
+#[derive(Clone)]
 pub struct SessionStore {
-    sessions: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
+    sessions: SessionIndex,
+    summaries: Arc<RwLock<HashMap<String, CachedSummary>>>,
     dir: Option<PathBuf>,
     workspace: Option<PathBuf>,
-    dirty: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
-    flush_scheduled: AtomicBool,
+    dirty: SessionIndex,
+    flush_scheduled: Arc<AtomicBool>,
     // Serialize durable writes with management operations so a delayed flush
     // cannot recreate a successfully deleted conversation.
-    io_lock: parking_lot::Mutex<()>,
+    io_lock: Arc<parking_lot::Mutex<()>>,
 }
 
 impl Default for SessionStore {
@@ -720,24 +763,21 @@ impl Default for SessionStore {
 impl SessionStore {
     pub fn new() -> Self {
         Self {
-            sessions: RwLock::new(HashMap::new()),
+            sessions: Arc::default(),
+            summaries: Arc::default(),
             dir: None,
             workspace: None,
-            dirty: RwLock::new(HashMap::new()),
-            flush_scheduled: AtomicBool::new(false),
-            io_lock: parking_lot::Mutex::new(()),
+            dirty: Arc::default(),
+            flush_scheduled: Arc::default(),
+            io_lock: Arc::default(),
         }
     }
 
     pub fn with_dir(dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&dir);
         Self {
-            sessions: RwLock::new(HashMap::new()),
             dir: Some(dir),
-            workspace: None,
-            dirty: RwLock::new(HashMap::new()),
-            flush_scheduled: AtomicBool::new(false),
-            io_lock: parking_lot::Mutex::new(()),
+            ..Self::new()
         }
     }
 
@@ -745,6 +785,15 @@ impl SessionStore {
         let mut store = Self::with_dir(dir);
         store.workspace = Some(workspace);
         store
+    }
+
+    /// Every view has its own default cwd, but a home has exactly one live
+    /// transcript per ID, including pending writes and management operations.
+    pub(crate) fn project_view(&self, workspace: PathBuf) -> Self {
+        Self {
+            workspace: Some(workspace),
+            ..self.clone()
+        }
     }
 
     pub fn create(&self) -> Arc<RwLock<Session>> {
@@ -769,6 +818,17 @@ impl SessionStore {
         self.latest_by_activity(|_| true)
     }
 
+    fn saved_path(&self, id: &str) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(
+            !id.is_empty() && !id.contains(['/', '\\', ':']) && !id.contains(".."),
+            "invalid session id"
+        );
+        self.dir
+            .as_ref()
+            .map(|dir| dir.join(format!("{id}.json")))
+            .ok_or_else(|| anyhow::anyhow!("session not found: {id}"))
+    }
+
     pub fn get_or_load(&self, id: &str) -> anyhow::Result<Arc<RwLock<Session>>> {
         if let Some(s) = self.get(id) {
             return Ok(s);
@@ -777,18 +837,61 @@ impl SessionStore {
         if let Some(s) = self.get(id) {
             return Ok(s);
         }
-        if let Some(dir) = &self.dir {
-            let path = dir.join(format!("{id}.json"));
-            if path.exists() {
-                let session = Session::load_json(&path)?;
-                let session = Arc::new(RwLock::new(session));
-                self.sessions
-                    .write()
-                    .insert(id.to_string(), session.clone());
-                return Ok(session);
+        let path = self.saved_path(id)?;
+        anyhow::ensure!(path.exists(), "session not found: {id}");
+        let session = Session::load_json(&path)?;
+        anyhow::ensure!(session.id == id, "session id does not match file: {id}");
+        let session = Arc::new(RwLock::new(session));
+        self.sessions
+            .write()
+            .insert(id.to_string(), session.clone());
+        self.summaries.write().remove(id);
+        Ok(session)
+    }
+
+    /// Reading the sidebar must never promote a historical transcript to a
+    /// live one. Only keep its small summary until the file changes or opens.
+    fn summary(&self, id: &str) -> anyhow::Result<SessionSummary> {
+        if let Some(chat) = self.get(id) {
+            return Ok(SessionSummary::from_chat(&chat.read(), || {
+                Some(
+                    self.saved_path(id)
+                        .ok()?
+                        .metadata()
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .into(),
+                )
+            }));
+        }
+        let path = self.saved_path(id)?;
+        let meta = path.metadata()?;
+        let modified = meta.modified()?;
+        if let Some(entry) = self.summaries.read().get(id) {
+            if entry.modified == modified && entry.bytes == meta.len() {
+                return Ok(entry.row.clone());
             }
         }
-        anyhow::bail!("session not found: {id}")
+        let chat = Session::load_json(&path)?;
+        anyhow::ensure!(chat.id == id, "session id does not match file: {id}");
+        let row = SessionSummary::from_chat(&chat, || Some(modified.into()));
+        self.summaries.write().insert(
+            id.into(),
+            CachedSummary {
+                modified,
+                bytes: meta.len(),
+                row: row.clone(),
+            },
+        );
+        Ok(row)
+    }
+
+    pub(crate) fn session_cwd(&self, id: &str) -> anyhow::Result<Option<String>> {
+        if let Some(chat) = self.get(id) {
+            return Ok(chat.read().cwd.clone());
+        }
+        Ok(self.summary(id)?.cwd)
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<RwLock<Session>>> {
@@ -892,9 +995,7 @@ impl SessionStore {
                         let e = entry?;
                         if e.path().extension().and_then(|s| s.to_str()) == Some("json") {
                             if let Some(stem) = e.path().file_stem().and_then(|s| s.to_str()) {
-                                if !ids.iter().any(|i| i == stem) {
-                                    ids.push(stem.to_string());
-                                }
+                                ids.push(stem.to_string());
                             }
                         }
                     }
@@ -904,6 +1005,7 @@ impl SessionStore {
             }
         }
         ids.sort();
+        ids.dedup();
         Ok(ids)
     }
 
@@ -931,47 +1033,39 @@ impl SessionStore {
     pub fn list_summaries(&self, include_archived: bool) -> Vec<(String, String, bool)> {
         self.matching_summaries(include_archived, false, |_| true)
             .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id, s.display_name, s.archived))
+            .collect()
     }
 
     pub(crate) fn matching_summaries(
         &self,
         include_archived: bool,
         strict: bool,
-        include: impl Fn(&Session) -> bool,
-    ) -> anyhow::Result<Vec<(String, String, bool)>> {
-        let mut out: Vec<(DateTime<Utc>, String, String, bool)> = Vec::new();
+        include: impl Fn(&SessionSummary) -> bool,
+    ) -> anyhow::Result<Vec<SessionSummary>> {
+        let mut out = Vec::new();
         let ids = if strict {
             self.try_list_ids()?
         } else {
             self.list_ids()
         };
         for id in ids {
-            let s = match self.get_or_load(&id) {
+            let snap = match self.summary(&id) {
                 Ok(s) => s,
                 Err(e) if strict => return Err(e.context(format!("read saved chat {id}"))),
-                Err(_) => continue,
+                Err(error) => {
+                    tracing::warn!(%id, %error, "skipping unreadable chat");
+                    continue;
+                }
             };
-            let snap = s.read();
             if (snap.archived && !include_archived) || !include(&snap) {
                 continue;
             }
-            out.push((
-                snap.last_activity_at()
-                    .or_else(|| {
-                        let path = self.dir.as_ref()?.join(format!("{id}.json"));
-                        Some(DateTime::from(path.metadata().ok()?.modified().ok()?))
-                    })
-                    .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-                snap.id.clone(),
-                snap.display_name(),
-                snap.archived,
-            ));
+            out.push(snap);
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(out
-            .into_iter()
-            .map(|(_, id, name, archived)| (id, name, archived))
-            .collect())
+        out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> anyhow::Result<()> {
@@ -1038,6 +1132,7 @@ impl SessionStore {
             }
         }
         self.sessions.write().remove(&real_id);
+        self.summaries.write().remove(&real_id);
         self.dirty.write().remove(&real_id);
         Ok(())
     }

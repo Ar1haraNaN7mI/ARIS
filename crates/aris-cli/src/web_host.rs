@@ -1,4 +1,5 @@
 //! Same-origin loopback host for the ARIS Harness runtime.
+mod projects;
 use anyhow::{bail, Context, Result};
 use aris_core::{load_startup_profile, EventStore, Runtime};
 #[cfg(test)]
@@ -29,6 +30,7 @@ struct Host {
 }
 
 struct HarnessService {
+    projects: projects::ProjectHub,
     instance_id: String,
     control_token: String,
     shutdown: watch::Sender<bool>,
@@ -37,6 +39,7 @@ struct HarnessService {
 impl HarnessService {
     fn new() -> Self {
         Self {
+            projects: projects::ProjectHub::default(),
             instance_id: uuid::Uuid::new_v4().to_string(),
             control_token: uuid::Uuid::new_v4().to_string(),
             shutdown: watch::channel(false).0,
@@ -183,6 +186,9 @@ async fn accept_connections(listener: TcpListener, host: Arc<Host>) -> Result<()
     connections.abort_all();
     while connections.join_next().await.is_some() {}
     if let Some(runtime) = &host.runtime {
+        runtime.computer.shutdown().await;
+    }
+    for runtime in host.other_projects() {
         runtime.computer.shutdown().await;
     }
     result
@@ -355,6 +361,7 @@ fn allowed(request: &Request, host: &Host) -> bool {
         request.method == "POST" || request.path.split('?').next() == Some("/api/harness/service");
     !requires_token
         || request.headers.get("x-aris-token") == Some(&host.token)
+        || host.project_for(request).is_some()
         || control_request(request, host)
 }
 
@@ -444,7 +451,7 @@ fn bootstrap(host: &Host, runtime: &Runtime) -> Result<Value> {
     let model = runtime.llm.config();
     let inventory = mounted_inventory(runtime);
     Ok(json!({
-        "token":host.token,"workspace":host.workspace,"profile":profile,
+        "token":host.token,"workspace":runtime.workspace_root,"profile":profile,
         "model":{"name":model.model,"backend":model.backend.label(),"ready":runtime.llm.is_ready(),"local":model.backend.is_local()},
         "status":if runtime.llm.is_ready() {"ready"} else {"missing_credentials"},
         "inventory_mode":"mounted","skills":inventory["skills"],"plugins":inventory["plugins"],"issues":inventory["issues"],
@@ -587,7 +594,12 @@ async fn handle(mut socket: TcpStream, host: Arc<Host>) -> Result<()> {
         && request.headers.get("host") == Some(&host.authority)
     {
         if let Some(runtime) = &host.runtime {
-            let result = crate::kei_import::callback(runtime, &request.path).await;
+            let runtime = host
+                .other_projects()
+                .into_iter()
+                .find(|project| crate::kei_import::pending_for(project, &request.path))
+                .unwrap_or_else(|| runtime.clone());
+            let result = crate::kei_import::callback(&runtime, &request.path).await;
             let (code, body) = if result.is_ok() {
                 (200, "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>ARIS 导入成功</title><h1>模型已导入 ARIS</h1><p>可返回 ARIS 继续工作。</p><a href=/>返回 ARIS</a><script>history.replaceState(null,'','/');setTimeout(()=>location.replace('/'),1200)</script>")
             } else {
@@ -636,6 +648,9 @@ async fn handle(mut socket: TcpStream, host: Arc<Host>) -> Result<()> {
             host.access.lock().await.revoke(cookie);
             if unlocked {
                 if let Some(runtime) = &host.runtime {
+                    runtime.computer.hide_pointer();
+                }
+                for runtime in host.other_projects() {
                     runtime.computer.hide_pointer();
                 }
             }
@@ -816,7 +831,15 @@ async fn handle(mut socket: TcpStream, host: Arc<Host>) -> Result<()> {
             if matches!(method, "agent/turn" | "tasks/resume") && params.get("wait") == Some(&Value::Bool(true)) {
                 return json_response(&mut socket, 200, json!({"error":{"code":-32602,"message":"Use wait=false and events/wait to follow web turns"}})).await;
             }
-            let value = crate::app_server::dispatch_http(host.runtime.as_ref().unwrap().clone(), method, params).await;
+            let value = if method.starts_with("projects/") {
+                match projects::dispatch(&host, method, params).await {
+                    Ok(result) => json!({"result":result}),
+                    Err(error) => json!({"error":{"code":-32602,"message":format!("{error:#}")}}),
+                }
+            } else {
+                let runtime = host.project_for(&request).unwrap_or_else(|| host.runtime.as_ref().unwrap().clone());
+                crate::app_server::dispatch_http(runtime, method, params).await
+            };
             json_response(&mut socket, 200, value).await
         }
         ("GET", "/api/profile") => match load_startup_profile(&host.outer_home) {
@@ -893,6 +916,68 @@ mod tests {
                 .starts_with("aris-harness-assets-"));
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn project_tabs_reuse_their_sessions_without_changing_the_host_directory() {
+        let root = AssetFixture::new();
+        let mut config = aris_core::AppConfig::builtin_default();
+        config.paths.outer_home = root.0.join("home").display().to_string();
+        config.agent.scheduler_enabled = false;
+        config.ctm.enabled = false;
+        let llm = aris_llm::DeepSeekClient::new(config.to_llm_config(String::new())).unwrap();
+        let owner = Runtime::bootstrap(
+            config,
+            root.0.join("launcher"),
+            llm,
+            Arc::new(aris_tools::ToolRegistry::new()),
+        )
+        .unwrap();
+        let host = Host {
+            access: Mutex::new(crate::web_access::Sessions::default()),
+            password_work: Semaphore::new(1),
+            workspace: owner.workspace_root.clone(),
+            outer_home: owner.outer_home.clone(),
+            authority: "127.0.0.1:0".into(),
+            token: "launcher".into(),
+            runtime: Some(owner.clone()),
+            assets: None,
+            service: Some(HarnessService::new()),
+        };
+        let params = json!({"path":root.0, "name":"论文比较"});
+        let data = projects::dispatch(&host, "projects/create", params)
+            .await
+            .unwrap();
+        assert_ne!(data["token"], host.token);
+        let request = Request {
+            method: "POST".into(),
+            path: "/api/harness/rpc".into(),
+            headers: HashMap::from([(
+                "x-aris-token".into(),
+                data["token"].as_str().unwrap().to_owned(),
+            )]),
+            body: vec![],
+        };
+        let child = host.project_for(&request).unwrap();
+        assert_ne!(owner.workspace_root, child.workspace_root);
+        assert!(Arc::ptr_eq(&owner.tasks, &child.tasks));
+        assert!(!Arc::ptr_eq(&owner.tools, &child.tools));
+        let first = child.sessions.create();
+        let second = child.sessions.create();
+        assert_ne!(first.read().id, second.read().id);
+        assert!(child.session_in_project(&first.read()));
+        assert!(owner.session_in_project(&owner.sessions.create().read()));
+        let reopened =
+            projects::dispatch(&host, "projects/open", json!({"path":data["workspace"]}))
+                .await
+                .unwrap();
+        assert_eq!(reopened["token"], data["token"]);
+        assert_eq!(reopened["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(owner.project_chats(false).unwrap().len(), 1);
+        let foreign =
+            crate::app_server::dispatch_http(owner, "sessions/get", json!({"id":first.read().id}))
+                .await;
+        assert!(foreign.get("error").is_some());
     }
 
     #[test]

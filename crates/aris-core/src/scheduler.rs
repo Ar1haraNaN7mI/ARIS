@@ -10,7 +10,8 @@ use aris_protocol::{EventEnvelope, EventSource, RunState, TaskState};
 use chrono::{Duration as ChronoDuration, Utc};
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch, Notify};
@@ -44,6 +45,7 @@ pub struct TaskScheduler {
     poll_interval: Duration,
     max_concurrency: usize,
     runtime: Mutex<Option<Weak<Runtime>>>,
+    projects: Mutex<HashMap<PathBuf, Weak<Runtime>>>,
     stop_tx: Mutex<Option<watch::Sender<bool>>>,
     stopped: Notify,
     state: Mutex<SchedulerState>,
@@ -62,6 +64,7 @@ impl TaskScheduler {
             poll_interval: poll_interval.max(Duration::from_secs(1)),
             max_concurrency: max_concurrency.max(1),
             runtime: Mutex::new(None),
+            projects: Mutex::new(HashMap::new()),
             stop_tx: Mutex::new(None),
             stopped: Notify::new(),
             state: Mutex::new(SchedulerState::default()),
@@ -70,6 +73,63 @@ impl TaskScheduler {
 
     pub fn attach_runtime(&self, runtime: &Arc<Runtime>) {
         *self.runtime.lock() = Some(Arc::downgrade(runtime));
+    }
+
+    /// A single loop owns the home-wide concurrency budget. Only dispatch to
+    /// a project after its tools, skills and local team store are ready.
+    pub(crate) fn attach_project(&self, runtime: &Arc<Runtime>) {
+        self.projects
+            .lock()
+            .insert(runtime.workspace_root.clone(), Arc::downgrade(runtime));
+    }
+
+    pub(crate) fn loaded_projects(&self) -> Vec<Arc<Runtime>> {
+        self.projects
+            .lock()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    fn scheduled_project(
+        &self,
+        host: &Arc<Runtime>,
+        task: &aris_protocol::TaskRecord,
+    ) -> Option<Arc<Runtime>> {
+        let project = self.runtime_for_task(host, task)?;
+        // The host's own loop is already gated by start(). A mounted project
+        // can opt out independently without losing manual turns or reviews.
+        (Arc::ptr_eq(host, &project) || project.config.agent.scheduler_enabled).then_some(project)
+    }
+
+    pub(crate) fn runtime_for_task(
+        &self,
+        host: &Arc<Runtime>,
+        task: &aris_protocol::TaskRecord,
+    ) -> Option<Arc<Runtime>> {
+        // Missing sessions follow the existing pre-start rejection path.
+        // Older sessions without a cwd remain attached to the original host.
+        let Some(id) = task.session_id.as_deref() else {
+            return Some(host.clone());
+        };
+        let Ok(cwd) = host.sessions.session_cwd(id) else {
+            return Some(host.clone());
+        };
+        let Some(path) = cwd.as_deref().map(Path::new).filter(|p| p.is_absolute()) else {
+            return Some(host.clone());
+        };
+        if path == host.workspace_root {
+            return Some(host.clone());
+        }
+        let lookup = |path: &Path| self.projects.lock().get(path).and_then(Weak::upgrade);
+        lookup(path).or_else(|| {
+            let canonical = dunce::canonicalize(path).ok()?;
+            if canonical == host.workspace_root {
+                Some(host.clone())
+            } else {
+                lookup(&canonical)
+            }
+        })
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -195,10 +255,6 @@ impl TaskScheduler {
         self.recover_stranded_tasks(&runtime);
         self.promote_retries(&runtime);
         self.fail_exhausted_queued(&runtime);
-        if !runtime.llm.is_ready() {
-            return;
-        }
-
         let capacity = self
             .max_concurrency
             .saturating_sub(self.state.lock().active.len());
@@ -206,16 +262,26 @@ impl TaskScheduler {
             return;
         }
 
-        let queued: Vec<_> = queued_candidates(&self.tasks.tasks(), capacity)
+        // Unopened workspaces and projects without a configured model must
+        // not consume a slot or block ready work behind them in the queue.
+        let queued: Vec<_> = queued_candidates(&self.tasks.tasks(), usize::MAX)
             .into_iter()
             .filter(|task| {
-                self.tasks
-                    .latest_run_for_task(&task.id)
-                    .is_none_or(|run| run.attempt < task.retry_policy.max_attempts)
+                !runtime.is_task_reserved(&task.id)
+                    && !runtime.active_agents.lock().contains_key(&task.id)
+                    && self
+                        .tasks
+                        .latest_run_for_task(&task.id)
+                        .is_none_or(|run| run.attempt < task.retry_policy.max_attempts)
             })
+            .filter_map(|task| {
+                let project = self.scheduled_project(&runtime, &task)?;
+                project.llm.is_ready().then_some((project, task))
+            })
+            .take(capacity)
             .collect();
-        for task in queued {
-            self.schedule_task(runtime.clone(), task).await;
+        for (project, task) in queued {
+            self.schedule_task(project, task).await;
         }
     }
 
@@ -235,7 +301,7 @@ impl TaskScheduler {
             let Some(run) = self.tasks.latest_run_for_task(&task.id) else {
                 continue;
             };
-            if !retry_ready(&task, &run, now) {
+            if !retry_ready(&task, &run, now) || self.scheduled_project(runtime, &task).is_none() {
                 continue;
             }
             let delay = task.retry_policy.delay_secs(run.attempt);
@@ -272,6 +338,7 @@ impl TaskScheduler {
                 || task.state != TaskState::Running
                 || active.contains(&task.id)
                 || runtime.is_task_reserved(&task.id)
+                || self.scheduled_project(runtime, &task).is_none()
             {
                 continue;
             }
@@ -334,6 +401,7 @@ impl TaskScheduler {
                 || task.state != TaskState::Queued
                 || runtime.is_task_reserved(&task.id)
                 || runtime.active_agents.lock().contains_key(&task.id)
+                || self.scheduled_project(runtime, &task).is_none()
             {
                 continue;
             }

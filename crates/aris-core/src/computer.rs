@@ -549,8 +549,9 @@ impl ToolHandler for ComputerTool {
 
 impl Runtime {
     pub fn computer_status(&self) -> Value {
+        let mut settings = self.settings.write();
         let enabled = crate::load_settings(&self.outer_home).computer_enabled;
-        self.settings.write().computer_enabled = enabled;
+        settings.computer_enabled = enabled;
         if enabled != self.computer.enabled() {
             self.sync_computer_tools(enabled);
         } else if !enabled {

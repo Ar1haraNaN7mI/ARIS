@@ -1,11 +1,54 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { TeamWorkspace } from "./TeamWorkspace";
+import { errorText, rpc } from "./api";
+import type { ProjectNavigation, Destination } from "./ProjectSidebar";
+import { lastChat } from "./workspaceConversations";
 import type { Bootstrap, Profile } from "./types";
 
 const ChatWorkspace = lazy(() => import("./ChatWorkspace").then(({ ChatWorkspace }) => ({ default: ChatWorkspace })));
 
 export function App({ initialData, latestProfile }: { initialData?: Bootstrap; latestProfile?: Profile }) {
-  const [chat, setChat] = useState(false);
-  return chat ? <Suspense fallback={<p role="status">正在打开对话…</p>}><ChatWorkspace initialData={initialData} latestProfile={latestProfile} onTeams={() => setChat(false)} /></Suspense>
-    : <TeamWorkspace initialData={initialData} latestProfile={latestProfile} onChat={() => setChat(true)} />;
+  const [view, setView] = useState<{ boot?: Bootstrap; target: Destination; revision: number }>({
+    boot: initialData, target: { kind: "team" }, revision: 0,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const switching = useRef(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const navigation: ProjectNavigation = {
+    busy, expanded, setExpanded,
+    async open(token, path, target, name) {
+      if (switching.current) return;
+      switching.current = true;
+      setBusy(true);
+      setError("");
+      try {
+        const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name });
+        if (target?.kind === "chat" && target.id && !boot.sessions.some(item => item.id === target.id))
+          throw new Error("会话已归档或已移除，请重新展开项目。");
+        setExpanded(old => ({ ...old, [boot.workspace]: true }));
+        const lastId = lastChat(boot.workspace);
+        const destination = target?.kind === "chat" && target.id === undefined
+          ? { ...target, id: boot.sessions.find(item => item.id === lastId)?.id }
+          : target ?? { kind: "team" as const };
+        setView(old => ({ boot, target: destination, revision: old.revision + 1 }));
+      } finally {
+        switching.current = false;
+        setBusy(false);
+      }
+    },
+  };
+  function changeMode(kind: Destination["kind"], current?: Bootstrap) {
+    if (current) void navigation.open(current.token, current.workspace, { kind }).catch(reason => setError(errorText(reason)));
+    else setView(old => ({ ...old, target: { kind } }));
+  }
+  const { boot, target, revision } = view;
+  const shared = { initialData: boot, latestProfile, navigation };
+  const content = target.kind === "chat"
+    ? <Suspense fallback={<p role="status">正在打开对话…</p>}>
+      <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} />
+    </Suspense>
+    : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} />;
+  return <>{content}{error && <div role="alert" className="pr-switch-error">{error}
+    <button onClick={() => setError("")}>关闭</button></div>}</>;
 }

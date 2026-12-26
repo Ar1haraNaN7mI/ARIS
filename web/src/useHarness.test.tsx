@@ -48,6 +48,42 @@ const snapshot = {
   state: null,
 };
 describe("Harness request lifecycle", () => {
+  it("keeps an explicitly blank chat empty and skips foreign-only event pages", async () => {
+    const cursors: number[] = [];
+    vi.mocked(api.rpc).mockImplementation(async (_token, method, params) => {
+      if (method === "approvals/list") return { approvals: [] };
+      if (method === "events/wait") {
+        cursors.push(params?.sequence as number);
+        if (cursors.length === 1) return { events: [], next_sequence: 18, latest_sequence: 30 };
+        return new Promise(() => {});
+      }
+      throw new Error(method);
+    });
+    const { result } = renderHook(() => useHarness(data, undefined, true, null));
+    await waitFor(() => expect(cursors).toEqual([10, 18]));
+    expect(result.current.currentId).toBeUndefined();
+    expect(vi.mocked(api.rpc).mock.calls.some(([, method]) => method.startsWith("sessions/"))).toBe(false);
+  });
+
+  it("opens the exact requested history entry and sends the follow-up in that session", async () => {
+    const selected = { ...data, token: "selected-project", sessions: [...data.sessions, { ...data.sessions[0], id: "s2" }] };
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "approvals/list") return { approvals: [] };
+      if (method === "events/wait") return new Promise(() => {});
+      if (method === "sessions/get") return { ...snapshot, session: { ...snapshot.session, id: "s2" } };
+      if (method === "sessions/list") return { sessions: selected.sessions };
+      if (method === "agent/turn") return { accepted: true, task_id: "follow-up" };
+      throw new Error(method);
+    });
+    const { result } = renderHook(() => useHarness(selected, undefined, true, "s2"));
+    await waitFor(() => expect(result.current.snapshot?.session.id).toBe("s2"));
+    await act(async () => { await result.current.send("继续审阅"); });
+    expect(api.rpc).toHaveBeenCalledWith("selected-project", "agent/turn", {
+      session_id: "s2", prompt: "继续审阅", wait: false,
+    });
+    expect(vi.mocked(api.rpc).mock.calls.some(([, method]) => method === "sessions/create")).toBe(false);
+  });
+
   it("does not start an independent session observer inside the collaboration workbench", async () => {
     const { result } = renderHook(() => useHarness(data, undefined, false));
     await waitFor(() => expect(result.current.data?.token).toBe("test"));

@@ -130,8 +130,8 @@ pub struct Runtime {
     pub ctm: Arc<ContinuousThought>,
     pub skills: RwLock<Option<Arc<SkillCatalog>>>,
     pub plugins: RwLock<Option<Arc<PluginRegistry>>>,
-    pub permissions: RwLock<PermissionMode>,
-    pub settings: RwLock<SessionSettings>,
+    pub permissions: Arc<RwLock<PermissionMode>>,
+    pub settings: Arc<RwLock<SessionSettings>>,
     pub features: RwLock<FeatureFlags>,
     pub mcp: RwLock<McpConfig>,
     pub hooks: RwLock<HooksConfig>,
@@ -151,9 +151,9 @@ pub struct Runtime {
     /// Background durable task scheduler.
     pub scheduler: Arc<TaskScheduler>,
     /// Live agent controls keyed by durable task id.
-    pub active_agents: Mutex<HashMap<String, AgentHandle>>,
+    pub active_agents: Arc<Mutex<HashMap<String, AgentHandle>>>,
     /// Short-lived reservations covering the gap before a run record exists.
-    pub task_reservations: Mutex<HashSet<String>>,
+    pub task_reservations: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Runtime {
@@ -163,7 +163,38 @@ impl Runtime {
         llm: DeepSeekClient,
         tools: Arc<ToolRegistry>,
     ) -> Result<Arc<Self>> {
-        let outer_home = config.resolve_outer_home()?;
+        Self::bootstrap_inner(config, workspace_root, llm, tools, None)
+    }
+
+    /// Open another workspace in an existing host. Tool bindings, teams, approvals
+    /// and review queues belong to the workspace. The home ledger and all live
+    /// handles belong to the host and must never be reopened or recovered here.
+    /// Call start_scheduler after installing this project's tools and plugins.
+    pub fn bootstrap_project(
+        config: AppConfig,
+        workspace_root: PathBuf,
+        llm: DeepSeekClient,
+        tools: Arc<ToolRegistry>,
+        owner: &Runtime,
+    ) -> Result<Arc<Self>> {
+        anyhow::ensure!(
+            !Arc::ptr_eq(&tools, &owner.tools),
+            "each project needs its own tool registry"
+        );
+        Self::bootstrap_inner(config, workspace_root, llm, tools, Some(owner))
+    }
+
+    fn bootstrap_inner(
+        config: AppConfig,
+        workspace_root: PathBuf,
+        llm: DeepSeekClient,
+        tools: Arc<ToolRegistry>,
+        owner: Option<&Runtime>,
+    ) -> Result<Arc<Self>> {
+        let outer_home = match owner {
+            Some(host) => host.outer_home.clone(),
+            None => config.resolve_outer_home()?,
+        };
         std::fs::create_dir_all(&workspace_root)?;
         let workspace_root = dunce::canonicalize(workspace_root)?;
         let workspace_outer = workspace_root.join(&config.paths.workspace_outer);
@@ -181,43 +212,72 @@ impl Runtime {
         media::register(&tools, &config, &workspace_root, &outer_home)?;
 
         let pipeline = Arc::new(DefaultPipeline::new(tools.clone()));
-        let sessions = Arc::new(SessionStore::for_workspace(
-            outer_home.join("sessions"),
-            workspace_root.clone(),
-        ));
-        let events = Arc::new(JsonlEventStore::open(
-            outer_home.join("events/events.jsonl"),
-        )?);
-        if let Err(err) = recover_unresolved_approvals(&events) {
-            tracing::warn!(error = %err, "failed to recover approval events");
-        }
-        let tasks = Arc::new(TaskStore::open_with_snapshot(
-            events.clone(),
-            outer_home.join("events/tasks.snapshot.json"),
-        )?);
-        let event_notify = Arc::new(Notify::new());
-        tasks.set_event_notifier(event_notify.clone());
-        let workers = Arc::new(WorkerSupervisor::local_default(
-            tasks.clone(),
-            std::time::Duration::from_secs(config.agent.worker_heartbeat_secs.max(1)),
-            std::time::Duration::from_secs(config.agent.worker_stale_secs.max(2)),
-        ));
-        let scheduler = Arc::new(TaskScheduler::new(
-            tasks.clone(),
-            config.agent.scheduler_enabled,
-            std::time::Duration::from_secs(config.agent.scheduler_poll_secs.max(1)),
-            config.agent.scheduler_max_concurrency.max(1),
-        ));
+        let (sessions, events, event_notify, tasks, workers, scheduler, learn) = match owner {
+            Some(host) => (
+                Arc::new(host.sessions.project_view(workspace_root.clone())),
+                host.events.clone(),
+                host.event_notify.clone(),
+                host.tasks.clone(),
+                host.workers.clone(),
+                host.scheduler.clone(),
+                Arc::new(host.learn.project_view()),
+            ),
+            None => {
+                let sessions = Arc::new(SessionStore::for_workspace(
+                    outer_home.join("sessions"),
+                    workspace_root.clone(),
+                ));
+                let events = Arc::new(JsonlEventStore::open(
+                    outer_home.join("events/events.jsonl"),
+                )?);
+                if let Err(err) = recover_unresolved_approvals(&events) {
+                    tracing::warn!(error = %err, "failed to recover approval events");
+                }
+                let tasks = Arc::new(TaskStore::open_with_snapshot(
+                    events.clone(),
+                    outer_home.join("events/tasks.snapshot.json"),
+                )?);
+                let event_notify = Arc::new(Notify::new());
+                tasks.set_event_notifier(event_notify.clone());
+                let workers = Arc::new(WorkerSupervisor::local_default(
+                    tasks.clone(),
+                    std::time::Duration::from_secs(config.agent.worker_heartbeat_secs.max(1)),
+                    std::time::Duration::from_secs(config.agent.worker_stale_secs.max(2)),
+                ));
+                let scheduler = Arc::new(TaskScheduler::new(
+                    tasks.clone(),
+                    config.agent.scheduler_enabled,
+                    std::time::Duration::from_secs(config.agent.scheduler_poll_secs.max(1)),
+                    config.agent.scheduler_max_concurrency.max(1),
+                ));
+                let learn = Arc::new(LearnStore::open(&outer_home));
+                (
+                    sessions,
+                    events,
+                    event_notify,
+                    tasks,
+                    workers,
+                    scheduler,
+                    learn,
+                )
+            }
+        };
         let prompt = Arc::new(RwLock::new(SystemPromptBuilder::default_sections()));
-        let learn = Arc::new(LearnStore::open(&outer_home));
         let ctm = Arc::new(ContinuousThought::new(config.ctm.clone(), learn.clone()));
-        let settings = load_settings(&outer_home);
+        // One settings document and one lock per host. A new workspace must
+        // also inherit command-line overrides that have never been persisted.
+        let shared_settings = owner
+            .map(|host| host.settings.clone())
+            .unwrap_or_else(|| Arc::new(RwLock::new(load_settings(&outer_home))));
+        let settings = shared_settings.read().clone();
         settings.validate()?;
         learn.set_enabled(
             config.learn.enabled && settings.memory_inject,
             config.learn.enabled && settings.memory_generate,
         );
-        let permissions = settings.permissions;
+        let permissions = owner
+            .map(|host| host.permissions.clone())
+            .unwrap_or_else(|| Arc::new(RwLock::new(settings.permissions)));
         let features = load_features(&outer_home);
         let mcp = load_mcp(&outer_home);
         let hooks = load_hooks(&outer_home);
@@ -242,8 +302,8 @@ impl Runtime {
             ctm,
             skills: RwLock::new(None),
             plugins: RwLock::new(None),
-            permissions: RwLock::new(permissions),
-            settings: RwLock::new(settings.clone()),
+            permissions,
+            settings: shared_settings,
             features: RwLock::new(features),
             mcp: RwLock::new(mcp),
             hooks: RwLock::new(hooks),
@@ -256,10 +316,16 @@ impl Runtime {
             tasks,
             workers,
             scheduler,
-            active_agents: Mutex::new(HashMap::new()),
-            task_reservations: Mutex::new(HashSet::new()),
+            active_agents: owner
+                .map(|host| host.active_agents.clone())
+                .unwrap_or_default(),
+            task_reservations: owner
+                .map(|host| host.task_reservations.clone())
+                .unwrap_or_default(),
         });
-        runtime.scheduler.attach_runtime(&runtime);
+        if owner.is_none() {
+            runtime.scheduler.attach_runtime(&runtime);
+        }
         runtime.teams.attach_runtime(&runtime);
         tunnel::register(&runtime);
 
@@ -304,24 +370,24 @@ impl Runtime {
         mcp_catalog::register(&runtime.tools);
         mcp_continuation::register(&runtime);
         runtime.teams.reconcile_tasks(&runtime.tasks)?;
-        match runtime.workers.recover_stale_runs() {
-            Ok(recovered) => {
-                for run in recovered {
-                    runtime.review_recovered_task(&run.task_id);
+        if owner.is_none() {
+            match runtime.workers.recover_stale_runs() {
+                Ok(recovered) => {
+                    for run in recovered {
+                        runtime.review_recovered_task(&run.task_id);
+                    }
                 }
+                Err(err) => tracing::warn!(error = %err, "failed to recover stale worker runs"),
             }
-            Err(err) => tracing::warn!(error = %err, "failed to recover stale worker runs"),
         }
         review_intents::recover(&runtime)?;
-
-        // Align permission mode with sandbox setting when sandbox was persisted.
-        let _ = settings.sandbox;
 
         Ok(runtime)
     }
 
     /// Start the local scheduler after tools/plugins have been attached.
     pub fn start_scheduler(self: &Arc<Self>) {
+        self.scheduler.attach_project(self);
         self.scheduler.start();
         self.start_pending_reviews();
     }
@@ -368,13 +434,18 @@ impl Runtime {
             ) && task.owner.is_none()
             {
                 if let Some(session) = &task.session_id {
+                    // Recovery is home-wide, while each review reads the
+                    // original project's files and writes its local journal.
+                    let Some(runtime) = self.scheduler.runtime_for_task(self, &task) else {
+                        return;
+                    };
                     if let Some(run) = self.tasks.latest_run_for_task(id) {
-                        if review_intents::has_turn(self, &run.id) {
-                            review_intents::recover_turn(self, &run.id);
+                        if review_intents::has_turn(&runtime, &run.id) {
+                            review_intents::recover_turn(&runtime, &run.id);
                             return;
                         }
                     }
-                    self.review_queued(workflow_reviewer::enqueue_task(self, id, session));
+                    runtime.review_queued(workflow_reviewer::enqueue_task(&runtime, id, session));
                 }
             }
         }
@@ -461,32 +532,23 @@ impl Runtime {
     }
 
     pub fn set_permissions(&self, mode: PermissionMode) -> anyhow::Result<()> {
-        *self.permissions.write() = mode;
-        let mut s = self.settings.write();
-        s.permissions = mode;
-        s.computer_enabled = load_settings(&self.outer_home).computer_enabled;
-        save_settings(&self.outer_home, &s)?;
-        self.sync_computer_tools(s.computer_enabled);
+        self.commit_settings(SettingsPatch::default(), Some(mode))?;
         Ok(())
     }
 
     pub fn set_approval(&self, policy: ApprovalPolicy) -> anyhow::Result<()> {
-        let mut s = self.settings.write();
-        s.approval = policy;
-        s.computer_enabled = load_settings(&self.outer_home).computer_enabled;
-        save_settings(&self.outer_home, &s)?;
-        self.sync_computer_tools(s.computer_enabled);
+        self.update_settings(SettingsPatch {
+            approval: Some(policy),
+            ..Default::default()
+        })?;
         Ok(())
     }
 
     pub fn set_sandbox(&self, mode: SandboxMode) -> anyhow::Result<()> {
-        *self.permissions.write() = mode.to_permission();
-        let mut s = self.settings.write();
-        s.sandbox = mode;
-        s.permissions = mode.to_permission();
-        s.computer_enabled = load_settings(&self.outer_home).computer_enabled;
-        save_settings(&self.outer_home, &s)?;
-        self.sync_computer_tools(s.computer_enabled);
+        self.update_settings(SettingsPatch {
+            sandbox: Some(mode),
+            ..Default::default()
+        })?;
         Ok(())
     }
 
@@ -502,28 +564,64 @@ impl Runtime {
     /// Save a validated settings update before changing the live runtime.
     /// Holding the settings lock prevents concurrent patches losing fields.
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<SessionSettings> {
+        self.commit_settings(patch, None)
+    }
+
+    fn commit_settings(
+        &self,
+        patch: SettingsPatch,
+        permission: Option<PermissionMode>,
+    ) -> Result<SessionSettings> {
         let mut settings = self.settings.write();
         let mut next = settings.clone();
+        if let Some(mode) = permission {
+            next.permissions = mode;
+        }
         if patch.computer_enabled.is_none() {
             next.computer_enabled = load_settings(&self.outer_home).computer_enabled;
         }
-        patch.apply(&mut next)?;
+        patch.clone().apply(&mut next)?;
         save_settings(&self.outer_home, &next)?;
-        if let Some(model) = &next.model {
+        *self.permissions.write() = next.permissions;
+        *settings = next.clone();
+        self.apply_settings_patch(&patch, &next);
+        for project in self.scheduler.loaded_projects() {
+            if !std::ptr::eq(project.as_ref(), self) {
+                project.apply_settings_patch(&patch, &next);
+            }
+        }
+        Ok(next)
+    }
+
+    // Apply shared preferences through each workspace's own clients and tool
+    // registry. Unrelated changes must not reset its selected KEI profile.
+    fn apply_settings_patch(&self, patch: &SettingsPatch, next: &SessionSettings) {
+        if let Some(model) = next.model.as_ref().filter(|_| patch.model.is_some()) {
             self.set_model(model.clone());
         }
-        if let Some(thinking) = next.thinking {
+        if let Some(thinking) = patch.thinking {
             self.llm.set_thinking(thinking);
         }
-        self.apply_model_service(&next);
-        *self.permissions.write() = next.permissions;
+        if let Some(enabled) = patch.send_local_api_key {
+            self.llm.set_send_local_api_key(enabled);
+        }
+        if let Some(backend) = patch.backend {
+            self.llm.set_backend(backend);
+        }
+        if let Some(url) = next.base_url.as_ref().filter(|_| patch.base_url.is_some()) {
+            self.llm.set_base_url(url.clone());
+        }
+        if let Some(temperature) = patch.temperature {
+            self.llm.set_temperature(temperature);
+        }
+        if let Some(max_tokens) = patch.max_tokens {
+            self.llm.set_max_tokens(max_tokens);
+        }
         self.prompt
             .write()
             .set_security_research_mode(next.security_research_mode);
-        self.apply_personalization(&next);
-        *settings = next.clone();
+        self.apply_personalization(next);
         self.sync_computer_tools(next.computer_enabled);
-        Ok(next)
     }
 
     pub fn sync_personalization(&self) {
@@ -665,9 +763,11 @@ impl Runtime {
     /// never bypasses tool permissions, sandbox checks, approvals, or audit
     /// events.
     pub fn set_security_research_mode(&self, enabled: bool) -> anyhow::Result<()> {
-        self.prompt.write().set_security_research_mode(enabled);
-        self.settings.write().security_research_mode = enabled;
-        self.persist_settings()
+        self.update_settings(SettingsPatch {
+            security_research_mode: Some(enabled),
+            ..Default::default()
+        })?;
+        Ok(())
     }
 
     /// Resolve a pending approval from the TUI (y/n).
@@ -1010,6 +1110,41 @@ mod tests {
         assert_eq!(runtime.llm.config().model, model);
         assert!(runtime.settings.read().custom_instructions.is_empty());
         assert_eq!(runtime.prompt.read().render(), before);
+    }
+
+    #[tokio::test]
+    async fn project_preference_updates_keep_host_permissions_and_local_memory_policy() {
+        let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+        let host = &fixture.runtime;
+        let mut config = host.config.clone();
+        config.learn.enabled = false;
+        let llm = DeepSeekClient::new(config.to_llm_config(String::new())).unwrap();
+        let project = Runtime::bootstrap_project(
+            config,
+            fixture.root.join("second-project"),
+            llm,
+            Arc::new(ToolRegistry::new()),
+            host,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&project.settings, &host.settings));
+        assert!(Arc::ptr_eq(&project.permissions, &host.permissions));
+        assert!(!Arc::ptr_eq(&project.tools, &host.tools));
+        assert!(!Arc::ptr_eq(&project.approvals, &host.approvals));
+        host.set_sandbox(SandboxMode::ReadOnly).unwrap();
+        project
+            .update_settings(SettingsPatch {
+                model: Some("project-model".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(*project.permissions.read(), PermissionMode::ReadOnly);
+        assert_eq!(host.settings.read().model.as_deref(), Some("project-model"));
+        let saved = load_settings(&host.outer_home);
+        assert_eq!(saved.permissions, PermissionMode::ReadOnly);
+        assert_eq!(saved.sandbox, SandboxMode::ReadOnly);
+        assert!(host.learn.generation_enabled());
+        assert!(!project.learn.generation_enabled());
     }
 
     #[tokio::test]

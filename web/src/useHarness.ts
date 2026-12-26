@@ -22,7 +22,7 @@ import type {
   SessionSummary,
 } from "./types";
 
-export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, observeSessions = true) {
+export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, observeSessions = true, initialSession?: string | null) {
   const [data, setData] = useState<Bootstrap>();
   useEffect(() => { if (data) acceptVisualProfile(data.profile); }, [data?.profile]);
   useEffect(() => {
@@ -101,7 +101,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
         const value =
           retry === 0 && initialData
             ? initialData
-            : await bootstrap(abort.signal);
+            : await bootstrap(abort.signal, initialData?.workspace);
         if (!alive) return;
         setData(value);
         setSessions(value.sessions);
@@ -120,7 +120,11 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
               };
           return next;
         });
-        setCurrentId((id) => id || value.sessions[0]?.id);
+        setCurrentId((id) => {
+          if (id || retry) return id;
+          if (initialSession === undefined) return value.sessions[0]?.id;
+          return value.sessions.find((session) => session.id === initialSession)?.id;
+        });
         let cursor = value.latest_sequence;
         async function refreshApprovals() {
           const result = await rpc<{ approvals: Approval[] }>(
@@ -176,7 +180,8 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
             );
             if (!alive) break;
             const previousCursor = cursor;
-            cursor = consumedCursor(cursor, batch.events);
+            cursor = Math.max(consumedCursor(cursor, batch.events), batch.next_sequence ?? 0);
+            if (!batch.events.length) continue;
             for (const event of batch.events) {
               if (event.sequence <= previousCursor) continue;
               showNotice(noticeForEvent(event));
@@ -241,10 +246,13 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
       abort.abort();
       clearTimeout(timer);
     };
-  }, [retry, mutateLive, beginSnapshot, applySnapshot, initialData, observeSessions]);
+  }, [retry, mutateLive, beginSnapshot, applySnapshot, initialData, observeSessions, initialSession]);
 
   useEffect(() => {
-    if (!observeSessions || !data || !currentId) return;
+    if (!observeSessions || !data || !currentId) {
+      setLoadingSession(false);
+      return;
+    }
     const abort = new AbortController();
     const version = beginSnapshot(currentId);
     setLoadingSession(true);
@@ -412,7 +420,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
     const result = await rpc<{ sessions: SessionSummary[] }>(data.token, "sessions/list");
     if (!mounted.current) return;
     setSessions(result.sessions);
-    setCurrentId((id) => result.sessions.some((item) => item.id === id) ? id : result.sessions[0]?.id);
+    setCurrentId((id) => !id || result.sessions.some((item) => item.id === id) ? id : result.sessions[0]?.id);
     const ids = new Set(result.sessions.map((item) => item.id));
     for (const id of snapshotVersions.current.keys()) {
       if (!ids.has(id)) {

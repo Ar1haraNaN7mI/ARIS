@@ -6,7 +6,6 @@ import {
   Cross1Icon,
   HamburgerMenuIcon,
   MixerHorizontalIcon,
-  PlusIcon,
   ReloadIcon,
   StopIcon,
 } from "@radix-ui/react-icons";
@@ -20,21 +19,27 @@ import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
-import { composerDraftKey, readDraft, saveDraft } from "./workspaceConversations";
+import { ProjectSidebar, type ProjectNavigation } from "./ProjectSidebar";
+import { composerDraftKey, readDraft, saveDraft, rememberChat } from "./workspaceConversations";
 
-const labelSession = (name: string | null, id: string) =>
-  name || `会话 ${id.slice(0, 8)}`;
 export function ChatWorkspace({
   onTeams,
+  navigation,
+  initialSession,
   initialData,
   latestProfile,
 }: {
-  onTeams: () => void;
+  onTeams: (data?: Bootstrap) => void;
+  navigation?: ProjectNavigation;
+  initialSession?: string | null;
   initialData?: Bootstrap;
   latestProfile?: Profile;
 }) {
-  const harness = useHarness(initialData, latestProfile);
+  const harness = useHarness(initialData, latestProfile, true, initialSession);
   const { data, sessions, currentId, snapshot, live } = harness;
+  useEffect(() => {
+    if (data?.workspace) rememberChat(data.workspace, currentId);
+  }, [data?.workspace, currentId]);
   const draftKey = composerDraftKey(data?.workspace ?? initialData?.workspace, "chat", currentId) ?? "";
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = drafts[draftKey] ?? readDraft(draftKey);
@@ -62,12 +67,19 @@ export function ChatWorkspace({
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const composer = useRef<HTMLTextAreaElement>(null);
+  function newChat() {
+    if (!data || harness.submitting || navigation?.busy) return;
+    harness.selectSession(undefined);
+    harness.setError("");
+    setSidebar(false);
+    composer.current?.focus();
+  }
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       if (event.key === ",") { event.preventDefault(); setSettingsOpen((value) => !value); }
       else if (!settingsOpen && event.shiftKey && event.key.toLowerCase() === "o") {
-        event.preventDefault(); void harness.createSession();
+        event.preventDefault(); newChat();
       } else if (!settingsOpen && event.shiftKey && event.key.toLowerCase() === "l") {
         event.preventDefault(); composer.current?.focus();
       }
@@ -80,7 +92,7 @@ export function ChatWorkspace({
       window.removeEventListener("pointerdown", unlockNotificationAudio);
       window.removeEventListener("keydown", unlockNotificationAudio);
     };
-  }, [settingsOpen, harness.createSession]);
+  }, [settingsOpen, data, harness.submitting, navigation?.busy]);
   useEffect(() => {
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -127,55 +139,11 @@ export function ChatWorkspace({
             ARIS<span>UNIVERSAL HARNESS</span>
           </span>
         </a>
-        <button className="outline-button" onClick={onTeams}>← 返回协作工作台</button><div className="sidebar-section-label">CHAT / 通用助手</div>
-        <button
-          className="new-session"
-          disabled={!data || harness.submitting}
-          onClick={() => {
-            void harness.createSession();
-            setSidebar(false);
-          }}
-        >
-          <PlusIcon />
-          新建会话
-        </button>
-        <div className="session-list-heading">
-          <span>会话档案</span>
-          <span>{sessions.length.toString().padStart(2, "0")}</span>
-        </div>
-        <nav className="session-list" aria-label="会话列表">
-          {sessions.map((item) => (
-            <button
-              key={item.id}
-              className={`session-link ${item.id === currentId ? "active" : ""}`}
-              onClick={() => {
-                harness.selectSession(item.id);
-                setSidebar(false);
-              }}
-            >
-              <span className="session-marker" />
-              <span className="session-info">
-                <b>{labelSession(item.name, item.id)}</b>
-                <small>
-                  {item.updated_at
-                    ? new Date(item.updated_at).toLocaleDateString("zh-CN", {
-                        month: "2-digit",
-                        day: "2-digit",
-                      })
-                    : "尚无消息"}
-                  <span>{item.event_count} 条记录</span>
-                </small>
-              </span>
-            </button>
-          ))}
-          {data && !sessions.length && (
-            <p className="subtle empty-list">
-              还没有会话。
-              <br />
-              写下第一个任务即可开始。
-            </p>
-          )}
-        </nav>
+        <button className="outline-button" disabled={harness.submitting || navigation?.busy} onClick={() => onTeams(data)}>← 返回协作工作台</button>
+        <ProjectSidebar data={data} navigation={navigation} mode="chat" busy={harness.submitting}
+          sessions={sessions} selected={currentId}
+          onNew={newChat}
+          onSelect={id => { harness.selectSession(id); setSidebar(false); }} />
         <div className="sidebar-bottom">
           <div className="operator">
             <span className="operator-avatar">
@@ -229,13 +197,11 @@ export function ChatWorkspace({
         </header>
         <main className="conversation">
           <div className="conversation-top">
-            <span className="eyebrow">
-              {currentId
-                ? `SESSION / ${currentId.slice(0, 8).toUpperCase()}`
-                : "NEW SESSION"}
+            <span className="pr-chat-title" title={currentId}>
+              {sessions?.find(session => session.id === currentId)?.name || "新会话"}
             </span>
             <span className="subtle">
-              {live?.running ? live.status : "DEEP DIVE / 工作台"}
+              {live?.running ? live.status : "独立聊天"}
             </span>
           </div>
           {harness.connectionError && (

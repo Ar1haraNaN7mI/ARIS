@@ -1,7 +1,8 @@
 import { composerDraftKey, lastConversation, readDraft, rememberConversation } from "./workspaceConversations";
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
+import { ProjectSidebar, type ProjectNavigation } from "./ProjectSidebar";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, MagnifyingGlassIcon, PlusIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
+import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
 import { rpc } from "./api";
 import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
@@ -12,19 +13,20 @@ import { KeiSettings } from "./KeiSettings";
 import { ComputerSettings } from "./ComputerSettings";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTimeline, MessageComposer } from "./TeamConversation";
-import { ProcessChat } from "./ProcessChat";
-import { TeamTunnelThread } from "./TeamTunnel";
 import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { WorkflowReview } from "./WorkflowReview";
 import { Emblem } from "./Emblem";
 import { type TeamTemplate, type TeamDraft, type ModelProfile } from "./teamTypes";
-import { ADMIN_VIEW, adminAgent, conversationAgents, isAdminOnly, progressAgents, teamIsActive, workerAgents } from "./teamConversationModel";
+import { ADMIN_VIEW, adminAgent, conversationAgents, isAdminOnly, teamIsActive, workerAgents } from "./teamConversationModel";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
 import "./aris.css";
 import "./workspace.css";
 
+// Keep Markdown and transcript rendering out of the blank project launcher.
+const ProcessChat = lazy(() => import("./ProcessChat").then(({ ProcessChat }) => ({ default: ProcessChat })));
+const TeamTunnelThread = lazy(() => import("./TeamTunnel").then(({ TeamTunnelThread }) => ({ default: TeamTunnelThread })));
 const TeamDelivery = lazy(() => import("./TeamDelivery").then(({ TeamDelivery }) => ({ default: TeamDelivery })));
 
 export function templateDraft(template: TeamTemplate, goal: string, profiles: ModelProfile[], selected?: string): TeamDraft {
@@ -32,7 +34,10 @@ export function templateDraft(template: TeamTemplate, goal: string, profiles: Mo
   return { name: goal.trim().slice(0, 36) || template.name, goal, files: [...template.files], agents: template.agents.map((agent) => ({ ...agent, depends_on: [...agent.depends_on], files: [...agent.files], profile_id: profiles.find((profile) => profile.id === agent.profile_id && profile.model)?.id || fallback?.id || agent.profile_id })) };
 }
 
-export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialData?: Bootstrap; latestProfile?: Profile; onChat: () => void }) {
+export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, initialTeam }: {
+  navigation?: ProjectNavigation; initialTeam?: string | null; initialData?: Bootstrap;
+  latestProfile?: Profile; onChat: (data?: Bootstrap) => void;
+}) {
   const harness = useHarness(initialData, latestProfile, false);
   const { data } = harness;
   const state = useTeams(data?.token);
@@ -57,7 +62,6 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
   const [newProfile, setNewProfile] = useState("");
   const [adminProfiles, setAdminProfiles] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState("");
-  const [search, setSearch] = useState("");
   const activeTeam = mode === "team" ? team : undefined;
   const activity = useTeamActivity(data?.token, activeTeam);
   const admin = activeTeam ? adminAgent(activeTeam) : undefined;
@@ -89,23 +93,26 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
     if (data && desktop.__ARIS_DESKTOP__) desktop.ipc?.postMessage?.(JSON.stringify({ event: "aris-ready", version: 1 }));
   }, [data]);
   useEffect(() => {
-    if (!project || state.loading || restored.current === project) return;
+    if (!project || state.loading || state.pollError || restored.current === project) return;
     restored.current = project;
-    const last = lastConversation(project);
+    if (initialTeam === null) { rememberConversation(project); return; }
+    const last = initialTeam ? { team: initialTeam, agent: "overview" } : lastConversation(project);
     const saved = last && state.teams.find((item) => item.id === last.team);
     if (last && saved) {
+      if (initialTeam) rememberConversation(project, saved.id);
       state.select(saved.id);
       setMode("team");
       setSelection(conversationAgents(saved).some((member) => member.id === last.agent) ? last.agent : "overview");
     }
-  }, [project, state.loading, state.teams, state.select]);
+    if (initialTeam && !saved) setLocalError("此会话已移除或不属于当前项目。");
+  }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam]);
   function selectTeam(id: string, agentId = "overview") { restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
   function selectAgent(id: string) { rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
   function openTunnel(id: string, channel: string) {
     if (activeTeam?.id !== id) selectTeam(id);
     setTunnelId(channel); setView("tunnel"); setMobileNav(false);
   }
-  function newChat() { restored.current = project; rememberConversation(project); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); }
+  function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); }
   function startDraft(template?: TeamTemplate) { setSavedDraft(undefined); setInitialTemplate(template); setDraftVersion((value) => value + 1); setCreateOpen(true); setMobileNav(false); }
   async function sendNewGoal(goal: string) {
     setLocalError("");
@@ -137,11 +144,18 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
       else void state.model(activeTeam.id, reelAgent.id, id);
     } else setNewProfile(id);
   }
-  const taskList = state.teams.filter((item) => `${item.name} ${item.goal} ${item.agents.map((member) => member.name).join(" ")}`.toLowerCase().includes(search.toLowerCase()));
   return <div className={`aris-shell aw-shell lp-shell ${mobileNav ? "aw-nav-open" : ""} ${mode === "models" ? "lp-settings-mode" : ""}`}>
     <header className="aw-topbar"><button className="aw-icon aw-nav-toggle" aria-label="切换任务侧栏" onClick={() => setMobileNav((value) => !value)}><HamburgerMenuIcon /></button><button className="aw-brand" onClick={newChat}><Emblem size={22} /><strong>ARIS</strong><small className="lp-project-name" title={project}>{project?.split(/[\\/]/).filter(Boolean).at(-1) || "工作区"}</small></button><ModelReel allowAuto={mode !== "team"} profiles={profiles} selected={reelProfile} onSelect={changeModel} /><div className="aw-top-tools">{running && activeTeam ? <button className="aw-button" disabled={state.busy || activeTeam.status === "cancelling"} onClick={() => void state.cancel(activeTeam.id)}><StopIcon />{activeTeam.status === "cancelling" ? "停止中" : "停止"}</button> : activeTeam && activeTeam.status !== "completed" && <button className="aw-button primary" disabled={state.busy} onClick={resumeTeam}>{activeTeam.status === "waiting_input" ? "补充信息" : "▶ 继续"}</button>}<button className="aw-button" onClick={() => setMode("models")}><span className={`aw-connection ${config?.configured ? "ready" : ""}`} />KEI API</button><SettingsCenter harness={harness} open={settings} onOpenChange={(open) => { setSettings(open); if (!open) void state.refreshConfig(); }} /></div></header>
     {mobileNav && <button className="aw-nav-scrim" aria-label="关闭任务侧栏" onClick={() => setMobileNav(false)} />}
-    <aside className="aw-sidebar"><div className="aw-sidebar-top"><label className="aw-search"><MagnifyingGlassIcon /><input aria-label="搜索任务" placeholder="搜索会话" value={search} onChange={(event) => setSearch(event.target.value)} /></label><button className="aw-icon lp-new-chat" aria-label="新建会话" title="新建会话" onClick={newChat}><PlusIcon /></button></div><nav className="aw-sidebar-scroll" aria-label="任务与子流程">{taskList.map((item, index) => <section className="lp-session-group" key={item.id}><button className={`lp-group-heading ${activeTeam?.id === item.id && selection === "overview" ? "selected" : ""}`} onClick={() => selectTeam(item.id)}><span>{item.name}</span><small>{isAdminOnly(item) ? item.status === "planning" ? "处理中" : "" : `${progressAgents(item).filter((member) => member.status === "completed").length}/${progressAgents(item).length}`}</small></button>{!isAdminOnly(item) && (item.admin ? conversationAgents(item) : item.agents).map((member) => { const model = config?.profiles.find((candidate) => candidate.id === member.profile_id); return <button className={`lp-session-row ${activeTeam?.id === item.id && selection === member.id ? "selected" : ""}`} key={member.id} title={`${member.name} · ${model?.model || member.profile_id}`} onClick={() => selectTeam(item.id, member.id)}><ModelGlyph family={model?.family} /><span><strong>{member.session_id === item.admin?.session_id ? "ARIS · 主会话" : `${model?.name || member.profile_id} · ${member.name}`}</strong><small>{member.files[0] || `会话/${member.id}`}</small></span><i className={`aw-status-dot ${member.status}`} style={{ "--lane-color": ["#4c92d1", "#8976c4", "#38a38f", "#c29142"][index % 4] } as CSSProperties} /></button>; })}</section>)}{!taskList.length && <p className="aw-sidebar-empty">{state.loading ? "正在读取会话…" : search ? "没有匹配的会话" : "会话和子任务会保留在这里。"}</p>}</nav><footer className="lp-sidebar-footer"><button onClick={onChat}><ChatBubbleIcon />独立聊天</button><button onClick={() => startDraft(selectedTemplate)}><GearIcon />模板与智能体</button></footer></aside>
+    <aside className="aw-sidebar">
+      <ProjectSidebar data={data} navigation={navigation} mode="team" busy={state.busy} loading={state.loading}
+        teams={state.teams} profiles={config?.profiles} sessions={harness.sessions} selected={activeTeam?.id}
+        agent={selection} onNew={newChat} onSelect={selectTeam} />
+      <footer className="lp-sidebar-footer">
+        <button disabled={state.busy || navigation?.busy} onClick={() => onChat(data)}><ChatBubbleIcon />独立聊天</button>
+        <button onClick={() => startDraft(selectedTemplate)}><GearIcon />模板与智能体</button>
+      </footer>
+    </aside>
     <main className="aw-main">
       {(localError || state.error || harness.connectionError) && <div className="aw-global-error" role="alert"><span>{localError || state.error || harness.connectionError}</span><button className="aw-icon" aria-label="重试连接" onClick={() => { setLocalError(""); state.retry(); }}><ReloadIcon /></button></div>}
       {mode === "models" ? <><div className="aw-page-header"><div><span>工作区 / 设置</span><h1>模型与连接</h1></div><button className="aw-button" onClick={() => setMode(team ? "team" : "home")}>返回聊天</button>{savedDraft && <button className="aw-button primary" onClick={() => setCreateOpen(true)}>继续编辑团队</button>}</div><div className="aw-settings-body">{data && <KeiSettings token={data.token} onChanged={state.refreshConfig} />}</div></> : <>
@@ -159,8 +173,11 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
             <button aria-label="交付与回滚" title="交付与回滚" onClick={() => setDetails(true)}><FileTextIcon /></button>
           </div>}
         </header>
-        {activeTeam ? <>
+        {initialTeam && restored.current !== project && !activeTeam
+          ? <div role="status" className="lp-empty-chat">{state.pollError ? "暂时无法读取这段会话" : "正在读取会话…"}</div>
+          : activeTeam ? <>
           {activity.error && <div className="aw-global-error" role="alert">执行记录读取失败：{activity.error}</div>}
+          <Suspense fallback={<div className="lp-content-scroll" role="status">正在加载对话…</div>}>
           {view === "tunnel" && focusedTunnel
             ? <TeamTunnelThread key={focusedTunnel.id} team={activeTeam} tunnel={focusedTunnel} onSelectActor={selectAgent} onSelectTunnel={setTunnelId} />
             : view === "delivery" && data
@@ -172,6 +189,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat }: { initialD
             : view === "browser" && agent && data
             ? <div className="lp-content-scroll"><ComputerSettings token={data.token} agentId={agent.session_id || agent.id} /></div>
             : <ProcessChat team={activeTeam} sessions={activity.sessions} profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />}
+          </Suspense>
           {activity.approvals.length > 0 && <section className="aw-approvals" aria-label="待确认的操作">
             {activity.approvals.map((approval) => <div key={approval.request_id}>
               <div><strong>{approval.name} 需要确认</strong><p>{approval.summary}</p></div>

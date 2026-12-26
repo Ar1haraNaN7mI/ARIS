@@ -96,6 +96,7 @@ export type Envelope = {
 };
 export type EventBatch = {
   events: Envelope[];
+  next_sequence?: number;
   latest_sequence: number;
   timed_out?: boolean;
 };

@@ -277,6 +277,7 @@ impl AgentLoop {
         event_tx: mpsc::Sender<AgentEvent>,
     ) -> anyhow::Result<AgentHandle> {
         let task_id = task_id.into();
+        self.runtime.check_chat_workspace(&session)?;
         anyhow::ensure!(
             self.runtime
                 .tasks

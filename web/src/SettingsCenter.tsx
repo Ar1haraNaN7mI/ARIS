@@ -348,7 +348,7 @@ export function SettingsCenter({
     try {
       const [settings, state] = await Promise.all([
         rpc<SettingsSnapshot>(data.token, "settings/get"),
-        bootstrap(),
+        bootstrap(undefined, data.workspace),
       ]);
       if (serial !== generation.current || request !== nativeRefresh.current)
         return;
