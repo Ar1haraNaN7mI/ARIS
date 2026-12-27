@@ -70,8 +70,18 @@ export type DispatchAction = {
   kind: "work" | "final_review" | "cowork" | "consult" | "peer" | "resume" | "admin" | "unknown";
   links?: { tunnel_id: string; message_id: string }[];
 };
+export type RecoveryRecord = {
+  agent_id: string; session_id: string; name: string; previous_status: string;
+  from_profile: string; to_profile: string; cause?: string | null; status: string;
+  started_at?: string | null; ended_at?: string | null; turns: string[];
+};
+export type RecoveryRun = {
+  id: string; started_at: string; ended_at?: string | null; status: string;
+  retained: string[]; lanes: RecoveryRecord[];
+};
 export type Team = {
   id: string; name: string; goal: string;
+  recoveries?: RecoveryRun[];
   followups?: {
     id: string; admin_session: string; admin_turn: string;
     roles: { agent_id: string; session_id: string; previous_turn?: string | null; selected: boolean; turns: string[];

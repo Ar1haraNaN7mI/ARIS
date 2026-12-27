@@ -1,12 +1,13 @@
 import { hasText, objectValue, parseObject } from "./peerSources";
 import type { Team } from "./teamTypes";
 import { workerAgents } from "./teamConversationModel";
+import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
 
 type TeamEvent = Team["events"][number];
 type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
-type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery };
+type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -43,6 +44,8 @@ function reuseRecord(team: Team, event: TeamEvent): ReusedDelivery | undefined {
 export function teamEventRows(team: Team): Row[] {
   const rows: Row[] = [];
   const seen = new Set<string>();
+  const seenRecoveries = new Set<string>();
+  const resolveRecovery = recoveryResolver(team);
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
     if (event.kind === "admin_started") replanned = false;
@@ -51,6 +54,17 @@ export function teamEventRows(team: Team): Row[] {
       replanned = true;
       const message = hasText(event.message) && !/^\s*[[{]/.test(event.message) ? event.message : "前序交付发生变化，已重新规划。";
       rows.push({ index, event: { ...event, agent_id: null, message } });
+    } else if (event.kind === "recovery_started") {
+      const recovery = resolveRecovery(event.message, event.agent_id);
+      if (recovery) {
+        const key = JSON.stringify([recovery.run.id, recovery.lane.agent_id]);
+        if (seenRecoveries.has(key)) continue;
+        seenRecoveries.add(key);
+      }
+      const message = recovery
+        ? ["泳道续办", recoveryAction(recovery.lane), recoveryStatus(recovery.lane, recovery.run)].join(" · ")
+        : missingRecovery;
+      rows.push({ index, recovery, event: { ...event, agent_id: recovery?.lane.agent_id, message } });
     } else if (event.kind === "delivery_reused") {
       const reuse = reuseRecord(team, event);
       if (reuse) {

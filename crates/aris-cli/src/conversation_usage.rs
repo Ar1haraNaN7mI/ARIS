@@ -144,7 +144,7 @@ impl Args {
     }
 }
 
-fn summary(lines: &mut Vec<String>, value: &Summary, billing: bool) {
+pub(crate) fn summary(lines: &mut Vec<String>, value: &Summary, billing: bool) {
     if value.incomplete {
         lines.push("  部分回执无法核实，仅列已记录的用量。".into());
     }

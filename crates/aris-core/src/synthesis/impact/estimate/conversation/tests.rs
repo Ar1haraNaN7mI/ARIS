@@ -9,6 +9,7 @@ use aris_llm::{AttemptReceipt, AttemptRoute, AttemptStatus};
 use serde_json::json;
 
 mod followups;
+mod recovery;
 
 fn fixture() -> RuntimeFixture {
     let fixture = RuntimeFixture::new(Default::default(), false);

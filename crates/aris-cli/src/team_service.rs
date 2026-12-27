@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub(crate) mod recovery;
+pub(crate) mod recovery_history;
 mod recovery_key;
 
 static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -79,6 +80,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
     Ok(match method {
         "kei/recoveryKey" => recovery_key::create(&runtime, params)?,
         "teams/recovery" => recovery::preview(&runtime, params)?,
+        "teams/recoveryUsage" => recovery_history::rpc(runtime, params).await?,
         "teams/recover" => recovery::resume(runtime, params).await?,
         "kei/import/start" => crate::kei_import::start(&runtime)?,
         "kei/import/status" => crate::kei_import::status(&runtime),

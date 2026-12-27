@@ -517,6 +517,8 @@ enum TeamCmd {
     Budget(team_budget::Args),
     /// 预览或恢复失败的泳道，保留已完成的成果和原会话
     Recover(team_service::recovery::Args),
+    /// 查看泳道恢复历史，按批次核对重试用量和 KEI 费用
+    RecoveryHistory(team_service::recovery_history::Args),
     /// 在创建任务前查看哪些 KEI 模型可用美元预算
     Prices {
         /// 匿名刷新 KEI 公开价。默认仅读取本地缓存
@@ -685,6 +687,7 @@ impl TeamCmd {
             | Self::QueueHistory { .. }
             | Self::QueueUsage { .. }
             | Self::ReviewUsage(_)
+            | Self::RecoveryHistory(_)
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
             Self::Recover(args) => args.apply.is_none(),
@@ -1168,6 +1171,7 @@ async fn run(cli: Cli) -> Result<()> {
                         | TeamCmd::QueueHistory { .. }
                         | TeamCmd::QueueUsage { .. }
                         | TeamCmd::ReviewUsage(_)
+                        | TeamCmd::RecoveryHistory(_)
                         | TeamCmd::QueueStop { .. }
                 ) {
                     anyhow::ensure!(
@@ -3152,6 +3156,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             false,
         ),
         TeamCmd::Budget(args) => return args.run(runtime).await,
+        TeamCmd::RecoveryHistory(args) => return args.run(runtime).await,
         TeamCmd::Recover(args) => {
             let Some(params) = args.prepare(&runtime, text)? else {
                 return Ok(());

@@ -2,6 +2,7 @@ import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
+import type { RecoveryBinding } from "./recoveryTrace";
 import { peerActivities, peerTools } from "./peerTools";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
@@ -13,9 +14,9 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source" | "delivery_reused";
+  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source" | "delivery_reused" | "recovery";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
-export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source" | "reuse";
+export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source" | "reuse" | "recovery";
 export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
   kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel" | "peer";
@@ -24,6 +25,7 @@ export type TraceNode = {
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string; toolTurnId?: string;
   identity?: SessionModelIdentity;
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
+  recovery?: RecoveryBinding;
   update?: MemoryUpdateEvent;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
@@ -42,6 +44,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
+  recovery: "泳道续办",
   delivery_reused: "沿用交付",
   peer_source: "跨角色来源",
   dispatch_wave: "派工批次",
@@ -270,10 +273,12 @@ function arrangeRoleLanes(lanes: TraceLane[]) {
     if (!lane) continue;
     const previous = latest.get(lane.agent.id);
     node.y = 24;
-    link(node, previous, "sequence");
+    link(node, previous, node.recovery ? "recovery" : "sequence");
     if (node.sentNodeId) link(node, sent.get(node.sentNodeId), node.kind === "delivery_reused" ? "reuse" : node.source === "peer" ? "source" : "tunnel");
     else if (node.source === "tunnel" || node.source === "peer") sent.set(node.id, node);
-    const starting = node.teamEventKind === "agent_started" || (!previous && node.source !== "tunnel" && node.source !== "peer" && !node.handoffFrom && node.teamEventKind !== "subagent_created");
+    // A recovery marker describes the approved plan. Dependencies are only
+    // consumed when a worker actually starts, which can be much later.
+    const starting = node.teamEventKind === "agent_started" || (!previous && !node.recovery && node.source !== "tunnel" && node.source !== "peer" && !node.handoffFrom && node.teamEventKind !== "subagent_created");
     if (starting && lane.kind !== "admin") {
       const priorInputs = consumed.get(lane.agent.id) || new Map<string, string>();
       let newInputs = 0;
@@ -380,7 +385,29 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     let batch = 0;
     let waiting: Map<string, string> | undefined;
     const starts = new Map<string, TraceNode>();
-    for (const { index, event, reuse } of teamEventRows(team)) {
+    for (const { index, event, reuse, recovery } of teamEventRows(team)) {
+      if (event.kind === "recovery_started") {
+        const lane = recovery && roles.get(recovery.lane.agent_id);
+        // Status, turns and elapsed time change in place. Only the original
+        // approval creates a node and emits a new flight.
+        const id = recovery
+          ? nodeId(team.id, "recovery", recovery.run.id, recovery.lane.agent_id, recovery.lane.session_id)
+          : nodeId(team.id, "recovery-missing", String(index));
+        const record = recovery?.lane;
+        const start = record?.started_at && Date.parse(record.started_at);
+        const end = record?.ended_at && Date.parse(record.ended_at);
+        const durationMs = typeof start === "number" && typeof end === "number" && end >= start ? end - start : undefined;
+        const node: TraceNode = {
+          id, revision: id, teamId: team.id, laneId: lane?.id, agentId: lane?.agent.id, recovery,
+          at: event.at, kind: "recovery", source: "team", teamEventKind: event.kind, label: event.message,
+          detail: record ? [record.name, record.from_profile === record.to_profile ? "沿用原档案" : "已更换档案",
+            record.turns.length ? record.turns.length + " 轮执行" : "暂无执行轮次"].join(" · ") : event.message,
+          durationMs, parentIds: [], parentKinds: {}, y: 0,
+        };
+        if (lane) lane.nodes.push(node);
+        else records.push(node);
+        continue;
+      }
       if (reuse) {
         const start = starts.get(reuse.recipient.id);
         if (start) start.reusedInputs = new Set(reuse.sources.map(row => row.id));

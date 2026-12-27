@@ -221,7 +221,7 @@ impl Scan {
         &mut self,
         rt: &Runtime,
         chat: &Session,
-        target: Option<&str>,
+        targets: Option<&HashSet<&str>>,
         standalone: bool,
     ) -> Result<()> {
         ensure!(chat.id == self.lane.session_id, "会话编号不一致");
@@ -239,6 +239,7 @@ impl Scan {
                 .filter(|n| !n.trim().is_empty())
                 .unwrap_or_else(|| "普通会话".into());
         }
+        let selected = |id: &str| targets.is_none_or(|ids| ids.contains(id));
         let mut compacted = false;
         for event in &chat.events {
             match event {
@@ -247,9 +248,7 @@ impl Scan {
                 {
                     compacted = true
                 }
-                SessionEvent::TurnStart { id, profile_id, .. }
-                    if target.is_none_or(|t| t == id) =>
-                {
+                SessionEvent::TurnStart { id, profile_id, .. } if selected(id) => {
                     let turn = self.turns.entry(id.clone()).or_default();
                     turn.unfinished = true;
                     turn.bind(profile_id.as_deref());
@@ -261,7 +260,7 @@ impl Scan {
                 }
                 SessionEvent::ModelReceipt {
                     turn_id, receipt, ..
-                } if target.is_none_or(|t| t == turn_id) => {
+                } if selected(turn_id) => {
                     self.observe(
                         turn_id,
                         &receipt.stage,
@@ -275,18 +274,16 @@ impl Scan {
                 _ => (),
             }
         }
-        self.recover |= target.is_some_and(|t| !self.turns.contains_key(t));
+        self.recover |=
+            targets.is_some_and(|ids| ids.iter().any(|id| !self.turns.contains_key(*id)));
         if let Some(removed) = &chat.compacted_attempts {
-            for (id, count) in removed
-                .iter()
-                .filter(|(id, _)| target.is_none_or(|t| t == *id))
-            {
+            for (id, count) in removed.iter().filter(|(id, _)| selected(id)) {
                 self.turns.entry(id.clone()).or_default().missing_prefix = *count;
                 self.recover = true;
             }
-            self.recover |= compacted && target.is_none();
+            self.recover |= compacted && targets.is_none();
         } else {
-            self.unknown_prefix = self.recover || (compacted && target.is_none());
+            self.unknown_prefix = self.recover || (compacted && targets.is_none());
             self.recover |= self.unknown_prefix;
         }
         Ok(())
@@ -376,22 +373,69 @@ pub(super) fn collect(
     target: &Target,
     billing: bool,
 ) -> Result<(Vec<Row>, Vec<Plan>)> {
-    let (mut scans, plans) = lanes(rt, target)?;
+    let (scans, plans) = lanes(rt, target)?;
     let standalone = matches!(target, Target::Session { .. });
     let turn = match target {
         Target::Session { turn_id, .. } => turn_id.as_deref(),
         _ => None,
     };
+    let filter = turn.map(|id| [HashSet::from([id])]);
+    let rows = read_scans(
+        rt,
+        scans,
+        filter.as_ref().map(|items| items.as_slice()),
+        standalone,
+        billing,
+    )?;
+    if let Some(id) = turn {
+        ensure!(rows[0].turns.contains_key(id), "当前会话中没有该轮次的记录");
+    }
+    Ok((rows, plans))
+}
+
+/// Keep one journal pass for all roles, even for multi-turn recoveries. Never
+/// load receipts from retained workers or earlier runs into the billing set.
+pub(super) fn recovery_rows(
+    rt: &Runtime,
+    records: &[crate::harness::recovery::Record],
+    billing: bool,
+) -> Result<Vec<Row>> {
+    let mut scans = Vec::new();
+    let mut filters = Vec::new();
+    for record in records {
+        ensure!(
+            valid(&record.session_id) && record.turns.iter().all(|id| valid(id)),
+            "续办会话或轮次编号无效"
+        );
+        scans.push(Scan::new(
+            &record.session_id,
+            Some(record.agent_id.clone()),
+            record.name.clone(),
+            "worker",
+        ));
+        filters.push(record.turns.iter().map(String::as_str).collect());
+    }
+    read_scans(rt, scans, Some(&filters), false, billing)
+}
+
+fn read_scans(
+    rt: &Runtime,
+    mut scans: Vec<Scan>,
+    filters: Option<&[HashSet<&str>]>,
+    standalone: bool,
+    billing: bool,
+) -> Result<Vec<Row>> {
     let mut pending = HashMap::new();
     for (index, scan) in scans.iter_mut().enumerate() {
         let sid = scan.lane.session_id.clone();
-        if sid.is_empty() {
+        let turns = filters.map(|sets| &sets[index]);
+        if sid.is_empty() || turns.is_some_and(HashSet::is_empty) {
             continue;
         }
         if let Some(chat) = rt.sessions.get(&sid) {
-            scan.read(rt, &chat.read(), turn, standalone)?;
+            scan.read(rt, &chat.read(), turns, standalone)?;
         } else if let Ok(Some(chat)) = rt.sessions.durable_snapshot(&sid) {
-            scan.read(rt, &chat, turn, standalone)?;
+            scan.read(rt, &chat, turns, standalone)?;
             // Another process may have already appended attempts to its
             // journal without flushing its open transcript to disk yet.
             scan.recover |= scan.turns.values().any(|t| t.unfinished);
@@ -415,7 +459,7 @@ pub(super) fn collect(
             ) else {
                 return;
             };
-            if turn.is_some_and(|t| t != id) {
+            if filters.is_some_and(|sets| !sets[*index].contains(id.as_str())) {
                 return;
             }
             scans[*index].observe(
@@ -434,11 +478,5 @@ pub(super) fn collect(
             }
         }
     }
-    if let Some(id) = turn {
-        ensure!(
-            scans[0].turns.contains_key(id),
-            "当前会话中没有该轮次的记录"
-        );
-    }
-    Ok((scans.into_iter().map(Scan::finish).collect(), plans))
+    Ok(scans.into_iter().map(Scan::finish).collect())
 }

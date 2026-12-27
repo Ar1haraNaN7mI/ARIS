@@ -20,6 +20,65 @@ const staged = (): Team => ({ ...team(), agents: [agent("a"), agent("b", ["a"]),
 ] });
 
 describe("one real role per trajectory lane", () => {
+  it("marks one approval on each lane and waits for work before consuming dependencies", () => {
+    const first = team();
+    first.events = [
+      { at:at(1), kind:"agent_finished", agent_id:"a", message:"a: failed" },
+      { at:at(2), kind:"agent_finished", agent_id:"a", message:"a: completed" },
+    ];
+    const history = new Map();
+    newTraceNodes(projectWorkspaceTrace([first]).lanes, history);
+    const next = {
+      agent_id:"b", session_id:"session-b", name:"B", previous_status:"failed",
+      from_profile:"gpt", to_profile:"gpt", status:"pending", cause:"dependency", turns:[] as string[],
+    };
+    const run = {id:"internal-run", started_at:at(3), status:"running", retained:["a"], lanes:[next]};
+    first.recoveries = [run];
+    const start = {at:at(3), agent_id:"b", kind:"recovery_started", message:run.id};
+    first.events.push(start, start);
+    const plan = projectWorkspaceTrace([first]);
+    expect(newTraceNodes(plan.lanes, history)).toMatchObject([{ kind:"recovery", agentId:"b", parentIds:[] }]);
+    const marker = role(plan, "b").nodes[0];
+    expect(marker.label).toBe("泳道续办 · 接续执行 · 待执行");
+    expect(marker.detail).not.toContain(run.id);
+    Object.assign(next, { started_at:at(6), ended_at:at(8), status:"completed", turns:["t1","t2"] });
+    first.events.push({at:at(6), agent_id:"b", kind:"agent_started", message:"b"});
+    const completed = projectWorkspaceTrace([first]);
+    const [updated, realStart] = role(completed, "b").nodes;
+    expect(updated).toMatchObject({id:marker.id, revision:marker.revision, durationMs:2000});
+    expect(updated.label).toContain("已完成");
+    expect(realStart.parentKinds[marker.id]).toBe("sequence");
+    expect(realStart.parentKinds[role(completed, "a").nodes[1].id]).toBe("dependency");
+    expect(newTraceNodes(completed.lanes, history).map(node => node.teamEventKind)).toEqual(["agent_started"]);
+    first.recoveries.push({...run, id:"second-run", status:"interrupted", lanes:[{
+      ...next, status:"interrupted", previous_status:"completed",
+    }]});
+    first.events.push({...start, at:at(9),message:"second-run"});
+    const reopened = role(projectWorkspaceTrace([first]), "b").nodes.at(-1)!;
+    expect(reopened.id).not.toBe(updated.id);
+    expect(reopened.parentKinds[realStart.id]).toBe("recovery");
+    expect(reopened.label).toBe("泳道续办 · 再次参与 · 已中断");
+  });
+  it("never attaches an unverified recovery to a new owner, an ambiguous run or another team", () => {
+    const first = team(), other = team("two");
+    const lane = {agent_id:"a", session_id:"session-a", name:"A", previous_status:"failed",
+      from_profile:"old", to_profile:"new", status:"pending", turns:[]};
+    const run = { id:"opaque-id", status:"failed", started_at:at(2), retained:[], lanes:[lane] };
+    first.recoveries = [run];
+    first.events = other.events = [{ at:at(2), agent_id:"a", kind:"recovery_started", message:run.id }];
+    const projected = projectWorkspaceTrace([first,other]);
+    expect(role(projected,"a").nodes[0].label).toBe("泳道续办 · 更换档案 · 未执行");
+    expect(role(projected,"a","two").nodes).toEqual([]);
+    expect(projected.teamEvents.get("two")![0].detail).not.toContain(run.id);
+    for (const recoveries of [undefined, [run,run], [{...run, lanes:[lane,lane]}], [{...run,retained:["a"]}],
+      [{...run,lanes:[lane,{...lane,agent_id:"b"}]}], [{...run,lanes:[{...lane,turns:["same","same"]}]}],
+      [{...run, lanes:[{...lane,session_id:"previous"}]}], [{...run,lanes:[{...lane,agent_id:"b"}]}]]) {
+      const result = projectWorkspaceTrace([{...first,recoveries}]);
+      expect(result.lanes.flatMap(lane => lane.nodes)).toEqual([]);
+      expect(result.teamEvents.get(first.id)).toMatchObject([{ kind:"recovery", label:expect.stringContaining("无法核对") }]);
+      expect(JSON.stringify(result.teamEvents.get(first.id))).not.toContain(run.id);
+    }
+  });
   it("creates separate same-model roles without inventing execution records", () => {
     const value = team(); value.status = "idle"; value.agents.push(agent("third"));
     const result = projectWorkspaceTrace([value]);

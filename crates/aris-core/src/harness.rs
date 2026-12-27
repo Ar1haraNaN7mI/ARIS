@@ -339,6 +339,9 @@ pub struct Team {
     pub(crate) refresh_checkpoint: Option<checkpoint::Checkpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) followups: Vec<followup::Plan>,
+    /// Explicit recovery executions, including their exact worker turns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recoveries: Vec<recovery::Run>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -669,6 +672,7 @@ impl TeamStore {
                         .iter()
                         .any(|agent| matches!(agent.status.as_str(), "failed" | "running"));
                 team.status = if waiting { "waiting_input" } else { "failed" }.into();
+                recovery::finish(&mut team, true);
                 if let Some(budget) = &mut team.usage_budget {
                     budget.interrupted();
                 }
@@ -1156,6 +1160,7 @@ impl TeamStore {
         let mut team = Team {
             refresh_checkpoint: None,
             followups: vec![],
+            recoveries: vec![],
             id: new_id(),
             name: spec.name,
             pinned: false,
@@ -2066,9 +2071,13 @@ impl TeamStore {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
             let interrupted = matches!(team.status.as_str(), "running" | "cancelling");
-            if let Some(request) = repair {
+            let recovery = if let Some(request) = repair {
+                let run = recovery::Run::snapshot(team);
                 request.stage(&runtime, team, &kei)?;
-            }
+                Some(run)
+            } else {
+                None
+            };
             let refresh = revision
                 .map(|(expected, ticket)| Self::stage_refresh(&runtime, team, expected, ticket))
                 .transpose()?;
@@ -2114,6 +2123,9 @@ impl TeamStore {
                 "started",
                 "Executing independent agents in dependency order",
             );
+            if let Some(run) = recovery {
+                run.begin(team)?;
+            }
             if let Some(lanes) = refresh {
                 for lane in lanes {
                     let mut keys = Vec::new();
@@ -2169,6 +2181,7 @@ impl TeamStore {
                     }
                     store.mutate(&id, |t| {
                         t.status = "failed".into();
+                        recovery::finish(t, false);
                         crate::tunnel::close_all(t, "interrupted", &error.to_string());
                         Self::event(t, None, "error", &error.to_string());
                         Ok(())
@@ -2259,6 +2272,7 @@ impl TeamStore {
                         }
                     }
                     Self::event(t, None, "cancelled", "All active agents stopped");
+                    recovery::finish(t, false);
                     self.capture(t, "After cancellation")
                 })?;
                 return Ok(cancelled);
@@ -2309,6 +2323,7 @@ impl TeamStore {
                     }
                     if t.agents.iter().any(|a| selected_for_run(t,a) && a.status=="waiting_input") {
                         t.status="waiting_input".into();
+                        recovery::finish(t, false);
                         Self::event(t,None,"waiting_input","A role is waiting for information to continue");
                         return Ok(());
                     }
@@ -2380,6 +2395,7 @@ impl TeamStore {
                             "Stopped because a stage failed"
                         },
                     );
+                    recovery::finish(t, false);
                     self.capture(t, "After run")
                 })?;
                 if matches!(terminal.status.as_str(), "running" | "cancelling") {
@@ -2605,8 +2621,10 @@ impl TeamStore {
                 .context("agent missing")?;
             current.status = "running".into();
             let at = Utc::now();
+            let timestamp = at.to_rfc3339();
+            recovery::admit(t, &agent, &timestamp);
             t.events.push(TeamEvent {
-                at: at.to_rfc3339(),
+                at: timestamp,
                 agent_id: Some(agent.id.clone()),
                 kind: "agent_started".into(),
                 message: agent.name.clone(),
@@ -2738,6 +2756,7 @@ impl TeamStore {
                                 .find(|candidate| candidate.id == agent.id)
                                 .context("subagent missing")?;
                             current.run_id = run_id;
+                            recovery::turn(team, &agent, &turn_id);
                             if let Some(active) = &followup {
                                 let action = launch.action(team, &agent, &invitations, mcp);
                                 active.started(team, &agent, &turn_id, action);
@@ -2877,6 +2896,7 @@ impl TeamStore {
                 .into();
                 current.error = if cowork_only { None } else { error };
                 let message = format!("{}: {}", current.name, current.status);
+                recovery::settle(t, &agent);
                 Self::event(t, Some(&agent.id), "agent_finished", &message);
                 Ok(())
             })?;
@@ -2936,6 +2956,7 @@ impl TeamStore {
                         .latest_run_for_task(&task.id)
                         .map(|run| run.id);
                 }
+                recovery::settle(t, &agent);
                 Self::event(t, Some(&agent.id), "agent_error", &error.to_string());
                 Ok(())
             })?;
@@ -3126,6 +3147,7 @@ mod tests {
         Team {
             refresh_checkpoint: None,
             followups: vec![],
+            recoveries: vec![],
             id: new_id(),
             name: "test".into(),
             pinned: false,

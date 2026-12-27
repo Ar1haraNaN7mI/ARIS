@@ -104,14 +104,19 @@ pub struct Role {
 }
 
 #[derive(Default)]
-struct Observed {
-    totals: Summary,
+pub(super) struct Observed {
+    pub(super) totals: Summary,
     ids: Vec<String>,
     quote: Quote,
 }
 
 impl Observed {
-    fn observe(&mut self, data: &history::Evidence, prices: Option<&Catalog>, billing: bool) {
+    pub(super) fn observe(
+        &mut self,
+        data: &history::Evidence,
+        prices: Option<&Catalog>,
+        billing: bool,
+    ) {
         self.totals.add(&data.usage);
         self.totals.incomplete |= data.incomplete || data.unfinished;
         if let Some(catalog) = prices {
@@ -122,7 +127,7 @@ impl Observed {
         }
     }
 
-    fn finish(mut self, billing: bool, rates: &gateway::Rates) -> Summary {
+    pub(super) fn finish(mut self, billing: bool, rates: &gateway::Rates) -> Summary {
         self.totals.finish(self.quote, billing, rates, &self.ids);
         self.totals
     }

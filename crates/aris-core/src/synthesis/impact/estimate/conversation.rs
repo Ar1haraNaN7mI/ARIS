@@ -2,7 +2,9 @@
 //! history and live sessions; estimates and exact charges have separate gates.
 mod comparison;
 mod history;
+mod recovery;
 pub use comparison::{planning_estimates, Activity, Basis, Cost, Followup};
+pub use recovery::{recovery_usage, RecoveryUsage};
 #[cfg(test)]
 mod tests;
 
