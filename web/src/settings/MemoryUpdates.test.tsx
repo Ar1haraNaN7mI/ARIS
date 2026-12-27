@@ -130,6 +130,55 @@ const history = { workspace, versions: [
   { version: 3, entry, action: "edited", actor: author },
   { version: 1, entry: { ...entry, content: "按签收日", updated_at: "2026-10-01T11:30:07Z" }, action: "created", actor: author },
 ] };
+const sync = {
+  workspace, revision: "r", profiles: [], can_review: true, scheduler_enabled: true,
+  day: "2026-12-01", paused: false, spent_usd: 0.01, budget_usd: 1, model: "review", profile_id: "mock",
+  notes: [{ ...note, enabled: true, after_version: 1, status: "complete", result: {
+    at, version: 3, model: "review", estimated_usd: 0.01, reserved: false, summary: "复核交付日期",
+    checks: [{ id: "D1", kind: "delivery", conversation: "财务", role: "校对", relation: "downstream",
+      files: ["brief.md"], versions: [1, 2], agent_id: "copy", reason: "摘要口径过期", action: "核对出库日期" }],
+  } }],
+};
+async function selectComparison(versions = history.versions) {
+  await show();
+  change("report.md");
+  vi.mocked(rpc).mockResolvedValueOnce(sync).mockResolvedValueOnce({ workspace, versions });
+  click("自动复核项目记忆");
+  fireEvent.click(await screen.findByText(/最近复核 · v3 · 1 条建议/));
+  expect(button("对比 v2 与 v3 · D1")).toBeTruthy();
+  click("对比 v1 与 v3 · D1");
+}
+
+it("compares a specific prior input of a downstream review and returns to that card", async () => {
+  await selectComparison([history.versions[0], { ...history.versions[0], version: 2,
+    entry: { ...entry, updated_at: "2026-11-01T11:30:07Z", content: "按发货日" } }, history.versions[1]]);
+  expect((await screen.findByText("原稿依据")).closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("复核依据").closest("button")?.textContent).toContain("v3");
+  expect(screen.getByText("内容 · v1").nextElementSibling?.textContent).toBe("按签收日");
+  expect(screen.getByText("内容 · v3").nextElementSibling?.textContent).toBe("按出库日");
+  expect(button("回滚到 v1")).toBeTruthy();
+  vi.mocked(rpc).mockResolvedValueOnce(report).mockResolvedValueOnce(sync);
+  click("返回更新中心");
+  const target = await screen.findByRole("button", { name: "对比 v1 与 v3 · D1" });
+  expect(target.closest("details")?.open).toBe(true);
+  expect(document.activeElement).toBe(target);
+  expect(search().value).toBe("report.md");
+  expect(vi.mocked(rpc).mock.calls.map(c => c[1])).toEqual([
+    "projectMemory/list", "projectMemory/updates", "projectMemory/sync", "projectMemory/history",
+    "projectMemory/updates", "projectMemory/sync",
+  ]);
+});
+
+it.each([
+  [history.versions[0]], [...history.versions, history.versions[1]],
+  [{ ...history.versions[0], version: 4 }, ...history.versions],
+])("does not compare against changed or ambiguous KEI review inputs %#", async (...versions) => {
+  await selectComparison(versions);
+  expect((await screen.findByRole("alert")).textContent).toContain("复核时的记忆版本已不可用");
+  expect(screen.queryByText("原稿依据")).toBeNull();
+  expect(screen.queryByText("复核依据")).toBeNull();
+});
+
 it("opens a pinned historical publication revision and returns to the same filters with refreshed evidence", async () => {
   await show();
   chooseNote(note.id);

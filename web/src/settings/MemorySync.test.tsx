@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
+import { MemoryNavigation } from "./MemoryNavigation";
 import { MemorySync, type SyncState } from "./MemorySync";
+import type { ReviewCheck } from "./reviewCheck";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -189,4 +191,126 @@ it("follows pending local work only until completion and never interrupts a draf
   } finally {
     vi.useRealTimers();
   }
+});
+
+const stamp = { id: note.id, version: 4, updated_at: at };
+const reviewed_at = "2026-12-01T14:35:00Z";
+const answerCheck: ReviewCheck = { id: "A1", kind: "answer", role: "分析师", conversation: "报表", agent_id: "analyst",
+  relation: "cited", versions: [3], files: [], reason: "仍引用第三版。", action: "核实新口径下的营收。" };
+const deliveryCheck: ReviewCheck = { id: "D1", kind: "delivery", role: "主编", conversation: "报表", agent_id: "editor",
+  relation: "downstream", versions: [1, 3], files: ["report.md"], reason: "摘要沿用了旧口径。", action: "重算摘要数据。" };
+const requestFor = (check_id: string) => ({ ...stamp, reviewed_at, check_id });
+const role = { session_id: "worker", agent_id: answerCheck.agent_id };
+const answer = { ...role, kind: "team", id: "report", name: "报表", archived: false, assistant_id: "message",
+  turn_id: "turn", version: 3, at: "2026-12-01T12:00:00Z", active: false, searched: false, cited: true,
+  provided: false, delivery: false };
+const resolved = { workspace: "/a", ...requestFor("A1"), check: answerCheck, answer };
+const directory = { conversations: [{ id: "report", kind: "team", archived: false }] };
+const answerLabel = "回到原回答准备复核 · A1 · 报表 · 分析师";
+const deliveryLabel = "查看交付依赖 · D1 · 报表 · 主编";
+const open = vi.fn();
+const reviewPanel = (path = "/a") => <MemoryNavigation.Provider value={{ open, busy: false }}>
+  {panel(path)}</MemoryNavigation.Provider>;
+async function review(first = answerCheck, second = deliveryCheck) {
+  const completed: SyncState = { ...watched, notes: [{ ...watched.notes[0], ...stamp, status: "complete",
+    result: { at: reviewed_at, version: 4, model: "review", summary: "两处需核对。", report: "旧格式备份",
+      estimated_usd: 0.01, reserved: false, checks: [first, second] } }] };
+  vi.mocked(rpc).mockResolvedValueOnce(completed);
+  const view = render(reviewPanel());
+  click("自动复核项目记忆");
+  fireEvent.click(await screen.findByText(/最近复核 · v4 · 2 条建议/));
+  return view;
+}
+
+it("shows separate KEI checks and passes only the selected pointer to the verified answer", async () => {
+  await review();
+  expect(screen.getByText("两处需核对。")).toBeTruthy();
+  expect(screen.queryByText("旧格式备份")).toBeNull();
+  expect(screen.getByText("仍引用第三版。")).toBeTruthy();
+  expect(screen.getByText("重算摘要数据。")).toBeTruthy();
+  expect(screen.getByText("连带影响 · v1、v3 → v4")).toBeTruthy();
+  expect(screen.getByText("report.md")).toBeTruthy();
+  budget("0.08");
+  expect(button(answerLabel).disabled && button(deliveryLabel).disabled).toBe(true);
+  expect(methods()).toEqual(["projectMemory/sync"]);
+  click("放弃更改");
+  vi.mocked(rpc).mockResolvedValueOnce(resolved).mockResolvedValueOnce(directory);
+  click(answerLabel);
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", "/a", {
+    kind: "team", id: "report", origin: { agent: "analyst", session: "worker", assistant: "message",
+      memoryCheck: { ...stamp, turn_id: "turn", seenVersion: 3, review: { reviewed_at, check_id: "A1" } } },
+  }, undefined, expect.any(AbortSignal)));
+  expect(vi.mocked(rpc).mock.calls[1][2]).toEqual(requestFor("A1"));
+  expect(methods()).toEqual(["projectMemory/sync", "projectMemory/reviewCheck", "projects/history"]);
+});
+
+it.each(["chat", "team"])("keeps a %s answer without a named worker in its own session", async kind => {
+  const check = { ...answerCheck, role: kind === "team" ? "Admin" : "助手", agent_id: undefined };
+  const id = kind === "team" ? "report" : "solo";
+  const row = { ...answer, kind, id, session_id: "solo", agent_id: undefined };
+  await review(check);
+  vi.mocked(rpc).mockResolvedValueOnce({ ...resolved, check, answer: row })
+    .mockResolvedValueOnce({ conversations: [{ id, kind, archived: false }] });
+  click("回到原回答准备复核 · A1 · 报表 · " + check.role);
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", "/a", {
+    kind, id, origin: { session: "solo", agent: undefined, assistant: "message",
+      memoryCheck: { ...stamp, turn_id: "turn", seenVersion: 3, review: { reviewed_at, check_id: "A1" } } },
+  }, undefined, expect.any(AbortSignal)));
+});
+
+it("checks the delivery revision before opening the exact role and its dependencies", async () => {
+  await review();
+  const editor = { session_id: "author", agent_id: "editor" };
+  const lane = { ...editor, name: "主编", files: ["report.md"], status: "affected",
+    memories: [{ id: note.id, relation: "downstream", change: "downstream" }] };
+  const impact = { workspace: "/a", team_id: "report", revision: "rev4", lanes: [role, editor] };
+  const delivery = { team_id: "report", name: "报表", archived: false, revision: "rev4", lanes: [lane], plan: [] };
+  const response = { workspace: "/a", ...requestFor("D1"), check: deliveryCheck, delivery };
+  vi.mocked(rpc).mockResolvedValueOnce(response).mockResolvedValueOnce(directory)
+    .mockResolvedValueOnce({ impact: { ...impact, revision: "newer" } })
+    .mockResolvedValueOnce(response).mockResolvedValueOnce(directory).mockResolvedValueOnce({ impact });
+  click(deliveryLabel);
+  await screen.findByText(/团队交付版本已变化/);
+  expect(open).not.toHaveBeenCalled();
+  click(deliveryLabel);
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", "/a", {
+    kind: "team", id: "report", origin: { agent: "editor", session: "author",
+      dependencies: { workspace: "/a", roles: [editor], revision: "rev4" } },
+  }, undefined, expect.any(AbortSignal)));
+  expect(vi.mocked(rpc).mock.calls[1][2]).toEqual(requestFor("D1"));
+  expect(methods()).toEqual(["projectMemory/sync", "projectMemory/reviewCheck", "projects/history", "teams/impact",
+    "projectMemory/reviewCheck", "projects/history", "teams/impact"]);
+});
+
+it("requires the exact recorded version before opening a directly affected publication", async () => {
+  const check = { ...deliveryCheck, relation: "direct", versions: [3] };
+  await review(answerCheck, check);
+  const lane = { session_id: "author", agent_id: "editor", name: "主编", files: ["report.md"], status: "affected",
+    memories: [{ id: note.id, version: 2, relation: "cited", change: "memory_updated" }] };
+  const delivery = { team_id: "report", name: "报表", archived: false, revision: "rev4", lanes: [lane], plan: [] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace: "/a", ...requestFor("D1"), check, delivery });
+  click(deliveryLabel);
+  await screen.findByRole("alert");
+  expect(open).not.toHaveBeenCalled();
+  expect(methods()).toEqual(["projectMemory/sync", "projectMemory/reviewCheck"]);
+});
+
+it("rejects changed advice, archived sources and unmounted review requests without opening another session", async () => {
+  const view = await review();
+  let finish!: (value: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce({ ...resolved, check: { ...answerCheck, action: "另一条建议" } })
+    .mockResolvedValueOnce(resolved).mockResolvedValueOnce({ conversations: [{ ...directory.conversations[0], archived: true }] })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  click(answerLabel);
+  await screen.findByText(/复核记录已变化/);
+  click(answerLabel);
+  await screen.findByText(/来源会话已归档/);
+  click(answerLabel);
+  expect(button(deliveryLabel).disabled).toBe(true);
+  expect(button("刷新复核状态").disabled).toBe(true);
+  view.rerender(reviewPanel("/b"));
+  expect(vi.mocked(rpc).mock.calls.at(-1)?.[3]?.aborted).toBe(true);
+  await act(async () => { finish(resolved); });
+  expect(open).not.toHaveBeenCalled();
+  expect(methods().at(-1)).toBe("projectMemory/reviewCheck");
 });

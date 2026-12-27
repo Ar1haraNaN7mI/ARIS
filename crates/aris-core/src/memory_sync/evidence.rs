@@ -12,7 +12,9 @@ use crate::{
 };
 use anyhow::Result;
 use aris_protocol::TaskState;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
@@ -20,9 +22,125 @@ mod tests;
 
 #[derive(Debug)]
 pub(super) enum Evidence {
-    Ready(Value),
+    Ready(Packet),
     Skipped(&'static str),
     Deferred(&'static str),
+}
+
+/// Only `body` can be sent to the model. An A/D number is meaningful for
+/// this request alone, so keep local receipts separately and never serialize
+/// the entire packet.
+#[derive(Debug)]
+pub(super) struct Packet {
+    pub(super) body: Value,
+    pub(super) sources: BTreeMap<String, Source>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Source {
+    pub(super) conversation: String,
+    pub(super) role: String,
+    pub(super) relation: String,
+    pub(super) versions: Vec<u64>,
+    pub(super) files: Vec<String>,
+    memory: String,
+    target: Target,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Target {
+    Answer {
+        session_id: String,
+        agent_id: Option<String>,
+        // The row binds project-local ownership, turn, assistant, trace
+        // and timestamp. Keep only digests of receipts and answer bodies.
+        receipt: String,
+        text: String,
+    },
+    Delivery {
+        team_id: String,
+        agent_id: String,
+        session_id: String,
+        published_turn: String,
+        revision: String,
+    },
+}
+
+fn stamp(value: impl Serialize) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+impl Source {
+    pub(super) fn kind(&self) -> &'static str {
+        match self.target {
+            Target::Answer { .. } => "answer",
+            Target::Delivery { .. } => "delivery",
+        }
+    }
+
+    pub(super) fn agent_id(&self) -> Option<&str> {
+        match &self.target {
+            Target::Answer { agent_id, .. } => agent_id.as_deref(),
+            Target::Delivery { agent_id, .. } => Some(agent_id),
+        }
+    }
+
+    /// Called on a freshly collected, matched source. Only resolve into
+    /// that same update index, without joining on display names or ordinals.
+    pub(super) fn answer<'a>(
+        &self,
+        updates: &'a MemoryUpdates,
+        note: &str,
+    ) -> Option<&'a ImpactRow> {
+        let Target::Answer {
+            session_id,
+            receipt,
+            ..
+        } = &self.target
+        else {
+            return None;
+        };
+        let row = unique(
+            updates
+                .readers
+                .iter()
+                .filter(|r| {
+                    r.note_id == note
+                        && r.latest.source.session_id == *session_id
+                        && !r.latest.source.archived
+                        && !r.latest.active
+                        && matches!(r.status.as_str(), "pending" | "mixed")
+                })
+                .filter_map(|r| r.previous.as_ref()),
+        )?;
+        (row.source.session_id == *session_id && stamp(row).ok()? == *receipt).then_some(row)
+    }
+
+    pub(super) fn delivery<'a>(&self, updates: &'a MemoryUpdates) -> Option<&'a InboxTeam> {
+        let Target::Delivery {
+            team_id,
+            agent_id,
+            session_id,
+            revision,
+            ..
+        } = &self.target
+        else {
+            return None;
+        };
+        let team = unique(updates.teams.iter().filter(|t| t.team_id == *team_id))?;
+        let lane = unique(team.lanes.iter().filter(|l| l.agent_id == *agent_id))?;
+        (!team.archived
+            && team.revision == *revision
+            && lane.session_id == *session_id
+            && lane.status == "affected")
+            .then_some(team)
+    }
 }
 
 const BUSY: &str = "相关会话仍在工作或等待补充信息，结束后自动复核";
@@ -124,31 +242,34 @@ fn direct_versions<'a>(
 
 /// A preview's global revision also observes every other note in this team.
 /// Compare just the affected lane and the watched note's publication inputs.
-fn published(
-    preview: &Impact,
+fn published<'a>(
+    preview: &'a Impact,
     lane: &InboxLane,
     head: &Revision,
     versions: &BTreeSet<u64>,
-) -> bool {
-    let Some(current) = preview.lanes.iter().find(|item| {
+) -> Option<&'a str> {
+    let current = preview.lanes.iter().find(|item| {
         item.agent_id == lane.agent_id
             && item.session_id == lane.session_id
             && item.status == "affected"
             && item.files == lane.files
-            && item.published_turn.is_some()
-    }) else {
-        return false;
-    };
-    versions.iter().all(|v| {
-        current.reasons.iter().any(|reason| {
+    })?;
+    for v in versions {
+        if !current.reasons.iter().any(|reason| {
             reason.kind == "memory_updated"
                 && reason.version == Some(*v)
                 && reason.current_version == Some(head.version)
                 && reason.target.as_ref().is_some_and(|target| {
                     target.id == head.entry.id && target.updated_at == head.entry.updated_at
                 })
-        })
-    })
+        }) {
+            return None;
+        }
+    }
+    current
+        .published_turn
+        .as_deref()
+        .filter(|turn| !turn.is_empty())
 }
 
 /// Prefer the live view (including unsaved archive edits). Reading an old
@@ -365,6 +486,22 @@ fn records(
 
     let mut used = BTreeSet::new();
     let mut evidence = Vec::new();
+    let mut sources = BTreeMap::new();
+    // Bind only the versions that support each suggestion. A newly
+    // discovered reader can reorder the packet without breaking its links.
+    let current = stamp((id, note(head)))?;
+    let mut prior = BTreeMap::new();
+    let mut bind = |versions: &[u64]| -> Result<String> {
+        for v in versions {
+            if let std::collections::btree_map::Entry::Vacant(slot) = prior.entry(*v) {
+                slot.insert(stamp(note(old[v]))?);
+            }
+        }
+        stamp((
+            &current,
+            versions.iter().map(|v| &prior[v]).collect::<Vec<_>>(),
+        ))
+    };
     let mut scientific = research(head);
     let mut omitted = 0usize;
     readers.sort_by_key(|row| &row.source.session_id);
@@ -398,6 +535,7 @@ fn records(
         } else {
             "result"
         };
+        let key = format!("A{}", evidence.len() + 1);
         let found = inspect(rt, sid, |chat| {
             if chat.pending_mcp.is_some() {
                 return Err(BUSY);
@@ -410,12 +548,30 @@ fn records(
             });
             Ok(answer(chat, row, old[&row.version]).map(|(text, science)| {
                 scientific |= science;
-                json!({"id":format!("A{}", evidence.len()+1), "kind":"answer", "conversation":conversation,
-                       "role":role,"version":row.version,"relation":relation,"at":row.at,"text":text})
+                let item = json!({"id":key, "kind":"answer", "conversation":conversation,
+                       "role":role,"version":row.version,"relation":relation,"at":row.at,"text":text});
+                (item, conversation.to_owned(), role.to_owned(), format!("{:x}", Sha256::digest(text)))
             }))
         })?;
         match found {
-            Some(Ok(Some(item))) => {
+            Some(Ok(Some((item, conversation, role, text)))) => {
+                sources.insert(
+                    key,
+                    Source {
+                        conversation,
+                        role,
+                        relation: relation.into(),
+                        versions: vec![row.version],
+                        files: Vec::new(),
+                        memory: bind(&[row.version])?,
+                        target: Target::Answer {
+                            session_id: sid.clone(),
+                            agent_id: source.agent_id.clone(),
+                            receipt: stamp(row)?,
+                            text,
+                        },
+                    },
+                );
                 evidence.push(item);
                 used.insert(row.version);
             }
@@ -448,9 +604,9 @@ fn records(
                 .get(lane.agent_id.as_str())
                 .cloned()
                 .unwrap_or_default();
-            if !published(&preview, lane, head, &versions) {
+            let Some(turn) = published(&preview, lane, head, &versions) else {
                 return Ok(Evidence::Deferred(CHANGED));
-            }
+            };
             let downstream = lane
                 .memories
                 .iter()
@@ -476,15 +632,33 @@ fn records(
             scientific |= team.research_for_worker(&agent.id);
             used.extend(&versions);
             count += 1;
-            let files: Vec<_> = agent
-                .files
-                .iter()
-                .map(|f| label(f, ""))
-                .filter(|f| !f.is_empty())
-                .collect();
-            evidence.push(json!({"id":format!("D{count}"), "kind":"delivery",
-                "conversation":label(&team.name, "协作团队"),"role":label(&agent.name, "团队成员"),
-                "versions":versions,"relation":if downstream {"downstream"} else {"direct"},"files":files}));
+            let key = format!("D{count}");
+            let versions = versions.into_iter().collect::<Vec<_>>();
+            let source = Source {
+                conversation: label(&team.name, "协作团队").into(),
+                role: label(&agent.name, "团队成员").into(),
+                relation: if downstream { "downstream" } else { "direct" }.into(),
+                files: agent
+                    .files
+                    .iter()
+                    .map(|f| label(f, ""))
+                    .filter(|f| !f.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                memory: bind(&versions)?,
+                versions,
+                target: Target::Delivery {
+                    team_id: team.id.clone(),
+                    agent_id: agent.id.clone(),
+                    session_id: agent.session_id.clone(),
+                    published_turn: turn.into(),
+                    revision: preview.revision.clone(),
+                },
+            };
+            evidence.push(json!({"id":key, "kind":"delivery",
+                "conversation":source.conversation,"role":source.role,
+                "versions":source.versions,"relation":source.relation,"files":source.files}));
+            sources.insert(key, source);
         }
     }
     if evidence.is_empty() {
@@ -501,8 +675,9 @@ fn records(
             note(old[v])
         })
         .collect();
-    Ok(Evidence::Ready(
-        json!({"current":note(head),"previous":previous,
+    Ok(Evidence::Ready(Packet {
+        sources,
+        body: json!({"current":note(head),"previous":previous,
         "evidence":evidence,"scientific":scientific,"omitted":omitted}),
-    ))
+    }))
 }

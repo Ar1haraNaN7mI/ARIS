@@ -61,7 +61,10 @@ fn recommendation() -> Value {
 fn only_grounded_chinese_checks_reach_the_report() {
     let run = |body: Value| report(&body.to_string(), &packet(), KEY);
     let good = recommendation();
-    let text = run(good.clone()).unwrap();
+    let parsed = run(good.clone()).unwrap();
+    assert_eq!(parsed.checks.len(), 2);
+    assert_eq!(parsed.checks[1].id, "D1");
+    let text = parsed.text;
     for part in [
         "研究员",
         "编辑",
@@ -231,7 +234,7 @@ async fn loopback_receives_only_the_packet_and_no_tools_and_never_retries() {
         assert!(out.estimated_usd.is_none());
         if success {
             assert!(out.error.is_none());
-            assert!(out.report.unwrap().contains("简报.md"));
+            assert!(out.report.unwrap().text.contains("简报.md"));
             assert_eq!(out.returned_model.as_deref(), Some("returned-alias"));
             assert_eq!((out.input_tokens, out.output_tokens), (Some(199), Some(58)));
         } else {

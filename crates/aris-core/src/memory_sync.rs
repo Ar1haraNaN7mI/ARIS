@@ -1,6 +1,7 @@
 //! Optional, project-scoped second look at answers affected by new memory.
 //! The standing permission lives in the user's project store, never in the
 //! workspace or a model tool. Readers, estimates and settings cannot dispatch.
+mod checks;
 mod evidence;
 mod model;
 #[cfg(test)]
@@ -13,6 +14,7 @@ use crate::{
     Runtime,
 };
 use anyhow::{ensure, Context, Result};
+pub use checks::{resolve_check, CheckRequest, ResolvedCheck, ReviewCheck};
 use chrono::{DateTime, NaiveDate, Utc};
 pub use model::Profile;
 use serde::{Deserialize, Serialize};
@@ -79,6 +81,10 @@ pub struct Review {
     pub version: u64,
     pub at: DateTime<Utc>,
     pub report: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<ReviewCheck>,
     pub model: String,
     pub returned_model: Option<String>,
     pub input_tokens: Option<u64>,
@@ -94,6 +100,9 @@ struct Record {
     reason: Option<String>,
     result: Option<Review>,
     retry_after: Option<DateTime<Utc>>,
+    // Private fingerprints, never part of the user-facing snapshot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bindings: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

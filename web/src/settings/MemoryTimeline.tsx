@@ -258,6 +258,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
           ? result.versions.filter(row => row.entry.updated_at === link.dispatch.updated_at)
           : result.versions.filter(row => row.version === ("review" in link ? link.review.version : link.version));
         if (!head || matches.length !== 1 || matches[0].action === "deleted") throw new Error(mismatch);
+        selected = matches[0];
         if ("dispatch" in link) {
           if (id !== link.dispatch.id || head.action === "deleted") throw new Error(mismatch);
         } else if ("review" in link) {
@@ -265,11 +266,19 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
           if (!id || id !== stamp.id || head.action === "deleted" || !stamp.updated_at ||
             !Number.isSafeInteger(stamp.version) || stamp.version < 1 || matches[0].entry.updated_at !== stamp.updated_at)
             throw new Error(mismatch);
+          if (link.comparison) {
+            // A comparison is anchored to two revisions. Never substitute a
+            // newer edit for the revision actually reviewed by KEI.
+            const { from } = link.comparison;
+            const previous = result.versions.filter(row => row.version === from);
+            if (head !== matches[0] || !Number.isSafeInteger(from) || from < 1 || from >= head.version ||
+              previous.length !== 1 || previous[0].action === "deleted") throw new Error(mismatch);
+            selected = previous[0];
+          }
         } else if (id !== link.note.id || head.version !== link.note.version ||
           head.entry.updated_at !== link.note.updated_at || (head.action === "deleted") !== link.note.deleted) {
           throw new Error(mismatch);
         }
-        selected = matches[0];
         setQuery("");
         setFocusRequest(previous => previous + 1);
       }
@@ -427,6 +436,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
         const Icon = actions[row.action].Icon;
         const referenced = row.version === reference?.version;
         const reviewed = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.review.version;
+        const sourceVersion = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.comparison?.from;
         return <li key={key} data-action={row.action} data-current={current} data-reference={referenced || undefined}>
           <span className="mt-node"><Icon aria-hidden="true" /></span>
           <div className="mt-record">
@@ -437,6 +447,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
                 <span>{changes(row, before)}</span>
                 {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
+                {sourceVersion && <span className="mt-current">原稿依据</span>}
                 {deliveryTarget && !("review" in deliveryTarget) && ("dispatch" in deliveryTarget
                   ? row.entry.updated_at === deliveryTarget.dispatch.updated_at && <span className="mt-current">派工依据</span>
                   : row.version === deliveryTarget.version && <span className="mt-current">{relations[deliveryTarget.relation]}</span>)}
@@ -461,7 +472,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
               setGraph({ id: row.entry.id, version: row.version });
               setPurge(""); setSourceError("");
             }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
-          {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed}
+          {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
             receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&

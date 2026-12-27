@@ -7,7 +7,7 @@ use crate::{
 };
 use chrono::Utc;
 
-fn ready(rt: &Runtime, id: &str, version: u64) -> Value {
+fn ready(rt: &Runtime, id: &str, version: u64) -> Packet {
     let snapshot = memory_updates(rt).unwrap();
     match collect(rt, &snapshot, id, version).unwrap() {
         Evidence::Ready(value) => value,
@@ -60,7 +60,7 @@ fn reads_only_exact_completed_answers_and_their_original_versions() {
         MemoryTrace::from_context(&json!({"entries":[v3]})),
     );
     let _changed_other = revise(rt, &other, "private new body");
-    let packet = ready(rt, &v1.id, 3);
+    let packet = ready(rt, &v1.id, 3).body;
     assert_eq!(packet["current"]["content"], v3.content);
     assert_eq!(packet["previous"][0]["content"], v1.content);
     assert_eq!(packet["previous"][1]["content"], v2.content);
@@ -73,7 +73,7 @@ fn reads_only_exact_completed_answers_and_their_original_versions() {
         .iter()
         .any(|e| e["version"] == 2 && e["relation"] == "result"));
     assert!(!packet.to_string().contains("private"));
-    assert_eq!(packet, ready(rt, &v1.id, 3));
+    assert_eq!(packet, ready(rt, &v1.id, 3).body);
 
     let before_move = memory_updates(rt).unwrap();
     reply(rt, &sid, "confirmed", "已核对", search(&v3));
@@ -90,6 +90,73 @@ fn reads_only_exact_completed_answers_and_their_original_versions() {
         collect(rt, &before_move, &v1.id, 3).unwrap(),
         Evidence::Skipped(_)
     ));
+}
+
+#[test]
+fn local_sources_survive_renumbering_and_bind_exact_answers_and_versions() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let note = rt.project_memory.save("截止日", "周一", None).unwrap();
+    let mut sessions: [_; 2] = std::array::from_fn(|_| rt.sessions.create().read().id.clone());
+    sessions.sort();
+    for sid in &sessions {
+        reply(rt, sid, "same-turn", "相同的回答。", search(&note));
+    }
+    let current = revise(rt, &note, "周二");
+    let packet = ready(rt, &note.id, 2);
+    let source = &packet.sources["A2"];
+    assert_ne!(&packet.sources["A1"], source);
+    assert_eq!(source.kind(), "answer");
+    assert_eq!(source.agent_id(), None);
+    let local = serde_json::to_string(source).unwrap();
+    assert_eq!(&serde_json::from_str::<Source>(&local).unwrap(), source);
+    for private in ["相同的回答", &current.content, &note.content, "private"] {
+        assert!(!local.contains(private));
+    }
+    let body = packet.body.to_string();
+    for private in [
+        sessions[0].as_str(),
+        sessions[1].as_str(),
+        note.id.as_str(),
+        "same-turn",
+        "receipt",
+        "target",
+    ] {
+        assert!(!body.contains(private));
+    }
+    rt.sessions.set_archived(&sessions[0], true).unwrap();
+    let updates = memory_updates(rt).unwrap();
+    assert_eq!(
+        source.answer(&updates, &note.id).unwrap().source.session_id,
+        sessions[1]
+    );
+    assert!(source.answer(&updates, "other").is_none());
+    assert!(source.delivery(&updates).is_none());
+    assert!(packet.sources["A1"].answer(&updates, &note.id).is_none());
+    assert_eq!(&ready(rt, &note.id, 2).sources["A1"], source);
+
+    let history = rt.project_memory.sync_history(&note.id).unwrap();
+    for index in [0, 1] {
+        let mut altered = history.clone();
+        altered[index].entry.content.push('！');
+        let Evidence::Ready(changed) = records(
+            rt,
+            &updates,
+            &altered[1],
+            &BTreeMap::from([(1, &altered[0])]),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_ne!(&changed.sources["A1"], source);
+    }
+    let session = rt.sessions.get(&sessions[1]).unwrap();
+    for event in &mut session.write().events {
+        if let SessionEvent::AssistantMessage { text, .. } = event {
+            text.push('！');
+        }
+    }
+    assert_ne!(&ready(rt, &note.id, 2).sources["A1"], source);
 }
 
 #[test]
@@ -129,7 +196,8 @@ fn prompt_only_secret_unfinished_and_changed_receipts_never_supply_answer_bodies
         .find(|r| r.latest.turn_id == "changed")
         .unwrap();
     row.previous.as_mut().unwrap().at += chrono::Duration::nanoseconds(1);
-    let Evidence::Ready(data) = collect(rt, &updates, &note.id, 2).unwrap() else {
+    let Evidence::Ready(Packet { body: data, .. }) = collect(rt, &updates, &note.id, 2).unwrap()
+    else {
         panic!()
     };
     assert_eq!(data["evidence"].as_array().unwrap().len(), 1);
@@ -180,11 +248,12 @@ fn rechecking_the_author_does_not_supersede_an_old_publication_or_its_dependents
         .project_memory
         .save("private scope", "private March", None)
         .unwrap();
+    crate::memory_sync::tests::enable_checks(rt, &note.id);
     let spec = serde_json::from_value(json!({
         "name":"论文审阅","goal":"private team goal",
         "agents":[
-            {"id":"writer","name":"撰稿","profile_id":"gpt","files":["study.md"]},
-            {"id":"editor","name":"编辑","profile_id":"gpt","depends_on":["writer"]}
+            {"id":"writer","name":"撰稿","profile_id":"memory-test","files":["study.md"]},
+            {"id":"editor","name":"编辑","profile_id":"memory-test","depends_on":["writer"]}
         ]
     }))
     .unwrap();
@@ -273,7 +342,10 @@ fn rechecking_the_author_does_not_supersede_an_old_publication_or_its_dependents
         "private newer answer",
         search(&current),
     );
-    let packet = ready(rt, &note.id, 2);
+    let Packet {
+        body: packet,
+        sources,
+    } = ready(rt, &note.id, 2);
     assert!(!packet.to_string().contains("private"));
     assert_eq!(packet["scientific"], true);
     let rows = packet["evidence"].as_array().unwrap();
@@ -284,12 +356,40 @@ fn rechecking_the_author_does_not_supersede_an_old_publication_or_its_dependents
     assert_eq!(rows[1]["relation"], "downstream");
     assert_eq!(rows[1]["versions"], json!([1]));
 
+    let requests = crate::memory_sync::tests::settle_checks(rt, &current, &["D2", "D1"]);
+    for (req, role) in requests.iter().zip(["editor", "writer"]) {
+        let link = crate::memory_sync::resolve_check(rt, req.clone()).unwrap();
+        assert!(link.answer.is_none());
+        let delivery = link.delivery.unwrap();
+        assert_eq!(delivery.team_id, team.id);
+        assert!(delivery.plan.is_empty());
+        assert_eq!(delivery.lanes.len(), 1);
+        assert_eq!(delivery.lanes[0].agent_id, role);
+        assert!(delivery.lanes[0].memories.iter().all(|m| m.id == note.id));
+    }
     let snapshot = memory_updates(rt).unwrap();
+    for (key, role) in [("D1", "writer"), ("D2", "editor")] {
+        let source = &sources[key];
+        assert_eq!(source.kind(), "delivery");
+        assert_eq!(source.agent_id(), Some(role));
+        assert_eq!(source.delivery(&snapshot).unwrap().team_id, team.id);
+        assert!(source.answer(&snapshot, &note.id).is_none());
+        assert!(!packet.to_string().contains(&team.id));
+        assert!(!packet.to_string().contains(&snapshot.teams[0].revision));
+        assert!(!packet.to_string().contains("publish"));
+    }
     revise(rt, &other, "private April");
     let Evidence::Ready(again) = collect(rt, &snapshot, &note.id, 2).unwrap() else {
         panic!("a concurrent update to a different note should leave this review unchanged")
     };
-    assert_eq!(again, packet);
+    // The model still sees exactly the selected evidence. A changed team
+    // preview needs fresh review before opening an actionable dependency view.
+    assert_eq!(again.body, packet);
+    let fresh = memory_updates(rt).unwrap();
+    assert_ne!(again.sources["D2"], sources["D2"]);
+    assert!(sources["D2"].delivery(&fresh).is_none());
+    assert!(again.sources["D2"].delivery(&fresh).is_some());
+    assert!(crate::memory_sync::resolve_check(rt, requests[0].clone()).is_err());
     team.status = "waiting_input".into();
     std::fs::write(&ledger, serde_json::to_vec(&team).unwrap()).unwrap();
     assert!(matches!(

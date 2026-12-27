@@ -105,7 +105,15 @@ fn watched(rt: &Runtime) -> Entry {
 
 fn outcome() -> model::Outcome {
     model::Outcome {
-        report: Some("请核对月报口径".into()),
+        report: Some(model::Report {
+            text: "请核对月报口径".into(),
+            summary: "请核对月报口径".into(),
+            checks: vec![model::Check {
+                id: "A1".into(),
+                reason: "月报原来按签收日统计。".into(),
+                action: "请核对交付中的统计日期。".into(),
+            }],
+        }),
         returned_model: Some("alias".into()),
         input_tokens: Some(400),
         output_tokens: Some(125),
@@ -136,7 +144,7 @@ fn coalesces_edits_and_excludes_other_hosts_until_exact_receipt_is_settled() {
     assert_eq!(done.notes[0].status, Status::Complete);
     assert_eq!(result.version, 3);
     assert_eq!(result.returned_model.as_deref(), Some("alias"));
-    assert_eq!(result.report, outcome().report);
+    assert_eq!(result.report, outcome().report.map(|r| r.text));
     assert!(!result.reserved);
     assert!((done.spent_usd - 0.001).abs() < 1e-12);
     assert!(worker::plan(rt).unwrap().is_none());
@@ -430,4 +438,193 @@ fn explicit_local_transport_rejection_releases_the_reservation_for_a_later_check
     assert!(worker::prepare_next(rt).unwrap().is_none());
     configure(rt, selection(rt, &[&note.id])).unwrap();
     assert!(worker::prepare_next(rt).unwrap().is_some());
+}
+
+pub(super) fn enable_checks(rt: &Runtime, id: &str) {
+    model::tests::configure(rt);
+    configure(rt, selection(rt, &[id])).unwrap();
+}
+
+pub(super) fn settle_checks(rt: &Runtime, head: &Entry, ids: &[&str]) -> Vec<CheckRequest> {
+    let job = worker::plan(rt).unwrap().unwrap();
+    let updates = crate::synthesis::impact::memory_updates(rt).unwrap();
+    let evidence::Evidence::Ready(packet) = evidence::collect(rt, &updates, &head.id, 2).unwrap()
+    else {
+        panic!("missing evidence")
+    };
+    let items = ids
+        .iter()
+        .map(|id| {
+            json!({
+                "id": id, "reason": "原稿沿用旧口径。", "action": "核对文中统计依据。"
+            })
+        })
+        .collect::<Vec<_>>();
+    let response = json!({"summary":"请核对两版差异。","checks":items});
+    let report = model::report(&response.to_string(), &packet.body, "test-secret").unwrap();
+    worker::settle(
+        rt,
+        job.claim,
+        model::Outcome {
+            report: Some(report),
+            ..outcome()
+        },
+    )
+    .unwrap();
+    let state = snapshot(rt).unwrap();
+    let review = state
+        .notes
+        .iter()
+        .find(|n| n.note.id == head.id)
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    assert_eq!(review.checks.len(), ids.len());
+    assert_eq!(review.summary.as_deref(), Some("请核对两版差异。"));
+    review
+        .checks
+        .iter()
+        .map(|c| CheckRequest {
+            id: head.id.clone(),
+            version: review.version,
+            updated_at: head.updated_at,
+            reviewed_at: review.at,
+            check_id: c.id.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn checked_links_follow_the_exact_reply_across_reopening_and_renumbering() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let rt = &f.runtime;
+    let first = rt.project_memory.save("月报", "按签收日", None).unwrap();
+    let mut sessions: [_; 2] = std::array::from_fn(|_| rt.sessions.create().read().id.clone());
+    sessions.sort();
+    for sid in &sessions {
+        reply(rt, sid, "published", "同名回答的正文。", search(&first));
+    }
+    enable_checks(rt, &first.id);
+    let head = revise(rt, &first, "按入库日");
+    let req = settle_checks(rt, &head, &["A2"]).pop().unwrap();
+    let persisted = fs::read_to_string(rt.project_memory.home().join(FILE)).unwrap();
+    for secret in [
+        "同名回答的正文",
+        "private",
+        "入库日",
+        "签收日",
+        "a-published",
+        sessions[1].as_str(),
+    ] {
+        assert!(!persisted.contains(secret));
+    }
+    assert!(persisted.contains("bindings"));
+    assert!(!serde_json::to_string(&snapshot(rt).unwrap())
+        .unwrap()
+        .contains("bindings"));
+    let other = RuntimeFixture::new(Default::default(), true);
+    assert!(resolve_check(&other.runtime, req.clone()).is_err());
+    let reopened =
+        Runtime::open_for_inspection(rt.config.clone(), rt.workspace_root.clone()).unwrap();
+    let found = resolve_check(&reopened, req.clone()).unwrap();
+    assert_eq!(found.check.versions, [1]);
+    assert_eq!(found.check.relation, "searched");
+    assert_eq!(found.answer.unwrap().source.session_id, sessions[1]);
+    assert!(found.delivery.is_none());
+    for forged in [
+        CheckRequest {
+            check_id: "A1".into(),
+            ..req.clone()
+        },
+        CheckRequest {
+            version: 1,
+            ..req.clone()
+        },
+        CheckRequest {
+            updated_at: first.updated_at,
+            ..req.clone()
+        },
+        CheckRequest {
+            reviewed_at: req.reviewed_at + chrono::Duration::microseconds(1),
+            ..req.clone()
+        },
+    ] {
+        assert!(resolve_check(rt, forged).is_err());
+    }
+    rt.sessions.set_archived(&sessions[0], true).unwrap();
+    let found = resolve_check(rt, req.clone()).unwrap();
+    assert_eq!(found.answer.unwrap().source.session_id, sessions[1]);
+    rt.sessions.set_archived(&sessions[1], true).unwrap();
+    rt.sessions.set_archived(&sessions[0], false).unwrap();
+    assert!(resolve_check(rt, req.clone()).is_err());
+    rt.sessions.set_archived(&sessions[1], false).unwrap();
+    reply(rt, &sessions[1], "done", "已更新。", search(&head));
+    assert!(resolve_check(rt, req).is_err());
+    assert_eq!(
+        fs::read_to_string(rt.project_memory.home().join(FILE)).unwrap(),
+        persisted
+    );
+    assert!(worker::plan(rt).unwrap().is_none());
+}
+
+#[test]
+fn checked_links_reject_withdrawal_rollback_and_edited_receipts() {
+    for case in ["withdraw", "rollback", "edit", "old"] {
+        let f = RuntimeFixture::new(Default::default(), true);
+        let rt = &f.runtime;
+        let first = watched(rt);
+        let head = revise(rt, &first, "按入库日");
+        let req = settle_checks(rt, &head, &["A1"]).pop().unwrap();
+        configure(
+            rt,
+            Selection {
+                paused: true,
+                ..selection(rt, &[&head.id])
+            },
+        )
+        .unwrap();
+        let answer = resolve_check(rt, req.clone()).unwrap().answer.unwrap();
+        match case {
+            "withdraw" => {
+                configure(rt, selection(rt, &[])).unwrap();
+                assert!(!fs::read_to_string(rt.project_memory.home().join(FILE))
+                    .unwrap()
+                    .contains("原稿"));
+            }
+            "rollback" => {
+                rt.project_memory
+                    .rollback(
+                        &first.id,
+                        1,
+                        &head.updated_at.to_rfc3339(),
+                        Actor::user("panel"),
+                    )
+                    .unwrap();
+                assert!(snapshot(rt).unwrap().notes[0].result.is_none());
+            }
+            "edit" => {
+                let chat = rt.sessions.get(&answer.source.session_id).unwrap();
+                for event in &mut chat.write().events {
+                    if let SessionEvent::AssistantMessage { text, .. } = event {
+                        *text = "原文已被替换。".into();
+                    }
+                }
+                rt.sessions.persist_now_result(&chat).unwrap();
+            }
+            _ => {
+                let path = rt.project_memory.home().join(FILE);
+                let mut legacy: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let record = &mut legacy["watched"][&head.id]["record"];
+                record.as_object_mut().unwrap().remove("bindings");
+                record["result"].as_object_mut().unwrap().remove("checks");
+                record["result"].as_object_mut().unwrap().remove("summary");
+                fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+                let info = snapshot(rt).unwrap().notes.remove(0).result.unwrap();
+                assert!(info.checks.is_empty() && info.report.unwrap().contains("两版差异"));
+            }
+        }
+        assert!(resolve_check(rt, req).is_err(), "{case}");
+    }
 }

@@ -11,7 +11,7 @@ import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
 import { MemoryUpdates } from "./MemoryUpdates";
 import type { UpdateSearch } from "./updateIndex";
-import type { HistoryTarget, InboxSearch } from "./inboxItems";
+import type { HistoryTarget, InboxSearch, ReviewedVersion } from "./inboxItems";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
 import "./project-memory.css";
@@ -127,6 +127,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [inbox, setInbox] = useState<InboxSearch>();
   const [inboxOpen, setInboxOpen] = useState(false);
   const [updates, setUpdates] = useState<UpdateSearch>();
+  const [reviewReturn, setReviewReturn] = useState<ReviewedVersion>();
   const [queueReturn, setQueueReturn] = useState<QueueReturn>();
   // Reopen once, only when returning directly from a dispatch link.
   useEffect(() => { if (queueReturn) setQueueReturn(undefined); }, [queueReturn]);
@@ -260,6 +261,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     onBack={() => {
       if (timeline.delivery && "dispatch" in timeline.delivery)
         setQueueReturn(timeline.delivery.wasActive ? "active" : "settled");
+      setReviewReturn(timeline.delivery && "review" in timeline.delivery && timeline.delivery.comparison
+        ? timeline.delivery : undefined);
       setTimeline(undefined);
     }}
     onUpdate={(result, restored) => {
@@ -272,7 +275,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     }} />;
 
   if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}
-    reopen={queueReturn} onBack={() => setUpdates(undefined)}
+    reopen={queueReturn} reviewReturn={reviewReturn} onBack={() => { setReviewReturn(undefined); setUpdates(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} />;
 
   if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}

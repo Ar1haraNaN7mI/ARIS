@@ -43,6 +43,14 @@
 .di-list ul { margin: 0; padding: 0; list-style: none; }
 .di-role { padding: 5px 0; }
 .di-role + .di-role { border-top: 1px dashed var(--aw-line); }
+.di-role[aria-current="true"] {
+  padding: 8px;
+  background: #edfafd;
+  border-radius: 6px;
+  box-shadow: inset 3px 0 var(--aw-primary);
+  scroll-margin-block: 16px;
+}
+.di-name > .di-focus { color: #11576b; font-weight: 600; }
 .di-wave { margin: 7px 0; border-left: 2px solid #9bd3e0; padding-left: 12px; }
 .di-wave > div { color: #1b7388; font-size: 11px; font-weight: 600; }
 .di-reason { color: #294b58; }

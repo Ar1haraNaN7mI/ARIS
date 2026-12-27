@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use fs2::FileExt;
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     sync::{Arc, OnceLock},
     time::Duration,
@@ -54,6 +55,7 @@ pub(super) fn plan(rt: &Runtime) -> Result<Option<Job>> {
 
 pub(super) struct Claim {
     _lease: File,
+    sources: BTreeMap<String, evidence::Source>,
     id: String,
     version: u64,
     generation: u64,
@@ -177,11 +179,12 @@ pub(super) fn prepare_next(rt: &Runtime) -> Result<Option<Job>> {
             Some(Evidence::Deferred(reason)) => Decision::Block(reason.to_owned()),
             None => Decision::Block("部分复核依据暂时无法读取，稍后重新检查".into()),
             Some(Evidence::Ready(packet)) => {
-                match model::prepare(rt, &batch.profile, &batch.model, &packet) {
+                match model::prepare(rt, &batch.profile, &batch.model, &packet.body) {
                     Ok(prepared) => {
                         return Ok(Some(Job {
                             claim: Arc::new(Claim {
                                 _lease: lease,
+                                sources: packet.sources,
                                 id,
                                 version,
                                 generation: batch.generation,
@@ -235,6 +238,7 @@ fn record(
         reason: None,
         result: None,
         retry_after: Some(now + chrono::Duration::minutes(1)),
+        bindings: BTreeMap::new(),
     };
     let mut request = None;
     match decision {
@@ -266,6 +270,8 @@ fn record(
                     version,
                     at: now,
                     report: None,
+                    summary: None,
+                    checks: Vec::new(),
                     model: state.model.clone().context("未绑定复核模型")?,
                     returned_model: None,
                     input_tokens: None,
@@ -338,8 +344,16 @@ pub(super) fn settle(rt: &Runtime, claim: Arc<Claim>, outcome: model::Outcome) -
     review.input_tokens = outcome.input_tokens;
     review.output_tokens = outcome.output_tokens;
     if let (Some(report), None) = (outcome.report, outcome.error.as_ref()) {
-        record.status = Status::Complete;
-        review.report = Some(report);
+        if let Some((checks, bindings)) = super::checks::bind(report.checks, &claim.sources) {
+            record.status = Status::Complete;
+            review.report = Some(report.text);
+            review.summary = Some(report.summary);
+            review.checks = checks;
+            record.bindings = bindings;
+        } else {
+            record.status = Status::Failed;
+            record.reason = Some("复核建议与本地依据不匹配，请核对更新中心。".into());
+        }
     } else {
         record.status = Status::Failed;
         record.reason = Some(outcome.error.unwrap_or_else(|| "没有可用的复核结果".into()));

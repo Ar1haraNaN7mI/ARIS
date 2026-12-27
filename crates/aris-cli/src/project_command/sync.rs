@@ -13,6 +13,7 @@ use std::{collections::HashSet, io::Write};
 首次开启  aris memory sync --watch <NOTE_ID> --profile <PROFILE_ID> --budget-usd 0.20
 增减记忆  aris memory sync --watch <NOTE_ID> --unwatch <OTHER_ID>
 查看影响  aris memory updates --pending
+核对来源  aris memory sync --check <NOTE_ID> 4 A1
 
 新开启的记忆从下次变更起生效。若有回答或交付受影响，调度器会将新旧记忆、相关回答或交付路径发给绑定的 KEI 模型，只生成建议。暂停后已发出的请求照常结算。"
 )]
@@ -38,6 +39,10 @@ pub(crate) struct Options {
     /// 将全部记忆改回只提醒，移除复核模型和上限，保留当日用量
     #[arg(long, conflicts_with_all = ["watch", "unwatch", "pause", "resume", "profile", "budget_usd"])]
     off: bool,
+    /// 在本地核对指定版本的一条 KEI 建议，定位原回答或交付
+    #[arg(long, value_names = ["NOTE_ID", "VERSION", "CHECK_ID"], num_args = 3, action = clap::ArgAction::Set,
+          conflicts_with_all = ["watch", "unwatch", "pause", "resume", "profile", "budget_usd", "off"])]
+    check: Vec<String>,
     /// 输出完整本地快照 JSON
     #[arg(long)]
     json: bool,
@@ -46,6 +51,11 @@ pub(crate) struct Options {
 impl Options {
     pub(super) fn run(self, runtime: &Runtime, out: impl Write) -> Result<()> {
         let current = memory_sync::snapshot(runtime)?;
+        if !self.check.is_empty() {
+            let request = check_request(&current, &self.check)?;
+            let result = memory_sync::resolve_check(runtime, request)?;
+            return write_check(out, &result, self.json);
+        }
         let result = match self.selection(&current)? {
             Some(change) => memory_sync::configure(runtime, change)?,
             None => current,
@@ -160,6 +170,95 @@ impl Options {
         }
         Ok(Some(selection))
     }
+}
+
+fn check_request(state: &Snapshot, args: &[String]) -> Result<memory_sync::CheckRequest> {
+    let [id, version, check_id] = args else {
+        anyhow::bail!("请提供记忆 ID、版本号和建议编号");
+    };
+    let version: u64 = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .parse()
+        .context("请提供记忆版本号")?;
+    let note = state
+        .notes
+        .iter()
+        .find(|n| {
+            n.note.id == *id
+                && n.note.version == version
+                && n.status == Status::Complete
+                && n.enabled
+                && !n.note.deleted
+        })
+        .context("版本已变化或尚未复核，请用 aris memory sync 核对当前版本")?;
+    let review = note
+        .result
+        .as_ref()
+        .filter(|r| r.version == version && r.checks.iter().any(|c| c.id == *check_id))
+        .context("这次复核中没有对应建议，请用 aris memory sync 核对编号")?;
+    Ok(memory_sync::CheckRequest {
+        id: id.clone(),
+        version,
+        updated_at: note.note.updated_at,
+        reviewed_at: review.at,
+        check_id: check_id.clone(),
+    })
+}
+
+fn write_check(
+    mut out: impl Write,
+    resolved: &memory_sync::ResolvedCheck,
+    json: bool,
+) -> Result<()> {
+    if json {
+        serde_json::to_writer(&mut out, resolved)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    let c = &resolved.check;
+    let versions = c
+        .versions
+        .iter()
+        .map(|v| format!("v{v}"))
+        .collect::<Vec<_>>()
+        .join("、");
+    writeln!(
+        out,
+        "{} · {} · {} · {versions} → v{}",
+        c.id, c.conversation, c.role, resolved.request.version
+    )?;
+    if let Some(answer) = &resolved.answer {
+        if answer.source.kind == "team" {
+            writeln!(
+                out,
+                "团队  {} · 角色  {}",
+                answer.source.id,
+                answer.source.agent_id.as_deref().unwrap_or("Admin")
+            )?;
+        }
+        writeln!(
+            out,
+            "会话  {} · 轮次  {} · 回答  {}",
+            answer.source.session_id,
+            answer.turn_id,
+            answer.assistant_id.as_deref().context("缺少回答编号")?
+        )?;
+    }
+    if let Some(team) = &resolved.delivery {
+        let lane = team.lanes.first().context("缺少交付记录")?;
+        writeln!(
+            out,
+            "团队  {} · 角色  {} · 会话  {}",
+            team.team_id, lane.agent_id, lane.session_id
+        )?;
+        writeln!(out, "交付版本  {}", team.revision)?;
+        if !c.files.is_empty() {
+            writeln!(out, "关联文件  {}", c.files.join("、"))?;
+        }
+    }
+    writeln!(out, "依据  {}\n建议  {}", c.reason, c.action)?;
+    Ok(())
 }
 
 fn label(status: Status) -> &'static str {
@@ -281,6 +380,16 @@ fn write(mut out: impl Write, state: &Snapshot, json: bool) -> Result<()> {
             if let Some(report) = &r.report {
                 writeln!(out, "{report}")?;
             }
+            for (i, check) in r.checks.iter().enumerate() {
+                writeln!(
+                    out,
+                    "  第 {} 条来源  aris memory sync --check {} {} {}",
+                    i + 1,
+                    n.note.id,
+                    r.version,
+                    check.id
+                )?;
+            }
         }
     }
     Ok(())
@@ -351,6 +460,61 @@ mod tests {
                 priced: true,
             }],
             notes: vec![note("a"), note("b"), note("c")],
+        }
+    }
+
+    #[test]
+    fn check_is_version_bound_and_cannot_also_change_dispatch_settings() {
+        let mut current = state();
+        let input = ["--check", "a", "v4", "A1"];
+        let command = parse(&input).unwrap();
+        assert!(check_request(&current, &command.check).is_err());
+        for switches in [
+            &["--pause"][..],
+            &["--watch", "b"],
+            &["--off"],
+            &["--check", "b", "4", "D2"],
+        ] {
+            assert!(parse(&[&input[..], switches].concat()).is_err());
+        }
+        assert!(parse(&input[0..3]).is_err());
+        let note = &mut current.notes[0];
+        note.status = Status::Complete;
+        let check = memory_sync::ReviewCheck {
+            id: "A1".into(),
+            kind: "answer".into(),
+            conversation: "原会话".into(),
+            role: "助手".into(),
+            relation: "searched".into(),
+            agent_id: None,
+            versions: vec![1],
+            files: vec![],
+            reason: "原文".into(),
+            action: "复查".into(),
+        };
+        note.result = Some(Review {
+            version: 4,
+            at: Utc::now(),
+            report: Some("复核".into()),
+            summary: Some("复核".into()),
+            checks: vec![check],
+            model: "m".into(),
+            returned_model: None,
+            input_tokens: None,
+            output_tokens: None,
+            estimated_usd: 0.0,
+            reserved: true,
+        });
+        let req = check_request(&current, &command.check).unwrap();
+        assert_eq!(req.version, 4);
+        assert_eq!(req.check_id, "A1");
+        let mut out = Vec::new();
+        write(&mut out, &current, false).unwrap();
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("aris memory sync --check a 4 A1"));
+        for flags in [["a", "3", "A1"], ["a", "4", "A2"], ["b", "4", "A1"]] {
+            assert!(check_request(&current, &flags.map(str::to_string)).is_err());
         }
     }
 
@@ -447,6 +611,8 @@ mod tests {
             version: 4,
             at: Utc::now(),
             report: Some("核对月报。\n更新第二张表。".into()),
+            summary: None,
+            checks: Vec::new(),
             model: "original".into(),
             returned_model: Some("actual".into()),
             input_tokens: Some(123),

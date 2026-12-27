@@ -1,5 +1,5 @@
 import { ChatBubbleIcon, ChevronDownIcon, ChevronRightIcon, ReloadIcon, Share1Icon } from "@radix-ui/react-icons";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { profileProblem } from "./modelChoices";
 import { MemoryReferences } from "./MemoryReferences";
 import { RefreshEstimate } from "./RefreshEstimate";
@@ -21,8 +21,18 @@ const changes: Record<ImpactReason["kind"], string> = {
 };
 const relation = { cited: "回答明确引用", searched: "主动检索命中", result: "经项目成果", provided: "仅系统提供" };
 
-function DependencyList({ controls }: { controls: ImpactControls }) {
+export type DeliveryFocus = { team: string; revision: string; agent: string; session: string };
+type Props = { controls: ImpactControls; focus?: DeliveryFocus };
+
+function DependencyList({ controls, focus }: Props) {
   const { report, workers, config, planned, blocked, canRefresh, openAgent, submit, busy } = controls;
+  const target = useRef<HTMLLIElement>(null);
+  const selected = focus && report?.team_id === focus.team && report.revision === focus.revision
+    ? report.lanes.find(lane => lane.agent_id === focus.agent && lane.session_id === focus.session &&
+      lane.status === "affected") : undefined;
+  useLayoutEffect(() => {
+    if (selected) target.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
   if (!report) return null;
   const roles = new Map(workers.map(a => [a.id, a]));
   const lanes = new Map(report.lanes.map(lane => [lane.agent_id, lane]));
@@ -43,8 +53,10 @@ function DependencyList({ controls }: { controls: ImpactControls }) {
       via_results: r.via_results,
     }] : []);
     const advisory = lane.status === "current" && lane.reasons.some(r => r.kind === "memory_provided");
-    return <li key={id} className="di-role">
+    return <li key={id} className="di-role" ref={lane === selected ? target : undefined}
+      aria-current={lane === selected || undefined}>
       <div className="di-name">
+        {lane === selected && <span className="di-focus">本次复核</span>}
         <button onClick={() => openAgent(id)} aria-label={`打开${name(id)}的对话`}><ChatBubbleIcon />{name(id)}</button>
         <span>{model}</span>
         <strong data-status={lane.status}>{advisory ? "仅提醒" : labels[lane.status]}</strong>
@@ -86,7 +98,7 @@ function DependencyList({ controls }: { controls: ImpactControls }) {
   </div>;
 }
 
-export function DeliveryDependencies({ controls, stale = false }: { controls: ImpactControls; stale?: boolean }) {
+export function DeliveryDependencies({ controls, stale = false, focus }: Props & { stale?: boolean }) {
   const { report, blocked, planned, phase, error, busy, reload, active } = controls;
   const [expanded, setExpanded] = useState<boolean>();
   const count = planned.length;
@@ -105,6 +117,6 @@ export function DeliveryDependencies({ controls, stale = false }: { controls: Im
         disabled={busy || phase === "sending" || (!report && !error)} onClick={reload}><ReloadIcon /></button>}
     </div>
     {error && <p className="di-warning" role="alert">{error}</p>}
-    {open && <DependencyList controls={controls} />}
+    {open && <DependencyList controls={controls} focus={focus} />}
   </section>;
 }

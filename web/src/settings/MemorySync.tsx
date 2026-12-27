@@ -3,17 +3,14 @@ import { ChevronRightIcon, PauseIcon, ReaderIcon, ReloadIcon } from "@radix-ui/r
 import { errorText, rpc } from "../api";
 import { upperPrice } from "../publicPrice";
 import { Toggle } from "./Controls";
-import type { HistoryTarget } from "./inboxItems";
+import type { HistoryTarget, ReviewedVersion } from "./inboxItems";
+import { MemoryReview, type Review, type ReviewControls } from "./MemoryReview";
 import { duplicateTags } from "./teamLabels";
 import "./memory-sync.css";
 
 const states = {
   notify: "只提醒", watching: "等待新版", pending: "待复核", paused: "已暂停", reviewing: "复核中",
   complete: "已复核", skipped: "已跳过", blocked: "需处理", failed: "复核失败",
-};
-type Review = {
-  version: number; at: string; report?: string | null; model: string; returned_model?: string | null;
-  input_tokens?: number | null; output_tokens?: number | null; estimated_usd: number; reserved: boolean;
 };
 type Note = {
   id: string; title: string; version: number; updated_at: string; enabled: boolean; after_version: number | null;
@@ -27,6 +24,7 @@ export type SyncState = {
 };
 type Props = {
   token: string; workspace: string; busy: boolean; selectedNote: string;
+  reviewReturn?: ReviewedVersion;
   onHistory: (id: string, target?: HistoryTarget) => void; onReceipts: (id: string) => void;
 };
 type Draft = { revision: string; binding: string; limit: string; ids: Set<string> };
@@ -43,20 +41,9 @@ function checkSnapshot(value: SyncState, workspace: string) {
     throw new Error("复核配置缺失，请刷新后重试。");
 }
 
-function LastReview({ result }: { result: Review }) {
-  return <details className="msync-review">
-    <summary>最近复核 · v{result.version} · {new Date(result.at).toLocaleString("zh-CN")} · {result.reserved ? "预留" : "预估"}
-      {upperPrice(result.estimated_usd)}</summary>
-    <div>指派 {result.model}{result.returned_model && " · 回执 " + result.returned_model}
-      {result.input_tokens != null && " · 输入 " + result.input_tokens + " tokens"}
-      {result.output_tokens != null && " · 输出 " + result.output_tokens + " tokens"}</div>
-    {result.reserved && <div className="msync-warn">用量未确认，按预留金额计入预算。</div>}
-    <p>{result.report || "本次没有返回复核建议。"}</p>
-  </details>;
-}
-
-function Settings({ value, draft, disabled, selectedNote, onHistory, onReceipts, edit, save, pause, prices, reset }: {
+function Settings({ value, draft, disabled, selectedNote, onHistory, onReceipts, edit, save, pause, prices, reset, controls }: {
   value: SyncState; draft?: Draft; disabled: boolean; edit: (draft: Draft) => void;
+  controls: ReviewControls;
   save: (params: Record<string, unknown>) => void; pause: () => void; prices: () => void; reset: () => void;
 } & Pick<Props, "selectedNote" | "onHistory" | "onReceipts">) {
   const current = draft ?? draftFor(value);
@@ -145,7 +132,8 @@ function Settings({ value, draft, disabled, selectedNote, onHistory, onReceipts,
               onClick={() => onReceipts(note.id)}>查看回执</button>
           </div>
           {note.reason && <div data-state={note.status}>{note.reason}</div>}
-          {note.result && <LastReview result={note.result} />}
+          {note.result && <MemoryReview key={JSON.stringify([note.version, note.updated_at, note.result.at])}
+            result={note.result} note={note} controls={controls} />}
         </div>;
       })}
     </div>
@@ -165,18 +153,28 @@ export function MemorySync(props: Props) {
   return <Panel key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts }: Props) {
+function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, reviewReturn }: Props) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [returning, setReturning] = useState(reviewReturn);
   const [value, setValue] = useState<SyncState>();
   const [draft, setDraft] = useState<Draft>();
+  const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const request = useRef<AbortController | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const disabled = busy || !!pending || !token || !workspace;
+  const disabled = busy || checking || !!pending || !token || !workspace;
   useLayoutEffect(() => () => request.current?.abort(), []);
+
+  // A return from the timeline reopens only the original local receipt.
+  // Let the update index finish its own initial load before fetching it.
+  useLayoutEffect(() => {
+    if (!returning || open || disabled) return;
+    const timer = setTimeout(() => { setOpen(true); void run("load"); }, 0);
+    return () => clearTimeout(timer);
+  }, [returning, open, disabled]);
 
   // Only follow work already in the local queue. Edits, manual actions and
   // navigation retire any pending read before it can replace the selection.
@@ -243,7 +241,7 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts }: 
   return <div className="msync">
     <div className="msync-line">
       <button className="msync-toggle" ref={toggle} type="button" aria-expanded={open} aria-controls={id} disabled={!open && disabled}
-        onClick={() => { setOpen(!open); if (!open) void run("load"); }}>
+        onClick={() => { setReturning(undefined); setOpen(!open); if (!open) void run("load"); }}>
         <ReaderIcon aria-hidden="true" />自动复核项目记忆<ChevronRightIcon aria-hidden="true" />
       </button>
       <span>{draft && "有更改未保存 · "}{value && (value.paused ? "已暂停" : enabled ? enabled + " 条已开启" : "只提醒")}</span>
@@ -253,8 +251,9 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts }: 
     <div id={id} hidden={!open} className="msync-body" aria-busy={!!pending}>
       {(pending || notice) && <div role="status">{pending || notice}</div>}
       {error && <div className="pm-error" role="alert">{error}</div>}
-      {value && open && <Settings value={value} draft={draft} selectedNote={selectedNote} disabled={disabled}
-        onHistory={onHistory} onReceipts={note => { onReceipts(note); setOpen(false); toggle.current?.focus(); }}
+      {value && open && <Settings value={value} draft={draft} selectedNote={returning?.review.id ?? selectedNote} disabled={disabled}
+        controls={{ token, workspace, disabled, dirty: !!draft, setChecking, onHistory, returning }}
+        onHistory={onHistory} onReceipts={note => { onReceipts(note); setReturning(undefined); setOpen(false); toggle.current?.focus(); }}
         edit={edit} reset={() => edit()} save={params => void run("save", params)} pause={pause} prices={() => void run("prices")} />}
     </div>
   </div>;

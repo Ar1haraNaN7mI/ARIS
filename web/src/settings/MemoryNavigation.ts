@@ -11,7 +11,7 @@ import type { DeliveryImpact } from "../useDeliveryImpact";
 export const MemoryNavigation = createContext<Pick<ProjectNavigation, "open" | "busy"> | undefined>(undefined);
 
 type Role = { agent_id: string; session_id: string };
-type DeliveryTarget = { team_id: string; lanes: Role[]; revision?: string; plan?: Role[] };
+type DeliveryTarget = { team_id: string; lanes: Role[]; revision?: string; plan?: Role[]; focus?: Role };
 
 // History owns archive state. The latest impact owns both role sessions and
 // the delivery revision. Recheck both at the point of navigation.
@@ -36,7 +36,12 @@ export async function inspectMemoryDelivery(token: string, workspace: string, gr
     throw new Error("交付对应的角色会话已变化，请重新核对。");
   if (group.revision != null && (!group.revision || group.revision !== impact.revision))
     throw new Error("团队交付版本已变化，请刷新待审中心。");
-  await navigation.open(token, workspace, { kind: "team", id, origin: { dependencies } }, undefined, signal);
+  const focus = group.focus;
+  if (focus && !group.lanes.some(row => row.agent_id === focus.agent_id && row.session_id === focus.session_id))
+    throw new Error("复核角色与交付记录不符，请刷新复核状态。");
+  await navigation.open(token, workspace, { kind: "team", id, origin: {
+    dependencies, ...(focus && { agent: focus.agent_id, session: focus.session_id }),
+  } }, undefined, signal);
 }
 
 // Verify the selected sessions again on arrival. A role can be recreated

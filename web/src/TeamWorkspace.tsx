@@ -19,6 +19,7 @@ import { KeiSettingsPanel } from "./KeiSettingsPanel";
 import { modelChoices, modelRouteLabel, profileProblem, usableProfiles } from "./modelChoices";
 import { ComputerSettings } from "./ComputerSettings";
 import { TeamDetails } from "./TeamDetails";
+import type { DeliveryFocus } from "./DeliveryDependencies";
 import { TeamTimeline, MessageComposer } from "./TeamConversation";
 import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
 import { AgentModelChoice } from "./ModelChoiceEvidence";
@@ -76,7 +77,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     project?: string; team: string; id: string; focusMessageId?: string; fromDispatch?: boolean;
   }>();
   const [mobileNav, setMobileNav] = useState(false);
-  const [details, setDetails] = useState(false);
+  const [details, setDetails] = useState<boolean | DeliveryFocus>(false);
   const [arrivalRevision, setArrivalRevision] = useState<string>();
   const [createOpen, setCreateOpen] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
@@ -172,7 +173,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       setSelection(lane);
       if (initialTeam && dependencies) {
         setArrivalRevision(dependencies.revision);
-        setDetails(true);
+        setDetails(dependencies.revision && match && initialOrigin?.agent && initialOrigin.session
+          ? { team: saved.id, revision: dependencies.revision, agent: match.id, session: initialOrigin.session }
+          : true);
       } else if (initialTeam && (initialOrigin?.tunnel || initialOrigin?.message)) {
         const source = resolveMemoryTunnel(saved, { kind: "team", id: initialTeam, origin: initialOrigin });
         if (source) {
@@ -369,7 +372,16 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
     <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
-    <Dialog.Root open={details && !moved} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && !moved && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={!!details && !moved} onOpenChange={setDetails}>
+      <Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" />
+        <Dialog.Content className="lp-details-dialog" aria-describedby={undefined}>
+          <Dialog.Title className="sr-only">交付与回滚</Dialog.Title>
+          {activeTeam && !moved && <TeamDetails key={JSON.stringify([project, activeTeam.id])}
+            team={activeTeam} state={state} impact={impact} focus={typeof details === "object" ? details : undefined}
+            onClose={() => setDetails(false)} />}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
       <TeamComposer budget={newBudget} key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await createTeam(draft); if (created) { setBudgetDraft(undefined); setCreateOpen(false); selectTeam(created.id); } }} />
     </Suspense></div></Dialog.Content></Dialog.Portal></Dialog.Root>

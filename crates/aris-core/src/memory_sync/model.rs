@@ -43,7 +43,7 @@ pub(super) struct Prepared {
 #[derive(Default)]
 pub(super) struct Outcome {
     pub not_dispatched: bool,
-    pub report: Option<String>,
+    pub report: Option<Report>,
     pub error: Option<String>,
     pub returned_model: Option<String>,
     pub input_tokens: Option<u64>,
@@ -333,13 +333,19 @@ struct Review {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Check {
-    id: String,
-    reason: String,
-    action: String,
+pub(super) struct Check {
+    pub(super) id: String,
+    pub(super) reason: String,
+    pub(super) action: String,
 }
 
-fn report(raw: &str, packet: &Value, key: &str) -> Option<String> {
+pub(super) struct Report {
+    pub(super) text: String,
+    pub(super) summary: String,
+    pub(super) checks: Vec<Check>,
+}
+
+pub(super) fn report(raw: &str, packet: &Value, key: &str) -> Option<Report> {
     let raw = raw.trim();
     let raw = raw
         .strip_prefix("```json")
@@ -358,6 +364,7 @@ fn report(raw: &str, packet: &Value, key: &str) -> Option<String> {
     if let Some(skipped) = packet["omitted"].as_u64().filter(|n| *n > 0) {
         lines.push(format!("另有 {skipped} 条关联记录未纳入本次复核。"));
     }
+    let summary = lines.join("\n");
     for (i, check) in review.checks.iter().enumerate() {
         if !seen.insert(&check.id) || !chinese(&check.reason) || !chinese(&check.action) {
             return None;
@@ -409,5 +416,9 @@ fn report(raw: &str, packet: &Value, key: &str) -> Option<String> {
     {
         return None;
     }
-    Some(text)
+    Some(Report {
+        text,
+        summary,
+        checks: review.checks,
+    })
 }

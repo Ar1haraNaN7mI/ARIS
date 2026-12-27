@@ -59,3 +59,18 @@
 .msync-review { margin-top: 4px; padding: 5px 8px; background: var(--sc-field); border-radius: 5px; }
 .msync-review summary { cursor: pointer; }
 .msync-review p { white-space: pre-wrap; user-select: text; color: var(--sc-text); }
+.msync-check {
+  margin-top: 7px;
+  padding: 7px 10px;
+  border-inline-start: 2px solid var(--pm-accent);
+  border-radius: 3px 6px 6px 3px;
+  background: var(--sc-bg);
+  user-select: text;
+}
+.msync-check .msync-line strong { flex-basis: 190px; }
+.msync-check svg { width: 13px; height: 13px; vertical-align: -2px; color: var(--pm-accent); }
+.msync-check strong svg, .msync-check p > span { margin-inline-end: 6px; }
+.msync-check p > span { color: var(--sc-muted); }
+.msync-check p { margin-block: 3px; }
+.msync-check code { display: block; }
+.msync-check button svg { margin-inline-start: 4px; }

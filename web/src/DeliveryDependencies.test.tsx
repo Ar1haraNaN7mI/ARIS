@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { TeamDelivery } from "./TeamDelivery";
+import { DeliveryDependencies, type DeliveryFocus } from "./DeliveryDependencies";
 import { useTeams } from "./useTeams";
 import { useDeliveryImpact, type DeliveryImpact } from "./useDeliveryImpact";
 import type { KeiConfig, Team, TeamAgent } from "./teamTypes";
@@ -52,6 +53,29 @@ function respond(impact = plan(), draft = delivery) {
 const calls = (method: string) => vi.mocked(rpc).mock.calls.filter(call => call[1] === method);
 const update = () => screen.queryByRole("button", { name: "只更新受影响角色" });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+it("marks only the affected role reached from this exact KEI delivery receipt", async () => {
+  const focus = { team: team.id, revision: "plan-version", agent: "final", session: "s-final" };
+  function Details({ source }: { source?: DeliveryFocus }) {
+    const controls = useDeliveryImpact(team, project, state, open);
+    return controls && <DeliveryDependencies controls={controls} focus={source} />;
+  }
+  respond();
+  const view = render(<Details source={focus} />);
+  const row = (await screen.findByText("本次复核")).closest("li");
+  expect(row?.getAttribute("aria-current")).toBe("true");
+  expect(row?.textContent).toContain("汇总");
+  expect(screen.getByRole("button", { name: "打开汇总的对话" }).closest("li")).toBe(row);
+  for (const change of [{ team: "other" }, { session: "s-other" }, { revision: "new" },
+    { agent: "copy" }, { agent: "source", session: "s-source" }]) {
+    view.rerender(<Details source={{ ...focus, ...change }} />);
+    expect(screen.queryByText("本次复核")).toBeNull();
+  }
+  view.rerender(<Details />);
+  expect(screen.queryByText("本次复核")).toBeNull();
+  expect(calls("teams/impact")).toHaveLength(1);
+  expect(refreshAffected).not.toHaveBeenCalled();
+});
 
 it("opens the exact prior note only on demand and keeps commands scoped to the reviewed team", async () => {
   const report = plan();

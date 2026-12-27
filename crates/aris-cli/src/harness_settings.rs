@@ -26,6 +26,10 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/sync" => aris_core::memory_sync::snapshot(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
+        "projectMemory/reviewCheck" => serde_json::from_value(params.clone())
+            .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、保存和复核时间及建议编号"))
+            .and_then(|request| aris_core::memory_sync::resolve_check(runtime, request).map_err(internal))
+            .and_then(|resolved| serde_json::to_value(resolved).map_err(internal)),
         "projectMemory/setSync" => serde_json::from_value(params.clone())
             .map_err(|_| RpcFailure::invalid_params("请提供当前设置版本、复核模型、预算和记忆列表"))
             .and_then(|selection| aris_core::memory_sync::configure(runtime, selection).map_err(internal))
@@ -717,6 +721,12 @@ mod tests {
         let current = f.call("projectMemory/sync", json!({})).unwrap();
         assert_eq!(current["notes"][0]["id"], entry["id"]);
         assert_eq!(current["notes"][0]["status"], "notify");
+        let check = json!({"id":entry["id"],"version":1,"updated_at":entry["updated_at"],
+            "reviewed_at":entry["updated_at"],"check_id":"A1"});
+        assert!(f.call("projectMemory/reviewCheck", check.clone()).is_err());
+        let mut injected = check;
+        injected["agent_id"] = json!("unverified");
+        assert!(f.call("projectMemory/reviewCheck", injected).is_err());
         assert!(!current.to_string().contains("按签收日"));
         assert!(!current.to_string().contains("private-test-key"));
         input["revision"] = current["revision"].clone();

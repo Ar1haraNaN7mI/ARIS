@@ -23,7 +23,7 @@ function matchesReceipt(row: ImpactRow, ref: MemoryReference) {
 
 // Select the actual text carrying the receipt. A later summary, the last
 // message in the session, or a tool's raw output cannot replace this answer.
-export function checkedAnswer(events: SessionEvent[], row: ImpactRow, note: Note) {
+export function checkedAnswer(events: SessionEvent[], row: ImpactRow, note: Pick<Note, "id">) {
   const turn = row.turn_id;
   const starts: number[] = [], ends: number[] = [], messages: number[] = [];
   events.forEach((e, i) => {

@@ -7,12 +7,13 @@ import { ProjectQueue } from "./RefreshQueue";
 import { MemorySync } from "./MemorySync";
 import { UpdateEvidence } from "./UpdateEvidence";
 import { selectUpdates, updateFilters, updateIndex, type UpdateGroup, type Updates, type UpdateSearch } from "./updateIndex";
-import type { Delivery, HistoryTarget } from "./inboxItems";
+import type { Delivery, HistoryTarget, ReviewedVersion } from "./inboxItems";
 import type { QueueReturn } from "./queuePlan";
 import "./memory-updates.css";
 
 type Props = {
   token: string; workspace: string; search: UpdateSearch; reopen?: QueueReturn;
+  reviewReturn?: ReviewedVersion;
   onSearch: (search: UpdateSearch) => void; onBack: () => void;
   onHistory: (id: string, target?: HistoryTarget) => void;
 };
@@ -47,7 +48,7 @@ export function MemoryUpdates(props: Props) {
   return <Center key={JSON.stringify([props.workspace, props.token])} {...props} />;
 }
 
-function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen }: Props) {
+function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn }: Props) {
   const [report, setReport] = useState<Updates>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -117,7 +118,7 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen 
         </option>)}
       </select>
     </div>
-    <MemorySync token={token} workspace={workspace} busy={busy} selectedNote={search.note}
+    <MemorySync token={token} workspace={workspace} busy={busy} selectedNote={search.note} reviewReturn={reviewReturn}
       onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />
     <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags}
       onHistory={onHistory} onFinished={load} reopen={reopen}>
