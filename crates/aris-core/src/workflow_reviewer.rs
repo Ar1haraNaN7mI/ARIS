@@ -397,13 +397,6 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
     if !instructions.is_empty() {
         facts.insert("instructions".into(), json!(instructions));
     }
-    facts.insert(
-        "timeline".into(),
-        json!(span
-            .iter()
-            .map(|e| json!({"at":e.at,"kind":e.kind,"lane":e.agent_id}))
-            .collect::<Vec<_>>()),
-    );
     if let Some(admin) = &team.admin {
         if span.iter().any(|e| e.kind.starts_with("admin_")) {
             scientific_workflow |= admin.scientific_workflow;
@@ -427,15 +420,34 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
         }
     }
     let mut graph = team.clone();
+    graph.usage_budget = None;
     graph.events = span.to_vec();
     let mut kinds = BTreeMap::<String, usize>::new();
-    for e in &mut graph.events {
+    let mut timeline = Vec::with_capacity(span.len());
+    // A waiting-for-input pause can leave two starts in one review span.
+    // Earlier queue decisions do not describe the current scheduling run.
+    let run_start = span
+        .iter()
+        .rposition(|e| matches!(e.kind.as_str(), "started" | "admin_started"));
+    for (index, e) in graph.events.iter_mut().enumerate() {
+        let mut row = json!({"at":e.at,"kind":e.kind,"lane":e.agent_id});
         *kinds.entry(e.kind.clone()).or_default() += 1;
+        if e.kind == "dispatch_wave" {
+            let (kind, reasons) = reviewer_policy::dispatch_summary(&e.message);
+            e.kind = kind.into();
+            e.agent_id = None;
+            row["lane"] = Value::Null;
+            if run_start.is_some_and(|i| index >= i) {
+                row["queue_reasons"] = json!(reasons);
+            }
+        }
+        timeline.push(row);
         // Keep scheduler labels used in replays, discard user/model text from other events.
         if !matches!(e.kind.as_str(), "agent_finished" | "started" | "finished") {
             e.message.clear();
         }
     }
+    facts.insert("timeline".into(), Value::Array(timeline));
     facts.insert("events".into(), json!(kinds));
     let mut roster = Vec::new();
     for a in crate::harness::admin_workers(team) {
@@ -844,6 +856,12 @@ Compare relevant prior measurements, including regressions. They come from other
         semantic::INSTRUCTIONS,
         crate::WRITING_GUIDANCE
     );
+    if facts
+        .get("events")
+        .is_some_and(|events| events.get("dispatch_wave").is_some())
+    {
+        prompt.push_str("\nFor the latest dispatch, timeline.queue_reasons lists distinct causes of waiting in each wave. These labels describe scheduling decisions. Never infer model latency, elapsed wait, worker errors or wasted work from them. Requests, tokens and usd indicate budget limits. If a wave has a budget limit or null queue_reasons (unverified), leave scheduling_candidate null because fixed-slot replay cannot compare this run.");
+    }
     if let Some(body) = skill {
         crate::append_scientific_workflow(&mut prompt, body);
     }
@@ -1768,6 +1786,67 @@ mod tests {
         assert_eq!(parsed["observations"]["workflow"]["goal"], "next goal");
         rt.learn.set_enabled(false, true);
         assert!(history(rt, "team").is_empty());
+    }
+
+    #[test]
+    fn dispatch_review_preserves_only_queue_causes_and_excludes_budget_limited_replays() {
+        let fixture = RuntimeFixture::new(crate::SessionSettings::default(), true);
+        let rt = &fixture.runtime;
+        let event = |s: u32, kind: &str, agent: Option<&str>, message: &str| {
+            json!({
+                "at":format!("2026-01-01T00:00:{s:02}Z"),"kind":kind,"agent_id":agent,"message":message
+            })
+        };
+        let wave = |reason: &str| {
+            json!({
+            "parallel_limit":2, "active":[], "starting":["a"],
+            "queued":[{"agent_id":"b","reason":reason},{"agent_id":"c","reason":"files","blocked_by":["private-blocker"]}],
+            "remaining_requests":5, "remaining_tokens":746523, "remaining_usd":14.98
+        }).to_string()
+        };
+        for (message, causes, eligible) in [
+            (wave("tokens"), json!(["files", "tokens"]), false),
+            ("{private-truncated".into(), Value::Null, false),
+            (wave("parallel"), json!(["files", "parallel"]), true),
+        ] {
+            let team: Team = serde_json::from_value(json!({
+                "id":Uuid::new_v4().to_string(),"name":"review","goal":"review","created_at":"2026-01-01T00:00:00Z",
+                "status":"completed","files":[],"handoffs":[],"checkpoints":[],
+                "usage_budget":{"revision":"private-revision","started_at":"2026-01-01T00:00:00Z","limits":{"max_requests":9},
+                    "requests":4,"in_flight":0,"tokens":100,"unknown_tokens":0,"usd_high":2.0,"unpriced":0},
+                "execution_budget":{"agent_ids":["a","b","c"],"max_agent_runs":4,"max_steps_per_agent":12,
+                    "max_tool_calls_per_agent":32,"max_tokens_per_step":4096,"max_parallel":2,"max_runtime_secs":900},
+                "agents":(["a","b","c"].map(|id| json!({"id":id,"name":id,"session_id":id,"profile_id":"gpt","status":"completed"}))),
+                "events":[event(1,"started",None,""),event(2,"dispatch_wave",None,&message),
+                    event(3,"agent_started",Some("a"),""),event(4,"agent_finished",Some("a"),"a: completed"),
+                    event(5,"agent_started",Some("b"),""),event(6,"agent_finished",Some("b"),"b: completed"),
+                    event(7,"agent_started",Some("c"),""),event(8,"agent_finished",Some("c"),"c: completed"),
+                    event(9,"finished",None,"")]
+            })).unwrap();
+            let id = enqueue_team(rt, &team).unwrap();
+            let input: Evidence = read(&root(rt).join(&id).join("input.json")).unwrap();
+            let stored = serde_json::to_string(&input).unwrap();
+            for secret in [
+                "private-",
+                "remaining_tokens",
+                "746523",
+                "remaining_usd",
+                "14.98",
+            ] {
+                assert!(!stored.contains(secret), "leaked {secret}");
+            }
+            let messages = review_messages(&input.facts, vec![], None).unwrap();
+            let shown: Value = serde_json::from_str(&messages[1].text()).unwrap();
+            assert_eq!(
+                shown["observations"]["timeline"][1].get("queue_reasons"),
+                Some(&causes)
+            );
+            assert!(messages[0].text().contains("queue_reasons"));
+            let review =
+                reviewer_policy::assess(rt, &id, input.team.as_ref().unwrap(), None).unwrap();
+            assert_eq!(!review.comparisons.is_empty(), eligible);
+            assert_eq!(review.observations, usize::from(eligible));
+        }
     }
 
     #[test]

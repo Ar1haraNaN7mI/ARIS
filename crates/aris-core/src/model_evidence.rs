@@ -23,6 +23,12 @@ pub struct Evidence {
     pub verified: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_ms: Option<u64>,
+    /// Total input and output for a completed role turn, including retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_tokens: Option<u64>,
+    /// Physical HTTP requests for a completed role turn, including retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_requests: Option<u64>,
 }
 
 pub fn enabled(runtime: &crate::Runtime) -> bool {
@@ -97,8 +103,10 @@ struct Event<'a> {
 enum Kind {
     #[serde(rename = "turn.started")]
     Start,
-    #[serde(rename = "model.usage", alias = "model.attempt")]
-    Receipt,
+    #[serde(rename = "model.usage")]
+    Usage,
+    #[serde(rename = "model.attempt")]
+    Attempt,
     #[serde(rename = "verification.passed")]
     Passed,
     #[serde(rename = "verification.failed")]
@@ -116,6 +124,7 @@ struct Attempt {
     model: String,
     success: bool,
     ms: Option<u64>,
+    tokens: Option<u64>,
 }
 
 struct Turn<'a> {
@@ -140,7 +149,7 @@ fn matches_project(value: &Value, root: &Path) -> bool {
 }
 
 impl Turn<'_> {
-    fn receipt(&mut self, p: &Value, root: &Path) -> Option<()> {
+    fn receipt(&mut self, p: &Value, root: &Path, usage_event: bool) -> Option<()> {
         if !matches_project(&p["workspace"], root)
             || p["session_id"] != self.session
             || self.finished.is_some()
@@ -157,7 +166,8 @@ impl Turn<'_> {
         };
         // The configured profile, assigned primary and provider's response
         // label may all differ from the model actually sent on this attempt.
-        let model = nonempty(&p["usage"]["requested_model"])?;
+        let usage = &p["usage"];
+        let model = nonempty(&usage["requested_model"])?;
         if model.contains("://")
             || model.chars().any(|c| c.is_control() || c.is_whitespace())
             || crate::project_memory::sensitive(model)
@@ -168,6 +178,14 @@ impl Turn<'_> {
             model: model.into(),
             success,
             ms: t["elapsed_ms"].as_u64(),
+            tokens: if usage_event && t["metered"] == true {
+                usage["input_tokens"]
+                    .as_u64()
+                    .zip(usage["output_tokens"].as_u64())
+                    .and_then(|(input, output)| input.checked_add(output))
+            } else {
+                None
+            },
         };
         match self.attempts.entry((id.into(), n)) {
             std::collections::hash_map::Entry::Occupied(existing) => {
@@ -178,6 +196,22 @@ impl Turn<'_> {
                 Some(())
             }
         }
+    }
+
+    // Every logical call has one-based, consecutive physical attempts.
+    // After deduplication their count must equal the sum of the last indices.
+    // Unmetered attempts still cost a request, but invalidate the token total.
+    fn usage(&self) -> Option<(u64, Option<u64>)> {
+        let mut last = HashMap::<&str, u64>::new();
+        let mut tokens = Some(0_u64);
+        for ((call, n), attempt) in &self.attempts {
+            let index = last.entry(call.as_str()).or_default();
+            *index = (*index).max(*n);
+            tokens = tokens.and_then(|sum| sum.checked_add(attempt.tokens?));
+        }
+        let requests = u64::try_from(self.attempts.len()).ok()?;
+        let expected = last.into_values().try_fold(0_u64, u64::checked_add)?;
+        (requests == expected).then_some((requests, tokens))
     }
 
     fn finish(&self, p: &Value, root: &Path) -> Option<(&'static str, bool)> {
@@ -238,10 +272,13 @@ fn summarize(
             continue;
         }
         let p = &e.payload;
-        if e.source == "model" && matches!(e.event_type, Kind::Receipt) {
+        if e.source == "model" && matches!(e.event_type, Kind::Usage | Kind::Attempt) {
             if p["stage"] == "worker" {
                 if let Some(turn) = e.turn_id.and_then(|id| turns.get_mut(id)) {
-                    if turn.receipt(p, root).is_none() {
+                    if turn
+                        .receipt(p, root, matches!(e.event_type, Kind::Usage))
+                        .is_none()
+                    {
                         turn.invalid = true;
                     }
                 }
@@ -323,6 +360,26 @@ fn summarize(
     aggregate(turns.into_values())
 }
 
+#[derive(Default)]
+struct Samples {
+    counts: Evidence,
+    times: Vec<u64>,
+    tokens: Vec<u64>,
+    requests: Vec<u64>,
+}
+
+// Do not let a handful of fully recorded, cheap turns stand in for a
+// mostly incomplete history. Round half units up for budget planning.
+fn typical(values: &mut [u64], completed: usize) -> Option<u64> {
+    if values.len() < 3 || values.len() <= completed / 2 {
+        return None;
+    }
+    values.sort_unstable();
+    let lo = values[(values.len() - 1) / 2];
+    let hi = values[values.len() / 2];
+    Some(lo + (hi - lo).div_ceil(2))
+}
+
 fn aggregate<'a>(turns: impl Iterator<Item = Turn<'a>>) -> BTreeMap<(String, String), Evidence> {
     let mut recent: Vec<_> = turns
         .filter_map(|turn| {
@@ -344,30 +401,43 @@ fn aggregate<'a>(turns: impl Iterator<Item = Turn<'a>>) -> BTreeMap<(String, Str
         })
         .collect();
     recent.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
-    let mut groups = BTreeMap::<(String, String), (Evidence, Vec<u64>)>::new();
+    let mut groups = BTreeMap::<(String, String), Samples>::new();
     for (_, kind, done, turn) in recent.into_iter().take(MAX_TURNS) {
+        let usage = if done { turn.usage() } else { None };
         let mut outcomes = HashMap::new();
         for attempt in turn.attempts.into_values() {
             let key = (attempt.model, kind.to_owned());
             if let Some(ms) = attempt.ms {
-                groups.entry(key.clone()).or_default().1.push(ms);
+                groups.entry(key.clone()).or_default().times.push(ms);
             }
             *outcomes.entry(key).or_insert(false) |= done && attempt.success;
         }
         for (key, completed) in outcomes {
-            let counts = &mut groups.entry(key).or_default().0;
+            let group = groups.entry(key).or_default();
+            let counts = &mut group.counts;
             counts.turns += 1;
             counts.completed += usize::from(completed);
             counts.verified += usize::from(completed && turn.verified == Some(true));
+            // Attribute the whole cost of a successful turn to its sole
+            // completing model. A failed primary keeps its own failure mark.
+            if completed {
+                if let Some((requests, tokens)) = usage {
+                    group.requests.push(requests);
+                    group.tokens.extend(tokens);
+                }
+            }
         }
     }
     groups
         .into_iter()
-        .map(|(key, (mut counts, mut times))| {
-            if !times.is_empty() {
-                times.sort_unstable();
-                let lo = times[(times.len() - 1) / 2];
-                let hi = times[times.len() / 2];
+        .map(|(key, mut group)| {
+            let mut counts = group.counts;
+            counts.median_requests = typical(&mut group.requests, counts.completed);
+            counts.median_tokens = typical(&mut group.tokens, counts.completed);
+            if !group.times.is_empty() {
+                group.times.sort_unstable();
+                let lo = group.times[(group.times.len() - 1) / 2];
+                let hi = group.times[group.times.len() / 2];
                 counts.median_ms = Some(lo + (hi - lo) / 2);
             }
             (key, counts)

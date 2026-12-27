@@ -4,6 +4,8 @@ import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon, Reade
 import { type Team, type TeamAgent } from "./teamTypes";
 import type { SessionEvent, SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
+import { dispatchWave } from "./dispatchWave";
+import { CollaborationIcon } from "./CollaborationIcon";
 import { answerReferences, appendReviewDraft, memoryUpdates } from "./memoryTrace";
 import { MemoryReferences, MemoryUpdate, UpdateIcon } from "./MemoryReferences";
 import { ModelReceipts } from "./ModelReceipts";
@@ -49,8 +51,14 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
 export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; onSelectAgent: (id: string) => void }) {
   const [filter, setFilter] = useState("all");
   const agents = conversationAgents(team);
+  let batch = 0;
   const entries = [
-    ...team.events.map((event, i) => ({ key: `team-${i}`, at: event.at, agentId: event.agent_id, type: "flow", references: undefined, update: undefined, receipts: undefined, project: undefined, title: event.message, body: "", failed: event.kind.includes("error"), kind: event.kind })),
+    ...team.events.map((event, i) => {
+      const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
+      return { key: `team-${i}`, at: event.at, agentId: wave ? undefined : event.agent_id, type: "flow",
+        references: undefined, update: undefined, receipts: undefined, project: undefined,
+        title: wave?.label ?? event.message, body: wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
+    }),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
       if (!session || session.id !== agent.session_id) return [];
@@ -94,7 +102,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
     <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
       <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
     <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
-      <span className="aw-timeline-icon">{entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
+      <span className="aw-timeline-icon">{entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
         state={entry.project.result && toolState(entry.project.result.ok, true, false)} /> : entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
         entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
       <div className="aw-timeline-item">
@@ -105,7 +113,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
         {entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
-          <summary>查看{entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
+          <summary>查看{entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} /> : <pre>{entry.body}</pre>}
           {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
@@ -117,6 +125,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
+  if (event.kind === "dispatch_wave") return "团队派工";
   if (event.kind === "created") return "建立共享工作区";
   if (event.kind === "started") return "开始一轮协作，按依赖调度子流程";
   if (event.kind === "admin_continued") return "原会话自动续办，继续当前分工";

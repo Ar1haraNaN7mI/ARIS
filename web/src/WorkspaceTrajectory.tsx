@@ -126,6 +126,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const recordCount = visibleTeams.reduce((count, team) => count + (teamEvents.get(team.id)?.length || 0), 0);
   const budgetRecords = visibleTeams.flatMap((team) => teamEvents.get(team.id)?.filter(isBudgetRecord) ?? []);
   const lastBudget = visibleTeams.length === 1 ? budgetRecords.at(-1) : undefined;
+  const waits = visible.filter(lane => lane.waitingReason).map(lane =>
+    [visibleTeams.length > 1 && lane.team.name, lane.agent.name, lane.waitingReason].filter(Boolean).join(" · "));
   const lastTimestamp = visibleTeams.reduce((latest, team) => {
     const at = teamEvents.get(team.id)?.at(-1)?.at || "";
     return at > latest ? at : latest;
@@ -227,8 +229,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   }
   const actionLegend = new Set<CollaborationAction>();
   for (const lane of visible) for (const node of lane.nodes) if (node.action) actionLegend.add(node.action);
+  if (visibleTeams.some(team => teamEvents.get(team.id)?.some(node => node.kind === "dispatch_wave"))) actionLegend.add("dispatch");
   return <aside className="lp-trajectory wt-panel" aria-label="工作树与泳道">
-    <header className="wt-heading"><strong>工作树 · 泳道</strong><span>{visible.length} 个角色 · {visible.filter((lane) => lane.agent.status === "running").length} 运行中</span></header>
+    <header className="wt-heading"><strong>工作树 · 泳道</strong><span title={waits.join("\n") || undefined}>
+      {visible.length} 个角色 · {visible.filter((lane) => lane.agent.status === "running").length} 运行中{waits.length > 0 && ` · ${waits.length} 排队`}
+    </span></header>
     <div className="wt-heads-scroll" ref={heads} style={{ maxWidth: width || undefined }} onScroll={(event) => {
       if (scroll.current && scroll.current.scrollLeft !== event.currentTarget.scrollLeft) scroll.current.scrollLeft = event.currentTarget.scrollLeft;
     }}><div className="wt-lane-heads" style={grid}>
@@ -237,11 +242,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         const usage = lane.team.id === activeTeamId ? roleMeter(sessions[lane.agent.id], lane.agent.session_id ?? undefined, workspace) : undefined;
         const name = lane.kind === "admin" ? `${lane.agent.name} · 管理员` : lane.agent.name;
         return <button type="button" key={lane.id} className="wt-lane-head" data-lane-id={lane.id} data-lane-team={lane.team.id} data-lane-agent={lane.agent.id} data-current={selected} data-status={lane.agent.status}
-          data-subagent-id={lane.agent.subagent_id} aria-pressed={selected} title={`${lane.team.name} · ${name} · ${lane.model}`} style={{ "--lc": lane.color } as CSSProperties} onClick={() => { setDetail(undefined); setShowTeamEvents(false); onSelectAgent(lane.team.id, lane.agent.id); }}>
+          data-subagent-id={lane.agent.subagent_id} aria-pressed={selected} title={[`${lane.team.name} · ${name} · ${lane.model}`, lane.waitingReason].filter(Boolean).join(" · ")} style={{ "--lc": lane.color } as CSSProperties} onClick={() => { setDetail(undefined); setShowTeamEvents(false); onSelectAgent(lane.team.id, lane.agent.id); }}>
           {!focused && visibleTeams.length > 1 && <small className="wt-team-name">{lane.team.name}</small>}
           <span className="wt-lane-name"><i /><span>{name}</span></span>
           <span className="wt-lane-model"><AgentGlyph profileId={lane.agent.profile_id} profiles={profiles} size={11} /><span>{lane.model}</span></span>
-          <span className="wt-lane-state">{statusLabels[lane.agent.status]}</span>
+          <span className="wt-lane-state" data-queued={!!lane.waitingReason}>{lane.waitingReason || statusLabels[lane.agent.status]}</span>
           {usage && usage.attempts > 0 && <span className="wt-lane-usage"
             title={"已加载回执 · " + readingText(usage)}>{readingText(usage, true)}</span>}
         </button>;
@@ -323,7 +328,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         if (!records?.length) return null;
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
           {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
-            <summary>{isBudgetRecord(node) && <TraceGlyph kind={node.kind} />}{clock(node.at)} · {node.label}</summary>
+            <summary>{(isBudgetRecord(node) || node.kind === "dispatch_wave") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
             <pre>{node.detail}</pre>
             {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}
           </details>)}

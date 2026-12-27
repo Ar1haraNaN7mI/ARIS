@@ -79,6 +79,8 @@ struct PlannedAgent {
     name: String,
     role: String,
     profile_id: String,
+    #[serde(default)]
+    requires_vision: bool,
     prompt: String,
     depends_on: Vec<String>,
     files: Vec<String>,
@@ -122,7 +124,8 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
         })
         .or_else(|| resolved.iter().find(|(p, _)| p.family == "gpt"))
         .unwrap_or(&resolved[0]);
-    let catalog =
+    let sampled_at = chrono::Utc::now();
+    let mut catalog =
         routing::enrich(runtime, resolved.iter().map(|(p, _)| p.clone()).collect()).await?;
     let skill = aris_skill::scientific_workflow::matches(&request.goal)
         .then(|| aris_core::load_scientific_workflow(runtime, &AgentEventContext::default()));
@@ -147,6 +150,9 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
         runtime.model_call("planner", Some(&selected.1.model), None, None),
     )
     .await?;
+    if !aris_core::model_evidence::still_current(runtime, sampled_at) {
+        routing::withdraw_history(&mut catalog);
+    }
     let spec = parse_plan(
         &output.text,
         &request.goal,
@@ -168,7 +174,7 @@ fn planning_messages(
 Return exactly one JSON object, without markdown fences or commentary. Do not execute tools or claim tasks have run.
 Adapt the plan to the user's actual goal: research, writing, analysis, browser work, coding, or other work. Do not use a fixed generic template. Use the user's language for names and instructions.
 ARIS retains the full original goal. Do not echo it. Schema (all fields required; no additional fields):
-{"name":"short task name","agents":[{"id":"short-ascii-id","name":"agent name","role":"specific role","profile_id":"catalog id","prompt":"self-contained task and acceptance criteria","depends_on":[],"files":[],"delivery":"supporting|final|independent"}],"files":[]}
+{"name":"short task name","agents":[{"id":"short-ascii-id","name":"agent name","role":"specific role","profile_id":"catalog id","requires_vision":false,"prompt":"self-contained task and acceptance criteria","depends_on":[],"files":[],"delivery":"supporting|final|independent"}],"files":[]}
 Use 2 to 8 agents. Use exact profile_id values from the supplied catalog or "@auto" for interchangeable profiles; model names are not profile IDs. Reusing one profile for different agents is allowed. If fixed_profile_id is supplied, EVERY agent must use it.
 Create parallel branches when tasks are independent; use dependencies only when necessary. The graph must be acyclic with unique IDs and valid dependencies. The last agent MUST have role exactly "synthesis", be the only terminal agent, and transitively depend on every other agent. Its prompt must check and integrate the others' deliverables into the user's final requested result.
 Mark this final publication owner delivery="final", and its source roles delivery="supporting". The final owner must produce the requested ready-to-publish documents, not a progress summary. Multi-step chains are allowed: depend on the actual prior steps, which supply their complete original deliverables and source records. Do not rerun or fan out completed inputs. Use precise workspace-relative output filenames when the user requests written documents, with separate files for distinct requested publications.
@@ -402,6 +408,7 @@ fn parse_plan(
         paths.len() <= 32,
         "at most 32 distinct managed files are allowed"
     );
+    let mut routing = routing::Batch::new(&draft.agents, &[], &[], catalog, None);
     let spec = TeamSpec {
         name: draft.name,
         goal: goal.into(),
@@ -410,7 +417,7 @@ fn parse_plan(
             .agents
             .into_iter()
             .map(|agent| -> Result<TeamAgent> {
-                let choice = routing::choose(&agent, catalog, fixed)?;
+                let choice = routing.choose(&agent, catalog, fixed)?;
                 Ok(TeamAgent {
                     id: agent.id,
                     name: agent.name,
@@ -541,11 +548,12 @@ fn admin_tools(team: &Team, catalog: &[CatalogProfile], allow_new: bool) -> Vec<
                         "response":{"type":"string","description":"Brief concrete plan, not a completed result."},
                         "new_agents":{"type":"array","description":format!("Create the workers needed for the distinct assignments in this plan. Up to {capacity} new worker sessions are available in this team."),"items":{
                             "type":"object","additionalProperties":false,
-                            "required":["id","name","role","profile_id","prompt","depends_on","files","delivery"],
+                            "required":["id","name","role","profile_id","requires_vision","prompt","depends_on","files","delivery"],
                             "properties":{
                                 "id":{"type":"string"},
                                 "name":{"type":"string"},
                                 "role":{"type":"string"},
+                                "requires_vision":{"type":"boolean","description":"True only when this worker must directly inspect image inputs. Use @auto or an explicitly vision-capable profile."},
                                 "profile_id":{"type":"string","description":"Exact profile ID, or @auto for interchangeable profiles.","enum":catalog.iter().map(|profile| profile.id.as_str()).chain(std::iter::once(routing::AUTO)).collect::<Vec<_>>()},
                                 "prompt":{"type":"string","description":"The first assignment for this worker: one concrete action and expected result. All workers receive the original goal."},
                                 "depends_on":{"type":"array","items":{"type":"string"}},
@@ -908,7 +916,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         skill,
     )?;
     let mut tools = admin_tools(&preview, &catalog_public, request.allow_new_roles);
-    let (reserved, lease) = runtime.teams.reserve_admin(&team.id, state, lease)?;
+    let (mut reserved, lease) = runtime.teams.reserve_admin(&team.id, state, lease)?;
     {
         let mut s = admin_session.write();
         s.name = Some(format!("{} / ARIS", team.name));
@@ -1018,9 +1026,18 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 }
                 let proposed = admin_invocations(&output)?;
                 ensure!(!rewriting_answer || proposed.is_empty(), "重写公开答复时收到了额外的派工请求。");
-                let decision = parse_admin_output(&output, &proposed, &tools, &reserved,
-                    &catalog_public, request.allow_new_roles, &runtime.workspace_root);
                 let settled = spending::snapshot(&runtime, &reserved)?;
+                reserved.usage_budget.clone_from(&settled);
+                // Keep the next attempt's withdrawal path intact, including
+                // refreshing its serialized profiles in the original message.
+                let mut current_profiles;
+                let candidates = if new_roles && !aris_core::model_evidence::still_current(&runtime, sampled_at) {
+                    current_profiles = catalog_public.clone();
+                    routing::withdraw_history(&mut current_profiles);
+                    &current_profiles
+                } else { &catalog_public };
+                let decision = parse_admin_output(&output, &proposed, &tools, &reserved,
+                    candidates, request.allow_new_roles, &runtime.workspace_root);
                 if let Ok((_, _, assignments)) = &decision {
                     if !assignments.is_empty() {
                         if let Some(reason) = settled.as_ref().and_then(|b| b.blocked.as_ref()) {
@@ -1359,6 +1376,13 @@ fn parse_admin(
     let profiles: HashSet<_> = catalog.iter().map(|p| p.id.as_str()).collect();
     let mut files = HashSet::new();
     let mut additions = Vec::new();
+    let mut routing = routing::Batch::new(
+        &new,
+        &team.agents,
+        &assignments,
+        catalog,
+        team.usage_budget.as_ref(),
+    );
     for agent in new {
         ensure!(
             !agent.id.is_empty()
@@ -1399,7 +1423,7 @@ fn parse_admin(
             validate_file(file, workspace)?;
             files.insert(file.to_lowercase());
         }
-        let choice = routing::choose(&agent, catalog, None)?;
+        let choice = routing.choose(&agent, catalog, None)?;
         additions.push(TeamAgent {
             id: agent.id,
             name: agent.name,
@@ -1627,6 +1651,7 @@ mod tests {
             agent["profile_id"] = json!("writer");
         }
         let bound = parse(fixed.clone(), Some("writer"), &root).unwrap();
+        assert!(bound.agents.iter().all(|a| a.profile_id == "writer"));
         assert!(bound
             .agents
             .iter()
@@ -1634,8 +1659,22 @@ mod tests {
                 == aris_core::harness::SelectionMode::Fixed));
         fixed["agents"][0]["profile_id"] = json!("@auto");
         assert!(parse(fixed.clone(), Some("writer"), &root).is_err());
-        let generated = parse(fixed, None, &root).unwrap();
-        assert_eq!(generated.agents[0].profile_id, "writer");
+        let generated = parse(fixed.clone(), None, &root).unwrap();
+        // Both profiles are comparable, and the independent peer already
+        // owns the writer model. The later synthesis runs in another wave.
+        assert_eq!(generated.agents[0].profile_id, "reviewer");
+        assert_eq!(generated.agents[1].profile_id, "writer");
+        assert_eq!(generated.agents[2].profile_id, "writer");
+        assert_eq!(
+            generated.agents[0].model_choice.as_ref().unwrap().reason,
+            Some(aris_core::harness::SelectionReason::Load)
+        );
+        // With no competing explicit reservation, retain the original
+        // catalog-order tie break for the first automatic assignment.
+        fixed["agents"][1]["profile_id"] = json!("@auto");
+        let unbound = parse(fixed, None, &root).unwrap();
+        assert_eq!(unbound.agents[0].profile_id, "writer");
+        assert_eq!(unbound.agents[1].profile_id, "reviewer");
         assert_eq!(
             generated.agents[0].model_choice.as_ref().unwrap().mode,
             aris_core::harness::SelectionMode::Auto
@@ -3523,6 +3562,102 @@ mod tests {
             .set_model(&runtime, &team.id, &worker.id, "new-binding")
             .unwrap();
         assert!(rebound.agents[1].model_choice.is_none());
+    }
+
+    #[tokio::test]
+    async fn native_admin_batch_uses_the_post_controller_balance_and_distinct_wire_models() {
+        let root = TestRoot::new();
+        let mut decision = one_worker();
+        decision["new_agents"][0]["profile_id"] = json!("@auto");
+        let mut second = decision["new_agents"][0].clone();
+        second["id"] = json!("other");
+        decision["new_agents"].as_array_mut().unwrap().push(second);
+        decision["assignments"].as_array_mut().unwrap().push(json!({
+            "agent_id":"other", "instruction":"Review independently."
+        }));
+        let (url, server) = sequence_server(vec![
+            admin_tool_body("create_sub_agents", decision),
+            chat_body("Independent evidence.", "stop"),
+            chat_body("Additional observations.", "stop"),
+        ])
+        .await;
+        let runtime = test_runtime(&root, url);
+        let mut gateway = load_kei_config(&runtime.outer_home, &runtime.config.kei).unwrap();
+        let mut second = gateway.profile("writer").unwrap();
+        second.id = "other-model".into();
+        second.model = "local-other-model".into();
+        gateway.profiles.push(second);
+        aris_core::kei::save_kei_config(&runtime.outer_home, &gateway).unwrap();
+        let team = admin(
+            runtime.clone(),
+            &json!({"message":"分别独立审查","profile_id":"writer","budget":{"max_requests":3}}),
+        )
+        .unwrap();
+        let done = settled(&runtime, &team.id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["model"], "exact-writer-model");
+        assert_eq!(
+            calls[0]["tools"][0]["function"]["parameters"]["properties"]["new_agents"]["items"]
+                ["properties"]["requires_vision"]["type"],
+            "boolean"
+        );
+        let models = calls[1..]
+            .iter()
+            .map(|c| c["model"].as_str().unwrap())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            models,
+            HashSet::from(["exact-writer-model", "local-other-model"])
+        );
+        for worker in &done.agents[1..] {
+            let choice = worker.model_choice.as_ref().unwrap();
+            let fit = choice.budget_fit.unwrap();
+            assert_eq!((fit.requests, fit.assignments), (Some(2), 2));
+            assert!(models.contains(choice.model.as_str()));
+        }
+        assert_eq!(
+            done.agents[2].model_choice.as_ref().unwrap().reason,
+            Some(aris_core::harness::SelectionReason::Load)
+        );
+        let record = done
+            .events
+            .iter()
+            .find(|e| e.kind == "dispatch_wave")
+            .unwrap();
+        let wave: Value = serde_json::from_str(&record.message).unwrap();
+        assert_eq!(wave["starting"], json!(["reader", "other"]));
+        assert_eq!(wave["remaining_requests"], 2);
+        assert_eq!(wave["queued"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn image_requirement_rejects_an_incompatible_pin_before_creating_any_workers() {
+        let root = TestRoot::new();
+        let mut decision = one_worker();
+        decision["new_agents"][0]["requires_vision"] = json!(true);
+        let (url, server) =
+            sequence_server(vec![admin_tool_body("create_sub_agents", decision)]).await;
+        let runtime = test_runtime(&root, url);
+        let mut gateway = load_kei_config(&runtime.outer_home, &runtime.config.kei).unwrap();
+        gateway.profiles[0].vision = false;
+        let mut capable = gateway.profile("writer").unwrap();
+        capable.id = "visual".into();
+        capable.model = "local-vision".into();
+        capable.vision = true;
+        gateway.profiles.push(capable);
+        aris_core::kei::save_kei_config(&runtime.outer_home, &gateway).unwrap();
+        let queued = admin(
+            runtime.clone(),
+            &json!({"message":"请按指定模型读取图片","profile_id":"writer"}),
+        )
+        .unwrap();
+        let done = settled(&runtime, &queued.id).await;
+        assert_eq!(done.status, "failed");
+        assert_eq!(done.agents.len(), 1);
+        assert!(done.admin.unwrap().error.unwrap().contains("视觉能力"));
+        assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import { ChevronRightIcon, MixerHorizontalIcon } from "@radix-ui/react-icons";
 import { useState } from "react";
 import { routeReason, routeState } from "./keiHealthLabels";
+import { remainingText } from "./dispatchWave";
 import { upperPrice } from "./publicPrice";
 import { receiptDuration } from "./receiptSummary";
 import type { ModelChoice, ModelEvidence, ModelReference, TaskCategory, TeamAgent } from "./teamTypes";
@@ -17,18 +18,28 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
   outcome: "根据同类任务的完成与验证记录选出此档案。",
   time: "候选模型的完成表现相近，此模型单次调用耗时较短。",
   price: "剩余候选均有可比的公开价，此档案的参考价较低。",
+  budget: "按全队当时的剩余额度比较，此模型预计占用的预算比例较低。",
+  vision: "任务需要直接读取图片，已选择支持视觉输入的模型。",
+  load: "同批角色可独立执行，分配到不同模型以分散负载。",
   default: "候选条件相近，沿用当时的默认档案。",
   order: "候选条件相近，按档案顺序选出此档案。",
 };
-export const comparison = "按 1 万输入、2 千输出 Token 且无缓存时的 KEI 公开价上界比较，实际费用以账单为准。";
+export const comparison = "按 1 万输入、2 千输出 Token 且无缓存时的 KEI 公开价上界比较，按次计费采用单次价格。实际费用以账单为准。";
 
 export function Evidence({ history }: { history?: ModelEvidence | null }) {
   if (!history?.turns) return <span>暂无同类任务记录</span>;
   const ms = history.median_ms;
+  const perTurn = [
+    history.median_requests != null && Number.isFinite(history.median_requests) && history.median_requests >= 0
+      ? `${history.median_requests.toLocaleString("zh-CN")} 次请求` : "",
+    history.median_tokens != null && Number.isFinite(history.median_tokens) && history.median_tokens >= 0
+      ? `${history.median_tokens.toLocaleString("zh-CN")} Token` : "",
+  ].filter(Boolean);
   return <div className="mc-evidence">
     <span>同类任务完成 {history.completed}/{history.turns} 轮</span>
     <span>其中 {history.verified} 轮有验证通过记录</span>
     {ms != null && Number.isFinite(ms) && ms >= 0 && <span>单次调用耗时中位数 {receiptDuration(ms)}</span>}
+    {history.completed > 0 && perTurn.length > 0 && <span>成功角色每轮用量中位数 {perTurn.join(" · ")}</span>}
   </div>;
 }
 
@@ -42,6 +53,8 @@ export function RouteReference({ info }: { info: ModelReference }) {
 
 function Choice({ choice }: { choice: ModelChoice }) {
   const [open, setOpen] = useState(false);
+  const budget = choice.budget_fit;
+  const remaining = budget && remainingText(budget);
   return <div className="mc-choice">
     <button type="button" aria-expanded={open} aria-label="选模依据" onClick={() => setOpen(!open)}>
       <MixerHorizontalIcon />选模依据<ChevronRightIcon />
@@ -55,8 +68,13 @@ function Choice({ choice }: { choice: ModelChoice }) {
         <RouteReference info={choice} />
       </div>
       {choice.mode === "auto" && choice.reason && reasons[choice.reason] && <div>{reasons[choice.reason]}</div>}
+      {choice.requires_vision && !(choice.mode === "auto" && choice.reason === "vision") && <div>任务需要直接读取图片。</div>}
       <Evidence history={choice.history} />
-      <div className="mc-note">以上为创建角色时的记录。{choice.reference_usd != null && comparison}实际请求见模型回执。</div>
+      {budget && remaining && <>
+        <div>选模时全队剩余 {remaining} · 本轮分派 {budget.assignments} 个角色</div>
+        <div className="mc-note">本地推荐按角色均分余量来比较候选模型，执行时全队共享额度。请求数和 Token 分别取同类成功角色的每轮中位数。哪项缺少可比记录，整组就按该项基准比较（1 次请求、1.2 万 Token）。{budget.usd != null && "候选模型都有价格时，费用按参考请求数乘以单次参考价估算。"}</div>
+      </>}
+      <div className="mc-note">以上为创建角色时的记录。{(choice.reference_usd != null || budget?.usd != null) && comparison}实际请求见模型回执。</div>
     </div>}
   </div>;
 }

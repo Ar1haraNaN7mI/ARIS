@@ -33,7 +33,7 @@ pub(super) async fn fixture() -> (
     fixture_with_learning(false).await
 }
 
-async fn fixture_with_learning(
+pub(super) async fn fixture_with_learning(
     learn: bool,
 ) -> (
     crate::tests::RuntimeFixture,
@@ -523,7 +523,7 @@ pub(super) async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
         .unwrap()
 }
 
-async fn settled(runtime: &Runtime, id: &str) -> Team {
+pub(super) async fn settled(runtime: &Runtime, id: &str) -> Team {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let team = runtime.teams.get(id).unwrap();

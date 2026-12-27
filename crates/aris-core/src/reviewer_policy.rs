@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 
@@ -226,6 +226,95 @@ fn timestamp(at: &str) -> Result<i64> {
     Ok(DateTime::parse_from_rfc3339(at)?.timestamp_millis())
 }
 
+// Review records keep the classification after removing the original JSON.
+// Historical runs without wave events retain their original replay semantics.
+const LIMITED_WAVE: &str = "review_budget_limited";
+const UNKNOWN_WAVE: &str = "review_dispatch_unknown";
+
+fn queued_reasons(message: &str) -> Option<BTreeSet<&'static str>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wave {
+        parallel_limit: usize,
+        active: Vec<String>,
+        starting: Vec<String>,
+        queued: Vec<serde_json::Value>,
+        #[serde(default, rename = "remaining_requests")]
+        _requests: u64,
+        #[serde(default, rename = "remaining_tokens")]
+        _tokens: u64,
+        #[serde(default)]
+        remaining_usd: f64,
+    }
+    // Serde also accepts positional arrays for structs; the controller emits
+    // only named objects. An unrecognized record cannot prove a fixed slot count.
+    if !message.trim_start().starts_with('{') {
+        return None;
+    }
+    let wave: Wave = serde_json::from_str(message).ok()?;
+    if !(1..=8).contains(&wave.parallel_limit)
+        || wave.starting.is_empty()
+        || wave.starting.len() + wave.active.len() > wave.parallel_limit
+        || !wave.remaining_usd.is_finite()
+        || wave.remaining_usd < 0.
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    for id in wave.active.iter().chain(&wave.starting) {
+        if id.trim().is_empty() || !ids.insert(id.as_str()) {
+            return None;
+        }
+    }
+    let mut reasons = BTreeSet::new();
+    for queued in &wave.queued {
+        let row = queued.as_object()?;
+        let id = row.get("agent_id")?.as_str()?;
+        if id.trim().is_empty()
+            || !ids.insert(id)
+            || row
+                .keys()
+                .any(|k| !matches!(k.as_str(), "agent_id" | "reason" | "blocked_by"))
+        {
+            return None;
+        }
+        if let Some(blockers) = row.get("blocked_by") {
+            for blocker in blockers.as_array()? {
+                if blocker.as_str()?.trim().is_empty() {
+                    return None;
+                }
+            }
+        }
+        reasons.insert(match row.get("reason")?.as_str()? {
+            "requests" => "requests",
+            "tokens" => "tokens",
+            "usd" => "usd",
+            "parallel" => "parallel",
+            "dependency" => "dependency",
+            "files" => "files",
+            "cowork" => "cowork",
+            _ => return None,
+        });
+    }
+    Some(reasons)
+}
+
+pub(crate) fn dispatch_summary(message: &str) -> (&'static str, Option<BTreeSet<&'static str>>) {
+    let reasons = queued_reasons(message);
+    let kind = match &reasons {
+        None => UNKNOWN_WAVE,
+        Some(set)
+            if set
+                .iter()
+                .any(|k| matches!(*k, "requests" | "tokens" | "usd")) =>
+        {
+            LIMITED_WAVE
+        }
+        Some(_) => "review_dispatch",
+    };
+    (kind, reasons)
+}
+
 impl ReplayCase {
     fn from_run(team: &Team) -> Result<Self> {
         ensure!(
@@ -251,6 +340,18 @@ impl ReplayCase {
         let start_at = timestamp(&events[0].at)?;
         let end_at = timestamp(&events[end].at)?;
         let events = &events[..=end];
+        for e in events {
+            let kind = if e.kind == "dispatch_wave" {
+                dispatch_summary(&e.message).0
+            } else {
+                e.kind.as_str()
+            };
+            match kind {
+                LIMITED_WAVE => bail!("本轮有泳道因任务预算排队，固定并发重放无法复现这段等待。"),
+                UNKNOWN_WAVE => bail!("本轮派工记录不完整，无法核对泳道排队原因。"),
+                _ => {}
+            }
+        }
         ensure!(
             !events.iter().any(|e| matches!(
                 e.kind.as_str(),
@@ -719,6 +820,53 @@ mod tests {
             a.status = "pending".into();
         }
         assert_eq!(lane_ranks(&t, stored.policy)["c"], 3);
+    }
+
+    #[test]
+    fn dispatch_budget_pressure_skips_only_this_replay_and_never_trains_on_corrupt_waves() {
+        let fixture = fixture();
+        let rt = &fixture.runtime;
+        let mut team = completed([(1, 6), (1, 6), (6, 11), (11, 21)]);
+        let wave = |reason: &str| {
+            json!({
+                "parallel_limit":2, "active":[], "starting":["a","b"],
+                "queued":[{"agent_id":"c","reason":reason},{"agent_id":"d","reason":"dependency","blocked_by":["c"]}],
+                "remaining_requests":7, "remaining_tokens":800, "remaining_usd":0.01
+            })
+        };
+        team.events.insert(1, event(0, "dispatch_wave", None));
+        for reason in ["requests", "tokens", "usd"] {
+            team.events[1].message = wave(reason).to_string();
+            let review = assess(
+                rt,
+                reason,
+                &team,
+                Some(SchedulingPolicy::LongestDependencyChain),
+            )
+            .unwrap();
+            assert_eq!(review.outcome, "insufficient_evidence");
+            assert!(review.comparisons.is_empty() && review.reason.contains("预算"));
+        }
+        for bad in [
+            "{".to_owned(), wave("unknown").to_string(),
+            json!({"queued":[]}).to_string(),
+            json!({"parallel_limit":2, "active":[], "starting":["a"], "queued":[{"reason":"parallel"}]}).to_string(),
+            json!({"parallel_limit":2, "active":[], "starting":["a"], "queued":[], "remaining_tokens":"1"}).to_string(),
+            json!({"parallel_limit":2, "active":["a"], "starting":["a"], "queued":[]}).to_string(),
+        ] {
+            team.events[1].message = bad;
+            assert!(ReplayCase::from_run(&team).unwrap_err().to_string().contains("不完整"));
+        }
+        assert_eq!(active(rt).unwrap().revision, 0);
+        let prior = team.events.clone();
+        for cause in ["dependency", "parallel", "files", "cowork"] {
+            team.events[1].message = wave(cause).to_string();
+            assert!(ReplayCase::from_run(&team).is_ok(), "{cause}");
+        }
+        team.events.splice(..0, prior);
+        let review = assess(rt, "next", &team, None).unwrap();
+        assert_eq!(review.outcome, "activated");
+        assert_eq!(review.observations, 1);
     }
 
     #[test]

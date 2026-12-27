@@ -18,7 +18,7 @@ const report = { learning_enabled: true, profiles: { p: {
   model: "m1", reference_usd: .0243,
   health: { state: "cooldown", reason: "rate_limit", http_status: 429, retry_after_secs: 47, failures: 1, last_failure_at_ms: 500 },
   history: {
-    writing: { turns: 5, completed: 4, verified: 2, median_ms: 1250 },
+    writing: { turns: 5, completed: 4, verified: 2, median_ms: 1250, median_tokens: 31250, median_requests: 4 },
     analysis: { turns: 1, completed: 0, verified: 0, median_ms: null },
   },
 } } };
@@ -44,6 +44,7 @@ it("compares saved profiles on demand without changing the draft or automaticall
   expect(screen.getByText(/共享本项目近期记录.*各项检查均通过/)).toBeTruthy();
   expect(screen.getByText("其中 2 轮有验证通过记录")).toBeTruthy();
   expect(screen.getByText("单次调用耗时中位数 1.25 s")).toBeTruthy();
+  expect(screen.getByText("成功角色每轮用量中位数 4 次请求 · 31,250 Token")).toBeTruthy();
   expect(screen.getByText("HTTP 429 · 请求限流 · 冷却剩余 47 秒")).toBeTruthy();
   expect(screen.getByText("参考价 $0.0243")).toBeTruthy();
   expect(screen.getByText(/1 万输入、2 千输出 Token.*24 小时/)).toBeTruthy();
@@ -52,6 +53,7 @@ it("compares saved profiles on demand without changing the draft or automaticall
   expect(screen.getByText("同类任务完成 0/1 轮")).toBeTruthy();
   expect(screen.getByText("其中 0 轮有验证通过记录")).toBeTruthy();
   expect(screen.queryByText(/耗时中位数/)).toBeNull();
+  expect(screen.queryByText(/每轮用量中位数/)).toBeNull();
   fireEvent.change(selector, { target: { value: "review" } });
   expect(screen.getByText("暂无同类任务记录")).toBeTruthy();
   expect(calls()).toEqual(["kei/routing"]);
@@ -122,10 +124,28 @@ it("keeps legacy roles quiet and closes the snapshot when moving to a different 
   expect(rpc).not.toHaveBeenCalled();
 });
 
+it("separates shared budget at assignment from the model's typical usage, without fetching missing data", () => {
+  const agent: TeamAgent = { id: "r", name: "分析员", role: "分析", profile_id: "p", prompt: "", files: [], depends_on: [], status: "running",
+    model_choice: { profile_id: "p", model: "m1", category: "analysis", mode: "auto", reason: "budget", requires_vision: true,
+      budget_fit: { assignments: 4, requests: 0, tokens: 90000, usd: 0.102 },
+      history: { turns: 5, completed: 5, verified: 2, median_requests: 3 } } };
+  render(<AgentModelChoice agent={agent} />);
+  expect(screen.queryByText(/选模时全队剩余/)).toBeNull();
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText("选模时全队剩余 0 次请求 · 90,000 Token · $0.102 · 本轮分派 4 个角色")).toBeTruthy();
+  expect(screen.getByText("成功角色每轮用量中位数 3 次请求")).toBeTruthy();
+  expect(screen.getByText(/均分余量.*全队共享额度.*1 次请求、1.2 万 Token.*参考请求数乘以单次参考价/)).toBeTruthy();
+  expect(screen.getByText(/1 万输入、2 千输出 Token.*按次计费/)).toBeTruthy();
+  expect(screen.getByText("任务需要直接读取图片。")).toBeTruthy();
+  expect(screen.queryByText(/参考价 \$/)).toBeNull();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
 it.each([
   ["only", /只有这一个可用档案/], ["health", /其他线路当时正在冷却或恢复/],
   ["outcome", /同类任务的完成与验证记录/], ["time", /单次调用耗时较短/],
   ["price", /参考价较低/], ["default", /沿用当时的默认档案/], ["order", /按档案顺序/],
+  ["budget", /预计占用的预算比例较低/], ["vision", /直接读取图片/], ["load", /分散负载/],
 ] as const)("shows the recorded automatic selection reason %s only for auto assignments", (reason, label) => {
   const agent: TeamAgent = { id: "r", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed" };
   const snapshot = { profile_id: "p", model: "choice", category: "writing" as const, reason };

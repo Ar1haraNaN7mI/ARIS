@@ -51,7 +51,31 @@ pub struct TeamBudget {
     pub blocked: Option<String>,
 }
 
+/// The balance at a decision, never a promise of capacity or an allocation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct BudgetFit {
+    pub assignments: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+}
+
 impl TeamBudget {
+    pub fn remaining(&self, assignments: usize) -> BudgetFit {
+        BudgetFit {
+            assignments,
+            requests: self.remaining_requests(),
+            tokens: self
+                .limits
+                .max_tokens
+                .map(|n| n.saturating_sub(self.tokens)),
+            usd: self.limits.max_usd.map(|n| (n - self.usd_high).max(0.)),
+        }
+    }
+
     pub(super) fn new(limits: Limits) -> Result<Self> {
         limits.validate()?;
         Ok(Self {

@@ -74,6 +74,124 @@ fn key(model: &str) -> (String, String) {
     (model.into(), "research".into())
 }
 
+fn measured(number: usize, input: u64, output: u64) -> Vec<Value> {
+    let mut rows = example(number, "completed");
+    let p = &mut rows[1]["payload"];
+    p["transport"]["metered"] = json!(true);
+    p["usage"]["input_tokens"] = json!(input);
+    p["usage"]["output_tokens"] = json!(output);
+    rows
+}
+
+#[test]
+fn medians_use_whole_completed_turns_and_preserve_failed_primary_outcomes() {
+    let mut events = Vec::new();
+    for number in 1..=3 {
+        let mut rows = measured(number, 100 * number as u64, 10);
+        let mut failed = rows[1].clone();
+        failed["event_id"] = json!(format!("failed-{number}"));
+        failed["payload"]["transport"]["status"] = json!("truncated");
+        failed["payload"]["usage"]["requested_model"] = json!("primary");
+        let mut next = rows[1].clone();
+        next["event_id"] = json!(format!("next-{number}"));
+        next["payload"]["transport"]["call_id"] = next["event_id"].clone();
+        rows[1]["payload"]["transport"]["attempt"] = json!(2);
+        rows[1]["payload"]["transport"]["route"] = json!("fallback");
+        let mut duplicate = rows[1].clone();
+        duplicate["event_id"] = json!(format!("copy-{number}"));
+        rows.insert(1, failed);
+        rows.insert(3, duplicate);
+        rows.insert(4, next);
+        events.extend(rows);
+    }
+    let result = stats(&events);
+    let winner = &result[&key("sent")];
+    assert_eq!(winner.completed, 3);
+    assert_eq!(winner.median_requests, Some(3));
+    assert_eq!(winner.median_tokens, Some(630)); // median of 330, 630, 930
+    let primary = &result[&key("primary")];
+    assert_eq!((primary.turns, primary.completed), (3, 0));
+    assert_eq!(
+        (primary.median_requests, primary.median_tokens),
+        (None, None)
+    );
+}
+
+#[test]
+fn each_measurement_needs_three_reliable_comparable_completions() {
+    let mut rows = measured(1, 100, 1);
+    rows.extend(measured(2, 200, 1));
+    let mut other = measured(3, 900, 1);
+    other[1]["payload"]["usage"]["requested_model"] = json!("different");
+    rows.extend(other);
+    let mut writer = measured(4, 900, 1);
+    let brief = json!({
+        "type":"aris.brief", "agent_id":"a", "role":"writer", "assignment":"Write the brief"
+    });
+    writer[3]["payload"]["task"]["goal"]["outcome"] = Value::String(brief.to_string());
+    rows.extend(writer);
+    rows.extend(example(5, "failed"));
+    let mut gap = measured(6, 1, 1);
+    gap[1]["payload"]["transport"]["attempt"] = json!(2);
+    rows.extend(gap);
+    let result = stats(&rows);
+    let sent = &result[&key("sent")];
+    assert_eq!((sent.median_requests, sent.median_tokens), (None, None));
+    let wire = serde_json::to_value(sent).unwrap();
+    assert!(wire.get("median_requests").is_none() && wire.get("median_tokens").is_none());
+    assert_eq!(serde_json::from_value::<Evidence>(wire).unwrap(), *sent);
+
+    rows.extend(measured(7, 300, 1));
+    let result = stats(&rows);
+    let sent = &result[&key("sent")];
+    assert_eq!(
+        (sent.median_requests, sent.median_tokens),
+        (Some(1), Some(201))
+    );
+    // Missing counts must not let three known turns stand in for six.
+    rows.extend(example(8, "completed"));
+    rows.extend(example(9, "completed"));
+    let result = stats(&rows);
+    let sent = &result[&key("sent")];
+    assert_eq!((sent.median_requests, sent.median_tokens), (Some(1), None));
+}
+
+#[test]
+fn unmetered_or_overflowing_attempts_are_requests_but_never_partial_token_totals() {
+    for fault in 1..=5 {
+        let mut events = Vec::new();
+        for number in 1..=3 {
+            let mut rows = measured(number, 100, 10);
+            let mut prior = rows[1].clone();
+            prior["event_id"] = json!(format!("prior-{number}"));
+            prior["payload"]["transport"]["status"] = json!("truncated");
+            match fault {
+                1 => {
+                    prior["event_type"] = json!("model.attempt");
+                    prior["payload"]["transport"]["metered"] = json!(false);
+                }
+                2 => prior["payload"]["usage"]["output_tokens"] = Value::Null,
+                3 => prior["payload"]["usage"]["input_tokens"] = json!(u64::MAX),
+                4 => prior["payload"]["usage"]["input_tokens"] = json!(u64::MAX - 10),
+                _ => prior["payload"]["transport"]["metered"] = Value::Null,
+            }
+            rows[1]["payload"]["transport"]["attempt"] = json!(2);
+            rows.insert(1, prior);
+            events.extend(rows);
+        }
+        let result = stats(&events);
+        let sent = &result[&key("sent")];
+        assert_eq!(sent.completed, 3);
+        assert_eq!(
+            (sent.median_requests, sent.median_tokens),
+            (Some(2), None),
+            "fault {fault}"
+        );
+    }
+    assert_eq!(typical(&mut [1, 2, 1, 2], 4), Some(2));
+    assert_eq!(typical(&mut [u64::MAX; 4], 4), Some(u64::MAX));
+}
+
 #[test]
 fn fallback_credits_only_the_successful_request_and_deduplicates_attempts() {
     let mut rows = example(1, "completed");
@@ -105,7 +223,8 @@ fn fallback_credits_only_the_successful_request_and_deduplicates_attempts() {
             turns: 1,
             completed: 1,
             verified: 1,
-            median_ms: Some(150)
+            median_ms: Some(150),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -114,7 +233,8 @@ fn fallback_credits_only_the_successful_request_and_deduplicates_attempts() {
             turns: 1,
             completed: 0,
             verified: 0,
-            median_ms: Some(5000)
+            median_ms: Some(5000),
+            ..Default::default()
         }
     );
 }
@@ -150,7 +270,9 @@ fn failed_runs_count_without_turn_end_and_skipped_checks_do_not_count_as_verifie
             turns: 4,
             completed: 3,
             verified: 0,
-            median_ms: Some(100)
+            median_ms: Some(100),
+            median_requests: Some(1),
+            ..Default::default()
         }
     );
 }

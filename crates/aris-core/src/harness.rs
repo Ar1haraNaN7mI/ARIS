@@ -1,6 +1,7 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
 pub mod budget;
+mod dispatch;
 mod research;
 mod time_window;
 pub(crate) mod work_budget;
@@ -101,6 +102,10 @@ pub struct ModelChoice {
     pub health: Option<aris_llm::KeiHealth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_vision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_fit: Option<budget::BudgetFit>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,6 +120,9 @@ pub enum SelectionMode {
 #[serde(rename_all = "snake_case")]
 pub enum SelectionReason {
     Only,
+    Vision,
+    Budget,
+    Load,
     Health,
     Outcome,
     Time,
@@ -2053,6 +2061,7 @@ impl TeamStore {
     ) -> Result<Team> {
         let started = Instant::now();
         let initial = self.read(id)?;
+        let mut forecast = dispatch::Forecast::load(&runtime, &initial).await;
         let mut admin_window = initial
             .execution_budget
             .as_ref()
@@ -2100,11 +2109,13 @@ impl TeamStore {
             }
             // User follow-ups can change several roles' assignments. Drain
             // existing work before applying them, as for ordinary reruns.
-            let mut ready = if team.messages.iter().any(|message| message.queued) {
-                vec![]
+            forecast.refresh_access(&runtime);
+            let mut wave = if team.messages.iter().any(|message| message.queued) {
+                dispatch::Wave::default()
             } else {
-                ready_wave_with_policy(&team, &in_flight, scheduling)
+                dispatch::schedule(&team, &in_flight, scheduling, &forecast)
             };
+            let mut ready = std::mem::take(&mut wave.ready);
             // A final response may have consumed the last slot. Let running
             // workers finish and accept a fully delivered team in that case.
             if !ready.is_empty() {
@@ -2114,8 +2125,6 @@ impl TeamStore {
                             budget::before_request(&team)?;
                         }
                         ready.clear();
-                    } else if let Some(left) = limit.remaining_requests() {
-                        ready.truncate(left as usize);
                     }
                 }
             }
@@ -2332,6 +2341,19 @@ impl TeamStore {
                     "Admin agent-run budget exhausted; send a new instruction to continue"
                 );
                 dispatch.truncate(available);
+            }
+            if !dispatch.is_empty() && (team.agents.len() > 1 || team.usage_budget.is_some()) {
+                wave.starting = dispatch.iter().map(|(t, _)| t.agent.id.clone()).collect();
+                let payload = serde_json::to_string(&wave)?;
+                let updated = self.mutate(id, |t| {
+                    if t.status == "running" {
+                        Self::event(t, None, "dispatch_wave", &payload);
+                    }
+                    Ok(())
+                })?;
+                if updated.status == "cancelling" {
+                    continue;
+                }
             }
             runs += dispatch.len();
             for (turn, deadline) in dispatch {
@@ -2883,84 +2905,13 @@ fn append_question(output: &mut String, question: &str) {
     }
 }
 
+#[cfg(test)]
 fn ready_wave_with_policy(
     team: &Team,
     in_flight: &HashSet<String>,
     scheduling: crate::reviewer_policy::SchedulingPolicy,
 ) -> Vec<LaneTurn> {
-    let complete: HashSet<_> = team
-        .agents
-        .iter()
-        .filter(|a| a.status == "completed" && !in_flight.contains(&a.id))
-        .map(|a| &a.id)
-        .collect();
-    // A spawned future can still be opening or closing its native task when
-    // another lane sends a signal. Its slot and files stay reserved until join.
-    let mut files: HashSet<_> = team
-        .agents
-        .iter()
-        .filter(|a| in_flight.contains(&a.id))
-        .flat_map(|a| a.files.iter().map(|file| file.to_lowercase()))
-        .collect();
-    let mut ready = vec![];
-    let mut candidates: Vec<_> = team
-        .agents
-        .iter()
-        .filter(|a| {
-            a.status == "pending" && !in_flight.contains(&a.id) && selected_for_run(team, a)
-        })
-        .map(|a| (a, crate::tunnel::pending_invite(team, &a.id)))
-        .collect();
-    // A queued collaboration gets the next available slot before unrelated work.
-    let ranks = crate::reviewer_policy::lane_ranks(team, scheduling);
-    candidates.sort_by_key(|(agent, invite)| {
-        let rank = if invite.is_none() {
-            ranks.get(agent.id.as_str()).copied().unwrap_or_default()
-        } else {
-            0
-        };
-        (invite.is_none(), std::cmp::Reverse(rank))
-    });
-    for (agent, invite) in candidates {
-        if in_flight.len() + ready.len()
-            >= team
-                .execution_budget
-                .as_ref()
-                .map_or(8, |b| b.max_parallel.min(8))
-        {
-            break;
-        }
-        // This lane already met its original prerequisites. Its current request
-        // can come from a prerequisite that is itself now on a follow-up turn.
-        let reserved = invite.is_some_and(|message| message.reserved_turn());
-        let resumed_worker =
-            agent.delivery != Some(crate::synthesis::DeliveryKind::Final) && reserved;
-        let cowork_only = crate::tunnel::blocks_final(team, agent)
-            || (!resumed_worker
-                && !agent.depends_on.iter().all(|d| {
-                    complete.contains(d)
-                        || team
-                            .dispatch_agent_ids
-                            .as_ref()
-                            .is_some_and(|scope| !scope.contains(d))
-                }));
-        if cowork_only
-            && (invite.is_none()
-                || (!reserved && !crate::tunnel::has_followup_budget(team, &agent.id)))
-        {
-            continue;
-        }
-        let claims: Vec<_> = agent.files.iter().map(|p| p.to_lowercase()).collect();
-        if claims.iter().any(|p| files.contains(p)) {
-            continue;
-        }
-        files.extend(claims);
-        ready.push(LaneTurn {
-            agent: agent.clone(),
-            cowork_only,
-        });
-    }
-    ready
+    dispatch::schedule(team, in_flight, scheduling, &dispatch::Forecast::default()).ready
 }
 
 pub(crate) fn selected_for_run(team: &Team, agent: &TeamAgent) -> bool {
@@ -2976,10 +2927,10 @@ pub(crate) fn selected_for_run(team: &Team, agent: &TeamAgent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn agent(id: &str, deps: &[&str], files: &[&str]) -> TeamAgent {
+    pub(super) fn agent(id: &str, deps: &[&str], files: &[&str]) -> TeamAgent {
         serde_json::from_value(serde_json::json!({"id":id,"name":id,"profile_id":"test","depends_on":deps,"files":files})).unwrap()
     }
-    fn team(agents: Vec<TeamAgent>) -> Team {
+    pub(super) fn team(agents: Vec<TeamAgent>) -> Team {
         Team {
             refresh_checkpoint: None,
             id: new_id(),
@@ -3553,6 +3504,20 @@ mod tests {
         // An unstarted helper can answer the invite while its primary assignment
         // remains gated on the sender. A free slot does not bypass file leases.
         assert_eq!(selected(&t), ["helper"]);
+        // A forecast alone must not leave two live collaborators waiting on
+        // each other. A physically exhausted request budget still wins.
+        let mut constrained = t.clone();
+        constrained.usage_budget = Some(
+            budget::TeamBudget::new(budget::Limits {
+                max_tokens: Some(100),
+                max_requests: Some(1),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        assert_eq!(selected(&constrained), ["helper"]);
+        constrained.usage_budget.as_mut().unwrap().requests = 1;
+        assert!(selected(&constrained).is_empty());
         assert!(ready_wave(&t, &active)[0].cowork_only);
         // An upstream analyst can ask a downstream editor for a brand choice
         // before publishing the handoff on which the editor's main task depends.

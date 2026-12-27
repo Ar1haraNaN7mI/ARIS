@@ -13,12 +13,16 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod batch;
+pub(super) use batch::Batch;
+
 #[cfg(test)]
 mod tests;
 
 pub(super) const AUTO: &str = "@auto";
 pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
-Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time. These are operational signals, not content ratings. recommended_for gives local suggestions. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
+Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget, then latency and price. Equally suitable independent roles can use different models.
+Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time per request. median_tokens and median_requests measure whole completed turns, including retries. Use these to allow for follow-ups on multi-step tasks. These are operational signals, not content ratings. recommended_for gives local suggestions before applying the current budget or workload. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
 const KINDS: [&str; 7] = [
     "coding", "research", "writing", "review", "analysis", "media", "general",
 ];
@@ -181,10 +185,28 @@ fn reliability(row: Option<&Evidence>) -> f64 {
 // Record the step that actually decided the selection. A tie broken by
 // configuration or profile order is never presented as a measured advantage.
 fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)> {
+    rank(profiles, kind, false, None, |_| 0)
+}
+
+fn rank(
+    profiles: &[CatalogProfile],
+    kind: &str,
+    vision: bool,
+    budget: Option<aris_core::harness::budget::BudgetFit>,
+    load: impl Fn(&str) -> usize,
+) -> Option<(usize, Reason)> {
+    let mut pool: Vec<_> = (0..profiles.len())
+        .filter(|&i| !vision || profiles[i].signals.vision)
+        .collect();
+    if pool.is_empty() {
+        return None;
+    }
     if profiles.len() == 1 {
         return Some((0, Reason::Only));
     }
-    let mut pool: Vec<_> = (0..profiles.len()).collect();
+    if pool.len() == 1 {
+        return Some((pool[0], Reason::Vision));
+    }
     let available = |i: usize| {
         !matches!(
             profiles[i].signals.availability,
@@ -203,6 +225,12 @@ fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)>
     pool.retain(|&i| score(i) + 0.05 + f64::EPSILON >= best);
     if pool.len() == 1 {
         return Some((pool[0], Reason::Outcome));
+    }
+    if let Some(balance) = budget {
+        batch::prefer_fit(&mut pool, profiles, kind, balance);
+        if pool.len() == 1 {
+            return Some((pool[0], Reason::Budget));
+        }
     }
     // Speed is comparable only if everyone in the remaining group has
     // enough data. Within 20% of the fastest, prefer lower public cost.
@@ -226,6 +254,11 @@ fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)>
             return Some((pool[0], Reason::Price));
         }
     }
+    let min = pool.iter().map(|&i| load(&profiles[i].model)).min()?;
+    pool.retain(|&i| load(&profiles[i].model) == min);
+    if pool.len() == 1 {
+        return Some((pool[0], Reason::Load));
+    }
     if let Some(&i) = pool.iter().find(|&&i| profiles[i].signals.preferred) {
         Some((i, Reason::Default))
     } else {
@@ -233,16 +266,33 @@ fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)>
     }
 }
 
-pub(super) fn choose(
+#[cfg(test)]
+fn choose(
     agent: &PlannedAgent,
     catalog: &[CatalogProfile],
     fixed: Option<&str>,
 ) -> Result<ModelChoice> {
+    Batch::new(std::slice::from_ref(agent), &[], &[], catalog, None).choose(agent, catalog, fixed)
+}
+
+fn select(
+    agent: &PlannedAgent,
+    catalog: &[CatalogProfile],
+    fixed: Option<&str>,
+    budget_fit: Option<aris_core::harness::budget::BudgetFit>,
+    load: impl Fn(&str) -> usize,
+) -> Result<ModelChoice> {
     let kind = model_evidence::category(&agent.role, &agent.prompt);
-    let (index, reason) = recommend(catalog, kind).context("No available model profile")?;
+    let (index, reason) = rank(catalog, kind, agent.requires_vision, budget_fit, load).context(
+        if agent.requires_vision {
+            "没有可读取图片的模型，请在 KEI 模型设置中检查视觉能力"
+        } else {
+            "No available model profile"
+        },
+    )?;
     let informed = matches!(
         reason,
-        Reason::Health | Reason::Outcome | Reason::Time | Reason::Price
+        Reason::Health | Reason::Outcome | Reason::Time | Reason::Price | Reason::Budget
     );
     let recommended = &catalog[index];
     let (selected, mode) = if agent.profile_id == AUTO && fixed.is_none() {
@@ -252,6 +302,11 @@ pub(super) fn choose(
             .iter()
             .find(|p| p.id == agent.profile_id)
             .context("Unknown model profile")?;
+        anyhow::ensure!(
+            !agent.requires_vision || exact.signals.vision,
+            "角色 {} 需要直接读取图片，指定模型未启用视觉能力",
+            agent.name
+        );
         (
             exact,
             if fixed.is_some() {
@@ -268,6 +323,8 @@ pub(super) fn choose(
         mode,
         reason: (mode == SelectionMode::Auto).then_some(reason),
         category: kind.into(),
+        requires_vision: agent.requires_vision,
+        budget_fit,
         history: signals.history.get(kind).cloned(),
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),

@@ -2,13 +2,17 @@ export type ModelFamily = "deepseek" | "grok" | "gemini" | "gpt" | "glm" | "kimi
 export type TaskCategory = "coding" | "research" | "writing" | "review" | "analysis" | "media" | "general";
 export type ModelEvidence = {
   turns: number; completed: number; verified: number; median_ms?: number | null;
+  median_tokens?: number | null; median_requests?: number | null;
 };
+export type BudgetRemaining = { requests?: number | null; tokens?: number | null; usd?: number | null };
 export type ModelReference = {
   model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
 };
 export type ModelChoice = ModelReference & {
   profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
-  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | null;
+  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | null;
+  requires_vision?: boolean;
+  budget_fit?: (BudgetRemaining & { assignments: number }) | null;
   history?: ModelEvidence | null; suggested_model?: string | null;
 };
 export type ModelProfile = {

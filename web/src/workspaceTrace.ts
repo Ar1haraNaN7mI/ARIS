@@ -1,5 +1,6 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
+import { dispatchWave } from "./dispatchWave";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
 import { actionLabels, messageAction, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { SessionEvent, SessionResult } from "./types";
@@ -9,7 +10,7 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached";
+  | "budget_changed" | "budget_reached" | "dispatch_wave";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel";
 export type TraceNode = {
@@ -29,7 +30,7 @@ export type TraceNode = {
 export type TraceLane = {
   id: string; kind: "agent" | "admin"; agent: TeamAgent; label: string;
   team: Team; color: string; nodes: TraceNode[]; width: number; height: number;
-  model: string;
+  model: string; waitingReason?: string;
 };
 export type WorkspaceTrace = { lanes: TraceLane[]; teamEvents: Map<string, TraceNode[]> };
 export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: number; present?: boolean };
@@ -37,6 +38,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
+  dispatch_wave: "派工批次",
   budget_changed: "预算变更", budget_reached: "预算受限",
   tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
@@ -310,9 +312,22 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       }
     }
     const occurrences = new Map<string, number>();
+    let batch = 0;
+    let waiting: Map<string, string> | undefined;
     for (const event of team.events) {
       const recordKey = key(event.at, event.kind, event.agent_id || "");
       const occurrence = occurrences.get(recordKey) || 0; occurrences.set(recordKey, occurrence + 1);
+      if (event.kind === "dispatch_wave") {
+        const wave = dispatchWave(team, event.message, ++batch);
+        const id = nodeId(team.id, "team", event.at, event.kind, String(batch));
+        records.push({ id, revision: `${id}/${hash(event.message)}`, teamId: team.id, at: event.at, kind: event.kind,
+          teamEventKind: event.kind, label: wave.label, detail: wave.detail, source: "team", action: "dispatch",
+          parentIds: [], parentKinds: {}, y: 0 });
+        waiting = wave.waiting;
+        continue;
+      }
+      if (["started", "admin_started", "finished", "cancelled", "interrupted", "budget_reached"].includes(event.kind)) waiting = undefined;
+      if (event.agent_id && event.kind === "agent_started") waiting?.delete(event.agent_id);
       const node = teamNode(team, event, occurrence, roles.get(event.agent_id || "")?.agent);
       // Only an explicit role ID or an explicit admin event has a role owner.
       const owner = event.agent_id || (event.kind.startsWith("admin_") ? admin?.id : undefined);
@@ -362,6 +377,11 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       records.push({ id, revision: id, teamId: team.id, at: checkpoint.at, kind: "checkpoint", source: "checkpoint", checkpointId: checkpoint.id, files: checkpoint.files, summaryEvent: original,
         label: checkpointLabel(checkpoint.label), detail: checkpoint.files.map((file) => `${file.path} · ${file.exists ? `${file.size} bytes` : "未创建"}`).join("\n"),
         parentIds: [], parentKinds: {}, y: 0 });
+    }
+    if (team.status === "running" && !team.archived && waiting) {
+      for (const lane of roles.values()) if (lane.kind === "agent" && lane.agent.status === "pending") {
+        lane.waitingReason = waiting.get(lane.agent.id);
+      }
     }
     arrangeRoleLanes([...roles.values()]);
     records.sort(byTime);

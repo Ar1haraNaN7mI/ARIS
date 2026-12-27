@@ -353,6 +353,71 @@ describe("role-owned workspace trajectory", () => {
     expect(headers(view.container)[0].dataset.laneTeam).toBe("archive");
   });
 
+  it("shows each dispatch in team records and only the latest live wait in the right role header", () => {
+    const { current, archive } = fixture();
+    current.status = "running";
+    current.agents[0].status = current.agents[1].status = "running";
+    current.agents[2].status = "pending";
+    const first = { parallel_limit: 2, active: ["cost"], starting: ["score"],
+      queued: [{ agent_id: "writer", reason: "dependency", blocked_by: ["score", "cost"] }],
+      remaining_requests: 0, remaining_tokens: 12000, remaining_usd: 0.03 };
+    current.events = [{ at: at(3), kind: "dispatch_wave", message: JSON.stringify(first) }];
+    archive.events.push({ at: at(-2), kind: "dispatch_wave", message: JSON.stringify({
+      parallel_limit: 1, active: [], starting: ["cost"], queued: [],
+    }) });
+    const select = vi.fn();
+    const draw = (team: Team) => <WorkspaceTrajectory teams={[team, archive]} activeTeamId={team.id} profiles={profiles} sessions={{}} onSelectAgent={select} />;
+    const view = render(draw(current));
+    const waiting = () => view.container.querySelector('.wt-lane-head[data-lane-agent="writer"] .wt-lane-state')?.textContent;
+    expect(waiting()).toBe("等待前置任务 · 机会评分员、成本核算员");
+    expect(view.container.querySelector(".wt-heading")?.textContent).toContain("1 排队");
+    expect(view.container.querySelector(".wt-node[data-trace-kind=dispatch_wave]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "团队记录" }));
+    const records = screen.getByRole("region", { name: "团队记录" });
+    const details = records.querySelector("details[data-trace-kind=dispatch_wave]")!;
+    expect(details.querySelector('summary [data-action-icon="dispatch"]')).toBeTruthy();
+    expect(details.querySelector("summary")?.textContent).toContain("第 1 批派工 · 启动 1 · 排队 1");
+    fireEvent.click(details.querySelector("summary")!);
+    expect(details.textContent).toContain("并发上限 2 个角色");
+    expect(details.textContent).toContain("当时全队剩余 0 次请求 · 12,000 Token · $0.03");
+    expect(details.textContent).toContain("已在执行 · 成本核算员");
+    expect(details.textContent).toContain("本批启动 · 机会评分员");
+    expect(details.textContent).toContain("排队 · 决策主笔 · 等待前置任务 · 机会评分员、成本核算员");
+    expect(records.textContent).not.toContain("历史核验员");
+    expect(view.container.textContent).not.toContain("parallel_limit");
+    expect(select).not.toHaveBeenCalled();
+    const next = { ...current, events: [...current.events, { at: at(4), kind: "dispatch_wave", message: JSON.stringify({
+      ...first, active: [], starting: ["cost"], queued: [{ agent_id: "writer", reason: "tokens" }],
+    }) }] };
+    view.rerender(draw(next));
+    expect(waiting()).toBe("Token 余量有限");
+    expect(records.textContent).toContain("第 2 批派工");
+    expect(records.textContent).toContain("等待前置任务");
+    view.rerender(draw({ ...next, status: "completed" }));
+    expect(waiting()).toBe("待执行");
+    expect(view.container.querySelector(".wt-heading")?.textContent).not.toContain("排队");
+    view.rerender(draw({ ...next, events: [...next.events, { at: at(5), kind: "started", message: "new run" }] }));
+    expect(waiting()).toBe("待执行");
+    fireEvent.click(screen.getByRole("button", { name: "全部泳道" }));
+    expect(records.textContent).toContain("本批启动 · 历史核验员");
+  });
+
+  it.each([["requests", "请求余量有限"], ["usd", "受费用预算限制"], ["parallel", "等待并发空位"],
+    ["files", "等待文件释放"], ["cowork", "等待协作"]])("explains %s and clears stale waits after an unreadable dispatch", (reason, expected) => {
+    const { current } = fixture();
+    current.status = "running";
+    current.agents[2].status = "pending";
+    current.events = [{ at: at(5), kind: "dispatch_wave", message: JSON.stringify({
+      parallel_limit: 2, active: ["score"], starting: ["cost"], queued: [{ agent_id: "writer", reason }],
+    }) }];
+    const project = () => projectWorkspaceTrace([current]);
+    expect(project().lanes.find(lane => lane.agent.id === "writer")?.waitingReason).toBe(expected);
+    current.events.push({ at: at(6), kind: "dispatch_wave", message: '{"parallel_limit":2}' });
+    const trace = project();
+    expect(trace.lanes.some(lane => lane.waitingReason)).toBe(false);
+    expect(trace.teamEvents.get(current.id)?.at(-1)?.detail).toContain("派工记录不完整");
+  });
+
   it("keeps budget changes and limits on their original team and timestamp, even when the IDs and times overlap", () => {
     const { current, archive } = fixture();
     const change = { at: at(11), agent_id: null, kind: "budget_changed", message: "已调整任务预算，保留本期累计用量" };

@@ -1,6 +1,6 @@
 use super::*;
 
-fn candidates() -> Vec<CatalogProfile> {
+pub(super) fn candidates() -> Vec<CatalogProfile> {
     ["a", "b"]
         .into_iter()
         .map(|id| CatalogProfile {
@@ -16,7 +16,7 @@ fn candidates() -> Vec<CatalogProfile> {
         .collect()
 }
 
-fn assign(id: &str) -> PlannedAgent {
+pub(super) fn assign(id: &str) -> PlannedAgent {
     PlannedAgent {
         id: "writer".into(),
         role: "writer".into(),
@@ -26,10 +26,17 @@ fn assign(id: &str) -> PlannedAgent {
         depends_on: vec![],
         files: vec![],
         delivery: None,
+        requires_vision: false,
     }
 }
 
-fn measure(profile: &mut CatalogProfile, turns: usize, completed: usize, verified: usize, ms: u64) {
+pub(super) fn measure(
+    profile: &mut CatalogProfile,
+    turns: usize,
+    completed: usize,
+    verified: usize,
+    ms: u64,
+) {
     profile.signals.history.insert(
         "writing".into(),
         Evidence {
@@ -37,6 +44,7 @@ fn measure(profile: &mut CatalogProfile, turns: usize, completed: usize, verifie
             completed,
             verified,
             median_ms: Some(ms),
+            ..Default::default()
         },
     );
 }

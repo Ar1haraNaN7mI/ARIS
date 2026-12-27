@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MessageComposer, TeamTimeline } from "./TeamConversation";
+import { flowEventLabel, MessageComposer, TeamTimeline } from "./TeamConversation";
 import type { Team, TeamAgent } from "./teamTypes";
 import type { SessionResult } from "./types";
 afterEach(cleanup);
@@ -44,6 +44,25 @@ describe("Team and agent conversation boundaries", () => {
     view.rerender(<MessageComposer agent={agent} running={false} busy={false} onSend={send} />);
     expect((screen.getByLabelText("发送给 审查员") as HTMLTextAreaElement).value).toBe("不要丢失这条草稿");
   });
+  it("presents readable dispatch batches in the full timeline, including damaged records, without a role link", () => {
+    const message = JSON.stringify({ parallel_limit: 1, active: [], starting: ["review"],
+      queued: [{ agent_id: "writer", reason: "files", blocked_by: ["review"] }] });
+    const event = { at: "2026-11-19T00:00:00Z", kind: "dispatch_wave", message };
+    const team = { id: "team", agents: [agent, { ...agent, name: "主笔", id: "writer" }],
+      events: [event, { ...event, agent_id: agent.id, message: '{"parallel_limit":' }] } as Team;
+    expect(flowEventLabel(event)).toBe("团队派工");
+    const { container } = render(<TeamTimeline team={team} sessions={{}} onSelectAgent={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "流程" }));
+    expect(screen.getByText("第 1 批派工 · 启动 1 · 排队 1")).toBeTruthy();
+    expect(screen.getByText("第 2 批派工")).toBeTruthy();
+    expect(container.querySelectorAll('[data-action-icon="dispatch"]')).toHaveLength(2);
+    expect(container.querySelector(".aw-text-link")).toBeNull();
+    expect(container.textContent).not.toContain("parallel_limit");
+    fireEvent.click(screen.getAllByText("查看派工详情")[0]);
+    expect(screen.getByText(/本批启动 · 审查员.*排队 · 主笔 · 等待文件释放 · 审查员/)).toBeTruthy();
+    expect(screen.getByText(/派工记录不完整/)).toBeTruthy();
+  });
+
   it("keeps actual tool results available in the complete execution trace", () => {
     const team = { id: "team", agents: [agent], events: [{ at: "2026-11-19T00:00:00Z", kind: "agent_started", message: "审查员开始", agent_id: "review" }] } as Team;
     const sessions = { review: { session: { events: [{ id: "tool-1", type: "tool_result", at: "2026-11-19T00:00:01Z", ok: false, content: "file missing" }] } } as SessionResult };
