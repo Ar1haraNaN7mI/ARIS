@@ -82,7 +82,7 @@ impl ProjectMemory {
         &self.home
     }
 
-    fn lock_notes(&self) -> Result<fs::File> {
+    pub(crate) fn lock_notes(&self) -> Result<fs::File> {
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)

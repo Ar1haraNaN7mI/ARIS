@@ -23,6 +23,13 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/updates" => aris_core::synthesis::impact::memory_updates(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
+        "projectMemory/sync" => aris_core::memory_sync::snapshot(runtime)
+            .map_err(internal)
+            .and_then(|report| serde_json::to_value(report).map_err(internal)),
+        "projectMemory/setSync" => serde_json::from_value(params.clone())
+            .map_err(|_| RpcFailure::invalid_params("请提供当前设置版本、复核模型、预算和记忆列表"))
+            .and_then(|selection| aris_core::memory_sync::configure(runtime, selection).map_err(internal))
+            .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
@@ -663,6 +670,37 @@ mod tests {
                 .starts_with("aris-harness-settings-"));
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn memory_sync_is_local_scoped_and_rejects_stale_or_injected_parameters() {
+        let f = Fixture::new();
+        let state = f.call("projectMemory/sync", json!({})).unwrap();
+        assert_eq!(state["notes"], json!([]));
+        assert_eq!(state["scheduler_enabled"], false);
+        let entry = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"月报","content":"按签收日"}),
+            )
+            .unwrap()["entry"]
+            .clone();
+        let mut input = json!({"revision":state["revision"],"paused":false,"profile_id":null,
+            "model":null,"budget_usd":null,"note_ids":[]});
+        assert!(f.call("projectMemory/setSync", input.clone()).is_err());
+        let current = f.call("projectMemory/sync", json!({})).unwrap();
+        assert_eq!(current["notes"][0]["id"], entry["id"]);
+        assert_eq!(current["notes"][0]["status"], "notify");
+        assert!(!current.to_string().contains("按签收日"));
+        assert!(!current.to_string().contains("private-test-key"));
+        input["revision"] = current["revision"].clone();
+        let mut forged = input.clone();
+        forged["spent_usd"] = json!(0);
+        assert!(f.call("projectMemory/setSync", forged).is_err());
+        let next = f.call("projectMemory/setSync", input.clone()).unwrap();
+        assert_ne!(current["revision"], next["revision"]);
+        assert!(f.call("projectMemory/setSync", input).is_err());
+        assert_eq!(next["spent_usd"], 0.0);
     }
 
     #[tokio::test]

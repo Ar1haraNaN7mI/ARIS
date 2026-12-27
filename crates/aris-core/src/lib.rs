@@ -23,6 +23,7 @@ mod mcp_catalog;
 pub mod mcp_continuation;
 mod mcp_rule_actions;
 pub mod media;
+pub mod memory_sync;
 pub mod model_evidence;
 pub mod model_profile;
 pub mod model_usage;

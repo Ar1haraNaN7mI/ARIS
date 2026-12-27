@@ -22,7 +22,8 @@ export const statuses = {
 type Role = { agent_id: string; session_id: string };
 type Memory = { id: string; version?: number | null; relation: keyof typeof relations; change: keyof typeof changes; via_results?: ResultSource[] };
 export type DeliveryVersion = { note: Note; version: number; relation: Exclude<Memory["relation"], "downstream"> };
-export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean };
+export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean }
+  | { review: MemoryStamp & { version: number } };
 
 export function deliveryVersion(note: Note | undefined, memory: Pick<Memory, "version" | "relation">): DeliveryVersion | undefined {
   const { version, relation } = memory;

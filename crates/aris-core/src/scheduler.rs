@@ -214,11 +214,14 @@ impl TaskScheduler {
 
     async fn run_loop(self: Arc<Self>, mut stop_rx: watch::Receiver<bool>) {
         let mut interval = tokio::time::interval(self.poll_interval);
+        let reviews = crate::memory_sync::poll(&self);
+        tokio::pin!(reviews);
         loop {
             if *stop_rx.borrow() {
                 return;
             }
             tokio::select! {
+                _ = &mut reviews => return,
                 _ = interval.tick() => self.tick().await,
                 changed = stop_rx.changed() => {
                     if changed.is_err() || *stop_rx.borrow() {

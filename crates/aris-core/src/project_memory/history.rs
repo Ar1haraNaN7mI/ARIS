@@ -146,6 +146,29 @@ impl ProjectMemory {
         Ok(self.catalog()?.entries)
     }
 
+    pub(crate) fn sync_history(&self, id: &str) -> Result<Vec<Revision>> {
+        let _lock = self.lock_notes()?;
+        let state = self.catalog()?;
+        self.revisions(id, &state)
+    }
+
+    /// Caller holds notes.lock. Bind approvals to live heads without reading
+    /// proposal text, deleted notes or the entire revision history.
+    pub(crate) fn sync_notes_locked(&self) -> Result<Vec<inbox::InboxNote>> {
+        let state = self.catalog()?;
+        Ok(state
+            .entries
+            .into_iter()
+            .map(|entry| inbox::InboxNote {
+                version: state.heads.get(&entry.id).map_or(1, |head| head.version),
+                id: entry.id,
+                title: entry.title,
+                updated_at: entry.updated_at,
+                deleted: false,
+            })
+            .collect())
+    }
+
     pub(crate) fn delivery_head(&self, id: &str) -> Result<(u64, DateTime<Utc>, bool)> {
         let state = self.catalog()?;
         if let Some(head) = state.heads.get(id) {
@@ -342,6 +365,7 @@ impl ProjectMemory {
                 !state.heads.contains_key(&id) && !state.entries.iter().any(|e| e.id == id),
                 "记忆索引异常，已停止清除"
             );
+            crate::memory_sync::forget_locked(self, &id)?;
             match fs::remove_file(self.log_path(&id)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -643,6 +667,9 @@ impl ProjectMemory {
         ensure!(actor.kind == "user", "仅用户可删除项目记忆");
         let (_lock, mut state) = self.locked_catalog()?;
         let entry = state.entries[current(&state.entries, id, updated_at)?].clone();
+        // Removing a note withdraws its standing review approval, including
+        // if the content is later restored from an old revision.
+        crate::memory_sync::forget_locked(self, id)?;
         self.commit_revision(&mut state, entry, actor, "deleted", None, None)?;
         Ok(())
     }

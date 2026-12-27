@@ -30,6 +30,44 @@ const writeLabel = "写入当轮模型回执";
 const detail = (path = workspace) => <MemoryTimeline token="current" workspace={path}
   id={created.entry.id} onBack={vi.fn()} onUpdate={vi.fn()} />;
 
+const review = { id: created.entry.id, version: created.version, updated_at: created.entry.updated_at };
+const reviewTimeline = (stamp = review) => <MemoryTimeline token="current" workspace={workspace}
+  id={created.entry.id} delivery={{ review: stamp }} fromUpdates onBack={vi.fn()} onUpdate={vi.fn()} />;
+
+it("opens the reviewed revision and compares it with a later edit without inventing a search or dispatch", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] });
+  render(reviewTimeline());
+  const badge = await screen.findByText("复核依据");
+  expect(badge.closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  expect(badge.closest("button")?.textContent).toContain("v1");
+  expect(screen.queryByText("派工依据")).toBeNull();
+  expect(screen.queryByText("主动检索")).toBeNull();
+  expect(screen.getByText("内容 · v1").nextElementSibling?.textContent).toBe(created.entry.content);
+  expect(screen.getByText("内容 · v2").nextElementSibling?.textContent).toBe(edited.entry.content);
+  fireEvent.click(screen.getByRole("button", { name: "返回 v1 详情" }));
+  expect(screen.getByText("本版内容").nextElementSibling?.textContent).toBe(created.entry.content);
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [deleted, edited, created] });
+  fireEvent.click(screen.getByRole("button", { name: "刷新时间线" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("复核时的记忆版本已不可用");
+  expect(screen.queryByText("复核依据")).toBeNull();
+  expect(screen.queryByText("本版内容")).toBeNull();
+});
+
+it.each([
+  { stamp: { ...review, id: "other" }, versions: [edited, created] },
+  { stamp: { ...review, version: 2 }, versions: [edited, created] },
+  { stamp: { ...review, updated_at: edited.entry.updated_at }, versions: [edited, created] },
+  { stamp: review, versions: [edited] },
+  { stamp: review, versions: [edited, created, created] },
+  { stamp: review, versions: [deleted, edited, created] },
+])("refuses mismatched or unavailable review targets %#", async ({ stamp, versions }) => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions });
+  render(reviewTimeline(stamp));
+  expect((await screen.findByRole("alert")).textContent).toContain("复核时的记忆版本已不可用");
+  expect(screen.queryByText("复核依据")).toBeNull();
+  expect(screen.queryByText("当前版本")).toBeNull();
+});
+
 it.each([true, false])("opens the exact dispatch version after a title change (inbox %s)", async inbox => {
   const stamp = { id: created.entry.id, updated_at: created.entry.updated_at };
   const queue = {
@@ -609,4 +647,48 @@ it("discards history from a different workspace and aborts requests on project s
   await act(async () => finish({ workspace, versions: [edited] }));
   expect(await screen.findByText("添加记忆")).toBeTruthy();
   expect(screen.queryByText(edited.entry.title)).toBeNull();
+});
+
+it("filters by stable writer and operation, distinguishes same names and restores both filters after a drill down", async () => {
+  const other = { ...created, actor: { ...agent, session_id: "chat-3" },
+    entry: { ...created.entry, id: "second", title: "另一条" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, other, created] });
+  render(<MemoryTimeline token="current" workspace={workspace} onBack={vi.fn()} onUpdate={vi.fn()} />);
+  const writer = await screen.findByLabelText<HTMLSelectElement>("按修改人筛选历史");
+  const action = screen.getByLabelText<HTMLSelectElement>("按操作筛选历史");
+  const chosen = within(writer).getByRole<HTMLOptionElement>("option", { name: /视觉设计.*chat-2/ });
+  expect(within(writer).getByRole("option", { name: /视觉设计.*chat-3/ })).toBeTruthy();
+  fireEvent.change(writer, { target: { value: chosen.value } });
+  fireEvent.change(action, { target: { value: "edited" } });
+  expect(screen.getByText("没有匹配的版本")).toBeTruthy();
+  fireEvent.change(action, { target: { value: "created" } });
+  expect(screen.getByRole("listitem").textContent).toContain(created.entry.title);
+  expect(screen.queryByText("另一条")).toBeNull();
+  fireEvent.click(screen.getByText("创建"));
+  fireEvent.click(screen.getByText("只看这条记忆的版本"));
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(screen.getByLabelText("返回项目时间线"));
+  expect(action.value).toBe("created");
+  expect(writer.value).toBe(chosen.value);
+  expect(screen.getByRole("listitem").textContent).toContain("回滚到 v1");
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("keeps proposal authors searchable while filtering rollbacks by the person who restored them", async () => {
+  const restored = { ...edited, action: "rollback", restored_from: 2, version: 3 };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restored, merged, created] });
+  render(detail());
+  const action = await screen.findByLabelText<HTMLSelectElement>("按操作筛选历史");
+  fireEvent.change(action, { target: { value: "rollback" } });
+  fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: "初稿作者" } });
+  const writer = screen.getByLabelText<HTMLSelectElement>("按修改人筛选历史");
+  fireEvent.change(writer, { target: { value: within(writer).getByRole<HTMLOptionElement>("option", { name: /用户/ }).value } });
+  expect(screen.getByRole("listitem").textContent).toContain("回滚至 v2");
+  expect(screen.getByText(/内容来自 v2/)).toBeTruthy();
+  fireEvent.click(screen.getByText("查看创建记录"));
+  expect(action.value).toBe("");
+  expect(writer.value).toBe("");
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
 });

@@ -1,0 +1,61 @@
+.msync {
+  margin-bottom: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--sc-muted);
+  overflow-wrap: anywhere;
+}
+.msync-line, .msync-toggle, .msync-fields, .msync-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+.msync-line > :first-child { margin-inline-end: auto; }
+.msync .msync-toggle {
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  font: inherit;
+  font-weight: 550;
+  color: var(--pm-accent);
+}
+.msync-toggle svg { width: 14px; height: 14px; }
+.msync-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.msync-body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pm-accent) 6%, transparent);
+}
+.msync strong { min-width: 0; font-weight: 550; color: var(--sc-text); }
+.msync p { margin: 5px 0; }
+.msync progress { display: block; width: 100%; height: 6px; margin-block: 6px; accent-color: var(--pm-accent); }
+.msync .sc-button { min-height: 26px; padding: 4px 9px; font-size: 12px; }
+.msync :is(button, select, input, summary):focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 1px; }
+.msync button:disabled { cursor: default; opacity: .6; }
+.msync-fields { margin-block: 8px 3px; }
+.msync-fields label { display: grid; gap: 3px; flex: 2 1 166px; min-width: 0; }
+.msync-fields label:last-child { flex: 1 1 126px; }
+.msync-fields .sc-input {
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--sc-text);
+  border-radius: 5px;
+  padding: 5px 7px;
+  height: 31px;
+  text-overflow: ellipsis;
+}
+.msync-list { max-height: min(32dvh, 305px); overflow-y: auto; scrollbar-width: thin; margin-block: 7px; }
+.msync-item { padding: 7px 3px; border-top: 1px solid var(--sc-line); }
+.msync-item[data-selected="true"] { border-inline-start: 2px solid var(--pm-accent); padding-inline-start: 7px; }
+.msync-item strong { flex: 1 1 100px; }
+.msync-item .sc-switch { flex: none; }
+.msync-review summary, .msync [role="status"], .msync [data-state] { color: var(--pm-accent); }
+.msync [data-state="notify"], .msync [data-state="paused"] { color: var(--sc-muted); }
+.msync [data-state="blocked"], .msync [data-state="failed"], .msync-warn { color: var(--pm-alert); }
+.msync-review { margin-top: 4px; padding: 5px 8px; background: var(--sc-field); border-radius: 5px; }
+.msync-review summary { cursor: pointer; }
+.msync-review p { white-space: pre-wrap; user-select: text; color: var(--sc-text); }

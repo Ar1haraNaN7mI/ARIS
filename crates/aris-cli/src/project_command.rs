@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 mod inbox;
 mod proposals;
+mod sync;
 mod updates;
 
 pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
@@ -145,6 +146,8 @@ pub enum MemoryCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 查看或设置逐条记忆的自动复核。默认只提醒，命令本身不会发起模型请求
+    Sync(sync::Options),
     /// 查看直接收到项目记忆或读取关联成果的回答与留存交付
     #[command(
         after_help = "查看记忆变更后需要核对的团队交付，请运行 aris team memory-impact <MEMORY_ID>"
@@ -366,7 +369,7 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
 pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let config = load_app_config(workspace, cli.config.as_ref())?;
     // The interactive and foreground hosts both perform startup recovery.
-    // Both reports only need committed local ledgers, with no model credentials.
+    // Reports and policy edits only need committed local state.
     if let MemoryCmd::Inbox { json } = action {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
         let report = aris_core::synthesis::impact::review_inbox(&runtime)?;
@@ -376,6 +379,10 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
         let report = aris_core::synthesis::impact::memory_updates(&runtime)?;
         return updates::write(std::io::stdout().lock(), report, pending, json);
+    }
+    if let MemoryCmd::Sync(options) = action {
+        let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+        return options.run(&runtime, std::io::stdout().lock());
     }
     let home = config.resolve_outer_home()?;
     run_memory(
@@ -491,7 +498,7 @@ fn run_memory(
         Ok(head.entry.updated_at.to_rfc3339())
     };
     match action {
-        MemoryCmd::Inbox { .. } | MemoryCmd::Updates { .. } => {
+        MemoryCmd::Inbox { .. } | MemoryCmd::Updates { .. } | MemoryCmd::Sync(_) => {
             unreachable!("handled before opening the note editor")
         }
         MemoryCmd::Impact {
