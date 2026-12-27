@@ -7,6 +7,9 @@ use tokio::{
     sync::oneshot,
 };
 
+#[path = "harness_tests/recovery.rs"]
+mod worker_recovery;
+
 pub(crate) struct Request {
     pub(crate) body: Value,
     pub(crate) reply: oneshot::Sender<String>,

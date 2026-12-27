@@ -399,6 +399,36 @@ it("keeps a simple answer as one normal admin conversation without subroles", as
   expect(mocks.message).not.toHaveBeenCalled();
 });
 
+it("opens the same recovery preview from the overview or a failed lane and preserves the recipient's draft", async () => {
+  const failed: Team = { ...base, status:"failed", agents:[{...worker,status:"failed",run_id:"stopped"}] };
+  const recover = vi.fn().mockResolvedValue({...failed,status:"running"});
+  mocks.state = {...mocks.state,team:failed,teams:[failed],recover,
+    config:{base_url:"https://kei-code.com/v1",revision:"models",configured:true,
+      profiles:[{id:"astra",name:"Astra",family:"gpt",model:"actual-astra"}]}};
+  vi.mocked(rpc).mockImplementation(async (_,method) => method==="teams/recovery" ? {
+    workspace:"/workspace",id:failed.id,revision:"recovery",lanes:[{
+      agent_id:worker.id,session_id:worker.session_id,profile_id:"astra",status:"failed",requires_vision:false,
+    }],retained:[],blocked:null,
+  } : {templates:[]});
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={failed.id} />);
+  expect(await screen.findByRole("button",{name:/修复并继续/})).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.some(([,method]) => method==="teams/recovery")).toBe(false);
+  fireEvent.click(screen.getByRole("button",{name:/▶ 继续/}));
+  await screen.findByRole("button",{name:"确认继续 1 个角色"});
+  fireEvent.click(screen.getByRole("button",{name:"关闭续办窗口"}));
+  fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  const field = screen.getByLabelText<HTMLInputElement>("发送给 Research");
+  fireEvent.change(field,{target:{value:"未发送的补充意见"}});
+  fireEvent.click(screen.getByRole("button",{name:/修复并继续/}));
+  fireEvent.click(await screen.findByRole("button",{name:"确认继续 1 个角色"}));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(recover).toHaveBeenCalledExactlyOnceWith({workspace:"/workspace",id:failed.id,
+    revision:"recovery",config_revision:"models",changes:[]});
+  expect(mocks.run).not.toHaveBeenCalled();
+  expect(mocks.message).not.toHaveBeenCalled();
+  expect(field.value).toBe("未发送的补充意见");
+});
+
 it("retries the same administrator after planning failed before any workers existed", async () => {
   const team: Team = { ...base, status: "failed", agents: [], admin: {
     session_id: "admin-session", profile_id: "astra", model_id: "actual-astra", family: "gpt", phase: "failed", response: "",

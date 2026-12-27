@@ -480,6 +480,7 @@ fn parse_plan(
             .zip(choices)
             .map(|(agent, choice)| TeamAgent {
                 id: agent.id,
+                requires_vision: agent.requires_vision,
                 name: agent.name,
                 role: agent.role,
                 profile_id: choice.profile_id.clone(),
@@ -913,7 +914,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         None => runtime.teams.create_with_budget(&runtime, TeamSpec {
             name: request.message.chars().take(40).collect(), goal:request.message.clone(), files:vec![],
             agents:vec![TeamAgent {id:"admin".into(), name:"ARIS".into(), role:"admin".into(),
-                profile_id:profile.id.clone(), model_choice:None, prompt:"Conversation controller; answers directly or dispatches bounded work. Never delegate recursively.".into(),
+                profile_id:profile.id.clone(), model_choice:None, requires_vision:false, prompt:"Conversation controller; answers directly or dispatches bounded work. Never delegate recursively.".into(),
                 depends_on:vec![], files:vec![], delivery:None, session_id:String::new(), subagent_id:None, task_id:None, run_id:None, status:"pending".into(), output:String::new(), error:None}],
         }, request.budget.clone())?,
     };
@@ -1545,6 +1546,7 @@ fn parse_admin(
     for (agent, choice) in new.into_iter().zip(choices) {
         additions.push(TeamAgent {
             id: agent.id,
+            requires_vision: agent.requires_vision,
             name: agent.name,
             role: agent.role,
             profile_id: choice.profile_id.clone(),

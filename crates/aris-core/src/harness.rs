@@ -4,6 +4,7 @@ pub mod budget;
 pub mod continuation;
 mod dispatch;
 pub(crate) mod followup;
+pub mod recovery;
 mod research;
 mod retained;
 mod time_window;
@@ -165,6 +166,10 @@ pub struct TeamAgent {
     pub profile_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_choice: Option<ModelChoice>,
+    /// A role requirement survives a manual profile replacement, even after
+    /// the original model recommendation has been cleared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_vision: bool,
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
@@ -363,6 +368,12 @@ pub struct Team {
     pub tunnels: Vec<crate::tunnel::AgentTunnel>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tunnel_turns: HashMap<String, u8>,
+}
+
+enum Preparation<'a> {
+    Ordinary,
+    Refresh(&'a str, Option<checkpoint::Ticket<'a>>),
+    Recover(recovery::Request<'a>),
 }
 
 /// A controller is identified by its durable session, never its role or name.
@@ -1459,9 +1470,8 @@ impl TeamStore {
         profile_id: &str,
     ) -> Result<Team> {
         let config = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-        config
-            .profile(profile_id)?
-            .resolve(&config, &runtime.llm.config(), &runtime.outer_home)?;
+        let profile = config.profile(profile_id)?;
+        profile.resolve(&config, &runtime.llm.config(), &runtime.outer_home)?;
         let _lease = self.run_lock(id)?;
         self.mutate(id, |team| {
             ensure!(
@@ -1473,9 +1483,8 @@ impl TeamStore {
                 .iter_mut()
                 .find(|agent| agent.id == agent_id)
                 .context("agent not found")?;
-            agent.model_choice = None;
-            agent.profile_id = profile_id.into();
-            Self::event(team, Some(agent_id), "model_changed", profile_id);
+            recovery::bind(agent, &profile)?;
+            Self::event(team, Some(agent_id), "model_changed", &profile.id);
             Ok(())
         })
     }
@@ -1925,7 +1934,7 @@ impl TeamStore {
             runtime,
             id,
             lease.into(),
-            Some((revision, ticket)),
+            Preparation::Refresh(revision, ticket),
             done,
             None,
         )
@@ -1988,7 +1997,7 @@ impl TeamStore {
         id: &str,
         lease: impl Into<Arc<File>>,
     ) -> Result<Team> {
-        self.start_with_preview(runtime, id, lease.into(), None, None, None)
+        self.start_with_preview(runtime, id, lease.into(), Preparation::Ordinary, None, None)
     }
     pub fn start_admin_reserved(
         self: &Arc<Self>,
@@ -1997,18 +2006,23 @@ impl TeamStore {
         lease: Arc<File>,
         prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
-        self.start_with_preview(runtime, id, lease, None, None, prior)
+        self.start_with_preview(runtime, id, lease, Preparation::Ordinary, None, prior)
     }
     fn start_with_preview(
         self: &Arc<Self>,
         runtime: Arc<Runtime>,
         id: &str,
         lease: Arc<File>,
-        revision: Option<(&str, Option<checkpoint::Ticket<'_>>)>,
+        preparation: Preparation<'_>,
         done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
         prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
-        let mut team = if revision.is_some() {
+        let (revision, repair) = match preparation {
+            Preparation::Ordinary => (None, None),
+            Preparation::Refresh(revision, ticket) => (Some((revision, ticket)), None),
+            Preparation::Recover(request) => (None, Some(request)),
+        };
+        let mut team = if revision.is_some() || repair.is_some() {
             self.read(id)?
         } else {
             self.get(id)?
@@ -2022,6 +2036,10 @@ impl TeamStore {
         }
         let scheduling = crate::reviewer_policy::for_execution(&runtime);
         let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
+        if let Some(request) = repair {
+            self.ensure_workspace(&runtime, &team)?;
+            request.stage(&runtime, &mut team, &kei)?;
+        }
         // Validate all connections before marking any stage running.
         ensure!(
             !matches!(team.status.as_str(), "running" | "cancelling")
@@ -2030,7 +2048,8 @@ impl TeamStore {
             "team is already running"
         );
         for agent in &team.agents {
-            if !selected_for_run(&team, agent) {
+            if !selected_for_run(&team, agent) || (repair.is_some() && agent.status == "completed")
+            {
                 continue;
             }
             kei.profile(&agent.profile_id)?.resolve(
@@ -2047,6 +2066,9 @@ impl TeamStore {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
             let interrupted = matches!(team.status.as_str(), "running" | "cancelling");
+            if let Some(request) = repair {
+                request.stage(&runtime, team, &kei)?;
+            }
             let refresh = revision
                 .map(|(expected, ticket)| Self::stage_refresh(&runtime, team, expected, ticket))
                 .transpose()?;

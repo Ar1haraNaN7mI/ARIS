@@ -515,6 +515,8 @@ enum TeamCmd {
     },
     /// 查看或替换团队的累计请求、Token 和预估费用上限
     Budget(team_budget::Args),
+    /// 预览或恢复失败的泳道，保留已完成的成果和原会话
+    Recover(team_service::recovery::Args),
     /// 在创建任务前查看哪些 KEI 模型可用美元预算
     Prices {
         /// 匿名刷新 KEI 公开价。默认仅读取本地缓存
@@ -685,6 +687,7 @@ impl TeamCmd {
             | Self::ReviewUsage(_)
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
+            Self::Recover(args) => args.apply.is_none(),
             _ => false,
         }
     }
@@ -3108,6 +3111,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     let memory_preview = matches!(&command, TeamCmd::MemoryImpact { json: false, .. });
     let result_diff = matches!(&command, TeamCmd::ResultDiff { json: false, .. });
     let output = match &command {
+        TeamCmd::Recover(args) => args.output,
         TeamCmd::Admin { output, .. }
         | TeamCmd::Run { output, .. }
         | TeamCmd::RefreshAffected { output, .. }
@@ -3148,6 +3152,12 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             false,
         ),
         TeamCmd::Budget(args) => return args.run(runtime).await,
+        TeamCmd::Recover(args) => {
+            let Some(params) = args.prepare(&runtime, text)? else {
+                return Ok(());
+            };
+            ("teams/recover", params, true)
+        }
         TeamCmd::Prices { refresh, json } => {
             return team_planner::budget_prices(runtime, refresh, json).await
         }

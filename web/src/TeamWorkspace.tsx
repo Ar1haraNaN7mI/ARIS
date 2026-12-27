@@ -12,6 +12,8 @@ import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
 import type { AnswerJump } from "./useTranscriptScroll";
 import { BudgetNotice, TaskBudget } from "./TaskBudget";
+import { TeamRecovery } from "./TeamRecovery";
+import { canRecover } from "./laneRecovery";
 import type { BudgetLimits } from "./teamTypes";
 import { teamMeter } from "./liveUsage";
 import { SettingsCenter } from "./SettingsCenter";
@@ -264,8 +266,12 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       else void state.model(activeTeam.id, reelAgent.id, id);
     } else setNewProfile(id);
   }
+  const recovery = data && canRecover(activeTeam) ? {
+    token: data.token, workspace: data.workspace, team: activeTeam, config, selected: agent?.id,
+    busy: state.busy || !!navigation?.busy, configure: () => setMode("models"), recover: state.recover,
+  } : undefined;
   return <div className={`aris-shell aw-shell lp-shell ${mobileNav ? "aw-nav-open" : ""} ${mode === "models" ? "lp-settings-mode" : ""}`}>
-    <header className="aw-topbar"><button className="aw-icon aw-nav-toggle" aria-label="切换任务侧栏" onClick={() => setMobileNav((value) => !value)}><HamburgerMenuIcon /></button><button className="aw-brand" onClick={newChat}><Emblem size={22} /><strong>ARIS</strong><small className="lp-project-name" title={project}>{project?.split(/[\\/]/).filter(Boolean).at(-1) || "工作区"}</small></button><ModelReel allowAuto={mode !== "team"} profiles={profiles} selected={reelProfile} unavailable={unavailable} onSelect={changeModel} /><div className="aw-top-tools">{running && activeTeam ? <button className="aw-button" disabled={state.busy || activeTeam.status === "cancelling"} onClick={() => void state.cancel(activeTeam.id)}><StopIcon />{activeTeam.status === "cancelling" ? "停止中" : "停止"}</button> : activeTeam && activeTeam.status !== "completed" && <button className="aw-button primary" disabled={state.busy} onClick={resumeTeam}>{activeTeam.status === "waiting_input" ? "补充信息" : "▶ 继续"}</button>}<button className="aw-button" onClick={() => setMode("models")}><span className={`aw-connection ${profiles.length ? "ready" : ""}`} />KEI API</button><SettingsCenter harness={harness} open={settings} onOpenChange={(open) => { setSettings(open); if (open) setMobileNav(false); else void state.refreshConfig(); }} /></div></header>
+    <header className="aw-topbar"><button className="aw-icon aw-nav-toggle" aria-label="切换任务侧栏" onClick={() => setMobileNav((value) => !value)}><HamburgerMenuIcon /></button><button className="aw-brand" onClick={newChat}><Emblem size={22} /><strong>ARIS</strong><small className="lp-project-name" title={project}>{project?.split(/[\\/]/).filter(Boolean).at(-1) || "工作区"}</small></button><ModelReel allowAuto={mode !== "team"} profiles={profiles} selected={reelProfile} unavailable={unavailable} onSelect={changeModel} /><div className="aw-top-tools">{running && activeTeam ? <button className="aw-button" disabled={state.busy || activeTeam.status === "cancelling"} onClick={() => void state.cancel(activeTeam.id)}><StopIcon />{activeTeam.status === "cancelling" ? "停止中" : "停止"}</button> : recovery ? <TeamRecovery {...recovery} toolbar /> : activeTeam && activeTeam.status !== "completed" && <button className="aw-button primary" disabled={state.busy} onClick={resumeTeam}>{activeTeam.status === "waiting_input" ? "补充信息" : "▶ 继续"}</button>}<button className="aw-button" onClick={() => setMode("models")}><span className={`aw-connection ${profiles.length ? "ready" : ""}`} />KEI API</button><SettingsCenter harness={harness} open={settings} onOpenChange={(open) => { setSettings(open); if (open) setMobileNav(false); else void state.refreshConfig(); }} /></div></header>
     {mobileNav && <button className="aw-nav-scrim" aria-label="关闭任务侧栏" onClick={() => setMobileNav(false)} />}
     <aside className="aw-sidebar">
       <ProjectSidebar data={data} navigation={navigation} mode="team" busy={state.busy} loading={state.loading}
@@ -311,6 +317,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             team={activeTeam} save={state.setBudget} />}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {activeTeam && <BudgetNotice team={activeTeam} />}
+        {view === "chat" && recovery && <TeamRecovery {...recovery} />}
         {view === "chat" && activeTeam && agent && <AgentModelChoice key={activeTeam.id} agent={agent} />}
         {initialTeam && restored.current !== project && !activeTeam
           ? <div role="status" className="lp-empty-chat">{state.pollError ? "暂时无法读取这段会话" : "正在读取会话…"}</div>

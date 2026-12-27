@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+pub(crate) mod recovery;
+mod recovery_key;
+
 static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 // Missing means a normal inbox batch. An explicitly malformed selection
@@ -74,6 +77,9 @@ pub async fn dispatch(
 
 async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<Value> {
     Ok(match method {
+        "kei/recoveryKey" => recovery_key::create(&runtime, params)?,
+        "teams/recovery" => recovery::preview(&runtime, params)?,
+        "teams/recover" => recovery::resume(runtime, params).await?,
         "kei/import/start" => crate::kei_import::start(&runtime)?,
         "kei/import/status" => crate::kei_import::status(&runtime),
         "kei/import/cancel" => crate::kei_import::cancel(&runtime, string(params, "import_id")?)?,

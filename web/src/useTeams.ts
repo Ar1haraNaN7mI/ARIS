@@ -5,6 +5,7 @@ import type { BudgetLimits, KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
 import { sameLimits } from "./budgetLimits";
 import type { ConversationChange } from "./types";
+import type { RecoveryRequest } from "./laneRecovery";
 
 export function stableTeams(previous: Team[], incoming: Team[]): Team[] {
   const byId = new Map(previous.map((team) => [team.id, team]));
@@ -76,6 +77,7 @@ export function useTeams(token?: string) {
     const version = ++generation.current;
     const refresh = method === "teams/refreshAffected";
     const budget = method === "teams/setBudget";
+    const recovery = method === "teams/recover";
     setBusy(true); setError("");
     try {
       const result = await rpc<{ team: Team; accepted?: boolean }>(token, method, params);
@@ -89,7 +91,16 @@ export function useTeams(token?: string) {
       }
       // A late acknowledgement must not reopen an archived team or pull
       // focus away from the conversation the user switched to.
-      if (budget) {
+      if (recovery) {
+        if (version !== generation.current) return;
+        const before = teams.find(team => team.id === params.id);
+        const updates = (params as RecoveryRequest).changes;
+        if (result.accepted !== true || result.team?.id !== params.id || !Array.isArray(result.team.agents) ||
+            !updates.every(change => result.team.agents.some(a => a.id === change.agent_id &&
+              a.profile_id === change.profile_id)) ||
+            before?.agents.some(a => !result.team.agents.some(next => next.id === a.id && next.session_id === a.session_id)))
+          throw new Error("未收到对应泳道的续办确认，请核对会话状态。");
+      } else if (budget) {
         if (version !== generation.current) return;
         const current = result.team?.usage_budget;
         if (result.team?.id !== params.id || (params.limits ? !current?.revision : !!current))
@@ -101,7 +112,7 @@ export function useTeams(token?: string) {
       reconcile(result.team);
       return result.team;
     } catch (failure) {
-      if (refresh || budget) throw failure;
+      if (refresh || budget || recovery) throw failure;
       if (alive.current) setError(errorText(failure));
     }
     finally {
@@ -140,6 +151,7 @@ export function useTeams(token?: string) {
       act("teams/setBudget", { workspace, id, expected_revision, limits }),
     model: (id: string, agent_id: string, profile_id: string) => act("teams/model", { id, agent_id, profile_id }),
     run: (id: string) => act("teams/run", { id }),
+    recover: (request: RecoveryRequest) => act("teams/recover", request),
     refreshAffected: (id: string, revision: string) => act("teams/refreshAffected", { id, revision }),
     cancel: (id: string) => act("teams/cancel", { id }),
     checkpoint: (id: string, label: string) => act("teams/checkpoint", { id, label }),
