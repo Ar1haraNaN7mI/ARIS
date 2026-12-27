@@ -97,6 +97,33 @@ pub(super) fn parse(data: &[u8]) -> Option<Catalog> {
 }
 
 impl Catalog {
+    /// The cheapest path may be a single successful backup. The conservative
+    /// estimate includes a full set of attempts on *every* direct route.
+    /// An unknown backup price invalidates the lane for budgeted dispatch.
+    pub(super) fn quote_routes(
+        &self,
+        primary: &str,
+        backups: &[String],
+        usage: &Usage,
+    ) -> (&'static str, Option<f64>, Option<f64>) {
+        let first = self.quote(primary, usage);
+        let (kind, Some(mut low), Some(mut high)) = first else {
+            return first;
+        };
+        for model in backups {
+            let next = self.quote(model, usage);
+            let (_, Some(min), Some(max)) = next else {
+                return next;
+            };
+            low = low.min(min);
+            high += max;
+        }
+        if !high.is_finite() {
+            return ("unsupported", None, None);
+        }
+        (kind, Some(low), Some(high))
+    }
+
     pub(super) fn quote(
         &self,
         model: &str,
@@ -202,6 +229,39 @@ mod tests {
         assert_eq!(actual.0, status);
         assert!((actual.1.unwrap() - low).abs() < 1e-12, "{actual:?}");
         assert!((actual.2.unwrap() - high).abs() < 1e-12, "{actual:?}");
+    }
+
+    #[test]
+    fn failover_prices_each_direct_route_and_rejects_incomplete_budgets() {
+        let usage = Usage {
+            calls: 1,
+            attempts: 1,
+            input_tokens: Some(1_000),
+            output_tokens: Some(200),
+            cache_read_tokens: Some(600),
+            ..Usage::default()
+        };
+        let prices = catalog();
+        check(
+            prices.quote_routes("flat", &["text".into()], &usage),
+            "request",
+            0.00252,
+            0.2545,
+        );
+        check(
+            prices.quote_routes("text", &["flat".into(), "free".into()], &usage),
+            "token",
+            0.,
+            0.2545,
+        );
+        assert_eq!(
+            prices.quote_routes("flat", &["unknown".into()], &usage),
+            ("unknown_model", None, None)
+        );
+        assert_eq!(
+            prices.quote_routes("text", &["tier".into()], &usage),
+            ("unsupported", None, None)
+        );
     }
 
     #[test]

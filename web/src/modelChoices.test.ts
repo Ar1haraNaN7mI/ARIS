@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelChoices } from "./modelChoices";
+import { modelChoices, modelRouteLabel } from "./modelChoices";
 import type { ModelProfile } from "./teamTypes";
 
 const primary:ModelProfile = {
@@ -9,6 +9,16 @@ const primary:ModelProfile = {
 const stable = {...primary, id:"kei-gpt-0123456789abcdef"};
 
 describe("KEI import choices", () => {
+  it("distinguishes a shortcut with backups from a fixed import with the same model", () => {
+    const catalog = [{ ...primary, fallback_profile_ids: ["a", "b"] }, stable,
+      { ...primary, id:"a", model:"first" }, { ...primary, id:"b", model:"second" }];
+    const choices = modelChoices(catalog);
+    expect(choices).toEqual(catalog);
+    expect(modelRouteLabel(choices[0], catalog)).toMatchObject({ count: 2, suffix: " · 备用 first → second" });
+    expect(modelRouteLabel(choices[1], catalog).suffix).toBe("");
+    expect(modelRouteLabel({ ...primary, name: " " }, catalog).name).toBe("gpt");
+  });
+
   it("keeps the bound ID without duplicating a family shortcut", () => {
     const catalog = [primary,stable];
     expect(modelChoices(catalog)).toEqual([primary]);

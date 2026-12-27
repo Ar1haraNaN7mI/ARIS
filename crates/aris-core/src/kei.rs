@@ -1,5 +1,7 @@
 //! Provider profiles sharing the operator's KEI gateway and credentials.
 //! A family is a display/routing label; it never invents a provider model ID.
+mod failover;
+
 use anyhow::{bail, ensure, Context, Result};
 pub use aris_llm::ModelFamily;
 use aris_llm::{LlmBackend, LlmConfig, LlmProtocol};
@@ -35,6 +37,9 @@ pub struct ModelProfileConfig {
     pub instructions: String,
     #[serde(default)]
     pub vision: bool,
+    /// Direct, ordered alternatives explicitly chosen for this profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_profile_ids: Vec<String>,
 }
 
 impl ModelProfileConfig {
@@ -53,6 +58,7 @@ impl ModelProfileConfig {
             extra_body: None,
             instructions: String::new(),
             vision: false,
+            fallback_profile_ids: Vec::new(),
         }
     }
 
@@ -75,7 +81,7 @@ impl ModelProfileConfig {
             .unwrap_or_else(|| gateway.resolved_base_url())
     }
 
-    pub fn resolve(
+    pub(crate) fn resolve_single(
         &self,
         gateway: &KeiConfig,
         defaults: &LlmConfig,
@@ -217,6 +223,9 @@ impl KeiConfig {
                 profile.id
             );
         }
+        for profile in &self.profiles {
+            profile.validate_failover(self)?;
+        }
         Ok(())
     }
 
@@ -301,6 +310,7 @@ impl crate::Runtime {
             current.api_key.clear();
             current.model_family = None;
             current.extra_body = None;
+            current.fallbacks.clear();
             self.llm.replace_config(current.with_protocol(None));
             *binding = None;
         }
@@ -390,7 +400,10 @@ impl crate::Runtime {
         if fixed && previous.is_some() && locked.is_none() {
             // A pinned binding has gone away. Keep its identity visible but
             // do not reuse its stale key or jump to a different account.
-            self.llm.clear_api_key();
+            let mut unavailable = current;
+            unavailable.api_key.clear();
+            unavailable.fallbacks.clear();
+            self.llm.replace_config(unavailable);
             return;
         }
         let mut defaults = current.clone();
@@ -403,7 +416,10 @@ impl crate::Runtime {
             candidates
                 .iter()
                 .copied()
-                .find(|p| p.resolve(gateway, &defaults, &self.outer_home).is_ok())
+                .find(|p| {
+                    p.resolve_single(gateway, &defaults, &self.outer_home)
+                        .is_ok()
+                })
                 // Do not pin a fresh, unconfigured workspace to a broken
                 // placeholder before its first usable import arrives.
                 .or_else(|| candidates.first().copied().filter(|_| fixed))
@@ -415,6 +431,8 @@ impl crate::Runtime {
                 defaults.model.clear();
                 defaults.model_family = None;
                 defaults.api_key.clear();
+                defaults.fallbacks.clear();
+                defaults.extra_body = None;
                 defaults.base_url = settings
                     .base_url
                     .clone()

@@ -189,8 +189,11 @@ impl AgentHandle {
     }
 }
 
+type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
+
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
+    dispatch_progress: Option<DispatchProgress>,
     profile: Option<crate::kei::ModelProfileConfig>,
     execution_limits: Option<(usize, u32, usize)>,
     cowork_only: bool,
@@ -198,6 +201,7 @@ pub struct AgentLoop {
 }
 
 struct TurnControl {
+    dispatch_progress: Option<DispatchProgress>,
     cancel_rx: watch::Receiver<bool>,
     pause_rx: watch::Receiver<bool>,
     handle: AgentHandle,
@@ -217,6 +221,7 @@ impl AgentLoop {
     pub fn new(runtime: Arc<Runtime>) -> Self {
         Self {
             runtime,
+            dispatch_progress: None,
             profile: None,
             execution_limits: None,
             cowork_only: false,
@@ -229,14 +234,20 @@ impl AgentLoop {
         profile: crate::kei::ModelProfileConfig,
     ) -> anyhow::Result<Self> {
         let gateway = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-        profile.resolve(&gateway, &runtime.llm.config(), &runtime.outer_home)?;
+        profile.resolve_single(&gateway, &runtime.llm.config(), &runtime.outer_home)?;
         Ok(Self {
             runtime,
+            dispatch_progress: None,
             profile: Some(profile),
             execution_limits: None,
             cowork_only: false,
             required_files: Vec::new(),
         })
+    }
+
+    pub(crate) fn with_dispatch_progress(mut self, progress: Option<DispatchProgress>) -> Self {
+        self.dispatch_progress = progress;
+        self
     }
 
     /// Require the task to deliver and verify these workspace-local outputs.
@@ -387,7 +398,7 @@ impl AgentLoop {
             base_config
         };
         if let Some((_, tokens, _)) = self.execution_limits {
-            llm_config.max_tokens = llm_config.max_tokens.min(tokens).max(1);
+            llm_config.cap_output_tokens(tokens);
         }
         let model_identity = TurnModelIdentity {
             profile_id: self.profile.as_ref().map(|profile| profile.id.clone()),
@@ -438,6 +449,7 @@ impl AgentLoop {
         let execution_limits = self.execution_limits;
         let cowork_only = self.cowork_only;
         let required_files = self.required_files.clone();
+        let dispatch_progress = self.dispatch_progress.clone();
         tokio::spawn(async move {
             if let Err(err) = run_turn_inner(
                 runtime,
@@ -450,6 +462,7 @@ impl AgentLoop {
                 vision,
                 model_identity,
                 TurnControl {
+                    dispatch_progress,
                     cancel_rx,
                     pause_rx,
                     handle: control_handle,
@@ -485,6 +498,7 @@ async fn run_turn_inner(
     control: TurnControl,
 ) -> anyhow::Result<()> {
     let TurnControl {
+        dispatch_progress,
         mut cancel_rx,
         pause_rx,
         handle: control_handle,
@@ -1288,20 +1302,30 @@ async fn run_turn_inner(
         let receipt_session = session_id.clone();
         let receipt_turn = turn_id.clone();
         let assigned = model_identity.model_id.clone();
+        let progress = dispatch_progress.clone();
         let llm_task = tokio::spawn(async move {
             let stream_cancel = cancel_for_llm.clone();
+            let record = receipt_runtime.model_call(
+                if team_worker { "worker" } else { "chat" },
+                assigned.as_deref(),
+                Some(&receipt_session),
+                Some(&receipt_turn),
+            );
             let request = llm.stream_chat_cancellable_with_receipts(
                 &messages,
                 &tools_for_llm,
                 llm_tx,
                 Some(stream_cancel),
                 request_options,
-                receipt_runtime.model_call(
-                    if team_worker { "worker" } else { "chat" },
-                    assigned.as_deref(),
-                    Some(&receipt_session),
-                    Some(&receipt_turn),
-                ),
+                |attempt| {
+                    // A real transport attempt ended. Give the next route its
+                    // normal timeout without stretching the idle limit for
+                    // workers that never actually tried another model.
+                    if let Some(clock) = &progress {
+                        *clock.lock() = std::time::Instant::now();
+                    }
+                    record(attempt);
+                },
             );
             // Some gateways do not send response headers until generation has
             // finished. Cancellation must also interrupt that first-byte wait.

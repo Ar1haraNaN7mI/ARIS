@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRightIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import type { AgentDraft, KeiConfig, TeamDraft, TeamTemplate } from "./teamTypes";
 import { errorText, rpc } from "./api";
-import { modelChoices, profileProblem, usableProfiles } from "./modelChoices";
+import { modelChoices, modelRouteLabel, profileProblem, usableProfiles } from "./modelChoices";
 
 const presets = {
   research: { label: "调研", note: "并行查证，汇总结论", agents: [
@@ -108,7 +108,8 @@ export function TeamComposer({ token, config, busy, onCreate, onConfigure, initi
       <div className="agent-draft-top"><label className="aris-field">名称<input required value={agent.name} onChange={(e) => update(index, { name: e.target.value })} /></label><label className="aris-field">负责模型<select required value={agent.profile_id || profiles[index % (profiles.length || 1)]?.id || ""} onChange={(e) => update(index, { profile_id: e.target.value })}><option value="" disabled>选择模型档案</option>{agent.profile_id && !config?.profiles.some((p) => p.id === agent.profile_id) && <option value={agent.profile_id} disabled>{agent.profile_id} · 档案已移除</option>}{modelChoices(config?.profiles || [], agent.profile_id).map(p => {
           const ready = configured.find(item => item.id === p.id);
           const reason = profileProblem(config?.profile_status?.[p.id]);
-          return <option key={p.id} value={p.id} disabled={!ready}>{p.name} · {ready?.model || reason || "尚未配置模型 ID"}</option>;
+          const label = modelRouteLabel(p, config?.profiles || []);
+          return <option key={p.id} value={p.id} disabled={!ready}>{label.name} · {ready?.model || reason || "尚未配置模型 ID"}{label.suffix}</option>;
         })}</select></label><button className="icon-button" type="button" disabled={agents.length <= 1} aria-label={`移除 ${agent.name}`} onClick={() => setAgents((items) => items.filter((a) => a.id !== agent.id).map((a) => ({ ...a, depends_on: a.depends_on.filter((id) => id !== agent.id) })))}><TrashIcon /></button></div>
       <label className="aris-field">职责与交付要求<textarea required rows={2} value={agent.prompt} onChange={(e) => update(index, { prompt: e.target.value })} /></label>
       <label className="aris-field">角色标识<input required value={agent.role} onChange={(e) => update(index, { role: e.target.value })} placeholder="researcher / writer / reviewer / 自定义角色" /></label>

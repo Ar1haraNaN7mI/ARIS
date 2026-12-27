@@ -37,13 +37,14 @@ export function receiptDifferences(receipt: ModelReceipt) {
 }
 
 export function receiptSummary(events: SessionEvent[]) {
-  const counts = { total: 0, elapsedMs: 0, mismatched: 0, failed: 0, unknown: 0, truncated: 0, cancelled: 0 };
+  const counts = { total: 0, elapsedMs: 0, mismatched: 0, failed: 0, unknown: 0, truncated: 0, cancelled: 0, fallbacks: 0 };
   for (const event of events) {
     if (!recorded(event)) continue;
     const { request, response, unknown } = receiptDifferences(event.receipt);
     const { status, elapsed_ms } = event.receipt;
     counts.total++;
     counts.elapsedMs += elapsed_ms;
+    if (event.receipt.route === "fallback") counts.fallbacks++;
     if (request || response) counts.mismatched++;
     if (unknown) counts.unknown++;
     if (status === "failed" || status === "timeout") counts.failed++;

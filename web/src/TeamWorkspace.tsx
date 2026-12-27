@@ -11,7 +11,7 @@ import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { SettingsCenter } from "./SettingsCenter";
 import { KeiSettingsPanel } from "./KeiSettingsPanel";
-import { modelChoices, profileProblem, usableProfiles } from "./modelChoices";
+import { modelChoices, modelRouteLabel, profileProblem, usableProfiles } from "./modelChoices";
 import { ComputerSettings } from "./ComputerSettings";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTimeline, MessageComposer } from "./TeamConversation";
@@ -312,7 +312,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       </>}
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
-    <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={model.model} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
+    <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
     <Dialog.Root open={details} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
       <TeamComposer key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await state.create(draft); if (created) { setCreateOpen(false); selectTeam(created.id); } }} />

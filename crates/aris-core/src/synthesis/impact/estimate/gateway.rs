@@ -418,6 +418,7 @@ mod tests {
             session_turn: (format!("session-{id}"), id.into()),
             profile: "sample".into(),
             model: Some("sample".into()),
+            backups: vec![],
             official: Some(true),
         };
         let usage = super::super::usage::Usage {

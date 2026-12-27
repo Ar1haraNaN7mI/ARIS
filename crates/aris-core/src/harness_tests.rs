@@ -76,6 +76,10 @@ async fn fixture_with_learning(
                 let (reply, receive) = oneshot::channel();
                 requests.send(Request { body, reply }).await.unwrap();
                 if let Ok(text) = receive.await {
+                    if text == "LOCAL_KEI_THROTTLED" {
+                        let _ = socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
                     let payload = text.strip_prefix("LOCAL_TOOL_FIXTURE:").map(str::to_owned).unwrap_or_else(||
                         json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}]}).to_string());
                     let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload).as_bytes()).await;
@@ -189,6 +193,107 @@ fn file_tools(runtime: &Runtime) {
     })
     .unwrap();
     crate::register_builtin_tools(&runtime.tools, Arc::new(aris_fs::FsService::new(guard)));
+}
+
+#[tokio::test]
+async fn kei_failover_continues_one_worker_after_a_write_without_repeating_the_tool() {
+    let (fixture, mut rx, server) = fixture().await;
+    let rt = &fixture.runtime;
+    rt.settings.write().approval = crate::ApprovalPolicy::Never;
+    file_tools(rt);
+    let mut config = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+    let mut backup = config.profile("native").unwrap();
+    backup.id = "standby".into();
+    backup.model = "standby-writer".into();
+    backup.max_tokens = Some(1_500_000);
+    backup.instructions = "Should never replace the original role".into();
+    config.profiles.push(backup);
+    config
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == "native")
+        .unwrap()
+        .fallback_profile_ids = vec!["standby".into()];
+    crate::save_kei_config(&rt.outer_home, &config).unwrap();
+    let team = start_short_admin_dispatch(rt, vec![worker("research", &[])]);
+    let first = request(&mut rx).await;
+    assert_eq!(first.body["model"], "local-subagent-fixture");
+    worker_tool_reply(
+        first,
+        "write-once",
+        "write_file",
+        json!({"path":"result.md","content":"Written exactly once"}),
+    );
+    let primary = request(&mut rx).await;
+    assert_eq!(primary.body["model"], "local-subagent-fixture");
+    assert!(primary.body["messages"].to_string().contains("write-once"));
+    primary.reply.send("LOCAL_KEI_THROTTLED".into()).unwrap();
+    let fallback = request(&mut rx).await;
+    assert_eq!(fallback.body["model"], "standby-writer");
+    assert_eq!(fallback.body["messages"], primary.body["messages"]);
+    assert_eq!(fallback.body["tools"], primary.body["tools"]);
+    assert!(
+        fallback.body["max_tokens"].as_u64().unwrap()
+            <= u64::from(team.execution_budget.as_ref().unwrap().max_tokens_per_step)
+    );
+    fallback
+        .reply
+        .send("Report saved in result.md.".into())
+        .unwrap();
+    let end = settled(rt, &team.id).await;
+    assert_eq!(end.status, "completed");
+    assert_eq!(end.agents[0].profile_id, "native");
+    assert_eq!(
+        end.events
+            .iter()
+            .filter(|e| e.kind == "agent_started")
+            .count(),
+        1
+    );
+    assert_eq!(
+        end.events
+            .iter()
+            .filter(|e| e.kind == "tool_finished")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(rt.workspace_root.join("result.md")).unwrap(),
+        "Written exactly once"
+    );
+    let session = rt.sessions.get_or_load(&end.agents[0].session_id).unwrap();
+    let session = session.read();
+    let receipts: Vec<_> = session
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            crate::SessionEvent::ModelReceipt {
+                receipt, turn_id, ..
+            } if receipt.stage == "worker" => Some((turn_id, receipt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(receipts.len(), 3);
+    assert_eq!(receipts[0].0, receipts[2].0);
+    assert_eq!(receipts[1].1.transport.http_status, Some(429));
+    assert_eq!(
+        receipts[1].1.transport.call_id,
+        receipts[2].1.transport.call_id
+    );
+    assert_eq!(
+        receipts[2].1.transport.route,
+        aris_llm::AttemptRoute::Fallback
+    );
+    assert_eq!(
+        receipts[2].1.transport.assigned_model.as_deref(),
+        Some("local-subagent-fixture")
+    );
+    assert_eq!(
+        receipts[2].1.usage.requested_model.as_deref(),
+        Some("standby-writer")
+    );
+    assert!(rx.try_recv().is_err());
+    server.abort();
 }
 
 #[tokio::test]

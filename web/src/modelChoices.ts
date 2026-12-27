@@ -40,3 +40,19 @@ export function modelChoices(profiles: ModelProfile[], selected?: string) {
   }
   return profiles.filter(p => !hidden.has(p.id));
 }
+
+type Choice = Pick<ModelProfile, "id" | "name" | "model" | "fallback_profile_ids">;
+
+// A shortcut and its import can have the same name but different routes.
+// Leave the actual profile name and the ID submitted to the worker intact.
+export function modelRouteLabel(profile: Choice, profiles: ModelProfile[]) {
+  const ids = profile.fallback_profile_ids ?? [];
+  const name = profile.name.trim() || profile.id;
+  if (!ids.length) return { name, suffix: "", title: profile.model, count: 0 };
+  const order = ids.map(id => {
+    const backup = profiles.find(p => p.id === id);
+    return backup?.model || backup?.name.trim() || id;
+  }).join(" → ");
+  const suffix = " · 备用 " + order;
+  return { name, suffix, title: (profile.model || name) + " (" + profile.id + ")" + suffix, count: ids.length };
+}

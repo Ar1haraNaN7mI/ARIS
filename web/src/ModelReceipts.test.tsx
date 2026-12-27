@@ -61,12 +61,39 @@ it("keeps one receipt per physical request in log order, including compacted and
   expect(groups.get("t")![0]).toBe(first);
   expect(groups.get("t")![1]).toBe(retry);
   expect(receiptSummary(groups.get("t")!)).toEqual({
-    total: 3, elapsedMs: 1099, mismatched: 2, unknown: 1, failed: 1, truncated: 0, cancelled: 0,
+    total: 3, elapsedMs: 1099, mismatched: 2, unknown: 1, failed: 1, truncated: 0, cancelled: 0, fallbacks: 1,
   });
   expect(receiptSummary([next, attempt("cancelled", { status: "cancelled" }), attempt("truncated", { status: "truncated" })]))
     .toMatchObject({ total: 3, failed: 1, cancelled: 1, truncated: 1 });
   expect(sessionTimeline([first, begin, next, end]).filter(item => item.kind === "receipts")).toHaveLength(2);
 });
+
+it("attributes each switch to the preceding attempt in the same call and keeps the reason when filtering", async () => {
+  const limited = attempt("limited", { status: "failed", http_status: 429 });
+  const other = attempt("other", { call_id: "other", status: "failed", http_status: 500 });
+  const timeout = attempt("slow", { route: "fallback", attempt: 2, status: "timeout", http_status: null,
+    usage: { model: "b", protocol: "responses", requested_model: "b" } });
+  const success = attempt("reply", { route: "fallback", attempt: 3,
+    usage: { model: "c", protocol: "chat_completions", requested_model: "c", reported_model: "c" } });
+  const gap = attempt("missing", { route: "fallback", attempt: 5 });
+  render(<ModelReceipts events={[limited, other, timeout, success, gap]} expanded />);
+  expect(screen.getByText("3 次切换备用")).toBeTruthy();
+  fireEvent.change(await screen.findByLabelText("筛选模型回执"), { target: { value: "fallback" } });
+  expect(screen.getByText("3 / 5")).toBeTruthy();
+  expect(screen.getByText("切换备用 · gpt-a → b")).toBeTruthy();
+  expect(screen.getByText("HTTP 429 · 请求限流")).toBeTruthy();
+  expect(screen.getByText("切换备用 · b → c")).toBeTruthy();
+  expect(screen.getByText("请求超时")).toBeTruthy();
+  expect(screen.getByText("上次尝试未记录")).toBeTruthy();
+  expect(screen.queryByText(/HTTP 500/)).toBeNull();
+});
+
+it.each([[503, "HTTP 503 · 服务异常"], [408, "HTTP 408 · 请求超时"], [null, "首包前连接失败"]] as const)(
+  "shows the preceding failure for HTTP %s", async (code, label) => {
+    render(<ModelReceipts events={[attempt("prev", { status: "failed", http_status: code }),
+      attempt("next", { route: "fallback", attempt: 2 })]} expanded />);
+    expect(await screen.findByText(label)).toBeTruthy();
+  });
 
 it("does not infer a gateway model from an effective name or a changed profile", async () => {
   render(<ModelReceipts events={[first]} expanded />);

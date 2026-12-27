@@ -81,7 +81,7 @@ struct PlannedAgent {
 }
 
 pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
-    let request: PlanRequest =
+    let mut request: PlanRequest =
         serde_json::from_value(params.clone()).context("teams/plan expects {goal, profile_id?}")?;
     ensure!(!request.goal.trim().is_empty(), "goal is required");
     ensure!(
@@ -98,9 +98,10 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     let defaults = runtime.llm.config();
     // An explicitly selected profile must fail with its own actionable configuration error.
     if let Some(id) = &request.profile_id {
-        gateway
-            .profile(id)?
-            .resolve(&gateway, &defaults, &runtime.outer_home)?;
+        let profile = gateway.profile(id)?;
+        profile.resolve(&gateway, &defaults, &runtime.outer_home)?;
+        // Resolve aliases before selecting a route and pinning worker profiles.
+        request.profile_id = Some(profile.id);
     }
     let resolved: Vec<_> = gateway
         .profiles
@@ -747,6 +748,7 @@ fn admin_selection<'a>(
     current: &LlmConfig,
 ) -> Result<&'a (CatalogProfile, LlmConfig)> {
     if let Some(id) = fixed {
+        let id = crate::kei_failover::canonical(id);
         return catalog
             .iter()
             .find(|(p, _)| p.id == id)
@@ -765,16 +767,14 @@ fn admin_selection<'a>(
         .context("Import a KEI model and key before asking the admin")
 }
 
-/// Effort is gateway/model capability, not something inferable from a brand.
-/// Only an operator's explicit, protocol-shaped setting is sent. In particular
-/// 'ultra' is never silently injected into a profile that has not configured it.
 pub(crate) fn optimizer_config(runtime: &Runtime) -> Result<LlmConfig> {
     let catalog = configured_catalog(runtime)?;
-    let (_, mut config) = admin_selection(&catalog, None, &runtime.llm.config())?.clone();
-    config.fallbacks.clear();
-    Ok(config)
+    Ok(admin_selection(&catalog, None, &runtime.llm.config())?
+        .1
+        .clone())
 }
 
+/// Only an operator's explicit, protocol-shaped effort setting is sent.
 fn configured_effort(config: &LlmConfig) -> Option<String> {
     let extra = config.extra_body.as_ref()?;
     match config.protocol {
@@ -812,10 +812,9 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             .as_ref()
             .and_then(|t| t.admin.as_ref().map(|a| a.profile_id.as_str()))
     });
-    let (profile, mut config) = admin_selection(&catalog, fixed, &runtime.llm.config())?.clone();
-    // No implicit retry to another model: one incoming message is one routing
-    // request, with exact configured identity and its own bound credential.
-    config.fallbacks.clear();
+    // The resolved profile contains only its explicitly ordered KEI backups.
+    // Keep the assigned identity stable while attempt receipts track each route.
+    let (profile, config) = admin_selection(&catalog, fixed, &runtime.llm.config())?.clone();
     let existing = previous.is_some();
     let team = match previous {
         Some(team) => team,
@@ -2910,6 +2909,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_failover_keeps_assignment_and_records_the_actual_backup_route() {
+        let root = TestRoot::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rt = test_runtime(
+            &root,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        );
+        let mut gateway = rt.config.kei.clone();
+        let mut backup = gateway.profiles[0].clone();
+        backup.id = "backup".into();
+        backup.model = "backup-model".into();
+        gateway.profiles[0].fallback_profile_ids = vec![backup.id.clone()];
+        gateway.profiles.push(backup);
+        aris_core::kei::save_kei_config(&rt.outer_home, &gateway).unwrap();
+        let team = admin(rt.clone(), &json!({"message":"你好","profile_id":"writer"})).unwrap();
+        let (mut first, main) = pending_admin_request(&listener).await;
+        assert_eq!(main["model"], "exact-writer-model");
+        first
+            .write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        drop(first);
+        let (mut second, fallback) = pending_admin_request(&listener).await;
+        assert_eq!(fallback["model"], "backup-model");
+        reply_fixture(
+            &mut second,
+            chat_body(r#"{"mode":"answer","response":"你好。"}"#, "stop"),
+        )
+        .await;
+        drop(listener);
+        let finished = settled(&rt, &team.id).await;
+        let controller = finished.admin.unwrap();
+        assert_eq!(controller.phase, "answered");
+        assert_eq!(controller.profile_id, "writer");
+        let chat = rt.sessions.get_or_load(&controller.session_id).unwrap();
+        let chat = chat.read();
+        let receipts: Vec<_> = chat
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::ModelReceipt { receipt, .. } if receipt.stage == "admin" => {
+                    Some(receipt)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].transport.call_id, receipts[1].transport.call_id);
+        assert_eq!(
+            receipts[1].transport.route,
+            aris_llm::AttemptRoute::Fallback
+        );
+        assert_eq!(
+            receipts[1].transport.assigned_model.as_deref(),
+            Some("exact-writer-model")
+        );
+        assert_eq!(
+            receipts[1].usage.requested_model.as_deref(),
+            Some("backup-model")
+        );
+    }
+
+    #[tokio::test]
     async fn admin_direct_answer_uses_one_request_and_continues_same_session() {
         let root = TestRoot::new();
         let (url, server) = sequence_server(vec![
@@ -3944,6 +4008,14 @@ mod tests {
             "writer"
         );
         assert!(admin_selection(&values, Some("invented"), &values[0].1).is_err());
+        values[0].0.id = "gpt".into();
+        assert_eq!(
+            admin_selection(&values, Some("codex"), &values[1].1)
+                .unwrap()
+                .0
+                .id,
+            "gpt"
+        );
         assert_eq!(configured_effort(&values[1].1), None);
         values[1].1.extra_body = Some(json!({"reasoning":{"effort":"ultra"}}));
         assert_eq!(configured_effort(&values[1].1), None); // wrong protocol is not claimed as applied

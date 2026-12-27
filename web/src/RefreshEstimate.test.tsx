@@ -36,6 +36,18 @@ const memory = { memory_id: "style", latest_updated_at: "2026-12-01T01:00:00.000
 const toggle = () => fireEvent.click(screen.getByRole("button", { name: "预估用量与费用" }));
 const bill = "用 KEI Key 核对上次用量";
 
+it("identifies the ordered backup path included in a role's public upper price", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({
+    ...report, teams: [{ ...team, lanes: [{ ...editor, fallback_models: ["backup-b", "backup-a"] }, proof] }],
+  });
+  render(<RefreshEstimate {...props} />);
+  toggle();
+  fireEvent.click(await screen.findByText("2 个备用"));
+  expect(screen.getByText("备用顺序 · backup-b → backup-a")).toBeTruthy();
+  expect(screen.getByText(/预估上界已计入备用路径/)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("separates public pricing from optional matched spend, including partial and missing coverage", async () => {
   const billed = { ...totals, matched_attempts: 3, billed_roles: 1, billed_usd: 0.000006 };
   vi.mocked(rpc).mockResolvedValueOnce(report).mockResolvedValueOnce({

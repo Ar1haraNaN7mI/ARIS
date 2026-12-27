@@ -471,12 +471,7 @@ fn preview_for(
             .map(|config| {
                 let planned = admin_workers(team)
                     .filter(|a| impact.waves.iter().any(|wave| wave.contains(&a.id)))
-                    .map(|a| {
-                        config
-                            .profile(&a.profile_id)
-                            .ok()
-                            .map(|profile| (profile.effective_model(), profile))
-                    })
+                    .map(|a| config.route_snapshot(&a.profile_id).ok())
                     .collect::<Vec<_>>();
                 (config.resolved_base_url(), config.api_key_env, planned)
             })

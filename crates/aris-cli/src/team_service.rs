@@ -8,9 +8,30 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 
-// An import, an editor save and a credential rotation share the same local
-// configuration file. Serialize the read/compare/write step, never HTTP.
-pub(crate) static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+// CLI invocations and the app can run in separate processes. Lock a stable
+// sidecar because publication replaces kei.json. Never hold this over HTTP.
+pub(crate) struct KeiWrite {
+    _file: std::fs::File,
+    _local: parking_lot::MutexGuard<'static, ()>,
+}
+
+pub(crate) fn lock_kei_write(runtime: &Runtime) -> Result<KeiWrite> {
+    let local = KEI_WRITE.lock();
+    std::fs::create_dir_all(&runtime.outer_home)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(runtime.outer_home.join(".kei-settings.lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(KeiWrite {
+        _file: file,
+        _local: local,
+    })
+}
 
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
     value
@@ -208,8 +229,8 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             json!({"accepted":true,"team":runtime.teams.start(runtime.clone(),id)?})
         }
         "kei/config" => kei_status(&runtime)?,
-        "kei/update" | "kei/credential" => {
-            let _guard = KEI_WRITE.lock();
+        "kei/update" | "kei/credential" | "kei/failover" => {
+            let _guard = lock_kei_write(&runtime)?;
             let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             if let Some(revision) = params.get("revision") {
                 anyhow::ensure!(
@@ -220,6 +241,13 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             if method == "kei/credential" {
                 config.api_key_env = new_credential_name();
                 publish_kei(&runtime, &config, Some(string(params, "api_key")?))?;
+            } else if method == "kei/failover" {
+                let id = string(params, "profile_id")?;
+                let ids = serde_json::from_value(params["fallback_profile_ids"].clone())
+                    .context("请传入有序的备用档案 ID 列表，清空时使用空数组")?;
+                if crate::kei_failover::replace(&mut config, id, ids)? {
+                    publish_kei(&runtime, &config, None)?;
+                }
             } else {
                 if let Some(url) = params.get("base_url") {
                     config.base_url = url
@@ -245,6 +273,11 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                             }
                             if raw.get("instructions").is_none() {
                                 p.instructions = old.instructions.clone();
+                            }
+                            // Older settings forms omit this property. Only
+                            // an explicit [] removes an existing backup list.
+                            if raw.get("fallback_profile_ids").is_none() {
+                                p.fallback_profile_ids.clone_from(&old.fallback_profile_ids);
                             }
                         }
                     }
@@ -298,7 +331,7 @@ pub(crate) fn new_credential_name() -> String {
     )
 }
 
-// Called with KEI_WRITE held. Stage each new credential under a fresh name,
+// Called with KeiWrite held. Stage each new credential under a fresh name,
 // then publish a single atomic document. Existing references remain usable.
 pub(crate) fn publish_kei(runtime: &Runtime, config: &KeiConfig, key: Option<&str>) -> Result<()> {
     config.validate()?;
@@ -330,6 +363,8 @@ fn public_profiles(config: &KeiConfig) -> Result<Value> {
         for row in rows.iter_mut().filter_map(Value::as_object_mut) {
             row.remove("extra_body");
             row.remove("instructions");
+            row.entry("fallback_profile_ids")
+                .or_insert_with(|| json!([]));
         }
     }
     Ok(profiles)

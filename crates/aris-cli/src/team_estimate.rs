@@ -121,6 +121,12 @@ fn render(report: &Report) -> String {
                 lane.agent_id,
                 range(lane.low_usd, lane.high_usd)
             ));
+            if !lane.fallback_models.is_empty() {
+                lines.push(format!(
+                    "    备用顺序  {}",
+                    lane.fallback_models.join(" → ")
+                ));
+            }
             lines.push(format!(
                 "    上次 {} 次调用 · {} 次请求 · 输入 {} · 输出 {} · 缓存读取 {}",
                 lane.calls,

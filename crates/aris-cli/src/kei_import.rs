@@ -309,10 +309,18 @@ fn upsert_profile(
         format!("{base_url}|{}", model.id).as_bytes(),
     ));
     let family = model.family.id();
-    let stable_id = format!("kei-{family}-{}", &hash[..16]);
+    let base_id = format!("kei-{family}-{}", &hash[..16]);
     let same_model = |p: &ModelProfileConfig| {
         p.family == model.family && p.model == model.id && p.base_url.as_deref() == Some(base_url)
     };
+    // A user may have repurposed a generated ID. Rebinding that ID would
+    // silently change both its own backups and any routes pointing at it.
+    let mut stable_id = base_id.clone();
+    let mut suffix = 1;
+    while profiles.iter().any(|p| p.id == stable_id && !same_model(p)) {
+        suffix += 1;
+        stable_id = format!("{base_id}-{suffix}");
+    }
     // The shortcut belongs to the previous import only while it still points
     // at the very same model, endpoint and automatically generated credential.
     let old_key = profiles
@@ -368,7 +376,7 @@ fn save_bundle(runtime: &Runtime, pending: &Pending, bundle: ImportBundle) -> Re
             && bundle.api_key.len() <= 4096,
         "Invalid imported API key"
     );
-    let _guard = crate::team_service::KEI_WRITE.lock();
+    let _guard = crate::team_service::lock_kei_write(runtime)?;
     let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
     config.base_url = bundle.base_url.clone();
     let credential_name = crate::team_service::new_credential_name();
@@ -570,6 +578,11 @@ mod tests {
         assert_eq!(active_turn.model, "offline-model");
         assert_eq!(active_turn.protocol, aris_llm::LlmProtocol::Responses);
         let mut config = load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+        let mut backup = ModelProfileConfig::new(ModelFamily::Gpt, "backup-model");
+        backup.id = "backup".into();
+        backup.base_url = Some(config.base_url.clone());
+        backup.vision = true;
+        config.profiles.push(backup);
         for p in config
             .profiles
             .iter_mut()
@@ -579,6 +592,7 @@ mod tests {
             p.temperature = Some(if p.id == "gpt" { 0.2 } else { 0.8 });
             p.extra_body = Some(json!({"tag":p.id}));
             p.instructions = "报告要求".into();
+            p.fallback_profile_ids = vec!["backup".into()];
             p.max_tokens = Some(8192);
             p.thinking = Some(true);
         }
@@ -626,6 +640,107 @@ mod tests {
         crate::team_service::dispatch(rt.clone(), method, &params)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn failover_order_survives_legacy_edits_and_rejects_stale_or_invalid_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = project(&root, "routes", None);
+        kei(&rt, "kei/credential", json!({"api_key":"fixture-only-key"}))
+            .await
+            .unwrap();
+        let initial = kei(&rt,"kei/update",json!({"profiles":[
+            {"id":"gpt","family":"gpt","model":"main","instructions":"private-note","extra_body":{"tag":"private-field"}},
+            {"id":"a","family":"gpt","model":"first"},
+            {"id":"b","family":"gpt","model":"second"},
+            {"id":"unbound","family":"gpt","model":"unbound","api_key_env":"ARIS_KEY_UNAVAILABLE_TEST_ONLY"}
+        ]})).await.unwrap();
+        let edited = kei(&rt,"kei/failover",json!({
+            "profile_id":"codex","revision":initial["revision"],"fallback_profile_ids":["b","unbound","a"]
+        })).await.unwrap();
+        assert_ne!(initial["revision"], edited["revision"]);
+        assert_eq!(
+            edited["profiles"][0]["fallback_profile_ids"],
+            json!(["b", "unbound", "a"])
+        );
+        assert_eq!(edited["profile_status"]["unbound"]["state"], "missing_key");
+        for secret in ["fixture-only-key", "private-note", "private-field"] {
+            assert!(!edited.to_string().contains(secret));
+        }
+        let config = crate::team_planner::optimizer_config(&rt).unwrap();
+        assert_eq!(config.model, "main");
+        assert_eq!(
+            config
+                .fallbacks
+                .iter()
+                .map(|ep| ep.model.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        for params in [
+            json!({"profile_id":"gpt","revision":initial["revision"],"fallback_profile_ids":[]}),
+            json!({"profile_id":"gpt","fallback_profile_ids":["gpt"]}),
+            json!({"profile_id":"gpt","fallback_profile_ids":["a","a"]}),
+            json!({"profile_id":"gpt","fallback_profile_ids":["missing"]}),
+            json!({"profile_id":"gpt","fallback_profile_ids":null}),
+            json!({"profile_id":"gpt"}),
+        ] {
+            assert!(kei(&rt, "kei/failover", params).await.is_err());
+        }
+        assert_eq!(
+            kei(&rt, "kei/config", json!({})).await.unwrap()["revision"],
+            edited["revision"]
+        );
+        let mut legacy = edited["profiles"].clone();
+        legacy[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("fallback_profile_ids");
+        legacy[0]["name"] = json!("主模型");
+        let saved = kei(
+            &rt,
+            "kei/update",
+            json!({"revision":edited["revision"],"profiles":legacy}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            saved["profiles"][0]["fallback_profile_ids"],
+            json!(["b", "unbound", "a"])
+        );
+        let reordered = kei(
+            &rt,
+            "kei/failover",
+            json!({
+                "profile_id":"gpt","revision":saved["revision"],"fallback_profile_ids":["a","b"]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reordered["profiles"][0]["fallback_profile_ids"],
+            json!(["a", "b"])
+        );
+        let mut current = reordered["profiles"].clone();
+        current[0]["fallback_profile_ids"] = json!([]);
+        let cleared = kei(
+            &rt,
+            "kei/update",
+            json!({"revision":reordered["revision"],"profiles":current}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared["profiles"][0]["fallback_profile_ids"], json!([]));
+        assert!(crate::team_planner::optimizer_config(&rt)
+            .unwrap()
+            .fallbacks
+            .is_empty());
+        let config = load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+        assert_eq!(config.profiles[0].instructions, "private-note");
+        assert_eq!(
+            config.profiles[0].extra_body.as_ref().unwrap()["tag"],
+            "private-field"
+        );
     }
 
     #[tokio::test]
@@ -935,6 +1050,35 @@ mod tests {
             assert_eq!(rt.llm.config().model, "local-model");
         }
         assert_eq!(c.llm.config().api_key, "independent-key");
+    }
+
+    #[test]
+    fn reimport_keeps_a_repurposed_id_and_allocates_an_independent_clean_route() {
+        let mut profiles = vec![];
+        let add = |profiles: &mut Vec<ModelProfileConfig>| {
+            upsert_profile(
+                profiles,
+                ImportedModel {
+                    id: "original".into(),
+                    family: ModelFamily::Gpt,
+                    protocol: aris_llm::LlmProtocol::Responses,
+                    vision: false,
+                },
+                "https://import.invalid/v1",
+                "ARIS_KEY_00000000000000000000000000000001",
+            )
+        };
+        add(&mut profiles);
+        profiles[0].model = "changed".into();
+        profiles[0].fallback_profile_ids = vec!["other".into()];
+        let custom = json!(profiles[0]);
+        add(&mut profiles);
+        add(&mut profiles);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(json!(profiles[0]), custom);
+        assert_ne!(profiles[0].id, profiles[1].id);
+        assert_eq!(profiles[1].model, "original");
+        assert!(profiles[1].fallback_profile_ids.is_empty());
     }
 
     #[test]

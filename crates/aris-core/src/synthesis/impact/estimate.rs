@@ -72,6 +72,8 @@ pub struct Lane {
     pub session_id: String,
     pub name: String,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fallback_models: Vec<String>,
     pub previous_model: Option<String>,
     pub turn_id: String,
     pub model_changed: bool,
@@ -154,6 +156,8 @@ struct Role {
     session_turn: (String, String),
     profile: String,
     model: Option<String>,
+    // (configured profile, upstream model). Only the model goes on the wire.
+    backups: Vec<(String, String)>,
     official: Option<bool>,
 }
 
@@ -177,8 +181,14 @@ fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result
             .find(|l| &l.agent_id == id && l.session_id == agent.session_id)
             .and_then(|l| l.published_turn.clone())
             .context("缺少可核对的交付轮次")?;
+        let mut backups = Vec::new();
         let selected = config.and_then(|kei| {
             let p = kei.profile(&agent.profile_id).ok()?;
+            backups = p
+                .direct_backups(kei)
+                .into_iter()
+                .map(|p| (p.id.clone(), p.effective_model()))
+                .collect();
             Some((
                 p.effective_model(),
                 gateway::official(&p.effective_url(kei)),
@@ -191,6 +201,7 @@ fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result
             session_turn: (agent.session_id.clone(), turn),
             profile: agent.profile_id.clone(),
             model: model.filter(|m| !m.is_empty()),
+            backups,
             official,
         });
     }
@@ -359,17 +370,32 @@ fn prepare(
             lookup.add(&prior.request_ids, None);
             continue;
         }
-        let key = credentials.entry(&role.profile).or_insert_with(|| {
-            let kei = config.as_ref()?;
-            let current = kei
-                .profile(&role.profile)
-                .ok()?
-                .resolve(kei, &rt.llm.config(), &rt.outer_home)
-                .ok()?;
-            (gateway::official(&current.base_url) && role.model.as_ref() == Some(&current.model))
-                .then_some(current.api_key)
-        });
-        lookup.add(&prior.request_ids, key.clone());
+        for id in &prior.request_ids {
+            let route = match prior.backup_requests.get(id) {
+                Some(model) => role
+                    .backups
+                    .iter()
+                    .find(|(_, name)| name == model)
+                    .map(|(profile, name)| (profile, name)),
+                None => role.model.as_ref().map(|model| (&role.profile, model)),
+            };
+            let key = route.and_then(|(profile, model)| {
+                credentials
+                    .entry((profile, model))
+                    .or_insert_with(|| {
+                        let kei = config.as_ref()?;
+                        let current = kei
+                            .profile(profile)
+                            .ok()?
+                            .resolve_single(kei, &rt.llm.config(), &rt.outer_home)
+                            .ok()?;
+                        (gateway::official(&current.base_url) && &current.model == model)
+                            .then_some(current.api_key)
+                    })
+                    .clone()
+            });
+            lookup.add(std::slice::from_ref(id), key);
+        }
     }
     for prior in history.values_mut() {
         prior.request_ids.retain(|id| lookup.unique(id));
@@ -378,10 +404,13 @@ fn prepare(
 }
 
 fn lane(role: Role, prior: usage::Usage, rates: &gateway::Rates, billing: bool) -> Lane {
+    let fallback_models: Vec<_> = role.backups.into_iter().map(|(_, model)| model).collect();
     let (pricing, low_usd, high_usd) = match (role.official, &role.model, &rates.catalog) {
         _ if prior.attempts == 0 => ("no_receipts", None, None),
         (Some(false), _, _) => ("not_kei", None, None),
-        (Some(true), Some(model), Some(catalog)) => catalog.quote(model, &prior),
+        (Some(true), Some(model), Some(catalog)) => {
+            catalog.quote_routes(model, &fallback_models, &prior)
+        }
         (_, None, _) => ("unknown_model", None, None),
         _ => ("unavailable", None, None),
     };
@@ -401,6 +430,7 @@ fn lane(role: Role, prior: usage::Usage, rates: &gateway::Rates, billing: bool) 
         name: role.name,
         model_changed: matches!((&role.model,&prior.previous_model),(Some(a),Some(b)) if a!=b),
         model: role.model,
+        fallback_models,
         previous_model: prior.previous_model,
         calls: prior.calls,
         attempts: prior.attempts,

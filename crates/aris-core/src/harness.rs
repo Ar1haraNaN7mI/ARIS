@@ -2285,7 +2285,9 @@ impl TeamStore {
         let outcome: Result<()> = async {
             let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             let profile = kei.profile(&agent.profile_id)?;
-            let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?.with_cowork_only(cowork_only);
+            let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?
+                .with_cowork_only(cowork_only)
+                .with_dispatch_progress(progress.clone());
             if let Some(budget) = &team.execution_budget {
                 runner = runner.with_execution_limits(
                     budget.max_steps_per_agent,

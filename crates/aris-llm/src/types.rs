@@ -208,7 +208,7 @@ impl FromStr for LlmBackend {
 /// unavailable before streaming starts.  Keeping this as data in `LlmConfig`
 /// lets a local setup fail over from (for example) Ollama to llama.cpp without
 /// coupling the agent loop to a particular serving framework.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LlmEndpoint {
     pub base_url: String,
     /// A full API path can also select the wire protocol. A bare base URL
@@ -228,6 +228,30 @@ pub struct LlmEndpoint {
     pub api_key_env: Option<String>,
     #[serde(default)]
     pub extra_body: Option<Value>,
+    /// Runtime-only, explicitly resolved profile. Generic TOML endpoints
+    /// continue to use the legacy overlay and credential inheritance rules.
+    #[serde(skip)]
+    pub(crate) kei_profile: Option<KeiProfile>,
+}
+
+#[derive(Clone)]
+pub(crate) struct KeiProfile {
+    family: Option<crate::ModelFamily>,
+    thinking: bool,
+    max_tokens: u32,
+    temperature: f32,
+    extra_body: Option<Value>,
+}
+
+impl std::fmt::Debug for LlmEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmEndpoint")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("backend", &self.backend)
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LlmEndpoint {
@@ -243,7 +267,49 @@ impl LlmEndpoint {
             api_key: None,
             api_key_env: None,
             extra_body: None,
+            kei_profile: None,
         }
+    }
+
+    /// Accept a fully resolved KEI profile. Only this one hop is retained,
+    /// even if the caller itself resolved a profile with more fallbacks.
+    pub fn from_kei_profile(config: LlmConfig) -> Self {
+        Self {
+            base_url: config.base_url,
+            model: Some(config.model),
+            backend: Some(LlmBackend::Kei),
+            protocol: (!config.auto_protocol).then_some(config.protocol),
+            api_key: Some(config.api_key),
+            api_key_env: None,
+            extra_body: None,
+            kei_profile: Some(KeiProfile {
+                family: config.model_family,
+                thinking: config.thinking,
+                max_tokens: config.max_tokens,
+                temperature: config.temperature,
+                extra_body: config.extra_body,
+            }),
+        }
+    }
+
+    pub(crate) fn resolved_kei(&self) -> Option<LlmConfig> {
+        let profile = self.kei_profile.as_ref()?;
+        Some(
+            LlmConfig {
+                base_url: self.base_url.clone(),
+                model: self.model.clone().unwrap_or_default(),
+                backend: LlmBackend::Kei,
+                api_key: self.api_key.clone().unwrap_or_default(),
+                model_family: profile.family,
+                thinking: profile.thinking,
+                max_tokens: profile.max_tokens,
+                temperature: profile.temperature,
+                extra_body: profile.extra_body.clone(),
+                fallbacks: vec![],
+                ..Default::default()
+            }
+            .with_protocol(self.protocol),
+        )
     }
 }
 
@@ -294,6 +360,25 @@ impl Default for LlmConfig {
             extra_body: None,
             fallbacks: Vec::new(),
         }
+    }
+}
+
+impl LlmConfig {
+    /// An execution budget applies to every route, even though each resolved
+    /// KEI profile has its own independent generation settings.
+    pub fn cap_output_tokens(&mut self, limit: u32) {
+        self.max_tokens = self.max_tokens.min(limit).max(1);
+        for profile in self
+            .fallbacks
+            .iter_mut()
+            .filter_map(|r| r.kei_profile.as_mut())
+        {
+            profile.max_tokens = profile.max_tokens.min(limit).max(1);
+        }
+    }
+
+    pub(crate) fn clear_kei_profiles(&mut self) {
+        self.fallbacks.retain(|r| r.kei_profile.is_none());
     }
 }
 

@@ -107,7 +107,7 @@ pub(crate) async fn propose(runtime: &Runtime, params: &Value) -> Result<Value> 
         prediction: selected.prediction,
         alternative: selected.alternative,
         evaluation: selected.evaluation,
-        model,
+        model: output.usage.requested_model.unwrap_or(model),
         previous: history.first().map(|e| e.id.clone()),
     };
     runtime.learn.save_proposal(proposal.clone())?;

@@ -7,7 +7,7 @@ import { adminAgent, workerAgents } from "./teamConversationModel";
 import { tunnelMessageLabel } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { messageAction } from "./collaborationActions";
-import { modelChoices } from "./modelChoices";
+import { modelChoices, modelRouteLabel } from "./modelChoices";
 
 export const modelColors: Record<ModelFamily, string> = { gpt: "#169785", gemini: "#7182d7", grok: "#516a7a", deepseek: "#4c89d8", glm: "#8b71bc", kimi: "#b38a32" };
 export function ModelGlyph({ family, className = "" }: { family?: ModelFamily; className?: string }) {
@@ -73,7 +73,11 @@ export function ModelReel({ profiles, selected, onSelect, allowAuto = false, una
   profiles: ModelProfile[]; selected?: string; onSelect: (id: string) => void; allowAuto?: boolean; unavailable?: string;
 }) {
   const choices = modelChoices(profiles, selected);
-  const options = allowAuto && choices.length ? [{ id: "", name: "自动分配", model: "", family: undefined }, ...choices] : choices;
+  const options = (allowAuto && choices.length ? [{ id: "", name: "自动分配", model: "", family: undefined }, ...choices] : choices)
+    .map(p => ({ ...p, label: modelRouteLabel(p, profiles) }));
+  const entries = options.map(p => <option key={p.id} value={p.id}>
+    {p.label.name}{p.model ? " · " + p.model : ""}{p.label.suffix}
+  </option>);
   const value = selected || "";
   if (unavailable && value && choices.length) {
     // A vanished selection should not appear to have switched credentials.
@@ -83,10 +87,30 @@ export function ModelReel({ profiles, selected, onSelect, allowAuto = false, una
       <span className="lp-reel-problem" title={label}>{unavailable} ⌄</span>
       <select className="lp-reel-select" aria-label="当前模型" title={label} value={value} onChange={event => onSelect(event.target.value)}>
         <option value={value} disabled>{label}</option>
-        {options.map(p => <option key={p.id} value={p.id}>{p.name}{p.model ? " · " + p.model : ""}</option>)}
+        {entries}
       </select>
     </div>;
   }
   const index = Math.max(0, options.findIndex((profile) => profile.id === value));
-  return <div className="lp-model-reel" aria-label="选择模型"><div className="lp-reel-mask"><div className="lp-reel-track" style={{ transform: `translateX(${150 - 58 - index * 116}px)` }}>{options.map((profile, i) => <button key={profile.id} style={{ left: i * 116, opacity: Math.max(.2, 1 - Math.abs(i - index) * .38) }} className={profile.id === value ? "active" : ""} aria-pressed={profile.id === value} title={profile.model || "根据任务自动选择已连接模型"} onClick={() => onSelect(profile.id)}>{profile.id ? <ModelGlyph family={profile.family} /> : <span aria-hidden="true">⇄</span>}<span>{profile.name}</span></button>)}</div></div><div className="lp-reel-lens" />{profiles.length > 0 && <select className="lp-reel-select" aria-label="当前模型" title="切换模型" value={value} onChange={(event) => onSelect(event.target.value)}>{options.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}{profile.model ? ` · ${profile.model}` : ""}</option>)}</select>}{!profiles.length && <button className="lp-reel-empty" onClick={() => onSelect("")}>连接模型</button>}</div>;
+  const active = options[index]?.label;
+  return <div className="lp-model-reel" aria-label="选择模型">
+    <div className="lp-reel-mask">
+      <div className="lp-reel-track" style={{ transform: `translateX(${150 - 58 - index * 116}px)` }}>
+        {options.map((profile, i) => <button key={profile.id}
+          style={{ left: i * 116, opacity: Math.max(.2, 1 - Math.abs(i - index) * .38) }}
+          className={profile.id === value ? "active" : ""} aria-pressed={profile.id === value}
+          title={profile.label.title || "根据任务自动选择已连接模型"} onClick={() => onSelect(profile.id)}>
+          {profile.id ? <ModelGlyph family={profile.family} /> : <span aria-hidden="true">⇄</span>}
+          <span>{profile.label.name}</span>
+          {!!profile.label.count && <small className="lp-reel-backups">备 {profile.label.count}</small>}
+        </button>)}
+      </div>
+    </div>
+    <div className="lp-reel-lens" />
+    {profiles.length > 0 && <select className="lp-reel-select" aria-label="当前模型"
+      title={active?.count ? active.title : "切换模型"} value={value} onChange={event => onSelect(event.target.value)}>
+      {entries}
+    </select>}
+    {!profiles.length && <button className="lp-reel-empty" onClick={() => onSelect("")}>连接模型</button>}
+  </div>;
 }

@@ -137,6 +137,18 @@ async fn receive_json(
     listener: &TcpListener,
     path: &str,
 ) -> (BufReader<tokio::net::TcpStream>, serde_json::Value) {
+    let (stream, value, _) = receive_json_with_auth(listener, path).await;
+    (stream, value)
+}
+
+pub(super) async fn receive_json_with_auth(
+    listener: &TcpListener,
+    path: &str,
+) -> (
+    BufReader<tokio::net::TcpStream>,
+    serde_json::Value,
+    Option<String>,
+) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
     let mut request_line = String::new();
@@ -146,6 +158,7 @@ async fn receive_json(
         "{request_line}"
     );
     let mut length = 0;
+    let mut auth = None;
     loop {
         let mut header = String::new();
         assert!(stream.read_line(&mut header).await.unwrap() > 0);
@@ -155,10 +168,15 @@ async fn receive_json(
         if let Some(n) = header.to_ascii_lowercase().strip_prefix("content-length:") {
             length = n.trim().parse().unwrap();
         }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization") {
+                auth = Some(value.trim().to_owned());
+            }
+        }
     }
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes).await.unwrap();
-    (stream, serde_json::from_slice(&bytes).unwrap())
+    (stream, serde_json::from_slice(&bytes).unwrap(), auth)
 }
 
 fn kei(base: &str, protocol: Option<LlmProtocol>) -> LlmConfig {

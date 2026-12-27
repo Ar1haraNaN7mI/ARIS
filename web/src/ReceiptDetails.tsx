@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CheckIcon, CopyIcon, ExternalLinkIcon } from "@radix-ui/react-icons";
+import { CheckIcon, CopyIcon, ExternalLinkIcon, ShuffleIcon } from "@radix-ui/react-icons";
 import type { SessionEvent } from "./types";
 import { receiptDifferences, receiptDuration, receiptGroups, type ReceiptEvent } from "./receiptSummary";
 import "./receipt-details.css";
@@ -59,7 +59,18 @@ function Identifier({ label, value }: { label: string; value: string }) {
   </div>;
 }
 
-function Request({ event, ordinal }: { event: ReceiptEvent; ordinal: number }) {
+function fallbackReason(previous?: ReceiptEvent) {
+  if (!previous) return "上次尝试未记录";
+  const { http_status: code, status } = previous.receipt;
+  if (code === 429) return "HTTP 429 · 请求限流";
+  if (code === 408 || code === 504) return "HTTP " + code + " · 请求超时";
+  if (code && code >= 500 && code < 600) return "HTTP " + code + " · 服务异常";
+  if (status === "timeout") return "请求超时";
+  if (status === "failed" && code == null) return "首包前连接失败";
+  return code ? "上次响应 HTTP " + code : "未记录切换原因";
+}
+
+function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: number; previous?: ReceiptEvent }) {
   const receipt = event.receipt;
   const { usage, status } = receipt;
   const diff = receiptDifferences(receipt);
@@ -75,6 +86,12 @@ function Request({ event, ordinal }: { event: ReceiptEvent; ordinal: number }) {
       <span title={receipt.elapsed_ms + " ms"}>{receiptDuration(receipt.elapsed_ms)}</span>
       {Number.isFinite(at.getTime()) && <time dateTime={event.at} title={at.toLocaleString()}>{clock.format(at)}</time>}
     </div>
+    {receipt.route === "fallback" && <div className="rc-line rc-owner">
+      <ShuffleIcon aria-hidden="true" />
+      <b>切换备用 · {previous?.receipt.usage.requested_model && previous.receipt.usage.requested_model + " → "}
+        {usage.requested_model || "请求模型未记录"}</b>
+      <span>{fallbackReason(previous)}</span>
+    </div>}
     <dl className="rc-models">
       <div><dt>指派模型</dt><dd>{receipt.assigned_model?.trim() || "未记录"}</dd></div>
       <div><dt>请求模型</dt><dd>{usage.requested_model?.trim() || "未记录"}
@@ -98,22 +115,29 @@ function Request({ event, ordinal }: { event: ReceiptEvent; ordinal: number }) {
   </li>;
 }
 
-const filters = { all: "全部请求", mismatch: "模型名有差异", unsuccessful: "未成功", unknown: "未回传模型名" };
+const filters = { all: "全部请求", fallback: "切换备用", mismatch: "模型名有差异", unsuccessful: "未成功", unknown: "未回传模型名" };
 type Filter = keyof typeof filters;
 
 export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
   const [filter, setFilter] = useState<Filter>("all");
   const attempts = useMemo(() => {
-    const calls = new Map<string, number>();
-    return [...receiptGroups(events).values()].flatMap(group => group.map(event => {
-      const call = event.receipt.call_id;
-      const ordinal = calls.get(call) ?? calls.size + 1;
-      calls.set(call, ordinal);
-      return { event, ordinal };
-    }));
+    let next = 1;
+    return [...receiptGroups(events).values()].flatMap(group => {
+      // Retries from different calls may interleave. A missing attempt in a
+      // compacted turn must not inherit another call's reason.
+      const calls = new Map<string, { ordinal: number; last: ReceiptEvent }>();
+      return group.map(event => {
+        const { call_id, attempt } = event.receipt;
+        const prior = calls.get(call_id);
+        const ordinal = prior?.ordinal ?? next++;
+        calls.set(call_id, { ordinal, last: event });
+        return { event, ordinal, previous: prior && prior.last.receipt.attempt + 1 === attempt ? prior.last : undefined };
+      });
+    });
   }, [events]);
   const visible = attempts.filter(({ event }) => {
     const diff = receiptDifferences(event.receipt);
+    if (filter === "fallback") return event.receipt.route === "fallback";
     if (filter === "mismatch") return diff.request || diff.response;
     if (filter === "unsuccessful") return event.receipt.status !== "success";
     if (filter === "unknown") return diff.unknown;

@@ -65,6 +65,7 @@ function TurnDetails(props: Props) {
     <div className="mi-turn-summary">
       {error ? <span className="rc-failure" role="alert">{error}</span> : events?.length
         ? <span>整轮共 {summary.total} 次请求 · 累计 {receiptDuration(summary.elapsedMs)}
+          {!!summary.fallbacks && <b className="rc-owner"> · {summary.fallbacks} 次切换备用</b>}
           {!!summary.mismatched && <b className="rc-warning"> · {summary.mismatched} 次模型名有差异</b>}</span>
         : <span role="status">这轮会话暂无可查的模型回执。</span>}
       <button className="sc-icon-button" type="button" title="刷新本轮回执" aria-label="刷新本轮回执"

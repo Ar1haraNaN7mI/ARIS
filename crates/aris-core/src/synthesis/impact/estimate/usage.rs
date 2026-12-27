@@ -17,6 +17,9 @@ pub(super) struct Usage {
     pub cache_write_tokens: Option<u64>,
     pub previous_model: Option<String>,
     pub request_ids: Vec<String>,
+    // Only populated for attempts on a backup. An empty model deliberately
+    // fails matching instead of silently looking up the primary account.
+    pub backup_requests: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -65,6 +68,15 @@ impl Counter {
             transport.kei_gateway && !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic())
         }) {
             total.request_ids.push(id.clone());
+            if transport.route == aris_llm::AttemptRoute::Fallback
+                || (transport.route == aris_llm::AttemptRoute::ProtocolRetry
+                    && usage.requested_model != transport.assigned_model)
+            {
+                total.backup_requests.insert(
+                    id.clone(),
+                    usage.requested_model.clone().unwrap_or_default(),
+                );
+            }
         }
     }
 }
@@ -242,6 +254,10 @@ mod tests {
         assert_eq!(usage.cache_write_tokens, None);
         assert_eq!(usage.previous_model.as_deref(), Some("requested"));
         assert_eq!(usage.request_ids, ["kei-1", "kei-2"]);
+        assert_eq!(
+            usage.backup_requests,
+            HashMap::from([("kei-2".into(), "requested".into())])
+        );
     }
 
     #[test]

@@ -205,10 +205,7 @@ pub(crate) fn preview(rt: &Runtime, team: &Team, ticket: Ticket<'_>) -> Result<(
     let config = crate::load_kei_config(&rt.outer_home, &rt.config.kei)?;
     let models = admin_workers(team)
         .filter(|a| ids.contains(&a.id))
-        .map(|a| {
-            let p = config.profile(&a.profile_id)?;
-            Ok((p.effective_model(), p.effective_url(&config), p))
-        })
+        .map(|a| config.route_snapshot(&a.profile_id))
         .collect::<Result<Vec<_>>>()?;
     plan.waves = vec![ids];
     plan.revision = hash(&serde_json::to_vec(&(

@@ -85,7 +85,7 @@ fn update(runtime: &Runtime, params: &Value) -> RpcResult {
         .backend
         .parse::<LlmBackend>()
         .map_err(RpcFailure::invalid_params)?;
-    let _guard = crate::team_service::KEI_WRITE.lock();
+    let _guard = crate::team_service::lock_kei_write(runtime).map_err(internal)?;
     runtime
         .update_settings(SettingsPatch {
             backend: Some(backend),
@@ -118,7 +118,7 @@ struct CredentialPatch {
 fn credential(runtime: &Runtime, params: &Value) -> RpcResult {
     let input: CredentialPatch = serde_json::from_value(params.clone())
         .map_err(|_| RpcFailure::invalid_params("Expected action and optional key"))?;
-    let _guard = crate::team_service::KEI_WRITE.lock();
+    let _guard = crate::team_service::lock_kei_write(runtime).map_err(internal)?;
     let current = runtime.llm.config();
     let direct = current.backend != LlmBackend::Kei || current.model_family.is_none();
     let previous = aris_core::resolve_api_key_for_backend(&runtime.outer_home, LlmBackend::Kei);

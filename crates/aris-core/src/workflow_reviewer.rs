@@ -754,14 +754,14 @@ fn model_config(runtime: &Runtime) -> Result<Option<aris_llm::LlmConfig>> {
             2
         }
     });
-    let mut config = profiles
-        .into_iter()
-        .next()
-        .or_else(|| (!defaults.api_key.trim().is_empty()).then_some(defaults));
-    if let Some(c) = &mut config {
-        c.fallbacks.clear();
+    if let Some(config) = profiles.into_iter().next() {
+        return Ok(Some(config));
     }
-    Ok(config)
+    // Generic endpoints from the global client are not approved alternatives
+    // for the private workflow evidence passed to the reviewer.
+    let mut direct = defaults;
+    direct.fallbacks.clear();
+    Ok((!direct.api_key.trim().is_empty()).then_some(direct))
 }
 
 fn compact_trace(value: &Value) -> Value {

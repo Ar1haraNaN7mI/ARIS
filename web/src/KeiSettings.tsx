@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { KeiImport } from "./KeiImport";
+import { fallbackOptions, KeiFallbacks } from "./KeiFallbacks";
 import { keiChanged, readKei, watchKei } from "./keiSync";
 import { CheckCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, Pencil1Icon, PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
@@ -12,7 +13,9 @@ type Props = { token: string; onChanged?: (published?: KeiConfig) => void | Prom
 // Empty optional controls become undefined, while saved options can be null.
 function changedFields(profile: ModelProfile, saved: ModelProfile) {
   return (Object.keys(profile) as (keyof ModelProfile)[])
-    .filter(key => (profile[key] ?? null) !== (saved[key] ?? null));
+    .filter(key => key === "fallback_profile_ids"
+      ? JSON.stringify(profile[key] ?? []) !== JSON.stringify(saved[key] ?? [])
+      : (profile[key] ?? null) !== (saved[key] ?? null));
 }
 
 function profileIndicators(config: KeiConfig, saved: KeiConfig, keyDraft: boolean) {
@@ -63,7 +66,10 @@ function reconcile(previous: KeiConfig | undefined, draft: KeiConfig | undefined
     remaining.delete(incoming.id);
   }
   // Keep locally added profiles and unsaved edits to externally removed ones.
-  for (const item of remaining.values()) if (old.get(item.id) !== item) profiles.push(item);
+  for (const item of remaining.values()) {
+    const prior = old.get(item.id);
+    if (!prior || changedFields(item, prior).length) profiles.push(item);
+  }
   return { ...fresh, profiles, base_url: draft.base_url === previous.base_url ? fresh.base_url : draft.base_url };
 }
 
@@ -87,6 +93,8 @@ function KeiPanel({ token, onChanged }: Props) {
   const indicators = editor ? profileIndicators(editor.draft, editor.saved, !!key.trim()) : [];
   const ready = indicators.filter(item => item.state === "ready").length;
   const drafts = indicators.filter(item => item.state === "draft").length;
+  const fallbacks = useMemo(() => editor ? fallbackOptions(editor.draft, editor.saved) : [], [editor]);
+  const invalidFallback = fallbacks.some(plan => plan.invalid);
 
   function apply(fresh: KeiConfig, baseline = stored.current) {
     stored.current = fresh;
@@ -152,6 +160,14 @@ function KeiPanel({ token, onChanged }: Props) {
       return { ...current, draft: { ...current.draft, profiles } };
     });
   }
+  function removeProfile(id: string) {
+    if (!config) return;
+    const profiles = config.profiles.filter(profile => profile.id !== id).map(profile =>
+      profile.fallback_profile_ids?.includes(id)
+        ? { ...profile, fallback_profile_ids: profile.fallback_profile_ids.filter(other => other !== id) }
+        : profile);
+    setConfig({ ...config, profiles });
+  }
   return <div className="kei-settings">
     <div className="aris-section-heading"><span className="eyebrow">ONE GATEWAY / MANY MODELS</span><h2>KEI API</h2><p>一个网关连接整个团队。每位智能体使用独立的模型档案。</p></div>
     <KeiImport token={token} disabled={busy} onActive={active => {
@@ -171,7 +187,7 @@ function KeiPanel({ token, onChanged }: Props) {
         setModels([]);
         setNotice("密钥已保存。");
       })}>保存密钥</button></div>
-      <div className="aris-split-heading"><h3>模型档案 <span>{config.profiles.length}</span></h3><button className="outline-button" disabled={locked} onClick={() => void perform(async signal => {
+      <div className="aris-split-heading"><h3>模型档案 <span>{config.profiles.length}</span></h3><button className="outline-button" disabled={locked || invalidFallback} onClick={() => void perform(async signal => {
         // Save the endpoint first so discovery uses precisely the visible gateway.
         const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles, revision: config.revision }, signal);
         if (signal.aborted) return;
@@ -189,7 +205,7 @@ function KeiPanel({ token, onChanged }: Props) {
       </div>}
       <datalist id="kei-model-catalog">{models.map((id) => <option key={id} value={id} />)}</datalist>
       <div className="kei-profile-list">{config.profiles.map((profile, index) => <fieldset className="kei-profile" key={profile.id}>
-        <legend>{profile.name || `模型 ${index + 1}`}</legend>
+        <legend>{profile.name.trim() || profile.id}</legend>
         <ProfileIndicator {...indicators[index]} />
         <div className="kei-profile-grid">
           <label className="aris-field">名称<input value={profile.name} onChange={(e) => patchProfile(index, { name: e.target.value })} /></label>
@@ -198,10 +214,11 @@ function KeiPanel({ token, onChanged }: Props) {
           <label className="aris-field">API 协议<select value={profile.protocol ?? ""} onChange={(e) => patchProfile(index, { protocol: (e.target.value || undefined) as ModelProfile["protocol"] })}><option value="">自动选择</option><option value="chat_completions">Chat Completions</option><option value="responses">Responses</option></select></label>
         </div>
         <details className="profile-advanced"><summary>高级配置</summary><div className="kei-profile-grid"><label className="aris-field">独立 Base URL <small>留空继承网关</small><input value={profile.base_url || ""} onChange={(e) => patchProfile(index, { base_url: e.target.value || undefined })} /></label><label className="aris-field">密钥环境变量 <small>可选</small><input value={profile.api_key_env || ""} onChange={(e) => patchProfile(index, { api_key_env: e.target.value || undefined })} /></label><label className="aris-field">最大输出 tokens<input type="number" min={1} value={profile.max_tokens || ""} onChange={(e) => patchProfile(index, { max_tokens: e.target.value ? Number(e.target.value) : undefined })} /></label><label className="aris-field">Temperature<input type="number" min={0} max={2} step={0.1} value={profile.temperature ?? ""} onChange={(e) => patchProfile(index, { temperature: e.target.value ? Number(e.target.value) : undefined })} /></label></div><label className="profile-thinking"><input type="checkbox" checked={profile.thinking || false} onChange={(e) => patchProfile(index, { thinking: e.target.checked })} />启用思考（需要上游模型支持）</label></details>
-        <div className="kei-profile-footer"><code>{profile.id}</code><button className="icon-button" aria-label={`删除模型 ${profile.name}`} onClick={() => setConfig({ ...config, profiles: config.profiles.filter((_, i) => i !== index) })}><TrashIcon /></button></div>
+        <KeiFallbacks plan={fallbacks[index]} onChange={fallback_profile_ids => patchProfile(index, { fallback_profile_ids })} />
+        <div className="kei-profile-footer"><code>{profile.id}</code><button className="icon-button" aria-label={`删除模型 ${profile.name.trim() || profile.id}`} onClick={() => removeProfile(profile.id)}><TrashIcon /></button></div>
       </fieldset>)}</div>
       <div className="inline-actions"><button className="outline-button" onClick={() => setConfig({ ...config, profiles: [...config.profiles, { id: `model-${crypto.randomUUID().slice(0, 8)}`, name: "新模型", family: "gpt", model: "" }] })}><PlusIcon />添加模型</button>
-      <button className="solid-button" disabled={locked || !config.base_url.trim() || config.profiles.some((p) => !p.name.trim())} onClick={() => void perform(async signal => {
+      <button className="solid-button" disabled={locked || invalidFallback || !config.base_url.trim()} onClick={() => void perform(async signal => {
         const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles, revision: config.revision }, signal);
         if (signal.aborted) return;
         keiChanged(token, saved);

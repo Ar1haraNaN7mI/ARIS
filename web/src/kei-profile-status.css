@@ -24,3 +24,32 @@
 :root[data-theme="dark"] .kei-profile-status strong { color: #f4c486; }
 :root[data-theme="dark"] .kei-profile-status[data-state="ready"] strong { color: #86d7eb; }
 :root[data-theme="dark"] .kei-profile-status:is([data-state="draft"], [data-state="unknown"]) strong { color: inherit; }
+.kei-fallbacks {
+  --kf-accent: #0c728b;
+  --kf-warning: #945314;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .kei-fallbacks { --kf-accent: #86d7eb; --kf-warning: #f4c486; }
+.kei-fallbacks summary { cursor: pointer; color: var(--kf-accent); font-weight: 550; }
+.kei-fallbacks[open] summary { margin-bottom: 6px; }
+.kei-fallbacks b { color: var(--kf-warning); font-weight: 500; }
+.kei-fallbacks summary b { margin-left: 9px; }
+.kei-fallbacks ol { padding: 0; margin-block: 7px 0; list-style: none; }
+.kei-fallbacks li, .kei-fallback-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding-block: 4px;
+}
+.kei-fallbacks li { border-top: 1px solid var(--sc-line, #dfe9ee); }
+.kei-fallbacks li > div, .kei-fallback-actions .aris-field { flex: 1; min-width: 0; margin: 0; }
+.kei-fallbacks li span { display: block; color: var(--aris-text, var(--ink)); }
+.kei-fallbacks .icon-button { flex: none; width: 26px; height: 26px; }
+.kei-fallbacks button:disabled { opacity: .38; cursor: not-allowed; }
+.kei-fallback-actions { padding-top: 8px; gap: 8px; flex-wrap: wrap; }
+.kei-fallback-actions .aris-field { flex-basis: 170px; }
+.kei-fallback-actions select { max-width: 100%; }

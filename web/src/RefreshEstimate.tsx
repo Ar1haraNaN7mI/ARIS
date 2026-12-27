@@ -25,6 +25,7 @@ const pricing = {
 };
 type Lane = Role & Usage & {
   name: string; model: string | null; previous_model: string | null; turn_id: string;
+  fallback_models?: string[];
   model_changed: boolean; pricing: keyof typeof pricing; billing_attempts: number;
   billing: "not_requested" | "unavailable" | "unmatched" | "partial" | "matched";
 };
@@ -93,10 +94,12 @@ function RoleEstimate({ lane }: { lane: Lane }) {
     <summary>
       <ChevronRightIcon aria-hidden="true" />
       <span>{lane.name || lane.agent_id} · {lane.model || "本轮模型待确认"}</span>
+      {!!lane.fallback_models?.length && <small>{lane.fallback_models.length} 个备用</small>}
       <strong>{price(lane)}</strong>
     </summary>
     <div className="re-body">
       <div>{pricing[lane.pricing]}{lane.model_changed && " · 本轮已换模型"}</div>
+      {!!lane.fallback_models?.length && <div>备用顺序 · {lane.fallback_models.join(" → ")}</div>}
       <div>上次模型 · {lane.previous_model || "未知"}</div>
       <Baseline usage={lane} />
       {lane.model && lane.pricing !== "not_kei" && lane.billing_attempts < lane.attempts &&
@@ -136,6 +139,8 @@ function Results({ value, pending }: { value: Estimate; pending: boolean }) {
         按各角色上次交付的用量和本轮模型估算，未计入 Admin 和复盘。区间受 KEI 公开分组价格和缓存命中情况影响。
         {value.teams.some(team => team.lanes.some(lane => lane.pricing === "request")) &&
           "按次计费时，下限按调用次数计算，上限计入上次重试。"}
+        {value.teams.some(team => team.lanes.some(lane => !!lane.fallback_models?.length)) &&
+          "预估上界已计入备用路径。"}
         {value.memory_id && "每个团队按全部待更新角色计算，可能包含其他改动。"}
         {value.with_billing && "仅折算全部请求都匹配的角色。日志额度可能来自订阅，钱包扣款请查看 KEI 账单。"}
         <time dateTime={value.generated_at}>{new Date(value.generated_at).toLocaleString("zh-CN")}</time>

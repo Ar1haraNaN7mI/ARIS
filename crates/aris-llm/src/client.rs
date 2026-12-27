@@ -27,6 +27,9 @@ pub struct DeepSeekClient {
 /// compatibility name used by the existing core and CLI.
 pub type OpenAiCompatibleClient = DeepSeekClient;
 
+mod kei_failover;
+#[cfg(test)]
+mod kei_failover_tests;
 #[cfg(test)]
 mod protocol_tests;
 #[cfg(test)]
@@ -98,6 +101,10 @@ impl DeepSeekClient {
             return true;
         }
         cfg.fallbacks.iter().any(|endpoint| {
+            if endpoint.kei_profile.is_some() {
+                // Missing primary credentials are not a transient outage.
+                return false;
+            }
             let backend = endpoint
                 .backend
                 .or_else(|| LlmBackend::infer_from_base_url(&endpoint.base_url))
@@ -117,17 +124,22 @@ impl DeepSeekClient {
     }
 
     pub fn set_api_key(&self, api_key: impl Into<String>) {
-        self.config.write().api_key = api_key.into();
+        let mut config = self.config.write();
+        config.api_key = api_key.into();
+        if config.api_key.trim().is_empty() {
+            config.clear_kei_profiles();
+        }
     }
 
     pub fn clear_api_key(&self) {
-        self.config.write().api_key.clear();
+        self.set_api_key(String::new());
     }
 
     pub fn set_model(&self, model: impl Into<String>) {
         let model = model.into();
         let mut config = self.config.write();
         if config.model != model {
+            config.clear_kei_profiles();
             config.model = model;
             config.model_family = None;
             if config.auto_protocol {
@@ -146,6 +158,9 @@ impl DeepSeekClient {
 
     pub fn set_backend(&self, backend: LlmBackend) {
         let mut config = self.config.write();
+        if config.backend != backend {
+            config.clear_kei_profiles();
+        }
         config.backend = backend;
         if config.auto_protocol {
             config.protocol = config.preferred_protocol();
@@ -154,7 +169,11 @@ impl DeepSeekClient {
 
     pub fn set_base_url(&self, base_url: impl Into<String>) {
         let mut config = self.config.write();
-        config.base_url = base_url.into();
+        let base_url = base_url.into();
+        if config.base_url.trim_end_matches('/') != base_url.trim_end_matches('/') {
+            config.clear_kei_profiles();
+        }
+        config.base_url = base_url;
         if config.auto_protocol {
             config.protocol = config.preferred_protocol();
         }
@@ -270,10 +289,18 @@ impl DeepSeekClient {
             ));
         }
         let mut primary = config;
+        if primary.api_key.trim().is_empty() {
+            // A generic local fallback may still be intentionally keyless.
+            primary.clear_kei_profiles();
+        }
         let routes = std::mem::take(&mut primary.fallbacks);
+        let guarded = routes.iter().any(|r| r.kei_profile.is_some());
         let fallbacks: Vec<_> = routes
             .iter()
-            .map(|route| fallback_config(&primary, route))
+            .map(|route| {
+                let (config, own) = fallback_config(&primary, route);
+                (config, own, route.kei_profile.is_some())
+            })
             .collect();
 
         let primary_route = (primary.protocol, primary.cache_family());
@@ -287,11 +314,11 @@ impl DeepSeekClient {
         let mut last_error = None;
         let mut request_count: u32 = 0;
         let mut protocol_retry = false;
-        let mut routes: std::collections::VecDeque<_> = std::iter::once((primary, true))
+        let mut routes: std::collections::VecDeque<_> = std::iter::once((primary, true, false))
             .chain(fallbacks)
             .enumerate()
             .collect();
-        while let Some((attempt, (mut endpoint, own_credential))) = routes.pop_front() {
+        while let Some((attempt, (mut endpoint, own_credential, isolated))) = routes.pop_front() {
             let route = if std::mem::take(&mut protocol_retry) {
                 AttemptRoute::ProtocolRetry
             } else if attempt == 0 {
@@ -300,7 +327,16 @@ impl DeepSeekClient {
                 AttemptRoute::Fallback
             };
             let mut request_options = options.clone();
-            if primary_route != (endpoint.protocol, endpoint.cache_family()) {
+            if isolated {
+                // Keep conversation scope, context indexing and the caller's
+                // tool serialization policy, not the primary model's tuning.
+                if let Some(settings) = request_options.as_mut() {
+                    settings.thinking = None;
+                    settings.temperature = None;
+                    settings.max_tokens = None;
+                    settings.extra_body = None;
+                }
+            } else if primary_route != (endpoint.protocol, endpoint.cache_family()) {
                 if let Some(settings) = request_options.as_mut() {
                     if primary_route.0 != endpoint.protocol {
                         settings.extra_body = None;
@@ -315,9 +351,18 @@ impl DeepSeekClient {
                 return Err(LlmError::Api("cancelled".into()));
             }
             if endpoint.backend.requires_api_key() && endpoint.api_key.trim().is_empty() {
+                if guarded {
+                    return Err(LlmError::MissingApiKey);
+                }
                 last_error = Some(LlmError::MissingApiKey);
                 continue;
             }
+            if isolated && (endpoint.base_url.trim().is_empty() || endpoint.model.trim().is_empty())
+            {
+                return Err(LlmError::Api("Incomplete KEI fallback profile".into()));
+            }
+            let portable = isolated.then(|| kei_failover::history(&endpoint, messages));
+            let messages = portable.as_deref().unwrap_or(messages);
             let base_url = if endpoint.base_url.trim().is_empty() {
                 endpoint.backend.default_base_url().to_string()
             } else {
@@ -376,6 +421,9 @@ impl DeepSeekClient {
             let request = match request.json(&body).build() {
                 Ok(request) => request,
                 Err(error) => {
+                    if guarded {
+                        return Err(http_error(error, "building request"));
+                    }
                     last_error = Some(http_error(error, "building request"));
                     continue;
                 }
@@ -432,12 +480,31 @@ impl DeepSeekClient {
                 }
                 Ok(candidate) => {
                     let status = candidate.status();
-                    if matches!(status.as_u16(), 404 | 405 | 501)
+                    let probe = matches!(status.as_u16(), 404 | 405 | 501)
                         && endpoint.auto_protocol
                         && endpoint.protocol == LlmProtocol::Responses
                         && endpoint.is_kei_gpt()
-                        && crate::cache::explicit_url_protocol(&base_url).is_none()
-                    {
+                        && crate::cache::explicit_url_protocol(&base_url).is_none();
+                    // A gateway can return a hard billing/auth error under 429
+                    // or 5xx. Inspect it before either kind of new dispatch.
+                    let (retry, description) = if guarded {
+                        let retry = (probe || !routes.is_empty())
+                            && tokio::select! {
+                                biased;
+                                _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
+                                allowed = kei_failover::retryable(candidate, probe, self.read_timeout) => allowed,
+                            };
+                        (retry, format!("Model endpoint returned {status}"))
+                    } else if endpoint.protocol == LlmProtocol::Responses {
+                        (true, format!("Responses endpoint returned {status}"))
+                    } else {
+                        let text = tokio::select! {
+                            _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
+                            body = tokio::time::timeout(self.progress_timeout, candidate.text()) => body.ok().and_then(Result::ok).unwrap_or_default(),
+                        };
+                        (true, format!("{status}: {text}"))
+                    };
+                    if retry && probe {
                         record.finish(AttemptStatus::Failed);
                         tracing::info!(%status, model = %endpoint.model, "KEI Responses unavailable; using Chat Completions");
                         endpoint.protocol = LlmProtocol::ChatCompletions;
@@ -449,23 +516,17 @@ impl DeepSeekClient {
                         endpoint.extra_body = extras
                             .as_ref()
                             .and_then(crate::cache::compatible_chat_fields);
-                        routes.push_front((attempt, (endpoint, own_credential)));
+                        routes.push_front((attempt, (endpoint, own_credential, isolated)));
                         protocol_retry = true;
                         continue;
                     }
-                    let description = if endpoint.protocol == LlmProtocol::Responses {
-                        format!("Responses endpoint returned {status}")
-                    } else {
-                        let text = tokio::select! {
-                            _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
-                            body = tokio::time::timeout(self.progress_timeout, candidate.text()) => body.ok().and_then(Result::ok).unwrap_or_default(),
-                        };
-                        format!("{status}: {text}")
-                    };
                     record.finish(match status.as_u16() {
                         408 | 504 => AttemptStatus::Timeout,
                         _ => AttemptStatus::Failed,
                     });
+                    if !retry {
+                        return Err(LlmError::Api(description));
+                    }
                     last_error = Some(LlmError::Api(description));
                     if !routes.is_empty() {
                         tracing::warn!(
@@ -478,6 +539,9 @@ impl DeepSeekClient {
                 Err(error) if error.is_builder() => {
                     // execute() validates the URI and scheme after build().
                     record.not_dispatched();
+                    if guarded {
+                        return Err(http_error(error, "building request"));
+                    }
                     request_count -= 1;
                     last_error = Some(http_error(error, "building request"));
                 }
@@ -487,6 +551,9 @@ impl DeepSeekClient {
                     } else {
                         AttemptStatus::Failed
                     });
+                    if guarded && !kei_failover::connection_failure(&error) {
+                        return Err(http_error(error, "waiting for response headers"));
+                    }
                     if !routes.is_empty() {
                         tracing::warn!(
                             backend = endpoint.backend.label(),
@@ -737,6 +804,9 @@ impl DeepSeekClient {
 }
 
 fn fallback_config(primary: &LlmConfig, route: &LlmEndpoint) -> (LlmConfig, bool) {
+    if let Some(config) = route.resolved_kei() {
+        return (config, true);
+    }
     let base_url = route.base_url.trim_end_matches('/');
     let backend = route
         .backend
@@ -1344,15 +1414,7 @@ mod tests {
     #[test]
     fn local_fallback_makes_missing_primary_key_ready() {
         let config = LlmConfig {
-            fallbacks: vec![LlmEndpoint {
-                base_url: "http://127.0.0.1:11434/v1".into(),
-                protocol: None,
-                model: None,
-                backend: None,
-                api_key: None,
-                api_key_env: None,
-                extra_body: None,
-            }],
+            fallbacks: vec![LlmEndpoint::new("http://127.0.0.1:11434/v1")],
             ..LlmConfig::default()
         };
         let client = super::DeepSeekClient::new(config).unwrap();
@@ -1387,13 +1449,9 @@ mod tests {
             base_url: "http://127.0.0.1:1/v1".into(),
             backend: LlmBackend::OpenAiCompatible,
             fallbacks: vec![LlmEndpoint {
-                base_url: format!("http://{address}/v1"),
-                protocol: None,
                 model: Some("fallback-model".into()),
                 backend: Some(LlmBackend::OpenAiCompatible),
-                api_key: None,
-                api_key_env: None,
-                extra_body: None,
+                ..LlmEndpoint::new(format!("http://{address}/v1"))
             }],
             ..LlmConfig::default()
         };

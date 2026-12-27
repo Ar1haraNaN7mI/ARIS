@@ -5,6 +5,7 @@ mod desktop_launch;
 mod extension_install;
 mod harness_extensions;
 mod harness_settings;
+mod kei_failover;
 mod kei_import;
 mod local_mcp;
 mod mcp_server;
@@ -217,6 +218,8 @@ enum Commands {
     },
     /// Discover the exact model IDs currently available through KEI
     Models,
+    /// 查看或设置每个 KEI 主模型的备用顺序
+    Failover(kei_failover::Args),
     /// Isolated browser contexts and page mice shared with web and desktop (opt-in)
     Computer {
         #[command(subcommand)]
@@ -1055,6 +1058,10 @@ async fn run(cli: Cli) -> Result<()> {
                 .await
                 .unwrap()?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Some(Commands::Failover(args)) => {
+            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
+            kei_failover::run(boot.runtime, args).await?;
         }
         Some(Commands::Team { action }) => {
             let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
