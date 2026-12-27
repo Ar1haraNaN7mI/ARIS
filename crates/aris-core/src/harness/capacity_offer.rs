@@ -84,13 +84,30 @@ impl SideTurn {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Offer {
-    session_id: String,
-    task_id: String,
-    turn_id: String,
-    available: Vec<String>,
+pub(crate) struct Offer {
+    pub(crate) session_id: String,
+    pub(crate) task_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) available: Vec<String>,
     blocked: Vec<String>,
     progress: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) early: bool,
+}
+
+impl Offer {
+    pub(crate) fn valid(&self) -> bool {
+        !self.session_id.is_empty()
+            && !self.task_id.is_empty()
+            && !self.turn_id.is_empty()
+            && !self.blocked.is_empty()
+            && !self.available.is_empty()
+            && (if self.early {
+                self.progress == 1
+            } else {
+                self.progress >= MIN_OPERATIONS
+            })
+    }
 }
 
 fn last(team: &Team, actor: &str) -> Option<usize> {
@@ -112,10 +129,7 @@ pub(crate) fn allowed(team: &Team, actor_id: &str, turn_id: &str) -> Vec<String>
     };
     if turn_id.is_empty()
         || offer.turn_id != turn_id
-        || offer.progress < MIN_OPERATIONS
-        || offer.blocked.is_empty()
-        || offer.session_id.is_empty()
-        || offer.task_id.is_empty()
+        || !offer.valid()
         || !team.agents.iter().any(|a| {
             a.id == actor_id
                 && a.status == "running"
@@ -143,7 +157,7 @@ impl Opportunity {
         turn_id: &str,
         progress: usize,
     ) -> Option<String> {
-        if self.offered || progress < MIN_OPERATIONS || progress <= self.inspected {
+        if self.offered || progress <= self.inspected {
             return None;
         }
         self.inspected = progress;
@@ -153,11 +167,20 @@ impl Opportunity {
         let turn = turn_id.to_owned();
         let task = task_id.to_owned();
         let packet = tokio::task::spawn_blocking(move || {
+            let early = progress < MIN_OPERATIONS;
+            if early && !crate::workflow_reviewer::assists::has_history(&rt) {
+                return None;
+            }
             let snapshot = rt.teams.read(&team_id).ok()?;
             if last(&snapshot, &actor).is_some() {
                 return None;
             }
-            let available = capacity::offer(&rt, &snapshot, &actor);
+            let mut available = capacity::offer(&rt, &snapshot, &actor);
+            let mut recommendations = Default::default();
+            if early && !available.is_empty() {
+                recommendations = crate::workflow_reviewer::assists::earlier(&rt, &snapshot, &actor, &turn);
+                available.retain(|id| recommendations.contains_key(id));
+            }
             if available.is_empty() {
                 return None;
             }
@@ -176,12 +199,18 @@ impl Opportunity {
                 }
                 let hint = Offer {
                     session_id: worker.session_id.clone(), task_id: task, turn_id: turn,
-                    available, blocked, progress,
+                    available, blocked, progress, early,
                 };
-                packet = Some(json!({"work_sharing":{
-                    "available":hint.available, "waiting_for_you":hint.blocked,
+                let mut notice = json!({"work_sharing":{
+                    "available":hint.available, "waiting_for_you":hint.blocked, "early":hint.early,
                     "guidance":"Admin found idle peers waiting for inputs. If independent read-only research, checking or calculation remains, delegate one concrete part now via agent_tunnel action=invite, idle_only=true, to one available ID, topic and text or data. List equally suitable available IDs in alternatives if useful. Keep your own work moving and integrate their actual findings. No edits, external actions, duplicate work or polling. If almost done, independence is required or no spare slot remains, finish yourself."
-                }}).to_string());
+                }});
+                if early {
+                    recommendations.retain(|id, _| hint.available.contains(id));
+                    notice["work_sharing"]["early_categories"] = json!(recommendations);
+                    notice["work_sharing"]["timing"] = json!("Comparable project handbacks tended to arrive late. Share now only if one listed independent category is relevant to the current work.");
+                }
+                packet = Some(notice.to_string());
                 TeamStore::event(team, Some(&actor), KIND, &serde_json::to_string(&hint)?);
                 Ok(())
             }).ok()?;

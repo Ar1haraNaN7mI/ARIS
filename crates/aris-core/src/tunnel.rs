@@ -5,6 +5,7 @@ mod cowork;
 mod idle;
 pub(crate) mod sources;
 mod wire;
+pub(crate) use cowork::current_worker_model;
 pub use cowork::CoworkChoice;
 pub(crate) use wire::model_transcript;
 

@@ -163,6 +163,7 @@ fn inspect(
     }
     let mut attempts = HashMap::<&str, u32>::new();
     let mut receipts = Vec::new();
+    let mut before_step = 0;
     let mut step = None;
     let mut request = None;
     let mut calls = HashMap::new();
@@ -174,6 +175,7 @@ fn inspect(
                 if turn_id != &msg.turn_id || step.replace(id).is_some() {
                     return None;
                 }
+                before_step = receipts.len();
                 request = None;
                 calls.clear();
             }
@@ -181,6 +183,9 @@ fn inspect(
                 if turn_id != &msg.turn_id || step.take() != Some(id) {
                     return None;
                 }
+                // A missing closing request must not turn a three-request
+                // assist into a seemingly cheaper two-request sample.
+                dedicated &= receipts.len() > before_step;
             }
             ModelReceipt {
                 id,
@@ -211,13 +216,15 @@ fn inspect(
                 arguments,
                 at,
             } if name == "agent_tunnel" => {
-                if !matches!(arguments["action"].as_str(), Some("read"))
-                    && !(arguments["tunnel_id"] == tunnel.id
-                        && arguments["reply_to"].as_str() == msg.reply_to.as_deref()
-                        && matches!(
-                            arguments["action"].as_str(),
-                            Some("accept_work" | "complete_work")
-                        ))
+                if !matches!(
+                    arguments["action"].as_str(),
+                    Some("read" | "sources" | "read_source")
+                ) && !(arguments["tunnel_id"] == tunnel.id
+                    && arguments["reply_to"].as_str() == msg.reply_to.as_deref()
+                    && matches!(
+                        arguments["action"].as_str(),
+                        Some("accept_work" | "complete_work")
+                    ))
                 {
                     dedicated = false;
                 }

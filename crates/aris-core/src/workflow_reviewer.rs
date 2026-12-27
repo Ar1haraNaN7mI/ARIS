@@ -1,5 +1,6 @@
 //! Durable, post-task workflow review. Only observations and independently evaluated
 //! policy edits cross the boundary from the review into the harness.
+pub(crate) mod assists;
 use crate::harness::Team;
 use crate::project_memory::{semantic, Issue, Kind};
 use crate::reviewer_policy::{self, SchedulingPolicy};
@@ -141,6 +142,7 @@ pub fn clear_memory(runtime: &Runtime) -> Result<crate::learn::LearnState> {
     crate::model_evidence::feedback::clear_locked(runtime)?;
     reviewer_policy::clear(runtime)?;
     crate::reviewer_rules::clear(runtime)?;
+    assists::clear(runtime)?;
     Ok(before)
 }
 
@@ -481,6 +483,9 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
         }
     }
     facts.insert("roster".into(), json!(roster));
+    if let Some(report) = assists::snapshot(runtime, team, span, in_round) {
+        facts.insert("work_sharing".into(), report);
+    }
     if scientific_workflow {
         facts.get_mut("workflow").unwrap()["scientific_workflow"] = json!(true);
     }
@@ -877,6 +882,9 @@ Compare relevant prior measurements, including regressions. They come from other
     {
         prompt.push_str("\nFor the latest dispatch, timeline.queue_reasons lists distinct causes of waiting in each wave. These labels describe scheduling decisions. Never infer model latency, elapsed wait, worker errors or wasted work from them. Requests, tokens and usd indicate budget limits. If a wave has a budget limit or null queue_reasons (unverified), leave scheduling_candidate null because fixed-slot replay cannot compare this run.");
     }
+    if facts.contains_key("work_sharing") {
+        prompt.push_str("\nFor work_sharing distinguish offers from actual invitations. start_ms and result_ms run from invitation to start and result. overlap_ms is simultaneous lane lifetime, tail_ms is time after the requester's turn ended until handback. Neither measures net savings or blocking. Keep unknown metrics unknown. Only attribute measured requests and tokens to dedicated turns. cost_microusd is an upper estimate at local KEI public rates, not a charge or incremental cost. Do not infer quality, adoption or a need to change models from timing.");
+    }
     if let Some(body) = skill {
         crate::append_scientific_workflow(&mut prompt, body);
     }
@@ -1199,6 +1207,16 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
             .parse::<DateTime<Utc>>()
             .is_ok_and(|t| t > cutoff)
     });
+    let assist_advice = input
+        .facts
+        .get("work_sharing")
+        .filter(|_| retain_learning && sub.subject_kind == "team" && sub.outcome == "completed")
+        .and_then(|report| {
+            assists::learn(runtime, sub, report).map_err(|error| {
+            tracing::warn!(%error, review=%sub.id, "Unable to update project assistance timings");
+        }).ok()
+        })
+        .unwrap_or_default();
     if let Some(team) = input.team.as_ref().filter(|_| retain_learning) {
         let ev = reviewer_policy::assess(
             runtime,
@@ -1376,6 +1394,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
         "model":analysis.model,"model_note":analysis.note,
         "findings":findings,"changes":changes,"pending_proposal":analysis.assessment.proposal,
         "policy_evaluation":evaluation,"rule_evaluations":rules,
+        "assist_advice":assist_advice,
         "memory_review":memory_review,
         "excluded_by_memory_clear":if retain_learning {None}else{cleared_at},
         "finished_at":Utc::now(),"evidence":compact_trace(&json!(input.facts))

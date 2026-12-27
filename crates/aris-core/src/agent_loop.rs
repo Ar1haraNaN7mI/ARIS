@@ -1252,7 +1252,7 @@ async fn run_turn_inner(
         // controller request or forces an extra step to consume the hint.
         if renewable
             && !cowork_only
-            && _step >= 2
+            && _step >= 1
             && max_steps.saturating_sub(_step) >= 3
             && tool_limit.saturating_sub(tool_calls_used) >= 2
             && !documents_ready

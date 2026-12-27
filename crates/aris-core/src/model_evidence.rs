@@ -14,7 +14,7 @@ pub use category::category;
 mod delivery;
 pub mod feedback;
 mod workflow;
-use crate::synthesis::impact::estimate::ReceiptCounts;
+use crate::synthesis::impact::estimate::{ReceiptCounts, ReceiptPrices};
 pub(crate) use delivery::requested_model;
 pub use feedback::{quality, Quality};
 pub use workflow::{Workflow, WorkflowGroup, WorkflowNode};
@@ -99,6 +99,44 @@ pub(super) struct DeliveryEffort {
     pub tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kei: Vec<ReceiptCounts>,
+}
+
+/// One proven contribution, independent of user ratings. Model names are
+/// taken from the requests that invited the helper and returned the result.
+pub(crate) struct AssistEvidence {
+    pub requester_model: String,
+    pub model: String,
+    pub category: String,
+    pub requests: Option<u64>,
+    pub tokens: Option<u64>,
+    pub cost_microusd: Option<u64>,
+}
+
+/// Resolve against the coordinator's terminal snapshot. A result can be
+/// attributed even if a shared turn or a missing receipt prevents metering.
+pub(crate) fn verified_assist(
+    rt: &crate::Runtime,
+    team: &crate::harness::Team,
+    agent_id: &str,
+    tunnel_id: &str,
+    message_id: &str,
+) -> Option<AssistEvidence> {
+    let result = cowork::resolve(rt, team, agent_id, tunnel_id, message_id).ok()??;
+    let origin = result.cowork?;
+    let effort = result.effort.as_ref();
+    // Read the local catalog only for a full set of official KEI receipts.
+    // This is an upper estimate at review time, never a billed amount.
+    let cost_microusd = effort
+        .filter(|e| !e.kei.is_empty() && e.kei.len() as u64 == e.requests)
+        .and_then(|e| ReceiptPrices::cached(&rt.outer_home)?.high_microusd(&result.model, &e.kei));
+    Some(AssistEvidence {
+        requester_model: origin.requester_model,
+        model: result.model,
+        category: result.category,
+        requests: effort.map(|e| e.requests),
+        tokens: effort.and_then(|e| e.tokens),
+        cost_microusd,
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

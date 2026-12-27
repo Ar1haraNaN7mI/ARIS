@@ -6,7 +6,10 @@ use crate::{
         },
         TeamSpec,
     },
-    model_evidence::feedback::{self, Change, CoworkTarget, Rating, View},
+    model_evidence::{
+        feedback::{self, Change, CoworkTarget, Rating, View},
+        verified_assist,
+    },
     tests::RuntimeFixture,
 };
 use serde_json::json;
@@ -161,6 +164,59 @@ fn vote(rt: &Runtime, team: &Team, result: &TunnelMessage, rating: Rating) -> Vi
 }
 
 #[tokio::test]
+async fn reviewer_prices_only_a_complete_verified_side_turn_without_a_vote() {
+    let (fixture, team) = complete(true).await;
+    let rt = &fixture.runtime;
+    let tunnel = &team.tunnels[0];
+    let result = &tunnel.messages[2];
+    let inspect = || verified_assist(rt, &team, "helper", &tunnel.id, &result.id).unwrap();
+    assert!(verified_assist(rt, &team, "author", &tunnel.id, &result.id).is_none());
+    let local = inspect();
+    assert_eq!(local.requester_model, MODEL);
+    assert_eq!(local.model, MODEL);
+    assert_eq!(local.requests, Some(3));
+    assert_eq!(local.cost_microusd, None);
+    let chat = rt.sessions.get(&result.session_id).unwrap();
+    let mut last = None;
+    for (i, event) in chat.write().events.iter_mut().enumerate() {
+        if let SessionEvent::ModelReceipt {
+            turn_id, receipt, ..
+        } = event
+        {
+            if turn_id == &result.turn_id && receipt.stage == "worker" {
+                receipt.transport.kei_gateway = true;
+                receipt.transport.metered = true;
+                receipt.usage.input_tokens = Some(1000);
+                receipt.usage.output_tokens = Some(100);
+                receipt.usage.cache_read_tokens = Some(400);
+                receipt.usage.cache_write_tokens = Some(0);
+                last = Some(i);
+            }
+        }
+    }
+    assert_eq!(inspect().cost_microusd, None);
+    crate::synthesis::impact::estimate::store_fixture_prices(
+        &rt.outer_home,
+        Utc::now(),
+        json!({"success":true,"group_ratio":{"base":1.0,"low":0.5},
+            "data":[{"model_name":MODEL,"quota_type":0,"enable_groups":["base","low"],
+                "model_ratio":1.0,"completion_ratio":2.0,"cache_ratio":0.25}]}),
+    );
+    let priced = inspect();
+    assert_eq!(priced.tokens, Some(3300));
+    assert_eq!(priced.cost_microusd, Some(5400));
+    // The helper already reported its result before this last request.
+    chat.write().events.remove(last.unwrap());
+    let partial = inspect();
+    assert_eq!(partial.model, MODEL);
+    assert_eq!(
+        (partial.requests, partial.tokens, partial.cost_microusd),
+        (None, None, None)
+    );
+    assert!(feedback::summary(rt).cowork.is_empty());
+}
+
+#[tokio::test]
 async fn historical_side_turn_survives_primary_run_and_uses_only_its_own_receipts() {
     let (fixture, team) = complete(true).await;
     let rt = &fixture.runtime;
@@ -241,6 +297,12 @@ async fn two_results_and_the_ordinary_delivery_in_one_turn_have_independent_vote
     let (fixture, team) = complete(false).await;
     let rt = &fixture.runtime;
     let messages = &team.tunnels[0].messages;
+    let shared =
+        verified_assist(rt, &team, "helper", &team.tunnels[0].id, &messages[3].id).unwrap();
+    assert_eq!(
+        (shared.requests, shared.tokens, shared.cost_microusd),
+        (None, None, None)
+    );
     let a = vote(rt, &team, &messages[3], Rating::Adopted);
     let b = vote(rt, &team, &messages[5], Rating::Revise);
     assert_eq!(a.turn_id, b.turn_id);

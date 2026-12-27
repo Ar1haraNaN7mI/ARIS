@@ -65,6 +65,16 @@ it("requires one matching dynamic invitation from this worker and turn", () => {
   expect(capacityOffer(teamWith(invite, { ...accepted, kind: "cowork_result" }), offer)?.label).toContain("已交付");
 });
 
+it("explains an early hint only for an explicit first-operation decision", () => {
+  const detail = (progress: number, early?: unknown) => capacityOffer(teamWith(), {
+    ...offer, message: JSON.stringify({ ...snapshot, progress, early }),
+  })?.detail;
+  expect(detail(1, true)).toContain("至少 3 个团队");
+  expect(detail(1, true)).toContain("首次有效操作后提前提醒");
+  for (const text of [detail(1), detail(1, "true"), detail(2, true), detail(2, false)])
+    expect(text).not.toContain("提前提醒");
+});
+
 it("keeps corrupt or stale snapshots out of worker chat and never exposes their raw payload", () => {
   const team = teamWith();
   team.events = ["{secret", ...[{ blocked: [] }, { available: ["other"] }, { session_id: "past" }, { progress: "3" }]

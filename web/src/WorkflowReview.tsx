@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRightIcon, ChevronRightIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
+import { AssistReview, assistSnapshot } from "./AssistReview";
 import "./workflow-review.css";
 
 type ReviewChange = {
@@ -19,6 +20,7 @@ type Review = {
   model?: string | null;
   summary?: string | null;
   evidence?: Record<string, unknown>;
+  assist_advice?: unknown;
   findings: { evidence: string; lesson: string }[];
   changes: ReviewChange[];
   error?: string | null;
@@ -55,6 +57,7 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
   const [result, setResult] = useState<Reviews>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
+  const assistPanel = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -103,6 +106,13 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
   const memory = review.changes?.filter(change => change.target === "project_memory") ?? [];
   const changes = review.changes?.filter(change => change.target !== "project_memory") ?? [];
   const adopted = changes.filter(change => change.status === "applied").length;
+  const assists = subject === "team_id" ? assistSnapshot(review.evidence?.work_sharing) : undefined;
+  function openAssists() {
+    if (assistPanel.current) {
+      assistPanel.current.open = true;
+      assistPanel.current.querySelector("summary")?.focus();
+    }
+  }
   return <details className="wr-panel">
     <summary>
       <ReaderIcon aria-hidden="true" /><strong>工作流复盘</strong>
@@ -124,10 +134,16 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
       {review.status === "queued" && <p className="wr-hint">等待审阅本次执行记录。</p>}
       {review.status === "running" && <p className="wr-hint">正在核对执行记录和改进方案。</p>}
       {review.error && <p className="wr-read-error">{review.error}</p>}
+      {assists && <AssistReview key={review.id} data={assists} advice={review.assist_advice} panel={assistPanel} />}
       {!!review.findings?.length && <section aria-label="复盘发现">
         <h3>复盘发现</h3>
         <ul>{review.findings.map((item, index) => <li key={index}>
-          <strong>{item.lesson}</strong><FindingEvidence name={item.evidence} records={review.evidence} />
+          <strong>{item.lesson}</strong>
+          {item.evidence === "work_sharing"
+            ? assists && <div><button type="button" className="wr-memory" onClick={openAssists}>
+              查看分担复盘 <ArrowRightIcon aria-hidden="true" />
+            </button></div>
+            : <FindingEvidence name={item.evidence} records={review.evidence} />}
         </li>)}</ul>
       </section>}
       {memory.length > 0 && <section aria-label="项目记忆整理">

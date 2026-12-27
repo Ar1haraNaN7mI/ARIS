@@ -32,6 +32,8 @@ export function capacityOffer(team: Team, event: Team["events"][number]): Capaci
     `当时可分担 · ${available.map(id => names.get(id)).join("、")}`,
     `等待交付 · ${blocked.map(id => names.get(id)).join("、")}`,
   ];
+  if (row.early === true && row.progress === 1)
+    description.push("本项目至少 3 个团队复盘过同类任务和模型组合，本轮在首次有效操作后提前提醒。");
   const matches = team.tunnels?.flatMap(tunnel => tunnel.messages
     .filter(m => m.kind === "cowork_invite" && m.idle_only === true && m.from === actor &&
       m.turn_id === row.turn_id && available.includes(m.to) && hasText(m.id) && hasText(tunnel.id) &&

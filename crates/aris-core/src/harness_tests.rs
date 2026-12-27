@@ -121,7 +121,7 @@ pub(crate) fn worker(id: &str, deps: &[&str]) -> TeamAgent {
     serde_json::from_value(json!({"id":id,"name":id,"role":"analyst","profile_id":"native","prompt":format!("Answer as {id}"),"depends_on":deps})).unwrap()
 }
 
-fn start_short_admin_dispatch(runtime: &Arc<Runtime>, workers: Vec<TeamAgent>) -> Team {
+pub(crate) fn start_short_admin_dispatch(runtime: &Arc<Runtime>, workers: Vec<TeamAgent>) -> Team {
     admin_dispatch_with_limits(runtime, workers, 12, 32)
 }
 
@@ -190,7 +190,7 @@ fn admin_dispatch_with_limits(
         .unwrap()
 }
 
-fn file_tools(runtime: &Runtime) {
+pub(crate) fn file_tools(runtime: &Runtime) {
     let guard = aris_fs::PathGuard::new(aris_fs::PathGuardConfig {
         workspace_root: runtime.workspace_root.clone(),
         workspace_outer: runtime.workspace_outer.clone(),

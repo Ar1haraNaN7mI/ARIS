@@ -47,8 +47,8 @@ pub(super) struct Target {
     pub(super) replay: Option<(String, usize)>,
 }
 
-fn sender_model(rt: &Runtime, actor: &Actor) -> Option<String> {
-    let chat = rt.sessions.get(&actor.session_id)?;
+pub(crate) fn current_worker_model(rt: &Runtime, session_id: &str, turn: &str) -> Option<String> {
+    let chat = rt.sessions.get(session_id)?;
     let session = chat.read();
     if session.archived || !rt.session_in_project(&session) {
         return None;
@@ -57,12 +57,10 @@ fn sender_model(rt: &Runtime, actor: &Actor) -> Option<String> {
     for event in session.events.iter().rev() {
         match event {
             SessionEvent::TurnEnd { .. } => return None,
-            SessionEvent::TurnStart { id, .. } => {
-                return (id == &actor.turn_id).then_some(model).flatten()
-            }
+            SessionEvent::TurnStart { id, .. } => return (id == turn).then_some(model).flatten(),
             SessionEvent::ModelReceipt {
                 turn_id, receipt, ..
-            } if model.is_none() && turn_id == &actor.turn_id && receipt.stage == "worker" => {
+            } if model.is_none() && turn_id == turn && receipt.stage == "worker" => {
                 if receipt.transport.status != AttemptStatus::Success {
                     return None;
                 }
@@ -124,7 +122,7 @@ pub(super) fn prepare<'a>(
     if plan.alternatives.is_empty() || !model_evidence::enabled(rt) {
         return Ok(Some(plan));
     }
-    let Some(sender) = sender_model(rt, actor) else {
+    let Some(sender) = current_worker_model(rt, &actor.session_id, &actor.turn_id) else {
         return Ok(Some(plan));
     };
     let summary = model_evidence::feedback::summary(rt);
