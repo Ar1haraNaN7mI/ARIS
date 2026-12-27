@@ -10,7 +10,7 @@ use aris_protocol::{
     CheckpointRecord, EventEnvelope, EventSource, GoalSpec, RetryPolicy, RunState, TaskRecord,
     TaskState,
 };
-use aris_tools::{ToolCall, ToolContext, ToolPipeline};
+use aris_tools::{ToolCall, ToolContext};
 use chrono::Utc;
 use parking_lot::RwLock;
 use serde_json::json;
@@ -1804,7 +1804,7 @@ async fn run_turn_inner(
                 Vec::new()
             };
             let mut approval_interruption = None;
-            let tool_result = if let Some(result) = local_result {
+            let mut tool_result = if let Some(result) = local_result {
                 result
             } else if !outstanding_outputs.is_empty() {
                 aris_tools::ToolResult::error(format!(
@@ -1908,6 +1908,11 @@ async fn run_turn_inner(
                 }
             };
 
+            if let Some(receipt) = tool_result.data.take() {
+                if tool_result.ok && crate::project_results::action(&name, &args) == Some("read") {
+                    crate::project_results::record_read(&mut memory_trace, &args, receipt);
+                }
+            }
             let content = tool_result.content.clone();
             if name == crate::project_memory::SEARCH && tool_result.ok {
                 memory_trace.record_search(&content);
@@ -2682,7 +2687,7 @@ async fn execute_tool_with_timeout(
     };
     let result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
-        runtime.pipeline.execute(call, ctx),
+        runtime.pipeline.execute_with_receipt(call, ctx),
     )
     .await
     {

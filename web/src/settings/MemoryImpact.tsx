@@ -3,10 +3,13 @@ import {
   ArrowTopRightIcon, ChevronRightIcon, LayersIcon, MagnifyingGlassIcon, QuoteIcon, ReaderIcon, ReloadIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { matchesResultSource, MemoryResultSources } from "../MemoryResultSources";
 import type { Destination } from "../ProjectSidebar";
+import type { ResultSource } from "../types";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
+import { MemoryResultPreview } from "./MemoryResultPreview";
 import type { Entry } from "./ProjectMemory";
 import "./memory-impact.css";
 
@@ -16,6 +19,7 @@ export type ImpactRow = {
   session_id: string; agent_id?: string; agent_name?: string; model_id?: string;
   turn_id: string; assistant_id?: string;
   provided: boolean; searched: boolean; cited: boolean;
+  via_results?: ResultSource[];
   active: boolean; delivery: boolean;
 };
 type DeliveryKey = {
@@ -30,10 +34,19 @@ type Props = {
   token: string; workspace: string; current: Pick<Entry, "id" | "updated_at">; version?: number;
   hint?: string; dirty?: boolean; busy: boolean; onRefresh: () => void; deliveriesVisible?: boolean;
 };
-const evidence = { all: "全部记录", active: "本机执行中", delivery: "最终稿", cited: "明确引用", searched: "检索命中", provided: "系统提供" };
-type Filter = keyof typeof evidence;
+export const impactFilters = { all: "全部记录", active: "本机执行中", delivery: "最终稿", cited: "明确引用",
+  searched: "检索命中", result: "经项目成果", provided: "系统提供" };
+export type Filter = keyof typeof impactFilters;
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 const pageSize = 6;
+
+// Match both conditions on the same revision before grouping by answer.
+export function matchesImpact(row: ImpactRow, filter: Filter, term: string) {
+  const matches = filter === "result" ? !!row.via_results?.length : filter === "all" || row[filter];
+  if (!matches) return false;
+  return !term || [row.name, row.agent_name, row.model_id, row.id, row.session_id, row.agent_id]
+    .some(text => text?.toLocaleLowerCase().includes(term)) || matchesResultSource(row.via_results, term);
+}
 
 // One answer can receive a version automatically, then retrieve a newer one.
 // Count the answer once, but never attribute one version's evidence to another.
@@ -104,8 +117,8 @@ function DeliveryPreview({ token, workspace, pointer }: Pick<Props, "token" | "w
   </div>;
 }
 
-export function MemoryActivity({ rows, onOpen, disabled, token, workspace, current, stamp }: Pick<Props, "token" | "workspace" | "current"> & {
-  rows: ImpactRow[]; onOpen?: () => void; disabled: boolean; stamp?: string;
+export function MemoryActivity({ rows, onOpen, disabled, token, workspace, current, stamp, deleted }: Pick<Props, "token" | "workspace" | "current"> & {
+  rows: ImpactRow[]; onOpen?: () => void; disabled: boolean; stamp?: string; deleted?: boolean;
 }) {
   const [row] = rows;
   const at = new Date(row.at);
@@ -124,11 +137,17 @@ export function MemoryActivity({ rows, onOpen, disabled, token, workspace, curre
         {row.model_id && <span title="这轮会话指派的模型">指派模型 {row.model_id}</span>}
         <time dateTime={row.at} title={row.at}>{Number.isFinite(at.getTime()) ? time.format(at) : row.at}</time>
       </div>
-      {rows.map(item => <div className="mi-line mi-evidence" key={item.version}>
-        <code>v{item.version}</code>
-        {item.cited && <b><QuoteIcon />明确引用</b>}
-        {item.searched && <span><MagnifyingGlassIcon />检索命中</span>}
-        {item.provided && <span><ReaderIcon />系统提供</span>}
+      {rows.map(item => <div key={item.version}>
+        <div className="mi-line mi-evidence">
+          <code>v{item.version}</code>
+          {item.cited && <b><QuoteIcon />明确引用</b>}
+          {item.searched && <span><MagnifyingGlassIcon />检索命中</span>}
+          {item.provided && <span><ReaderIcon />系统提供</span>}
+        </div>
+        <MemoryResultSources sources={item.via_results} version={item.version}
+          preview={!deleted && !item.archived && !item.active && item.assistant_id ? source =>
+            <MemoryResultPreview token={token} workspace={workspace} memoryId={current.id}
+              stamp={rows.length === 1 ? stamp : undefined} row={item} source={source} disabled={disabled} /> : undefined} />
       </div>)}
       {delivery?.agent_id && <DeliveryPreview token={token} workspace={workspace} pointer={{
         id: current.id, version: delivery.version, team_id: delivery.id, agent_id: delivery.agent_id,
@@ -264,11 +283,11 @@ function Disclosure(props: Props) {
     return [...versions].sort((a, b) => b - a);
   }, [data, version, selection]);
   const active = useMemo(() => groupRows(data?.rows.filter(row => row.active) ?? []).length, [data]);
+  const indirect = data?.rows.some(row => row.via_results?.length);
   const term = query.trim().toLocaleLowerCase();
   const groups = useMemo(() => groupRows(data?.rows.filter(row =>
-    (selected === "all" || row.version === Number(selected)) && (filter === "all" || row[filter])
-    && (!term || [row.name, row.agent_name, row.model_id, row.id, row.session_id, row.agent_id]
-      .some(text => text?.toLocaleLowerCase().includes(term)))) ?? []), [data, filter, selected, term]);
+    (selected === "all" || row.version === Number(selected)) && matchesImpact(row, filter, term)) ?? []),
+    [data, filter, selected, term]);
   const conversations = new Set(groups.map(([, [row]]) => row.kind + ":" + row.id));
   const agents = new Set(groups.flatMap(([, [row]]) => row.agent_id || row.agent_name ? [row.session_id] : []));
   const loading = open && !failure && !stale && !data;
@@ -296,10 +315,10 @@ function Disclosure(props: Props) {
           </select>
           <select aria-label="按记录类型筛选" value={filter} disabled={locked}
             onChange={event => { setFilter(event.target.value as Filter); setLimit(pageSize); }}>
-            {Object.entries(evidence).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {Object.entries(impactFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
-          {(data.rows.length > pageSize || !!query) && <input type="search" className="sc-input" disabled={locked}
-            aria-label="搜索会话、智能体或模型" placeholder="会话、智能体或模型" value={query}
+          {(data.rows.length > pageSize || indirect || !!query) && <input type="search" className="sc-input" disabled={locked}
+            aria-label="搜索会话、智能体或模型" placeholder={indirect ? "会话、角色、模型或来源文件" : "会话、智能体或模型"} value={query}
             onChange={event => { setQuery(event.target.value); setLimit(pageSize); }}
             onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />}
           <button type="button" className="sc-icon-button" aria-label="刷新影响范围" title="刷新影响范围"
@@ -316,7 +335,7 @@ function Disclosure(props: Props) {
           </div>
           {dirty && <div className="mi-warning">请先保存或取消编辑，再打开会话，以免丢失草稿。</div>}
           {groups.slice(0, limit).map(([key, rows]) => <MemoryActivity key={JSON.stringify([key, selected, filter, query])}
-            token={token} workspace={workspace} current={current} rows={rows}
+            token={token} workspace={workspace} current={current} rows={rows} deleted={data.deleted}
             stamp={rows.some(row => row.version === data.latest_version) ? current.updated_at : undefined}
             disabled={locked || !!dirty} onOpen={jump ? () => void jump(rows[0]) : undefined} />)}
           {groups.length > limit && <button type="button" className="sc-button" onClick={() => setLimit(limit + pageSize)}>
@@ -324,6 +343,7 @@ function Disclosure(props: Props) {
           {groups.some(([, [row]]) => row.archived) && <div>已归档会话可从项目侧栏恢复。</div>}
         </> : <div role="status">{data.rows.length ? "该筛选条件下暂无记录" : "本项目暂无可查记录"}</div>}
         <div className="mi-note">系统提供指本轮带入的记忆，检索命中指工具返回的结果。明确引用以回答中的标记为准。</div>
+        {indirect && <div className="mi-note">经项目成果表示本轮读取过与该版本相关的交付。展开可查看原团队、作者和文件。</div>}
         <div className="mi-note">查询于 <time dateTime={data.checkedAt.toISOString()}>{time.format(data.checkedAt)}</time> · 执行状态仅覆盖当前 ARIS 实例，点击刷新可更新。</div>
       </>}
     </div>}

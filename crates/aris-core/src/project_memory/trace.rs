@@ -15,6 +15,23 @@ pub struct ReferenceKey {
     pub updated_at: DateTime<Utc>,
 }
 
+/// The verified publication that reached this turn. Only keep its catalog
+/// metadata, never the historical answer, files, note text or title.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResultSource {
+    pub result_id: String,
+    pub team_id: String,
+    pub team_name: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub saved_at: String,
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub relation: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryReference {
     pub id: String,
@@ -24,6 +41,8 @@ pub struct MemoryReference {
     pub cited: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_results: Vec<ResultSource>,
 }
 
 // Retain titles only in the active turn. Never persist another copy of the
@@ -91,26 +110,59 @@ impl MemoryTrace {
         }
     }
 
-    fn observe(&mut self, row: Row, searched: bool) {
-        self.watched.observe(&row);
-        let key = ReferenceKey {
-            id: row.id.clone(),
-            updated_at: row.updated_at,
-        };
-        let index = *self.positions.entry(key).or_insert_with(|| {
+    fn position(&mut self, key: ReferenceKey) -> usize {
+        *self.positions.entry(key.clone()).or_insert_with(|| {
             self.items.push((
-                row.title,
+                String::new(),
                 MemoryReference {
-                    id: row.id,
-                    updated_at: row.updated_at,
+                    id: key.id,
+                    updated_at: key.updated_at,
                     provided: false,
                     searched: false,
                     cited: false,
                     needs_confirmation: false,
+                    via_results: vec![],
                 },
             ));
             self.items.len() - 1
+        })
+    }
+
+    // A successful publication read proves access to a prior result, not
+    // direct access to the note. No title means no citation can be inferred.
+    pub(crate) fn record_result(
+        &mut self,
+        source: ResultSource,
+        keys: Vec<(ReferenceKey, String)>,
+    ) {
+        let mut changed = false;
+        for (key, relation) in keys {
+            if !matches!(relation.as_str(), "cited" | "searched" | "result") {
+                continue;
+            }
+            self.watched.observe_result(&key);
+            let index = self.position(key);
+            let via = &mut self.items[index].1.via_results;
+            if !via.iter().any(|r| r.result_id == source.result_id) {
+                via.push(ResultSource {
+                    relation,
+                    ..source.clone()
+                });
+                changed = true;
+            }
+        }
+        if let Some(live) = self.live.as_ref().filter(|_| changed) {
+            live.refresh(self.metadata());
+        }
+    }
+
+    fn observe(&mut self, row: Row, searched: bool) {
+        self.watched.observe(&row);
+        let index = self.position(ReferenceKey {
+            id: row.id,
+            updated_at: row.updated_at,
         });
+        self.items[index].0 = row.title;
         let item = &mut self.items[index].1;
         item.provided |= !searched;
         item.searched |= searched;
@@ -147,7 +199,7 @@ impl MemoryTrace {
             .items
             .iter()
             .map(|(title, item)| MemoryReference {
-                cited: titles.contains(title.as_str()),
+                cited: !title.is_empty() && titles.contains(title.as_str()),
                 ..item.clone()
             })
             .collect();

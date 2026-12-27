@@ -19,7 +19,7 @@ const changes: Record<ImpactReason["kind"], string> = {
   memory_unavailable: "请核对记忆版本与读取设置", memory_conflict: "记忆有冲突，请先确认",
   memory_expired: "记忆可能过期，请先确认",
 };
-const relation = { cited: "回答明确引用", searched: "主动检索命中", provided: "仅系统提供" };
+const relation = { cited: "回答明确引用", searched: "主动检索命中", result: "经项目成果", provided: "仅系统提供" };
 
 function DependencyList({ controls }: { controls: ImpactControls }) {
   const { report, workers, config, planned, blocked, canRefresh, openAgent, submit, busy } = controls;
@@ -40,6 +40,7 @@ function DependencyList({ controls }: { controls: ImpactControls }) {
     const references = lane.reasons.flatMap(r => r.memory_id && r.before && r.relation ? [{
       id: r.memory_id, updated_at: r.before, cited: r.relation === "cited",
       searched: r.relation === "searched", provided: r.relation === "provided",
+      via_results: r.via_results,
     }] : []);
     const advisory = lane.status === "current" && lane.reasons.some(r => r.kind === "memory_provided");
     return <li key={id} className="di-role">

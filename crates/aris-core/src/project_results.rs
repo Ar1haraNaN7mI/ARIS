@@ -2,12 +2,12 @@
 //! other conversations. Only a verified publication can cross a team boundary.
 use crate::{
     harness::{admin_workers, Team, TeamAgent},
-    project_memory::sensitive,
+    project_memory::{sensitive, MemoryTrace, ReferenceKey, ResultSource},
     synthesis::{self, DeliveryKind, DeliverySource},
     Runtime,
 };
 use anyhow::{ensure, Context, Result};
-use aris_tools::{ToolContext, ToolDefinition, ToolError, ToolHandler};
+use aris_tools::{ToolContext, ToolDefinition, ToolError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -175,9 +175,15 @@ pub(crate) fn shareable(text: &str) -> bool {
 struct Publication {
     meta: Value,
     source: DeliverySource,
+    memory: Vec<(ReferenceKey, &'static str)>,
 }
 
-fn publication(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Option<Publication> {
+fn publication(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+    reading: bool,
+) -> Option<Publication> {
     if !eligible(team, agent)
         || sensitive(&team.goal)
         || !shareable(&team.name)
@@ -186,7 +192,12 @@ fn publication(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Option<Publ
     {
         return None;
     }
-    let (source, saved_at) = synthesis::reusable_result(runtime, team, agent).ok()??;
+    let (source, saved_at, memory) = if reading {
+        synthesis::reusable_with_memory(runtime, team, agent).ok()??
+    } else {
+        let (source, saved_at) = synthesis::reusable_result(runtime, team, agent).ok()??;
+        (source, saved_at, vec![])
+    };
     if !shareable(&source.text)
         || source
             .artifacts
@@ -207,7 +218,11 @@ fn publication(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Option<Publ
     digest.update(runtime.workspace_root.as_os_str().as_encoded_bytes());
     serde_json::to_writer(&mut digest, &(&meta, &source)).ok()?;
     meta["result_id"] = json!(format!("{}.{:x}", team.id, digest.finalize()));
-    Some(Publication { meta, source })
+    Some(Publication {
+        meta,
+        source,
+        memory,
+    })
 }
 
 fn search(runtime: &Runtime, query: &str, omit: Option<&str>, automatic: bool) -> Result<Value> {
@@ -277,7 +292,7 @@ fn search(runtime: &Runtime, query: &str, omit: Option<&str>, automatic: bool) -
         else {
             continue;
         };
-        let Some(result) = publication(runtime, team, agent) else {
+        let Some(result) = publication(runtime, team, agent, false) else {
             continue;
         };
         found.push((rank, result.meta));
@@ -293,7 +308,44 @@ fn search(runtime: &Runtime, query: &str, omit: Option<&str>, automatic: bool) -
     )
 }
 
-fn read(runtime: &Runtime, result_id: &str) -> Result<Value> {
+// The assignment carries the stable publisher identity, never an outdated
+// locator. A renamed team or a deliberately reused role name cannot redirect
+// an exact lookup to a different worker.
+fn by_publisher(runtime: &Runtime, publisher: &Value) -> Result<Value> {
+    ensure!(enabled(runtime), "项目记忆读取已关闭");
+    let field = |name: &str| {
+        publisher[name]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .context("请提供原团队、角色和会话编号")
+    };
+    let id = field("team_id")?;
+    let agent = field("agent_id")?;
+    let session = field("session_id")?;
+    ensure!(uuid::Uuid::parse_str(id).is_ok(), "无效的团队编号");
+    let found = runtime
+        .teams
+        .read(id)
+        .ok()
+        .filter(|team| team.id == id)
+        .and_then(|team| {
+            let mut authors =
+                admin_workers(&team).filter(|a| a.id == agent && a.session_id == session);
+            let author = authors.next()?;
+            if authors.next().is_some() {
+                return None;
+            }
+            publication(runtime, &team, author, false).map(|p| p.meta)
+        });
+    ensure!(enabled(runtime), "项目记忆读取已关闭");
+    let results: Vec<_> = found.into_iter().collect();
+    Ok(
+        json!({"action":"search","matches":results.len(),"results":results,
+        "usage":"Only this publisher's verified current result. Use read with its result_id before reusing content."}),
+    )
+}
+
+fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
     ensure!(enabled(runtime), "项目记忆读取已关闭");
     let (team_id, digest) = result_id
         .split_once('.')
@@ -310,7 +362,12 @@ fn read(runtime: &Runtime, result_id: &str) -> Result<Value> {
         .read(team_id)
         .map_err(|_| anyhow::anyhow!(GONE))?;
     for agent in admin_workers(&team) {
-        let Some(Publication { meta, source }) = publication(runtime, &team, agent) else {
+        let Some(Publication {
+            meta,
+            source,
+            memory,
+        }) = publication(runtime, &team, agent, true)
+        else {
             continue;
         };
         if meta["result_id"] != result_id {
@@ -326,12 +383,34 @@ fn read(runtime: &Runtime, result_id: &str) -> Result<Value> {
                 })
             })
             .collect::<Vec<_>>();
-        return Ok(
-            json!({"action":"read","result":meta,"saved_at":meta["saved_at"],"text":source.text,"files":files,
-            "references":source.references,"usage":READ_GUIDANCE}),
-        );
+        let content = json!({"action":"read","result":meta,"saved_at":meta["saved_at"],"text":source.text,"files":files,
+            "references":source.references,"usage":READ_GUIDANCE}).to_string();
+        if memory.is_empty() {
+            return Ok(ToolResult::ok(content));
+        }
+        // Bind the receipt to this exact validated publication, without a
+        // second lookup against a potentially newer team or a mutable file.
+        let data = json!({"source":meta,"memory":memory});
+        return Ok(ToolResult::ok_json(content, data));
     }
     anyhow::bail!(GONE)
+}
+
+pub(crate) fn record_read(trace: &mut MemoryTrace, args: &Value, receipt: Value) {
+    #[derive(Deserialize)]
+    struct Read {
+        source: ResultSource,
+        memory: Vec<(ReferenceKey, String)>,
+    }
+    let Ok(Read { source, memory }) = serde_json::from_value(receipt) else {
+        return;
+    };
+    if action(NAME, args) == Some("read")
+        && !source.result_id.is_empty()
+        && args["result_id"] == source.result_id
+    {
+        trace.record_result(source, memory);
+    }
 }
 
 impl Runtime {
@@ -376,11 +455,22 @@ impl ToolHandler for ResultsTool {
             json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
                 "action":{"type":"string","enum":["search","read"]},
                 "query":{"type":"string","description":"Subject keywords for search."},
+                "publisher":{"type":"object","description":"For a dependency refresh, search by this exact publisher instead of query.",
+                    "additionalProperties":false,"required":["team_id","agent_id","session_id"],
+                    "properties":{"team_id":{"type":"string"},"agent_id":{"type":"string"},"session_id":{"type":"string"}}},
                 "result_id":{"type":"string","description":"Exact result_id for read."}
             }}))
     }
 
     async fn call(&self, args: Value, ctx: &ToolContext) -> Result<String, ToolError> {
+        Ok(self.call_with_receipt(args, ctx).await?.content)
+    }
+
+    async fn call_with_receipt(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolError> {
         let runtime = self
             .0
             .upgrade()
@@ -394,21 +484,32 @@ impl ToolHandler for ResultsTool {
         {
             return Err(ToolError::Message("当前会话无法读取项目成果".into()));
         }
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
-            let response = match action(NAME, &args) {
-                Some("search") => search(
-                    &runtime,
-                    args["query"].as_str().context("检索需要 query")?,
-                    None,
-                    false,
-                )?,
+        let result = tokio::task::spawn_blocking(move || -> Result<ToolResult> {
+            match action(NAME, &args) {
+                Some("search") if args.get("publisher").is_some() => {
+                    ensure!(
+                        args.get("query").is_none(),
+                        "请按关键词或原作者选择一种方式检索"
+                    );
+                    Ok(ToolResult::ok(
+                        by_publisher(&runtime, &args["publisher"])?.to_string(),
+                    ))
+                }
+                Some("search") => Ok(ToolResult::ok(
+                    search(
+                        &runtime,
+                        args["query"].as_str().context("检索需要 query")?,
+                        None,
+                        false,
+                    )?
+                    .to_string(),
+                )),
                 Some("read") => read(
                     &runtime,
                     args["result_id"].as_str().context("读取需要 result_id")?,
-                )?,
+                ),
                 _ => anyhow::bail!("action 必须是 search 或 read"),
-            };
-            Ok(response.to_string())
+            }
         })
         .await
         .map_err(|_| ToolError::Message("读取项目成果失败".into()))?;

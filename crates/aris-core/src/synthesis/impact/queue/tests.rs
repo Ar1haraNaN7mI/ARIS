@@ -3,6 +3,7 @@ use crate::tests::RuntimeFixture;
 
 fn row(team: &str, status: &str) -> Item {
     Item {
+        after_teams: vec![],
         memories: Vec::new(),
         selected: true,
         origin: None,
@@ -218,6 +219,39 @@ async fn queue_status_uses_a_live_lease_and_never_replays_an_interrupted_project
 }
 
 #[tokio::test]
+async fn waiting_consumers_never_claim_publisher_files_or_run_after_failure() {
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let ledger = Ledger::new(rt);
+    let lease = ledger.acquire().unwrap();
+    let mut q = queue(rt);
+    q.items = ["consumer", "editor", "source", "other"]
+        .map(|id| row(id, "pending"))
+        .to_vec();
+    q.items[0].after_teams.push("editor".into());
+    q.items[1].after_teams.push("source".into());
+    q.items[2].after_teams.push("consumer".into());
+    assert!(SourceOrder::new(&q.items).is_err());
+    q.items[2].after_teams.clear();
+    let mut driver = Driver {
+        rt: rt.clone(),
+        ledger,
+        _lease: lease,
+        sources: SourceOrder::new(&q.items).unwrap(),
+        queue: q,
+        files: vec![vec!["shared".into()], vec![], vec!["shared".into()], vec![]],
+    };
+    assert_eq!(driver.next(), Some(2));
+    driver.queue.items[2].status = "running".into();
+    assert_eq!(driver.next(), Some(3));
+    driver.completed(2, "waiting_input".into());
+    driver.sources.skip_blocked(&mut driver.queue.items);
+    assert_eq!(driver.queue.items[0].status, "skipped");
+    assert_eq!(driver.queue.items[1].status, "skipped");
+    assert_eq!(driver.next(), Some(3));
+}
+
+#[tokio::test]
 async fn queue_intersecting_files_keep_order_without_blocking_unrelated_work() {
     let fixture = RuntimeFixture::new(Default::default(), false);
     let rt = &fixture.runtime;
@@ -234,6 +268,7 @@ async fn queue_intersecting_files_keep_order_without_blocking_unrelated_work() {
         rt: rt.clone(),
         ledger,
         _lease: lease,
+        sources: SourceOrder::new(&q.items).unwrap(),
         queue: q,
         files: vec![
             vec!["a".into()],

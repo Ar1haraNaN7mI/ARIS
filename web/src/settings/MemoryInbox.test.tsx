@@ -54,8 +54,27 @@ const head = { action: "edited", actor: { kind: "user", via: "panel" }, version:
 const history = { workspace, versions: [head, previous] };
 const deliveries = { ...inbox, issues: [], proposals: [], teams: [team] };
 
+it("keeps two publication receipts under one selectable project memory change", async () => {
+  const lane = team.lanes[0];
+  const source = { result_id: "read-1", team_id: "upstream", team_name: "渠道统计", agent_id: "a",
+    agent_name: "原稿作者", turn_id: "turn", session_id: "s", saved_at: at, files: ["metrics.csv"], relation: "cited" as const };
+  const linked = (result: typeof source) => ({ ...team, lanes: [{ ...lane, memories: [
+    { ...lane.memories[0], relation: "result" as const, via_results: [result] },
+  ] }] });
+  await show({ ...deliveries, teams: [linked(source), linked({ ...source, result_id: "read-2", team_name: "外部渠道" }), linked(source)] });
+  for (const term of ["经项目成果", "渠道统计", "外部渠道", "原稿作者", "metrics.csv", "read-1"]) {
+    find(term);
+    expect(button("查看 v1 · 渠道口径 · 经项目成果")).toBeTruthy();
+  }
+  fireEvent.click(screen.getByText("经项目成果 · 2 份"));
+  expect(screen.getByText("渠道统计 · 原稿作者")).toBeTruthy();
+  expect(screen.getByText("外部渠道 · 原稿作者")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "批量更新交付" })).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it.each([
-  ["cited", "明确引用"], ["searched", "主动检索"], ["provided", "仅系统提供"],
+  ["cited", "明确引用"], ["searched", "主动检索"], ["provided", "仅系统提供"], ["result", "经项目成果"],
 ] as const)("opens exactly the %s version, focuses it and returns to the same inbox filter", async (relation, label) => {
   const lane = team.lanes[0];
   const value = { ...deliveries, teams: [{ ...team,

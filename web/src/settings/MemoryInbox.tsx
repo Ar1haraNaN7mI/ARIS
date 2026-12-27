@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ArrowTopRightIcon, MagnifyingGlassIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { RefreshEstimate } from "../RefreshEstimate";
+import { MemoryResultSources } from "../MemoryResultSources";
 import { InboxBatch, useBatchChoice } from "./InboxBatch";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
@@ -76,6 +77,7 @@ function TeamReview({ team, kind, links, token, workspace, inspect }: {
           </span>
           {target && <button type="button" disabled={links.busy} onClick={() => links.history(memory.id, target)}
             aria-label={"查看 v" + target.version + " · " + target.note.title + " · " + relation}>查看 v{target.version}</button>}
+          {note && !note.deleted && <MemoryResultSources sources={memory.via_results} />}
         </div>;
       })}
     </div>)}

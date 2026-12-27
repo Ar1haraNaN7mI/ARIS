@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { MemoryReferences } from "./MemoryReferences";
+import type { ResultSource } from "./types";
 import { MemoryNavigation } from "./settings/MemoryNavigation";
 
 vi.mock("./api", async original => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
@@ -24,6 +25,52 @@ const versions = [
   { version: 1, action: "created", entry, actor },
 ];
 const toggle = () => fireEvent.click(screen.getByRole("button", { name: /^项目记忆/ }));
+
+const via: ResultSource = {
+  team_name: "品牌组", agent_name: "设计师", result_id: "report-01", relation: "cited",
+  team_id: "brand", agent_id: "art", session_id: "source-session", turn_id: "source-turn",
+  files: ["Guidelines.md"], saved_at: pointer.updated_at,
+};
+
+it("distinguishes original publication evidence from direct references and searches across multiple sources", async () => {
+  const other: ResultSource = { ...via, relation: "result", agent_name: "文案", agent_id: "copy",
+    result_id: "report-02", session_id: "copy-session", files: [] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, references: [row, { ...updated, version: 2 }] });
+  render(<MemoryReferences {...props} references={[
+    { ...provided, provided: false, via_results: [via, other] }, { ...cited, via_results: [] },
+  ]} />);
+  expect(screen.getByText("项目记忆 · 明确引用 1/2")).toBeTruthy();
+  expect(screen.getByText(/经项目成果 1 条/)).toBeTruthy();
+  toggle();
+  const summary = await screen.findByText("经项目成果 · 2 份");
+  const indirect = within(summary.closest("li")!);
+  expect(indirect.getByText(entry.title)).toBeTruthy();
+  expect(indirect.queryByText("明确引用")).toBeNull();
+  expect(indirect.queryByText("检索命中")).toBeNull();
+  fireEvent.click(summary);
+  expect(indirect.getByText("品牌组 · 设计师")).toBeTruthy();
+  expect(indirect.getByText(/原团队明确引用/)).toBeTruthy();
+  expect(indirect.getByText(/原团队也读取了相关成果/)).toBeTruthy();
+  fireEvent.click(indirect.getAllByText("来源编号")[0]);
+  expect(indirect.getByText("report-01")).toBeTruthy();
+  expect(indirect.getByText("source-session")).toBeTruthy();
+  const search = screen.getByLabelText("搜索本次回答的记忆");
+  for (const value of ["guidelines", "品牌组", "设计师", "report-02"]) {
+    fireEvent.change(search, { target: { value } });
+    expect(screen.getByText(entry.title)).toBeTruthy();
+    expect(screen.queryByText(updated.title)).toBeNull();
+  }
+  expect(rpc).toHaveBeenCalledExactlyOnceWith("local", "projectMemory/resolveReferences",
+    { references: [pointer, later] }, expect.any(AbortSignal));
+});
+
+it("keeps source names and files hidden when the historical version is unavailable", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, references: [{ ...row, deleted: true }] });
+  render(<MemoryReferences {...props} references={[{ ...provided, via_results: [via] }]} />);
+  toggle();
+  await screen.findByText("记忆已删除");
+  expect(screen.queryByText(/品牌组|Guidelines.md|report-01/)).toBeNull();
+});
 
 it("only resolves pointers on demand and distinguishes citation, search and provision for the same note", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, references: [

@@ -5,8 +5,8 @@ import { MemoryNavigation } from "./MemoryNavigation";
 import { QueueSelection } from "./QueueSelection";
 import { QueueUsage } from "./QueueUsage";
 import { labelTeams } from "./teamLabels";
-import { canResume, format, phases, QueueContext, remainingRoles, sameMemories, states, upperPrice, validInboxTargets,
-  type MemoryStamp, type QueueReturn, type ResumePlan, type Start } from "./queuePlan";
+import { canResume, format, phases, QueueContext, remainingRoles, sameMemories, sourceTeams, states, teamNames, upperPrice, validInboxTargets,
+  type MemoryStamp, type QueueReturn, type ResumePlan, type SourceOrder, type Start } from "./queuePlan";
 import "./refresh-queue.css";
 
 export { QueueContext, upperPrice } from "./queuePlan";
@@ -14,7 +14,7 @@ export { QueueContext, upperPrice } from "./queuePlan";
 const modes = {
   retry: "可重试", pending: "待派发", completed: "已完成", waiting_input: "待补充信息", blocked: "需先处理",
 };
-type Item = Start["revisions"][number] & {
+type Item = Start["revisions"][number] & SourceOrder & {
   name: string; roles: number; high_usd: number | null; status: keyof typeof states; message: string; selected?: boolean;
 };
 type Queue = Omit<Start, "revisions" | "resume_id"> & {
@@ -22,6 +22,18 @@ type Queue = Omit<Start, "revisions" | "resume_id"> & {
   high_usd: number | null; items: Item[]; resumed_from?: string | null;
 };
 const running = (queue?: Queue | null) => queue?.status === "running" || queue?.status === "stopping";
+
+function sourceProgress(item: Item, roster: Map<string, Item>, phase: Queue["status"]) {
+  const sources = sourceTeams(item, roster);
+  if (!sources.length) return null;
+  if (item.selected === false) return "上次来源团队 · " + teamNames(sources);
+  const unfinished = sources.filter(s => s.status !== "completed");
+  if (!unfinished.length) return "来源团队已完成 · " + teamNames(sources);
+  if (phase === "running" && item.status === "pending" &&
+      unfinished.every(s => s.selected !== false && (s.status === "pending" || s.status === "running")))
+    return "等待来源团队 · " + teamNames(unfinished);
+  return "来源团队未完成 · " + teamNames(unfinished);
+}
 
 function validScope(value: Queue | ResumePlan) {
   if (!value.id || !value.items.length || new Set(value.items.map(item => item.team_id)).size !== value.items.length) return false;
@@ -220,6 +232,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
       {titles && item.memories.map(memoryLink)}</div>;
   }
   const current = queue?.items.filter(item => item.selected !== false) ?? [];
+  const roster = new Map(labelTeams(queue?.items ?? [], tags).map(team => [team.team_id, team]));
   const finished = current.filter(item => item.status !== "pending" && item.status !== "running").length;
   const resumable = queue && !active && (queue.status !== "completed" ||
     queue.items.some(item => item.selected === false && item.status !== "completed"));
@@ -258,7 +271,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
           <div>{resume ? "上次" : queue.resumed_from && "本次"}启动时预估上界 {upperPrice(queue.high_usd)}
             {queue.budget_usd != null && " · 预估上限 " + format.format(queue.budget_usd)}</div>
           {resume ? <QueueSelection memory_id={resume.memory_id} latest_updated_at={resume.latest_updated_at} inbox={resume.inbox}
-            resume={resume} teams={resume.items} pending={!!pending}>
+            resume={resume} teams={resume.items} previous={roster} pending={!!pending}>
             {item => <div className="rq-item">
               <div className="rq-line">
                 <strong title={item.team_id}>{item.name || item.team_id}</strong>
@@ -274,7 +287,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
               {item.message && <div>{item.message}</div>}
             </div>}
           </QueueSelection> : <div className="rq-list">
-            {labelTeams(queue.items, tags).map(item => <div className="rq-item" key={item.team_id}>
+            {[...roster.values()].map(item => <div className="rq-item" key={item.team_id}>
               <div className="rq-line">
                 <strong title={item.team_id}>{item.name || item.team_id}</strong>
                 <span data-state={item.status}>{item.selected === false ? "上次状态 · " :
@@ -282,6 +295,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
                 {teamLink(item, false)}
               </div>
               {memoryLabels(item)}
+              {!!item.after_teams?.length && <div className="rq-source">{sourceProgress(item, roster, queue.status)}</div>}
               <div>{item.roles} 个角色 · {item.selected === false && "上次"}预估上界 {upperPrice(item.high_usd)}</div>
               {item.message && <div>{item.message}</div>}
             </div>)}

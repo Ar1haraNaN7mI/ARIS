@@ -147,6 +147,11 @@ fn render(plan: &ResumePlan) -> String {
     ];
     let mut example = None;
     let mut retry = false;
+    let teams = plan
+        .items
+        .iter()
+        .map(|row| (row.team_id.as_str(), (row.name.as_str(), None)))
+        .collect();
     for item in &plan.items {
         let mode = match item.mode.as_str() {
             "pending" => "可继续",
@@ -162,6 +167,12 @@ fn render(plan: &ResumePlan) -> String {
             retry |= item.mode == "retry";
         }
         lines.push(title);
+        if let Some(ids) = item.after_teams.as_ref().filter(|ids| !ids.is_empty()) {
+            lines.push(format!(
+                "  同批续办时先更新来源团队  {}",
+                super::source_teams(ids, &teams)
+            ));
+        }
         if plan.inbox {
             lines.push(format!("  关联记忆  {}", memory_versions(&item.memories)));
         }
@@ -421,9 +432,11 @@ mod tests {
     #[test]
     fn preview_separates_retained_work_from_retries_and_resumed_totals_are_scoped() {
         let mut preview = plan();
+        preview.items[1].after_teams = Some(vec!["a".into()]);
         let text = render(&preview);
         for expected in [
             "尚未派发",
+            "同批续办时先更新来源团队  甲 (a)",
             "保留成果  调研",
             "待办角色  复核",
             "可能重复",

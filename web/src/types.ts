@@ -38,12 +38,18 @@ export type SessionSummary = {
   task_id: string | null;
   state: string | null;
 };
+export type ResultSource = {
+  result_id: string; team_id: string; team_name: string; agent_id: string; agent_name: string;
+  session_id: string; turn_id: string; saved_at: string; files: string[];
+  relation: "cited" | "searched" | "result";
+};
 export type MemoryReference = {
   id: string;
   updated_at: string;
   provided: boolean;
   searched: boolean;
   cited: boolean;
+  via_results?: ResultSource[];
   needs_confirmation?: boolean;
 };
 export type MemoryPointer = Pick<MemoryReference, "id" | "updated_at">;
@@ -112,6 +118,7 @@ export type Session = {
   name: string | null;
   events: SessionEvent[];
   cwd?: string;
+  archived?: boolean;
   pending_mcp?: { task_id: string; question: string } | null;
 };
 export type SessionResult = {

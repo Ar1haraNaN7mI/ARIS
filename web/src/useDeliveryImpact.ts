@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
 import { teamIsActive, workerAgents } from "./teamConversationModel";
 import type { Team, TeamAgent } from "./teamTypes";
-import type { Bootstrap } from "./types";
+import type { Bootstrap, ResultSource } from "./types";
 import type { useTeams } from "./useTeams";
 
 export type ImpactReason = {
@@ -11,7 +11,8 @@ export type ImpactReason = {
     | "memory_updated" | "memory_merged" | "memory_provided" | "memory_deleted"
     | "memory_unavailable" | "memory_conflict" | "memory_expired";
   source_id?: string | null; path?: string | null; before?: string | null; after?: string | null;
-  memory_id?: string; relation?: "cited" | "searched" | "provided";
+  memory_id?: string; relation?: "cited" | "searched" | "provided" | "result";
+  via_results?: ResultSource[];
   version?: number; current_version?: number;
 };
 export type ImpactLane = {

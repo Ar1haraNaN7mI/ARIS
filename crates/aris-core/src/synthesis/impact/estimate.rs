@@ -88,6 +88,8 @@ pub struct Report {
 #[derive(Serialize)]
 pub struct TeamReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after_teams: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<queue::NoteVersion>,
     pub team_id: String,
     pub name: String,
@@ -193,6 +195,7 @@ struct Role {
 
 #[derive(PartialEq)]
 struct TeamPlan {
+    publishers: Vec<(String, String, String)>,
     memories: Vec<queue::NoteVersion>,
     id: String,
     name: String,
@@ -202,16 +205,34 @@ struct TeamPlan {
 
 fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result<TeamPlan> {
     let mut roles = vec![];
+    let mut publishers = std::collections::BTreeSet::new();
     for id in impact.waves.iter().flatten() {
         let agent = admin_workers(team)
             .find(|a| &a.id == id)
             .context("请重新核对角色")?;
-        let turn = impact
+        let planned = impact
             .lanes
             .iter()
             .find(|l| &l.agent_id == id && l.session_id == agent.session_id)
-            .and_then(|l| l.published_turn.clone())
+            .context("缺少可核对的交付角色")?;
+        let turn = planned
+            .published_turn
+            .clone()
             .context("缺少可核对的交付轮次")?;
+        for source in planned
+            .reasons
+            .iter()
+            .filter(|r| r.target.is_some())
+            .flat_map(|r| &r.via_results)
+        {
+            if source.team_id != team.id {
+                publishers.insert((
+                    source.team_id.clone(),
+                    source.agent_id.clone(),
+                    source.session_id.clone(),
+                ));
+            }
+        }
         let mut backups = Vec::new();
         let selected = config.and_then(|kei| {
             let p = kei.profile(&agent.profile_id).ok()?;
@@ -237,6 +258,7 @@ fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result
         });
     }
     Ok(TeamPlan {
+        publishers: publishers.into_iter().collect(),
         memories: Vec::new(),
         id: team.id.clone(),
         name: team.name.clone(),
@@ -532,8 +554,30 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
     } else {
         gateway::Rates::default()
     };
+    // Only wait for the original publisher if the user selected that team
+    // and this exact worker session is actually included in its refresh.
+    let publishing: HashSet<_> = planned
+        .teams
+        .iter()
+        .flat_map(|team| {
+            team.roles.iter().map(move |role| {
+                (
+                    team.id.clone(),
+                    role.id.clone(),
+                    role.session_turn.0.clone(),
+                )
+            })
+        })
+        .collect();
     let mut teams = Vec::new();
     for team in planned.teams {
+        let mut after_teams = team
+            .publishers
+            .into_iter()
+            .filter(|source| publishing.contains(source))
+            .map(|(team, _, _)| team)
+            .collect::<Vec<_>>();
+        after_teams.dedup();
         let lanes: Vec<_> = team
             .roles
             .into_iter()
@@ -543,6 +587,7 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
             })
             .collect();
         teams.push(TeamReport {
+            after_teams,
             memories: team.memories,
             team_id: team.id,
             name: team.name,

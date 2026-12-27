@@ -115,6 +115,28 @@ pub(crate) fn memory_versions(notes: &[NoteVersion]) -> String {
         .join("、")
 }
 
+/// Resolve only within this saved batch. Renames outside the batch should
+/// not change its history, and identically named teams retain distinct IDs.
+pub(crate) fn source_teams(ids: &[String], teams: &HashMap<&str, (&str, Option<&str>)>) -> String {
+    ids.iter()
+        .map(|id| {
+            let Some((name, status)) = teams.get(id.as_str()) else {
+                return id.clone();
+            };
+            let mut text = if name.trim().is_empty() {
+                id.clone()
+            } else {
+                format!("{name} ({id})")
+            };
+            if let Some(status) = status {
+                text.push_str(&format!(" · {}", label(status)));
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // Windows PowerShell 5.1 redirects native output as BOM-marked UTF-16LE.
     if let Some(body) = bytes.strip_prefix(b"\xff\xfe") {
@@ -379,6 +401,16 @@ fn render_status(queue: Option<&Queue>, by_id: bool) -> String {
         lines.push(format!("续办自 {source} · 本次预估仅含所选团队"));
         lines.push(format!("查看原队列  aris team queue-status --id {source}"));
     }
+    let teams = q
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.team_id.as_str(),
+                (i.name.as_str(), Some(i.status.as_str())),
+            )
+        })
+        .collect::<HashMap<_, _>>();
     for item in &q.items {
         if item.selected {
             lines.push(format!(
@@ -399,6 +431,26 @@ fn render_status(queue: Option<&Queue>, by_id: bool) -> String {
         }
         if q.inbox {
             lines.push(format!("    关联记忆  {}", memory_versions(&item.memories)));
+        }
+        if !item.after_teams.is_empty() {
+            let waiting = item.selected
+                && item.status == "pending"
+                && q.status == "running"
+                && item.after_teams.iter().any(|id| {
+                    matches!(
+                        teams.get(id.as_str()),
+                        Some((_, Some("pending" | "running")))
+                    )
+                });
+            let title = if waiting {
+                "等待来源团队"
+            } else {
+                "来源团队"
+            };
+            lines.push(format!(
+                "    {title}  {}",
+                source_teams(&item.after_teams, &teams)
+            ));
         }
         if !item.message.trim().is_empty() {
             lines.push(format!("    {}", item.message));
@@ -645,6 +697,23 @@ mod tests {
             invalid["teams"][0]["memories"] = notes;
             assert!(request(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn status_names_the_exact_publisher_and_stops_saying_waiting_after_completion() {
+        let mut q: Queue = serde_json::from_value(json!({
+            "id":"batch", "workspace":"project", "memory_id":"note","latest_updated_at":"time",
+            "created_at":"start", "updated_at":"now", "status":"running","concurrency":2,
+            "items":[
+                {"team_id":"a","name":"月报","revision":"a1","status":"pending","message":"","roles":1,"after_teams":["b"]},
+                {"team_id":"b","name":"费率核算","revision":"b2","status":"running","message":"","roles":2}
+            ]
+        })).unwrap();
+        assert!(render(Some(&q)).contains("等待来源团队  费率核算 (b) · 进行中"));
+        q.items[1].status = "completed".into();
+        let text = render(Some(&q));
+        assert!(text.contains("来源团队  费率核算 (b) · 已完成"));
+        assert!(!text.contains("等待来源团队"));
     }
 
     #[test]

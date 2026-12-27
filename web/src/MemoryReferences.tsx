@@ -5,6 +5,7 @@ import {
   QuoteIcon, ReaderIcon, ReloadIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
+import { matchesResultSource, MemoryResultSources } from "./MemoryResultSources";
 import { changeLabels, memoryReviewDraft, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 import type { MemoryPointer as Pointer, MemoryReference } from "./types";
 import "./memory-references.css";
@@ -23,7 +24,7 @@ type Resolved = Pointer & {
 };
 const keyOf = ({ id, updated_at }: Pointer) => JSON.stringify([id, updated_at]);
 type DisplayRow = Pointer & Partial<MemoryReference> & { label?: string };
-const priority = (ref: DisplayRow) => ref.cited ? 2 : ref.searched ? 1 : 0;
+const priority = (ref: DisplayRow) => ref.cited ? 3 : ref.searched ? 2 : ref.via_results?.length ? 1 : 0;
 
 export function UpdateIcon({ late }: { late?: boolean }) {
   return <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor"
@@ -70,6 +71,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const cited = references.filter(ref => ref.cited).length;
+  const indirect = references.filter(ref => ref.via_results?.length).length;
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -114,7 +116,8 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   const shown = rows && term ? references.filter(ref => {
     const row = rows.get(keyOf(ref));
     return row && !row.deleted && !row.unavailable &&
-      (row.title?.toLocaleLowerCase().includes(term) || row.content?.toLocaleLowerCase().includes(term));
+      (row.title?.toLocaleLowerCase().includes(term) || row.content?.toLocaleLowerCase().includes(term)
+        || matchesResultSource(ref.via_results, term));
   }) : references;
   return <div className="mr" data-memory-update={update?.stage}>
     <button type="button" className="mr-toggle" aria-expanded={open} data-cited={!!cited} onClick={toggle}>
@@ -124,6 +127,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
         {owner && <span>{owner}</span>}
         <time dateTime={update.at}>{new Date(update.at).toLocaleTimeString("zh-CN")}</time>
       </> : <><BookmarkIcon aria-hidden="true" />项目记忆 · {cited ? `明确引用 ${cited}/${references.length}` : `${references.length} 条`}</>}
+      {!!indirect && <span>· 经项目成果 {indirect} 条</span>}
       <ChevronRightIcon aria-hidden="true" />
     </button>
     {open && <div className="mr-details" aria-busy={busy}>
@@ -144,9 +148,10 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
           }}><ReaderIcon aria-hidden="true" />起草复核消息</button>}
         <button type="button" onClick={() => void resolve()}><ReloadIcon aria-hidden="true" />刷新来源</button>
       </div>}
-      {rows && references.length > 5 && <label className="mr-search">
+      {rows && (references.length > 5 || !!indirect) && <label className="mr-search">
         <MagnifyingGlassIcon aria-hidden="true" />
-        <input type="search" aria-label={update ? "搜索变更记录" : "搜索本次回答的记忆"} placeholder="搜索记忆标题或正文" value={query}
+        <input type="search" aria-label={update ? "搜索变更记录" : "搜索本次回答的记忆"}
+          placeholder={indirect ? "记忆、来源团队、角色或文件" : "搜索记忆标题或正文"} value={query}
           onChange={event => setQuery(event.target.value)} />
         <span>{shown.length} / {references.length}</span>
       </label>}
@@ -171,6 +176,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
             {visible ? <>
               <strong>{row.title}</strong>
               <p>{row.content}</p>
+              <MemoryResultSources sources={ref.via_results} version={row.version} />
               {!!row.version && token && workspace && <HistoryButton token={token} workspace={workspace}
                 pointer={row} version={row.version} onUnavailable={unavailable} update={!!update} />}
             </> : <span>{!rows ? "重新打开项目可查看原文" : row?.deleted ? "记忆已删除" : "原版本不可用"}</span>}

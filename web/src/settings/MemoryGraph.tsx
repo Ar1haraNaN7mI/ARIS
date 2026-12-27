@@ -4,7 +4,7 @@ import {
   Link2Icon, MagnifyingGlassIcon, PersonIcon, ReaderIcon, ResetIcon,
 } from "@radix-ui/react-icons";
 import type { Destination } from "../ProjectSidebar";
-import { groupRows, MemoryActivity, useMemoryImpact, type ImpactRow } from "./MemoryImpact";
+import { groupRows, impactFilters, matchesImpact, MemoryActivity, useMemoryImpact, type Filter, type ImpactRow } from "./MemoryImpact";
 import { byline, contentOrigin, sourceTarget, type Revision } from "./memoryOrigins";
 import "./memory-graph.css";
 
@@ -16,8 +16,6 @@ type Props = {
 
 type Group = [string, ImpactRow[]];
 type Branch = { key: string; groups: Group[] };
-const labels = { all: "全部记录", cited: "明确引用", delivery: "最终稿", active: "本机执行中",
-  searched: "检索命中", provided: "系统提供" };
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 const batch = 5;
 
@@ -78,6 +76,7 @@ function Receiver({ branch, active, disabled, onSelect }: {
         {!!cited && <b>明确引用 {cited}</b>}
         {published && <b>最终稿</b>}
         {groups.some(([, items]) => items.some(item => item.searched)) && <span>检索命中</span>}
+        {groups.some(([, items]) => items.some(item => item.via_results?.length)) && <b>经项目成果</b>}
         {groups.some(([, items]) => items.some(item => item.provided)) && <span>系统提供</span>}
       </span>
     </button>
@@ -89,14 +88,14 @@ function VersionMap({ props, groups, jump, checkedAt }: {
 }) {
   const { history, selected, busy, onHistory, token, workspace } = props;
   const [key, setKey] = useState("");
-  const [filter, setFilter] = useState<keyof typeof labels>("all");
+  const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(batch);
   const [limit, setLimit] = useState(batch);
   const term = query.trim().toLocaleLowerCase();
+  const indirect = groups.some(([, rows]) => rows.some(row => row.via_results?.length));
   const filtered = useMemo(() => groups.filter(([, rows]) => rows.some(row =>
-    (filter === "all" || row[filter]) && (!term || [row.agent_name, row.agent_id, row.name, row.model_id, row.session_id]
-      .some(value => value?.toLocaleLowerCase().includes(term))))), [groups, term, filter]);
+    matchesImpact(row, filter, term))), [groups, term, filter]);
   const recipients = useMemo(() => branches(filtered), [filtered]);
   const selectedBranch = recipients.find(branch => branch.key === key);
   const visible = selectedBranch?.groups ?? filtered;
@@ -106,11 +105,11 @@ function VersionMap({ props, groups, jump, checkedAt }: {
   return <>
     {!!groups.length && <div className="mg-filter">
       <label><MagnifyingGlassIcon /><input className="sc-input" type="search" aria-label="搜索接收者"
-        disabled={busy} placeholder="会话、智能体或模型" value={query}
+        disabled={busy} placeholder={indirect ? "会话、角色、模型或来源文件" : "会话、智能体或模型"} value={query}
         onChange={event => { setQuery(event.target.value); reset(); }} /></label>
       <select aria-label="筛选关系记录" value={filter} disabled={busy}
-        onChange={event => { setFilter(event.target.value as keyof typeof labels); reset(); }}>
-        {Object.entries(labels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+        onChange={event => { setFilter(event.target.value as Filter); reset(); }}>
+        {Object.entries(impactFilters).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select>
     </div>}
     <div className="mg-flow" role="group" aria-label="来源、记忆版本与接收者">
@@ -142,11 +141,12 @@ function VersionMap({ props, groups, jump, checkedAt }: {
     </div>
     {visible.slice(0, limit).map(([id, rows]) =>
       <MemoryActivity key={id} token={token} workspace={workspace} rows={rows} current={history[0].entry} stamp={entry.updated_at}
-        disabled={busy} onOpen={jump ? () => jump(rows[0]) : undefined} />)}
+        deleted={history[0].action === "deleted"} disabled={busy} onOpen={jump ? () => jump(rows[0]) : undefined} />)}
     {visible.length > limit && <button type="button" className="sc-button" onClick={() => setLimit(limit + batch)}>
       查看更多记录（剩余 {visible.length - limit} 条）</button>}
     {visible.some(([, [row]]) => row.archived) && <p>已归档会话可从项目侧栏恢复。</p>}
     <p className="mi-note">点击接收者可筛选记录。明确引用以回答中的标记为准，系统提供和检索命中仅表示已传入该轮。</p>
+    {indirect && <p className="mi-note">经项目成果表示本轮读取过与该版本相关的交付。展开可查看原团队、作者和文件。</p>}
     <p className="mi-note">查询于 {date.format(checkedAt)} · 执行状态仅覆盖本机，刷新可更新</p>
   </>;
 }

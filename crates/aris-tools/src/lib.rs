@@ -32,6 +32,16 @@ impl DefaultPipeline {
 #[async_trait]
 impl ToolPipeline for DefaultPipeline {
     async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolResult {
+        let mut result = self.execute_with_receipt(call, ctx).await;
+        result.data = None;
+        result
+    }
+}
+
+impl DefaultPipeline {
+    /// The agent loop consumes `data` before emitting or persisting a result.
+    /// Both paths use the same validation, cancellation and native handler.
+    pub async fn execute_with_receipt(&self, call: &ToolCall, ctx: &ToolContext) -> ToolResult {
         let definition = match self.registry.preflight(call) {
             Ok(definition) => definition,
             Err(err) => return ToolResult::error(err.to_string()),
@@ -39,8 +49,8 @@ impl ToolPipeline for DefaultPipeline {
         let Some(handler) = self.registry.get(&definition.name) else {
             return ToolResult::error(format!("unknown tool: {}", call.name));
         };
-        match handler.call(call.arguments.clone(), ctx).await {
-            Ok(value) => ToolResult::ok(value),
+        match handler.call_with_receipt(call.arguments.clone(), ctx).await {
+            Ok(value) => value,
             Err(err) => ToolResult::error(err.to_string()),
         }
     }

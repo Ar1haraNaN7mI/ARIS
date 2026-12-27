@@ -3,6 +3,8 @@
 pub(crate) mod checkpoint;
 pub(super) mod inbox;
 mod ledger;
+mod order;
+use order::SourceOrder;
 mod resume;
 use super::estimate::settlement::Scope;
 pub use super::estimate::settlement::{
@@ -39,6 +41,8 @@ pub struct Request {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_teams: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<NoteVersion>,
     #[serde(default = "initial_selection")]
@@ -187,6 +191,7 @@ impl Queue {
                 .teams
                 .into_iter()
                 .map(|t| Item {
+                    after_teams: t.after_teams,
                     memories: t.memories,
                     selected: true,
                     origin: Some(t.revision.clone()),
@@ -325,6 +330,7 @@ struct Driver {
     _lease: File,
     queue: Queue,
     files: Vec<Vec<String>>,
+    sources: SourceOrder,
 }
 
 enum Step {
@@ -352,6 +358,7 @@ fn current_note(rt: &Runtime, queue: &Queue) -> Result<bool> {
 impl Driver {
     fn new(rt: Arc<Runtime>, ledger: Ledger, lease: File, queue: Queue) -> Result<Self> {
         ensure!(current_note(&rt, &queue)?, "项目记忆已更新，请重新预估");
+        let sources = SourceOrder::new(&queue.items)?;
         let files = queue
             .items
             .iter()
@@ -369,6 +376,7 @@ impl Driver {
             _lease: lease,
             queue,
             files,
+            sources,
         })
     }
 
@@ -386,6 +394,11 @@ impl Driver {
         }
         for (i, item) in self.queue.items.iter().enumerate() {
             if !item.selected || item.status != "pending" {
+                continue;
+            }
+            // A waiting consumer must not reserve paths that its publisher
+            // needs. Independent teams may still use the available slots.
+            if self.sources.waiting(&self.queue.items, i) {
                 continue;
             }
             if !self.files[i].iter().any(|name| busy.contains(name)) {
@@ -409,6 +422,9 @@ impl Driver {
         if saved.status == "stopping" {
             self.queue.stop_pending()
         }
+        // Resolve failures before selecting another team. Propagate skips
+        // even if the confirmed order is the reverse of the read chain.
+        self.sources.skip_blocked(&mut self.queue.items);
         let Some(index) = self.next() else {
             let active = self.queue.items.iter().any(|item| item.status == "running");
             if !active {

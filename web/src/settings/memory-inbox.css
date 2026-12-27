@@ -18,6 +18,7 @@
 .inbox-tag { color: var(--pm-accent); background: var(--sc-selected); border-radius: 5px; padding: 1px 6px; font-size: 11px; }
 .inbox-note { display: flex; gap: 3px 10px; flex-wrap: wrap; align-items: baseline; margin-top: 5px; }
 .inbox-note > span { margin-right: auto; }
+.inbox-note > .memory-result-sources { flex-basis: 100%; }
 .inbox-note > button { padding: 3px 0; background: none; color: var(--pm-accent); border: none; font-size: 12px; }
 .inbox-note > button:hover { text-decoration: underline; }
 .inbox-batch {

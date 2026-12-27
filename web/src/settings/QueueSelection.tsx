@@ -1,11 +1,12 @@
 import { useContext, useRef, useState, type ReactNode } from "react";
-import { canResume, QueueContext, upperPrice, type MemoryStamp, type ResumeItem, type ResumePlan } from "./queuePlan";
+import { canResume, QueueContext, sourceTeams, teamNames, upperPrice, type MemoryStamp,
+  type ResumeItem, type ResumePlan, type SourceOrder } from "./queuePlan";
 import { labelTeams } from "./teamLabels";
 
-type Plan = {
-  team_id: string; revision: string; name: string; memories?: MemoryStamp[];
+type Plan = (SourceOrder & {
+  revision: string; name: string; memories?: MemoryStamp[];
   totals: { roles: number; calls: number; priced_roles: number; high_usd: number | null };
-} | ResumeItem;
+}) | ResumeItem;
 
 export function useQueueFields(selected: { team_id: string }[], concurrency = 2) {
   return useState(() => ({ ids: selected.map(team => team.team_id), concurrency, amount: "" }));
@@ -15,6 +16,7 @@ type Props<T extends Plan> = {
   memory_id: string; latest_updated_at: string; teams: T[]; pending: boolean; inbox?: boolean;
   batch?: ReturnType<typeof useQueueFields>;
   resume?: Pick<ResumePlan, "id" | "concurrency">;
+  previous?: Map<string, SourceOrder>;
   children: (team: T) => ReactNode;
 };
 
@@ -22,9 +24,25 @@ function selectable(team: Plan) {
   return "mode" in team ? canResume(team) : !!team.revision;
 }
 
-export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams: rows, pending, children, resume, inbox, batch }: Props<T>) {
+function sourceNote(team: Plan, roster: Map<string, Plan>, ids: string[], previous?: SourceOrder) {
+  if (!team.after_teams && previous?.after_teams?.length) {
+    const saved = sourceTeams(previous, roster);
+    return saved.length ? "上次来源团队 · " + teamNames(saved) : "";
+  }
+  const sources = sourceTeams(team, roster);
+  if (!sources.length) return "";
+  if (!selectable(team)) return "来源团队 · " + teamNames(sources);
+  if (!ids.includes(team.team_id)) return "同批先更新来源团队 · " + teamNames(sources);
+  const selected = sources.filter(source => ids.includes(source.team_id));
+  const omitted = sources.filter(source => !ids.includes(source.team_id));
+  return [selected.length && "先更新来源团队 · " + teamNames(selected),
+    omitted.length && "来源团队未选 · " + teamNames(omitted)].filter(Boolean).join("。");
+}
+
+export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams: rows, pending, children, resume, inbox, batch, previous }: Props<T>) {
   const queue = useContext(QueueContext)!;
   const teams = labelTeams(rows, queue.tags);
+  const roster = new Map(teams.map(team => [team.team_id, team]));
   // A single-note quote or a resume preview always starts empty.
   const local = useQueueFields([], resume?.concurrency);
   const [fields, setFields] = batch ?? local;
@@ -67,13 +85,18 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
       : inbox ? "展开查看角色和费用，确认后只派发勾选的团队。同一批次重新估算会保留勾选、并发数和费用上限。"
       : "勾选要更新的团队，展开可查看每个角色的模型与费用。"}</div>
     <div className={resume ? "rq-list" : undefined}>
-      {teams.map(team => <div className="rq-option" key={team.team_id}>
-        <input type="checkbox" title={team.team_id} aria-label={"选择团队 · " + (team.name || team.team_id)}
-          checked={ids.includes(team.team_id)} disabled={disabled || !selectable(team)}
-          onChange={event => setFields({ ...fields,
-            ids: event.target.checked ? [...ids, team.team_id] : ids.filter(id => id !== team.team_id) })} />
-        {children(team)}
-      </div>)}
+      {teams.map(team => {
+        const note = sourceNote(team, roster, ids, previous?.get(team.team_id));
+        return <div className="rq-option" key={team.team_id}>
+          <input type="checkbox" title={team.team_id} aria-label={"选择团队 · " + (team.name || team.team_id)}
+            aria-description={note || undefined}
+            checked={ids.includes(team.team_id)} disabled={disabled || !selectable(team)}
+            onChange={event => setFields({ ...fields,
+              ids: event.target.checked ? [...ids, team.team_id] : ids.filter(id => id !== team.team_id) })} />
+          {children(team)}
+          {note && <div className="rq-source">{note}</div>}
+        </div>;
+      })}
     </div>
     {queue.active && !submitted && <div role="status">本项目已有队列在执行，进度见「最近更新队列」。</div>}
     {submitted ? <div role="status">已提交，进度见「最近更新队列」。再次更新前请重新估算。</div>

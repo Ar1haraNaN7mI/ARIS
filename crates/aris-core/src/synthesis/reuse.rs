@@ -2,6 +2,7 @@
 //! A stale retained publication remains readable in its original conversation.
 use super::*;
 use crate::harness::{admin_workers, selected_for_run};
+use crate::project_memory::ReferenceKey;
 use crate::project_results::shareable;
 use aris_protocol::RunState;
 
@@ -207,6 +208,19 @@ pub(crate) fn reusable_result(
     team: &Team,
     agent: &TeamAgent,
 ) -> Result<Option<(DeliverySource, String)>> {
+    Ok(reusable_with_memory(runtime, team, agent)?.map(|(owner, at, _)| (owner, at)))
+}
+
+type VerifiedPublication = (DeliverySource, String, Vec<(ReferenceKey, &'static str)>);
+
+/// Keep the internal provenance separate from the text and links that can
+/// be sent to the model. Re-reading the latest slot after a successful call
+/// could otherwise bind the reader to a different publication.
+pub(crate) fn reusable_with_memory(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<Option<VerifiedPublication>> {
     resolve(runtime, team, agent, Scope::Published)
 }
 
@@ -217,7 +231,7 @@ pub(crate) fn reusable_peer_result(
     team: &Team,
     agent: &TeamAgent,
 ) -> Result<Option<(DeliverySource, String)>> {
-    resolve(runtime, team, agent, Scope::Peer)
+    Ok(resolve(runtime, team, agent, Scope::Peer)?.map(|(owner, at, _)| (owner, at)))
 }
 
 fn resolve(
@@ -225,7 +239,7 @@ fn resolve(
     team: &Team,
     agent: &TeamAgent,
     scope: Scope,
-) -> Result<Option<(DeliverySource, String)>> {
+) -> Result<Option<VerifiedPublication>> {
     if !scope.allows(team, agent) {
         return Ok(None);
     }
@@ -250,6 +264,7 @@ fn resolve(
     // citation in one lane cannot cancel another lane's obsolete input.
     let mut inputs = HashMap::new();
     let mut keys = vec![];
+    let mut relations = HashMap::new();
     let mut snapshot = None;
     for lane in ancestors(&current, member)?
         .into_iter()
@@ -302,7 +317,27 @@ fn resolve(
         if count != receipt.sources.len() {
             return Ok(None);
         }
-        keys.extend(impact::reference_keys(&receipt));
+        // Even prompt-only rows have to pass the normal reuse gate. Only
+        // stronger evidence may become a dependency of the new publication.
+        for (key, relation) in impact::reference_baseline(&receipt) {
+            let rank = |kind: &str| match kind {
+                "cited" => 3,
+                "searched" => 2,
+                "result" => 1,
+                _ => 0,
+            };
+            relations
+                .entry(key.clone())
+                .and_modify(|old: &mut &'static str| {
+                    if rank(relation) > rank(old) {
+                        *old = relation;
+                    }
+                })
+                .or_insert_with(|| {
+                    keys.push(key);
+                    relation
+                });
+        }
         if lane.id == member.id {
             snapshot = Some(receipt);
         } else {
@@ -348,5 +383,12 @@ fn resolve(
         }
     }
     snapshot.owner.references = links;
-    Ok(Some((snapshot.owner, snapshot.at)))
+    let memory = keys
+        .into_iter()
+        .filter_map(|key| {
+            let relation = relations[&key];
+            matches!(relation, "cited" | "searched" | "result").then_some((key, relation))
+        })
+        .collect();
+    Ok(Some((snapshot.owner, snapshot.at, memory)))
 }

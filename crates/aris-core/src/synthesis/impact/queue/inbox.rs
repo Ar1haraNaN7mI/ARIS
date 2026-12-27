@@ -22,7 +22,10 @@ pub(in crate::synthesis::impact) fn targets(impact: &Impact) -> Vec<NoteVersion>
         .filter(|lane| lane.status == "affected")
         .flat_map(|lane| &lane.reasons)
     {
-        if matches!(reason.relation.as_deref(), Some("cited" | "searched")) {
+        if matches!(
+            reason.relation.as_deref(),
+            Some("cited" | "searched" | "result")
+        ) {
             if let Some(target) = &reason.target {
                 notes.insert(&target.id, target.clone());
             }

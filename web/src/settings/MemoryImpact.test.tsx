@@ -30,6 +30,39 @@ const clickImpact = () => fireEvent.click(screen.getByRole("button", { name: "�
 const setVersion = (value: string) => fireEvent.change(screen.getByLabelText("影响范围版本"), { target: { value } });
 const setEvidence = (value: string) => fireEvent.change(screen.getByLabelText("按记录类型筛选"), { target: { value } });
 
+it("matches the version, evidence and result source together, including when the same answer saw both versions", async () => {
+  const source = { team_name: "季度运营", team_id: "other", agent_name: "分析", agent_id: "source",
+    session_id: "q1", turn_id: "original", result_id: "source-1", files: ["销售.csv"], saved_at: chat.at, relation: "searched" };
+  const older = { ...previous, provided: false, via_results: [source], delivery: false };
+  const current = { ...team, via_results: [{ ...source, result_id: "source-2", session_id: "q2",
+    files: ["发货.md"], relation: "cited" }] };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...impact, rows: [current, older, { ...chat, via_results: [] }] });
+  render(panel);
+  fireEvent.click(await screen.findByText(note.title));
+  clickImpact();
+  const search = await screen.findByLabelText("搜索会话、智能体或模型");
+  setVersion("all");
+  setEvidence("result");
+  expect(screen.getByText("1 个会话 · 1 位智能体 · 1 条记录")).toBeTruthy();
+  expect(screen.getAllByText("经项目成果 · 1 份")).toHaveLength(2);
+  expect(screen.queryByText(chat.name)).toBeNull();
+  fireEvent.change(search, { target: { value: "销售.csv" } });
+  expect(screen.getByText("v1", { selector: ".mi-evidence code" })).toBeTruthy();
+  expect(screen.queryByText("v2", { selector: ".mi-evidence code" })).toBeNull();
+  expect(screen.queryByText("查看最终稿")).toBeNull();
+  expect(screen.queryByText("明确引用", { selector: "b" })).toBeNull();
+  for (const value of ["cited", "searched", "provided"]) {
+    setEvidence(value);
+    expect(screen.getByText("该筛选条件下暂无记录")).toBeTruthy();
+  }
+  setEvidence("cited");
+  fireEvent.change(search, { target: { value: "发货" } });
+  expect(screen.getByText("v2", { selector: ".mi-evidence code" })).toBeTruthy();
+  expect(screen.getByText("明确引用", { selector: "b" })).toBeTruthy();
+  expect(screen.getAllByText("经项目成果 · 1 份")).toHaveLength(1);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("looks up records on demand, shows live turns first and groups versions per answer without mixing evidence", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...impact, incomplete: true });
   render(panel);
@@ -59,6 +92,27 @@ it("looks up records on demand, shows live turns first and groups versions per a
   expect(screen.getByText(live.name)).toBeTruthy();
   expect(screen.queryByText(team.name)).toBeNull();
   expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the evidence of one shared publication separate for each memory revision", async () => {
+  const source = { team_name: "运营", team_id: "archive", agent_name: "策划", agent_id: "author",
+    session_id: "previous", turn_id: "write", result_id: "same-publication", files: [], saved_at: chat.at };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...impact, rows: [
+    { ...team, via_results: [{ ...source, relation: "cited" }] },
+    { ...previous, via_results: [{ ...source, relation: "searched" }] },
+  ] });
+  render(panel);
+  fireEvent.click(await screen.findByText(note.title));
+  clickImpact();
+  await screen.findByText(team.name);
+  setVersion("all");
+  expect(screen.getByText("1 个会话 · 1 位智能体 · 1 条记录")).toBeTruthy();
+  for (const [version, evidence] of [[1, "原团队检索命中"], [2, "原团队明确引用"]]) {
+    const summary = screen.getByLabelText(`v${version} 经项目成果 · 1 份`);
+    fireEvent.click(summary);
+    expect(summary.closest("details")?.textContent).toContain(evidence);
+    expect(summary.closest("details")?.textContent).toContain("same-publication");
+  }
 });
 
 it("checks the conversation again and jumps by session, role and exact answer, not by title", async () => {

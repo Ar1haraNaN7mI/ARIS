@@ -55,6 +55,8 @@ pub struct ImpactRow {
     pub provided: bool,
     pub searched: bool,
     pub cited: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub via_results: Vec<super::ResultSource>,
     pub active: bool,
     pub delivery: bool,
 }
@@ -218,6 +220,7 @@ impl Impact {
                 provided: hit.provided,
                 searched: hit.searched,
                 cited: hit.cited,
+                via_results: hit.via_results,
                 active: false,
                 delivery: false,
             });
@@ -301,6 +304,7 @@ impl ImpactRow {
             provided: r.provided,
             searched: r.searched,
             cited: delivery && r.cited,
+            via_results: r.via_results.clone(),
             active: !delivery,
             delivery,
         }

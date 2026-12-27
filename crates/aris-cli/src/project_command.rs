@@ -132,18 +132,21 @@ pub enum MemoryCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Find replies and retained chat deliveries that received this project's note
+    /// 查看直接收到项目记忆或读取关联成果的回答与留存交付
     #[command(
         after_help = "查看记忆变更后需要核对的团队交付，请运行 aris team memory-impact <MEMORY_ID>"
     )]
     Impact {
         id: String,
-        /// Restrict results to one recorded revision
+        /// 限定一个记忆版本
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         version: Option<u64>,
-        /// Only list answers with an explicit, unambiguous citation
+        /// 只列出回答中明确引用该记忆的记录
         #[arg(long)]
         cited: bool,
+        /// 只列出读取过关联项目成果的记录，可与 --version、--cited 组合
+        #[arg(long)]
+        via_results: bool,
         #[arg(long)]
         json: bool,
     },
@@ -394,6 +397,9 @@ fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
         if row.cited {
             labels.push("明确引用");
         }
+        if !row.via_results.is_empty() {
+            labels.push("经项目成果");
+        }
         if row.delivery {
             labels.push("最终聊天稿");
         }
@@ -422,6 +428,9 @@ fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
             write!(out, "  回答 {answer}")?;
         }
         writeln!(out)?;
+        for source in &row.via_results {
+            writeln!(out, "  {}", crate::team_impact::result_source(source))?;
+        }
     }
     Ok(())
 }
@@ -454,6 +463,7 @@ fn run_memory(
             id,
             version,
             cited,
+            via_results,
             json,
         } => {
             let sessions = aris_core::SessionStore::with_dir(home.join("sessions"));
@@ -467,6 +477,9 @@ fn run_memory(
             }
             if cited {
                 report.rows.retain(|row| row.cited);
+            }
+            if via_results {
+                report.rows.retain(|row| !row.via_results.is_empty());
             }
             let mut out = std::io::stdout().lock();
             if json {
@@ -681,6 +694,123 @@ mod tests {
                 action: MemoryCmd::Purge { yes: true, .. }
             })
         ));
+    }
+
+    #[test]
+    fn impact_can_filter_indirect_reads_independently_of_explicit_citations() {
+        use aris_core::{
+            project_memory::{MemoryReference, ResultSource},
+            SessionEvent, SessionStore,
+        };
+        const CHILD: &str = "ARIS_TEST_MEMORY_VIA_RESULTS";
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let home = root.join("profile");
+        let store = ProjectMemory::open(&home, root).unwrap();
+        let note = store.save("计费依据", "仅保存在记忆里", None).unwrap();
+        let sessions = SessionStore::with_dir(home.join("sessions"));
+        let chat = sessions.create();
+        let at = note.updated_at;
+        let publication = ResultSource {
+            result_id: "prior".into(),
+            team_name: "月报".into(),
+            agent_name: "数据员".into(),
+            files: vec!["report.md".into()],
+            relation: "searched".into(),
+            ..Default::default()
+        };
+        {
+            let mut chat = chat.write();
+            chat.cwd = Some(root.to_string_lossy().into_owned());
+            for (id, direct) in [("direct-answer", true), ("indirect-answer", false)] {
+                chat.append(SessionEvent::AssistantMessage {
+                    id: id.into(),
+                    text: "不应随记录输出的回答".into(),
+                    at,
+                    reasoning: None,
+                    provider_items: None,
+                    replay_route: None,
+                });
+                chat.append(SessionEvent::MemoryTrace {
+                    id: format!("trace-{id}"),
+                    turn_id: format!("turn-{id}"),
+                    assistant_id: id.into(),
+                    at,
+                    references: vec![MemoryReference {
+                        id: note.id.clone(),
+                        updated_at: at,
+                        provided: direct,
+                        searched: false,
+                        cited: direct,
+                        via_results: if direct {
+                            vec![]
+                        } else {
+                            vec![publication.clone()]
+                        },
+                        needs_confirmation: false,
+                    }],
+                });
+            }
+        }
+        sessions.persist_now_result(&chat).unwrap();
+        let args = [
+            "aris",
+            "memory",
+            "impact",
+            &note.id,
+            "--version",
+            "1",
+            "--via-results",
+        ];
+        let Some(Commands::Memory { action }) = Cli::try_parse_from(args).unwrap().command else {
+            unreachable!()
+        };
+        assert!(matches!(
+            &action,
+            MemoryCmd::Impact {
+                via_results: true,
+                cited: false,
+                ..
+            }
+        ));
+        let together = Cli::try_parse_from(args.into_iter().chain(["--cited", "--json"])).unwrap();
+        assert!(matches!(
+            together.command,
+            Some(Commands::Memory {
+                action: MemoryCmd::Impact {
+                    via_results: true,
+                    cited: true,
+                    json: true,
+                    ..
+                }
+            })
+        ));
+        if std::env::var_os(CHILD).is_some() {
+            run_memory(&home, root, &root.join(".aris"), action).unwrap();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "project_command::tests::impact_can_filter_indirect_reads_independently_of_explicit_citations", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{text}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            text.contains("回答 indirect-answer") && !text.contains("回答 direct-answer"),
+            "{text}"
+        );
+        assert!(
+            text.contains("经项目成果")
+                && text.contains("月报 · 数据员 · 原团队检索命中 · report.md")
+        );
+        assert!(
+            !text.contains("明确引用")
+                && !text.contains("仅保存在记忆里")
+                && !text.contains("不应随记录输出的回答")
+        );
     }
 
     #[test]

@@ -381,6 +381,79 @@ async fn active_turns_follow_successful_searches_and_expire_with_their_own_reque
 }
 
 #[test]
+fn indirect_reads_are_local_versioned_and_do_not_grant_direct_citations() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let note = rt
+        .project_memory
+        .save("内部统计", "旧稿私有内容", None)
+        .unwrap();
+    let mut trace = MemoryTrace::default();
+    trace.track_turn(&rt.project_memory, "worker", "turn");
+    let key = ReferenceKey {
+        id: note.id.clone(),
+        updated_at: note.updated_at,
+    };
+    let mut session = Session::new();
+    let data = |result_id: &str| {
+        json!({
+            "source": ResultSource { result_id:result_id.into(), ..Default::default() },
+            "memory":[[key, "cited"]]
+        })
+    };
+    let args = json!({"action":"read", "result_id":"paper"});
+    crate::project_results::record_read(&mut trace, &args, data("different"));
+    crate::project_results::record_read(
+        &mut trace,
+        &json!({"action":"search","result_id":"paper"}),
+        data("paper"),
+    );
+    assert!(!trace.watching());
+    for id in ["paper", "paper", "appendix"] {
+        crate::project_results::record_read(
+            &mut trace,
+            &json!({"action":"read", "result_id":id}),
+            data(id),
+        );
+    }
+    assert!(trace.refresh(rt).is_none());
+    answer(&mut session, &trace, "via", "附录说明。【记忆：内部统计】");
+    let indirect = refs(&session);
+    assert_eq!(indirect.len(), 1);
+    assert_eq!(indirect[0].via_results.len(), 2);
+    assert!(!indirect[0].cited && !indirect[0].provided && !indirect[0].searched);
+    let saved = serde_json::to_string(&indirect).unwrap();
+    assert!(!saved.contains("内部统计") && !saved.contains("旧稿私有内容"));
+    trace.record_search(&json!({"entries":[note]}).to_string());
+    answer(&mut session, &trace, "search", "新核对。【记忆：内部统计】");
+    assert_eq!(refs(&session).len(), 1);
+    assert!(refs(&session)[0].cited && refs(&session)[0].searched);
+    assert_eq!(refs(&session)[0].via_results.len(), 2);
+    let mut other = MemoryTrace::default();
+    other.record_result(
+        ResultSource {
+            result_id: "paper".into(),
+            ..Default::default()
+        },
+        vec![(key, "searched".into())],
+    );
+    rt.project_memory
+        .save(
+            "内部统计",
+            "已修改",
+            Some((&note.id, &note.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    assert!(other.late_update(rt).is_some());
+    let refreshed = other.refresh(rt).unwrap();
+    assert_eq!(refreshed.context["entries"][0]["content"], "已修改");
+    assert!(other.late_update(rt).is_none());
+    answer(&mut session, &other, "updated", "口径已核对");
+    assert!(!refs(&session)[0].provided && refs(&session)[1].provided);
+    assert!(refs(&session)[1].via_results.is_empty());
+}
+
+#[test]
 fn only_published_explicit_unique_citations_count_and_search_is_incremental() {
     let mut session = Session::new();
     let colour = row("colour", "主色");

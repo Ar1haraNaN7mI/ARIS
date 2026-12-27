@@ -1,0 +1,32 @@
+.memory-result-sources {
+  min-width: 0;
+  margin: 2px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.memory-result-sources summary {
+  cursor: pointer;
+  color: var(--mr-accent, var(--pm-accent, var(--ink)));
+}
+.memory-result-sources > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 25px;
+  list-style: none;
+}
+.memory-result-sources > summary::-webkit-details-marker { display: none; }
+.memory-result-sources > summary svg { width: 13px; height: 13px; flex: none; }
+.memory-result-sources[open] > summary svg:last-child { transform: rotate(90deg); }
+.memory-result-sources > div {
+  border-inline-start: 2px solid var(--sc-line, var(--line));
+  margin: 2px 0 6px 5px;
+  padding-inline-start: 9px;
+  user-select: text;
+}
+.memory-result-sources > div strong { color: var(--sc-text, var(--ink)); font-weight: 550; }
+.memory-result-sources > div details { font-size: 11px; }

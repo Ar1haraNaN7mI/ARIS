@@ -19,6 +19,7 @@ pub(crate) struct Receipt {
     pub provided: bool,
     pub searched: bool,
     pub cited: bool,
+    pub via_results: Vec<crate::project_memory::ResultSource>,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ impl ReceiptIndex {
                             provided: r.provided,
                             searched: r.searched,
                             cited: r.cited,
+                            via_results: r.via_results.clone(),
                         });
                     }
                 }

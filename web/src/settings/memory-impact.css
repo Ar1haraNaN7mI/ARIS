@@ -74,6 +74,9 @@
 .mi-group > .mi-line { justify-content: space-between; }
 .mi-group .sc-button { flex-shrink: 0; }
 .mi-role { margin: 6px 0 0; }
+.mi-result-preview { margin: 3px 0; min-width: 0; }
+.mi-result-preview .project-result-receipt { color: var(--sc-text); margin-inline-start: 0; }
+.mi-result-preview .project-result-receipt pre { background: var(--sc-nav); padding: 7px; border-radius: 6px; }
 .mi-role .mi-line { gap: 4px 10px; }
 .mi-role .mi-line > span:first-child { color: var(--sc-text); }
 .mi-role code { display: block; user-select: text; font-size: 11px; overflow-wrap: anywhere; }

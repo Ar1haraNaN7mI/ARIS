@@ -10,14 +10,29 @@ export const states = {
 };
 
 export type MemoryStamp = { id: string; updated_at: string };
+export type SourceOrder = { team_id: string; after_teams?: string[] };
+
+// Only resolve dependency IDs within this quote/queue. The caller supplies
+// the fully labelled roster so duplicate team names retain their suffixes.
+export function sourceTeams<T extends { team_id: string; name: string }>(team: SourceOrder, roster: Map<string, T>) {
+  return [...new Set(team.after_teams)].flatMap(id => {
+    const match = id !== team.team_id && roster.get(id);
+    return match ? [match] : [];
+  });
+}
+
+export function teamNames(teams: { team_id: string; name: string }[]) {
+  return teams.map(team => team.name || team.team_id).join("、");
+}
+
 export type QueueReturn = "active" | "settled";
 type Revision = { team_id: string; revision: string; memories?: MemoryStamp[] };
 export type Start = {
   memory_id: string; latest_updated_at: string; revisions: Revision[];
   concurrency: number; budget_usd: number | null; resume_id?: string; inbox?: boolean;
 };
-export type ResumeItem = {
-  team_id: string; name: string; revision: string | null;
+export type ResumeItem = SourceOrder & {
+  name: string; revision: string | null;
   memories?: MemoryStamp[];
   mode: "retry" | "pending" | "completed" | "waiting_input" | "blocked";
   remaining: string[]; retained: string[]; message: string; high_usd: number | null;

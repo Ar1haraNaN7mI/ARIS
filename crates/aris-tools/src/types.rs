@@ -444,6 +444,15 @@ pub trait ToolHandler: Send + Sync {
         Ok(())
     }
     async fn call(&self, args: Value, ctx: &ToolContext) -> Result<String, ToolError>;
+    /// Optional local evidence produced alongside the exact operation. The
+    /// normal tool interface publishes only the content, never the receipt.
+    async fn call_with_receipt(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        self.call(args, ctx).await.map(ToolResult::ok)
+    }
 }
 
 #[cfg(test)]

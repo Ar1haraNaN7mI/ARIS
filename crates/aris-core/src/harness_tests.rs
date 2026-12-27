@@ -2074,6 +2074,204 @@ mod memory_delivery_refresh {
         done
     }
 
+    fn result_response(req: &Request, call: &str) -> Value {
+        let message = req.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tool_call_id"] == call)
+            .unwrap();
+        serde_json::from_str(message["content"].as_str().unwrap()).unwrap()
+    }
+
+    async fn published_result_chain(
+        rt: &Arc<Runtime>,
+        rx: &mut mpsc::Receiver<Request>,
+    ) -> (Entry, Team, [Team; 2]) {
+        const TOOL: &str = crate::project_results::NAME;
+        let note = setup(rt);
+        let passive = rt
+            .project_memory
+            .save("备用仓库", "备选东仓", None)
+            .unwrap();
+        // Only the origin's supporting analyst cites the note. Its publisher
+        // and its independent worker both see it as a plain prompt entry.
+        let origin = published(rt, rx).await;
+        for index in 0..14 {
+            rt.project_memory
+                .save(
+                    &format!("Aurora quarterly shipments analyst role {index}"),
+                    "Archive record",
+                    None,
+                )
+                .unwrap();
+        }
+        let mut upstream = origin.id.clone();
+        let mut consumers = vec![];
+        for (author, reader, summary) in [
+            ("b", "analyst", "本季运费核算已完成。"),
+            ("editor", "reviewer", "Quarterly report published."),
+        ] {
+            let roles = if reader == "analyst" {
+                vec![
+                    role(reader, &[], DeliveryKind::Supporting),
+                    role("editor", &[reader], DeliveryKind::Final),
+                ]
+            } else {
+                vec![role(reader, &[], DeliveryKind::Independent)]
+            };
+            let id = start(rt, roles);
+            let first = request(rx).await;
+            assert_eq!(worker_packet(&first)["agent_id"], reader);
+            assert!(!first.body["messages"].to_string().contains(ORIGINAL));
+            worker_tool_reply(
+                first,
+                "find",
+                TOOL,
+                json!({"action":"search","query":"Aurora"}),
+            );
+            let next = request(rx).await;
+            let found = result_response(&next, "find");
+            let source = found["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["team_id"] == upstream && s["agent_id"] == author)
+                .expect("expected the exact upstream publication");
+            assert!(rt.project_memory.active_turns(&note.id).is_empty());
+            worker_tool_reply(
+                next,
+                "load",
+                TOOL,
+                json!({"action":"read","result_id":source["result_id"]}),
+            );
+            let last = request(rx).await;
+            let read = result_response(&last, "load");
+            assert_eq!(read["text"], summary);
+            assert_eq!(read["result"], *source);
+            let messages = last.body["messages"].to_string();
+            for private in [note.id.as_str(), ORIGINAL, "via_results"] {
+                assert!(!messages.contains(private));
+            }
+            let live = rt.project_memory.active_turns(&note.id);
+            assert_eq!(live.len(), 1);
+            assert!(rt.project_memory.active_turns(&passive.id).is_empty());
+            let reference = &live[0].references[0];
+            assert_eq!(reference.updated_at, note.updated_at);
+            assert!(!reference.cited && !reference.searched && !reference.provided);
+            assert_eq!(reference.via_results.len(), 1);
+            let via = &reference.via_results[0];
+            assert_eq!(via.team_id, upstream);
+            assert_eq!(via.agent_id, author);
+            assert_eq!(via.session_id, source["session_id"]);
+            assert_eq!(via.turn_id, source["turn_id"]);
+            assert_eq!(via.result_id, source["result_id"]);
+            assert_eq!(
+                via.relation,
+                if reader == "analyst" {
+                    "cited"
+                } else {
+                    "result"
+                }
+            );
+            last.reply
+                .send("I checked the published quarterly figures.".into())
+                .unwrap();
+            if reader == "analyst" {
+                let editor = request(rx).await;
+                assert_eq!(worker_packet(&editor)["agent_id"], "editor");
+                editor
+                    .reply
+                    .send("Quarterly report published.".into())
+                    .unwrap();
+            }
+            let team = settled(rt, &id).await;
+            assert_eq!(team.status, "completed", "{:?}", team.events);
+            let history = rt
+                .project_memory
+                .impact(&note.id, &rt.sessions, &rt.workspace_outer)
+                .unwrap();
+            let rows = history
+                .rows
+                .iter()
+                .filter(|r| r.source.id == id)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1);
+            let row = rows[0];
+            assert_eq!(row.source.session_id, live[0].session_id);
+            assert_eq!(row.turn_id, live[0].turn_id);
+            assert_eq!(row.version, 1);
+            assert!(!row.cited && !row.searched && !row.provided && !row.active);
+            assert_eq!(json!(row.via_results), json!(reference.via_results));
+            upstream = id;
+            consumers.push(team);
+        }
+        (note, origin, consumers.try_into().unwrap())
+    }
+
+    #[tokio::test]
+    async fn project_result_reads_trace_a_cited_ancestor_across_teams_and_restore_on_rollback() {
+        use crate::synthesis::impact::estimate::{run, Revision, Target};
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, _, consumers) = published_result_chain(rt, &mut rx).await;
+        let changed = edit(rt, &note, EDIT);
+        let report = memory_impact(rt, &note.id).unwrap();
+        assert_eq!(report.teams.len(), 3);
+        let inbox = review_inbox(rt).unwrap();
+        let mut revisions = vec![];
+        for team in &consumers {
+            let affected = report.teams.iter().find(|t| t.team_id == team.id).unwrap();
+            assert_eq!(affected.lanes.len(), team.agents.len());
+            for lane in &affected.lanes {
+                assert_eq!(lane.status, "affected");
+                assert_eq!(
+                    lane.relation,
+                    if lane.agent_id == "editor" {
+                        "downstream"
+                    } else {
+                        "result"
+                    }
+                );
+            }
+            let preview = inbox.teams.iter().find(|t| t.team_id == team.id).unwrap();
+            assert_eq!(preview.plan.len(), team.agents.len());
+            revisions.push(Revision {
+                team_id: team.id.clone(),
+                revision: preview.revision.clone(),
+            });
+            let publisher = team.agents.last().unwrap();
+            assert!(crate::synthesis::reusable_result(rt, team, publisher)
+                .unwrap()
+                .is_none());
+        }
+        let quote = run(rt.clone(), Target::Inbox { revisions }, false)
+            .await
+            .unwrap();
+        assert_eq!(quote.totals.roles, 3);
+        assert!(quote.teams.iter().all(|t| t.memories.len() == 1
+            && t.memories[0].id == note.id
+            && t.memories[0].updated_at == changed.updated_at));
+        rt.project_memory
+            .rollback(
+                &note.id,
+                1,
+                &changed.updated_at.to_rfc3339(),
+                Actor::user("panel"),
+            )
+            .unwrap();
+        assert!(memory_impact(rt, &note.id).unwrap().teams.is_empty());
+        for team in &consumers {
+            assert!(
+                crate::synthesis::reusable_result(rt, team, team.agents.last().unwrap())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn a_citation_refreshes_the_dependency_chain_with_the_exact_current_note() {
         let (fixture, mut rx, server) = fixture_with_learning(true).await;
@@ -2846,6 +3044,168 @@ mod memory_delivery_refresh {
                         && item["updated_at"] == json!(note.updated_at)
                         && item["content"] == note.content));
             }
+        }
+
+        #[tokio::test]
+        async fn reverse_selected_result_chain_waits_for_each_new_publication() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let (note, a, [b, c]) = published_result_chain(rt, &mut rx).await;
+            let current = edit(rt, &note, EDIT);
+            // Three slots and no common files. Only the read receipts require A → B → C.
+            let revisions = selection(rt, &[&c, &b, &a]);
+            let q = queue::start_inbox(rt.clone(), batch(revisions, 3))
+                .await
+                .unwrap();
+            let teams = [&a, &b, &c];
+            let check_order = |expected: [&str; 3]| {
+                let saved = queue::status(rt).unwrap().unwrap();
+                assert_eq!(saved.id, q.id);
+                assert_eq!(saved.items.len(), 3);
+                for (index, team) in teams.iter().enumerate() {
+                    let item = saved.items.iter().find(|i| i.team_id == team.id).unwrap();
+                    assert_eq!(item.status, expected[index], "{:?}", saved.items);
+                    if index == 0 {
+                        assert!(item.after_teams.is_empty());
+                    } else {
+                        assert!(item.after_teams.contains(&teams[index - 1].id));
+                    }
+                }
+            };
+            let author = queue_worker(&mut rx, "a").await;
+            check_order(["running", "pending", "pending"]);
+            check_context(&author, &[&current]);
+            author.reply.send(REVISED.into()).unwrap();
+            let publisher = queue_worker(&mut rx, "b").await;
+            check_order(["running", "pending", "pending"]);
+            publisher.reply.send("Revised April audit.".into()).unwrap();
+
+            for (reader, source, author, revised, expected) in [
+                (
+                    "analyst",
+                    &a,
+                    "b",
+                    "Revised April audit.",
+                    ["completed", "running", "pending"],
+                ),
+                (
+                    "reviewer",
+                    &b,
+                    "editor",
+                    "Revised quarterly report.",
+                    ["completed", "completed", "running"],
+                ),
+            ] {
+                let req = request(&mut rx).await;
+                check_order(expected);
+                let packet = worker_packet(&req);
+                assert_eq!(packet["agent_id"], reader);
+                assert!(packet["dependency_refresh"]
+                    .as_str()
+                    .unwrap()
+                    .contains("project_results"));
+                check_context(&req, &[&current]);
+                // Search again in the original reader's session. The new upstream
+                // publication must already be reusable when the reader starts.
+                let session = &source
+                    .agents
+                    .iter()
+                    .find(|a| a.id == author)
+                    .unwrap()
+                    .session_id;
+                let lookup = json!({"action":"search","publisher":{
+                    "team_id":source.id, "agent_id":author, "session_id":session
+                }});
+                assert!(packet["dependency_refresh"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&lookup.to_string()));
+                worker_tool_reply(req, "find-new", crate::project_results::NAME, lookup);
+                let next = request(&mut rx).await;
+                let found = result_response(&next, "find-new");
+                assert_eq!(found["matches"], 1);
+                let pick = found["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["team_id"] == source.id && s["agent_id"] == author)
+                    .expect("the new upstream publication should already be available");
+                worker_tool_reply(
+                    next,
+                    "load-new",
+                    crate::project_results::NAME,
+                    json!({"action":"read","result_id":pick["result_id"]}),
+                );
+                let response = request(&mut rx).await;
+                assert_eq!(result_response(&response, "load-new")["text"], revised);
+                response
+                    .reply
+                    .send("Checked the updated publication.".into())
+                    .unwrap();
+                if reader == "analyst" {
+                    let editor = request(&mut rx).await;
+                    check_order(expected);
+                    assert_eq!(worker_packet(&editor)["agent_id"], "editor");
+                    editor
+                        .reply
+                        .send("Revised quarterly report.".into())
+                        .unwrap();
+                }
+            }
+            let done = queue_done(rt, &q.id).await;
+            assert_eq!(done.status, "completed", "{:?}", done.items);
+            check_order(["completed"; 3]);
+            assert!(memory_impact(rt, &note.id)
+                .unwrap()
+                .teams
+                .iter()
+                .flat_map(|team| &team.lanes)
+                .all(|lane| lane.relation == "provided"));
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn resume_preview_only_waits_for_publishers_still_needing_work() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let (note, a, [b, c]) = published_result_chain(rt, &mut rx).await;
+            edit(rt, &note, EDIT);
+            let revisions = selection(rt, &[&c, &b, &a]);
+            let q = queue::start_inbox(rt.clone(), batch(revisions, 3))
+                .await
+                .unwrap();
+            let held = queue_worker(&mut rx, "a").await;
+            queue::stop(rt, &q.id).unwrap();
+            held.reply.send(REVISED.into()).unwrap();
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send("Revised April audit.".into())
+                .unwrap();
+            let stopped = queue_done(rt, &q.id).await;
+            assert_eq!(stopped.status, "stopped");
+            let prior = stopped.items.iter().find(|i| i.team_id == b.id).unwrap();
+            assert_eq!(prior.status, "cancelled");
+            assert_eq!(prior.after_teams, [a.id.as_str()]);
+
+            // B no longer waits for A, while C still waits for B. Exercise
+            // the serialized preview so an omitted empty array cannot pass.
+            let preview = queue::preview_resume(rt.clone(), q.id).await.unwrap();
+            let row =
+                |team: &Team| json!(preview.items.iter().find(|i| i.team_id == team.id).unwrap());
+            assert_eq!(row(&a)["mode"], "completed");
+            assert!(row(&a).get("after_teams").is_none());
+            assert_eq!(row(&b)["mode"], "pending");
+            assert_eq!(row(&b)["after_teams"], json!([]));
+            assert_eq!(row(&c)["mode"], "pending");
+            assert_eq!(row(&c)["after_teams"], json!([b.id]));
+            let mut legacy = row(&c);
+            legacy.as_object_mut().unwrap().remove("after_teams");
+            let old: queue::ResumeItem = serde_json::from_value(legacy).unwrap();
+            assert!(old.after_teams.is_none());
+            assert!(rx.try_recv().is_err());
+            server.abort();
         }
 
         #[tokio::test]

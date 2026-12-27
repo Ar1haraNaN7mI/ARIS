@@ -85,6 +85,16 @@ struct Seen {
 pub(super) struct Watched(BTreeMap<String, Seen>);
 
 impl Watched {
+    pub(super) fn observe_result(&mut self, key: &ReferenceKey) {
+        // Reuse already checked this exact version for conflicts and expiry.
+        // Keep the earlier watch if a direct read preceded the publication.
+        self.0.entry(key.id.clone()).or_insert_with(|| Seen {
+            key: key.clone(),
+            flags: Flags::default(),
+            hidden: None,
+        });
+    }
+
     pub(super) fn observe(&mut self, row: &Row) {
         // A newer search hit must not overwrite the previous baseline before
         // the stale prompt and earlier tool results have been replaced.

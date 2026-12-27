@@ -55,6 +55,34 @@ async function start(records: unknown = impact) {
   return { open, view };
 }
 
+it("locates readers by originating team, author and filename without changing the destination to that publication", async () => {
+  const source = { team_name: "华北分部", team_id: "north", agent_name: "统计员", agent_id: "statistician",
+    session_id: "n1", turn_id: "original", result_id: "n-report", files: ["Orders.csv"], saved_at: at, relation: "cited" };
+  const reader = { ...second, searched: false, via_results: [source] };
+  const { open } = await start({ ...impact, rows: [old, delivery, reader, { ...standalone, via_results: [] }] });
+  expect(await screen.findByText("3 个接收会话 · 3 条记录")).toBeTruthy();
+  expect(node(/分析师.*区域调研/).textContent).toContain("经项目成果");
+  expect(node(/分析师.*区域调研/).textContent).not.toMatch(/明确引用|检索命中/);
+  fireEvent.change(screen.getByLabelText("筛选关系记录"), { target: { value: "result" } });
+  expect(screen.getByText("1 个接收会话 · 1 条记录")).toBeTruthy();
+  for (const value of ["华北分部", "统计员", "orders.csv", "n-report"]) {
+    fireEvent.change(screen.getByLabelText("搜索接收者"), { target: { value } });
+    expect(activity()).toHaveLength(1);
+    expect(within(activity()[0]).getByText(reader.name)).toBeTruthy();
+  }
+  fireEvent.click(screen.getByText("经项目成果 · 1 份"));
+  expect(screen.getByText("华北分部 · 统计员")).toBeTruthy();
+  expect(screen.getByText("文件 · Orders.csv")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(3);
+  vi.mocked(rpc).mockResolvedValueOnce({ conversations: [reader] });
+  fireEvent.click(screen.getByText("查看回答"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", workspace, {
+    kind: "team", id: reader.id, origin: { session: reader.session_id, agent: reader.agent_id, assistant: reader.assistant_id },
+  }, undefined, expect.any(AbortSignal)));
+  changeVersion(1);
+  expect(screen.queryByText(/华北分部/)).toBeNull();
+});
+
 it("separates same-name roles across teams, keeps independent Admin and chat branches, and links each version exactly", async () => {
   const { open } = await start();
   expect(await screen.findByText("4 个接收会话 · 5 条记录")).toBeTruthy();

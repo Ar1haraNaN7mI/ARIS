@@ -2,15 +2,18 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowTopRightIcon, ChevronRightIcon, ReloadIcon, Share1Icon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { RefreshEstimate } from "../RefreshEstimate";
+import { MemoryResultSources } from "../MemoryResultSources";
+import type { ResultSource } from "../types";
+import { relations as evidence } from "./inboxItems";
 import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import type { Entry } from "./ProjectMemory";
 import "./memory-impact.css";
 
-const evidence = { cited: "明确引用", searched: "主动检索", provided: "仅系统提供", downstream: "连带影响" };
 const status = { affected: "待更新", review: "建议核对", unverified: "依据待核实", active: "执行中", unpublished: "未交付" };
 type Lane = {
   agent_id: string; session_id: string; name: string; files: string[];
   relation: keyof typeof evidence; version?: number | null; status: keyof typeof status;
+  via_results?: ResultSource[];
 };
 type Group = { team_id: string; name: string; archived: boolean; blocked?: string | null; lanes: Lane[] };
 type Report = {
@@ -126,6 +129,7 @@ function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props
               <b>{status[lane.status]}</b>
             </div>
             {lane.files.map(file => <code key={file}>{file}</code>)}
+            {!report.deleted && <MemoryResultSources sources={lane.via_results} />}
           </div>)}
         </div>)}
         {report.teams.some(group => group.lanes.some(lane => lane.relation === "provided")) &&

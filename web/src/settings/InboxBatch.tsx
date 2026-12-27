@@ -15,7 +15,7 @@ const BatchContext = createContext<Choice | null>(null);
 
 function hasChangedSource(team: Delivery) {
   return team.lanes.some(lane => lane.status === "affected" && lane.memories.some(link =>
-    (link.relation === "cited" || link.relation === "searched") &&
+    (link.relation === "cited" || link.relation === "searched" || link.relation === "result") &&
     (link.change === "memory_updated" || link.change === "memory_merged")));
 }
 

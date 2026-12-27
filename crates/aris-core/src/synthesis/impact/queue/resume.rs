@@ -29,6 +29,10 @@ pub struct ResumePlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResumeItem {
+    // Missing means this team was not re-quoted (or a legacy preview).
+    // An empty array clears the old dependencies when all sources finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_teams: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<NoteVersion>,
     #[serde(default)]
@@ -116,6 +120,7 @@ fn input_status(rt: &Runtime, item: &Item) -> (&'static str, &'static str) {
 
 fn summarize(rt: &Runtime, q: &Queue, item: &Item) -> ResumeItem {
     let mut row = ResumeItem {
+        after_teams: None,
         memories: item.memories.clone(),
         models: vec![],
         team_id: item.team_id.clone(),
@@ -217,23 +222,24 @@ pub async fn preview_resume(rt: Arc<Runtime>, id: String) -> Result<ResumePlan> 
         .collect();
     if !revisions.is_empty() {
         let report = estimate::run(rt.clone(), target(&previous, revisions), false).await?;
-        let mut prices: HashMap<_, _> = report
+        let mut quotes: HashMap<_, _> = report
             .teams
             .into_iter()
-            .map(|team| (team.team_id, (complete_high(&team.totals), team.lanes)))
+            .map(|team| (team.team_id.clone(), team))
             .collect();
-        for item in &mut items {
-            if let Some((upper, lanes)) = prices.remove(&item.team_id) {
-                item.high_usd = upper;
-                item.models = lanes
-                    .into_iter()
-                    .map(|l| ResumeModel {
-                        name: l.name,
-                        model: l.model,
-                        previous_model: l.previous_model,
-                    })
-                    .collect();
-            }
+        for item in items.iter_mut().filter(|item| item.revision.is_some()) {
+            let quote = quotes.remove(&item.team_id).context(CHANGED)?;
+            item.after_teams = Some(quote.after_teams);
+            item.high_usd = complete_high(&quote.totals);
+            item.models = quote
+                .lanes
+                .into_iter()
+                .map(|l| ResumeModel {
+                    name: l.name,
+                    model: l.model,
+                    previous_model: l.previous_model,
+                })
+                .collect();
         }
     }
     let expected = previous.id.clone();

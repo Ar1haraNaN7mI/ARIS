@@ -1,7 +1,7 @@
 //! An on-demand, project-local index of decisions and published work.
 //! A report contains no draft/note bodies and never grants execution rights.
 use super::*;
-use crate::project_memory::{InboxNote, InboxProposal, Issue};
+use crate::project_memory::{InboxNote, InboxProposal, Issue, ResultSource};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,6 +51,8 @@ pub struct InboxLink {
     pub version: Option<u64>,
     pub relation: String,
     pub change: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_results: Vec<ResultSource>,
 }
 
 /// The same dependency semantics apply to a single note and the project
@@ -77,40 +79,44 @@ pub(super) fn linked_lanes(
             agent.id == lane.agent_id && agent.session_id == lane.session_id,
             "交付角色已变更"
         );
-        let mut links = BTreeMap::new();
+        let mut links = BTreeMap::<&str, Vec<InboxLink>>::new();
         for &(id, reason) in direct.get(agent.id.as_str()).into_iter().flatten() {
-            links.insert(
-                id,
-                InboxLink {
-                    id: id.into(),
-                    version: reason.version,
-                    relation: reason.relation.as_deref().unwrap_or("searched").into(),
-                    change: reason.kind.clone(),
-                },
-            );
+            // Each recorded result version is independently verifiable. The
+            // queue still issues only one recheck for the current note.
+            links.entry(id).or_default().push(InboxLink {
+                id: id.into(),
+                version: reason.version,
+                relation: reason.relation.as_deref().unwrap_or("searched").into(),
+                change: reason.kind.clone(),
+                via_results: reason.via_results.clone(),
+            });
         }
         for upstream in ancestors(team, agent)? {
             for &(id, reason) in direct.get(upstream.id.as_str()).into_iter().flatten() {
                 if reason.relation.as_deref() == Some("provided")
-                    || links.get(id).is_some_and(|r| r.relation != "provided")
+                    || links
+                        .get(id)
+                        .is_some_and(|rows| rows.iter().any(|r| r.relation != "provided"))
                 {
                     continue;
                 }
                 links.insert(
                     id,
-                    InboxLink {
+                    vec![InboxLink {
                         id: id.into(),
                         version: None,
                         relation: "downstream".into(),
                         change: "downstream".into(),
-                    },
+                        via_results: vec![],
+                    }],
                 );
             }
         }
         if links.is_empty() {
             continue;
         }
-        let review_only = links.values().all(|l| l.relation == "provided");
+        let memories: Vec<_> = links.into_values().flatten().collect();
+        let review_only = memories.iter().all(|l| l.relation == "provided");
         rows.push(InboxLane {
             agent_id: agent.id.clone(),
             session_id: agent.session_id.clone(),
@@ -121,7 +127,7 @@ pub(super) fn linked_lanes(
             } else {
                 lane.status.clone()
             },
-            memories: links.into_values().collect(),
+            memories,
         });
     }
     Ok(rows)

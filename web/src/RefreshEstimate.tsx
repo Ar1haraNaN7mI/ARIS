@@ -4,7 +4,7 @@ import { errorText, rpc } from "./api";
 import { matchesDeliveryRoles } from "./settings/MemoryNavigation";
 import { ProjectQueue, QueueContext, upperPrice } from "./settings/RefreshQueue";
 import { QueueSelection, useQueueFields } from "./settings/QueueSelection";
-import { sameMemories, validInboxTargets, type MemoryStamp } from "./settings/queuePlan";
+import { sameMemories, validInboxTargets, type MemoryStamp, type SourceOrder } from "./settings/queuePlan";
 import "./refresh-estimate.css";
 
 type Role = { agent_id: string; session_id: string };
@@ -35,7 +35,7 @@ type Estimate = {
   workspace: string; generated_at: string; memory_id?: string | null; latest_updated_at?: string | null; inbox?: boolean;
   with_billing: boolean; pricing: "ready" | "unavailable" | "not_needed";
   incomplete: boolean; skipped_teams: number; totals: Totals;
-  teams: { team_id: string; name: string; revision: string; totals: Totals; lanes: Lane[]; memories?: MemoryStamp[] }[];
+  teams: (SourceOrder & { name: string; revision: string; totals: Totals; lanes: Lane[]; memories?: MemoryStamp[] })[];
 };
 
 function matches(value: Estimate, { workspace, target, teams }: Props, priced?: Estimate) {

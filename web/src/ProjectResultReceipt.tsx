@@ -1,4 +1,5 @@
 import { memo } from "react";
+import type { ResultSource } from "./types";
 import "./project-results.css";
 
 type ResultMeta = {
@@ -31,9 +32,20 @@ function Origin({ item }: { item: ResultMeta }) {
   </div>;
 }
 
-function projection(payload: unknown, args: unknown) {
+export function samePublication(item: unknown, expected: ResultSource) {
+  return metadata(item) && item.result_id === expected.result_id &&
+    item.team_id === expected.team_id && item.team_name === expected.team_name &&
+    item.agent_id === expected.agent_id && item.agent_name === expected.agent_name &&
+    item.session_id === expected.session_id && item.turn_id === expected.turn_id &&
+    item.saved_at === expected.saved_at && item.files.length === expected.files.length &&
+    item.files.every((path, i) => path === expected.files[i]);
+}
+
+export function projection(payload: unknown, args: unknown, expected?: ResultSource) {
   if (!record(payload) || !record(args) || (payload.action !== undefined && payload.action !== args.action)) return;
   const { result, results, files, text, references } = payload;
+  if (expected && (payload.action !== "read" || args.action !== "read" || payload.truncated || payload.error ||
+      payload.ok === false || !samePublication(result, expected))) return;
   if (args.action === "search" && Array.isArray(results) && results.every(metadata)) {
     return <>
       <strong>找到 {results.length} 项候选成果</strong>
@@ -53,6 +65,8 @@ function projection(payload: unknown, args: unknown) {
     || !files.every(file => record(file) && nonempty(file.path) && typeof file.text === "string" && nonempty(file.sha256))) return;
   const paths = new Set(files.map(file => file.path));
   if (paths.size !== files.length || !result.files.every(path => paths.delete(path))) return;
+  if (expected && (files.some(file => file.truncated || file.error || file.ok === false) ||
+      [text, ...files.map(file => file.text)].some(value => /\0|\[(?:compact result )?truncated\]/.test(value)))) return;
   const links = [...new Set(references.map(sourceLink).filter(nonempty))];
   return <>
     <strong>已读取项目成果</strong>

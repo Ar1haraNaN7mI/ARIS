@@ -1,7 +1,7 @@
 //! Render the same local snapshot as projectMemory/inbox, without fetching
 //! any note bodies, drafting proposals, or starting a refresh.
 use super::{actor_line, issue_label, Kind};
-use crate::team_impact::{reason_label, relation_label, status_label};
+use crate::team_impact::{reason_label, relation_label, result_source, status_label};
 use anyhow::Result;
 use aris_core::synthesis::impact::{InboxTeam, ReviewInbox};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -193,6 +193,9 @@ fn append_teams(
                         "      {} · {relation}{change}",
                         note_label(&m.id, m.version)
                     ));
+                    for source in &m.via_results {
+                        group.push(format!("        {}", result_source(source)));
+                    }
                 }
             }
             if !lane.files.is_empty() {

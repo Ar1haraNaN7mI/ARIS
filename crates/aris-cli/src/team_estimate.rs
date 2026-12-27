@@ -1,4 +1,4 @@
-use crate::team_queue::{memory_versions, select};
+use crate::team_queue::{memory_versions, select, source_teams};
 use anyhow::{ensure, Result};
 use aris_core::{
     synthesis::impact::{
@@ -141,8 +141,19 @@ fn render(report: &Report) -> String {
         return lines.join("\n");
     }
     lines.push(summary(&report.totals, report.with_billing));
+    let teams = report
+        .teams
+        .iter()
+        .map(|t| (t.team_id.as_str(), (t.name.as_str(), None)))
+        .collect();
     for team in &report.teams {
         lines.push(format!("\n{} ({})", team.name, team.team_id));
+        if !team.after_teams.is_empty() {
+            lines.push(format!(
+                "  本批先完成来源团队  {}",
+                source_teams(&team.after_teams, &teams)
+            ));
+        }
         if report.inbox {
             lines.push(format!("  关联记忆  {}", memory_versions(&team.memories)));
         }
@@ -385,7 +396,7 @@ mod tests {
 
     #[test]
     fn inbox_quote_shows_note_versions_and_an_export_bound_to_the_reviewed_teams() {
-        let report = Report {
+        let mut report = Report {
             workspace: "project".into(),
             generated_at: "now".into(),
             inbox: true,
@@ -403,6 +414,7 @@ mod tests {
                 .into_iter()
                 .map(|id| estimate::TeamReport {
                     team_id: id.into(),
+                    after_teams: vec![],
                     name: id.into(),
                     revision: format!("revision-{id}"),
                     memories: serde_json::from_value(json!([
@@ -417,9 +429,12 @@ mod tests {
                 })
                 .collect(),
         };
+        report.teams[0].after_teams.push("b".into());
+        report.teams[1].name = "核对组".into();
         let text = render(&report);
         for part in [
             "待审中心 · 2 个团队",
+            "本批先完成来源团队  核对组 (b)",
             "部分记录",
             "跳过 3 个",
             "brand @ 2026-05-04",

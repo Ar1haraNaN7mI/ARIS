@@ -150,6 +150,31 @@ fn unresolved_proposals_are_grouped_by_note_and_partial_scans_are_visible() {
 }
 
 #[test]
+fn inbox_reports_the_source_of_an_indirect_dependency_once() {
+    let mut data = snapshot();
+    let source = aris_core::project_memory::ResultSource {
+        team_name: "仓储".into(),
+        agent_name: "数据员".into(),
+        files: vec!["运费.tsv".into()],
+        relation: "searched".into(),
+        ..Default::default()
+    };
+    let link = json!({"id":"rate","version":2,"relation":"result","change":"memory_updated","via_results":[source]});
+    data["teams"] = json!([{
+        "team_id":"receiver","name":"月报","archived":false,"revision":"rev",
+        "lanes":[{"agent_id":"writer","session_id":"s1","name":"主笔","files":[],"status":"affected","memories":[link,link]}],
+        "plan":[{"agent_id":"writer","session_id":"s1"}]
+    }]);
+    let text = render(&serde_json::from_value(data).unwrap());
+    assert!(text.contains("经项目成果 · 项目记忆已更新"));
+    assert_eq!(
+        text.matches("仓储 · 数据员 · 原团队检索命中 · 运费.tsv")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn only_unblocked_plans_contribute_unique_roles_and_estimate_commands() {
     let mut data = snapshot();
     let lanes = json!([{

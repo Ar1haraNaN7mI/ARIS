@@ -1,4 +1,7 @@
-use aris_core::synthesis::impact::{Impact, MemoryImpact, Reason};
+use aris_core::{
+    project_memory::ResultSource,
+    synthesis::impact::{Impact, MemoryImpact, Reason},
+};
 
 pub(crate) fn parse_revision(value: &str) -> Result<String, String> {
     if value.trim().is_empty() {
@@ -11,10 +14,37 @@ pub(crate) fn relation_label(relation: &str) -> &str {
     match relation {
         "cited" => "明确引用",
         "searched" => "检索命中",
+        "result" => "经项目成果",
         "provided" => "仅系统提供",
         "downstream" => "下游依赖",
         other => other,
     }
+}
+
+/// Describe the publication read by the current role. The evidence on the
+/// right belongs to that publication, never to the reader's own answer.
+pub(crate) fn result_source(source: &ResultSource) -> String {
+    let team = if source.team_name.trim().is_empty() {
+        &source.team_id
+    } else {
+        &source.team_name
+    };
+    let author = if source.agent_name.trim().is_empty() {
+        &source.agent_id
+    } else {
+        &source.agent_name
+    };
+    let evidence = match source.relation.as_str() {
+        "cited" => "原团队明确引用",
+        "searched" => "原团队检索命中",
+        "result" => "原团队也读取了已有成果",
+        _ => "原稿依据未记录",
+    };
+    let mut label = format!("来源成果  {team} · {author} · {evidence}");
+    if !source.files.is_empty() {
+        label.push_str(&format!(" · {}", source.files.join("、")));
+    }
+    label.replace(char::is_control, " ")
 }
 
 pub(crate) fn status_label(status: &str) -> &str {
@@ -111,6 +141,9 @@ pub(crate) fn render_memory(report: &MemoryImpact) -> String {
                 status_label(&lane.status),
                 relation_label(&lane.relation)
             ));
+            for source in &lane.via_results {
+                lines.push(format!("    {}", result_source(source)));
+            }
             if !lane.files.is_empty() {
                 lines.push(format!("    文件  {}", lane.files.join("、")));
             }
@@ -145,6 +178,9 @@ pub(crate) fn render(report: &Impact) -> String {
         }
         for reason in &lane.reasons {
             lines.push(format!("  · {}", describe(reason)));
+            for source in &reason.via_results {
+                lines.push(format!("    {}", result_source(source)));
+            }
         }
     }
     if report.blocked.is_none() && !report.waves.is_empty() {
@@ -224,6 +260,39 @@ mod tests {
         assert!(empty.contains("部分记录无法读取"));
         assert!(empty.contains("可查记录中没有"));
         assert!(!empty.contains("aris team impact"));
+    }
+
+    #[test]
+    fn result_link_points_to_the_publisher_in_both_views() {
+        let source = ResultSource {
+            team_name: "费率审核".into(),
+            agent_name: "分析员".into(),
+            files: vec!["四月.md".into(), "附录.md".into()],
+            relation: "cited".into(),
+            ..Default::default()
+        };
+        let memory: MemoryImpact = serde_json::from_value(json!({
+            "workspace":"project", "id":"currency", "latest_version":4,
+            "latest_updated_at":"2026-12-27T01:40:30Z", "deleted":false, "incomplete":false,
+            "teams":[{"team_id":"reader","name":"季报","archived":false,"lanes":[
+                {"agent_id":"editor","session_id":"s1","name":"主笔","files":[],"relation":"result",
+                    "via_results":[source],"version":2,"status":"affected"}
+            ]}]
+        }))
+        .unwrap();
+        let team: Impact = serde_json::from_value(json!({
+            "workspace":"project", "team_id":"reader", "revision":"rev", "waves":[["editor"]],
+            "lanes":[{"agent_id":"editor","session_id":"s1","status":"affected","depends_on":[],
+                "files":[],"reasons":[{"kind":"memory_updated","relation":"result","via_results":[source],
+                    "version":2,"current_version":4,"memory_id":"currency"}]}]
+        })).unwrap();
+        for text in [render_memory(&memory), render(&team)] {
+            assert!(text.contains("经项目成果"), "{text}");
+            assert!(
+                text.contains("费率审核 · 分析员 · 原团队明确引用 · 四月.md、附录.md"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

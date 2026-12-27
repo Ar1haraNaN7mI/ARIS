@@ -45,6 +45,63 @@ const select = (name: string) => fireEvent.click(screen.getByRole("checkbox", { 
 const budget = (value: string) => fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value } });
 const recent = "最近更新队列";
 
+it("previews source order using the complete quoted roster, including duplicate names, without changing dispatch selection", async () => {
+  const ordered = [teams[1], { ...teams[0], name: "调研" }, { ...teams[2], name: "调研" }];
+  vi.mocked(rpc).mockResolvedValueOnce({ ...preview, teams: [
+    { ...ordered[0], after_teams: ["c", "a"] }, ...ordered.slice(1),
+  ] });
+  render(estimate);
+  fireEvent.click(button("预估用量与费用"));
+  await screen.findByText("同批先更新来源团队 · 调研 · c、调研 · a");
+  select("发布");
+  expect(screen.getByText("来源团队未选 · 调研 · c、调研 · a")).toBeTruthy();
+  expect(button("开始更新所选 1 个团队").disabled).toBe(false);
+  select("调研 · a");
+  expect(screen.getByText("先更新来源团队 · 调研 · a。来源团队未选 · 调研 · c")).toBeTruthy();
+  select("调研 · c");
+  expect(screen.getByText("先更新来源团队 · 调研 · c、调研 · a")).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "选择团队 · 发布" }).getAttribute("aria-description"))
+    .toBe("先更新来源团队 · 调研 · c、调研 · a");
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("removes finished teams from the wait reason, including when the reader has not started yet", async () => {
+  vi.useFakeTimers();
+  const progress = (a: string, c: string, b: string) => ({ queue: { ...queue, items: [
+    { ...queue.items[1], after_teams: ["a", "c"], status: b },
+    { ...queue.items[0], status: a },
+    { ...queue.items[0], team_id: "c", name: "校对", status: c },
+  ] } });
+  vi.mocked(rpc).mockResolvedValueOnce(progress("running", "pending", "pending"))
+    .mockResolvedValueOnce(progress("completed", "running", "pending"))
+    .mockResolvedValueOnce(progress("completed", "completed", "pending"))
+    .mockResolvedValueOnce(progress("completed", "completed", "running"));
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  await act(async () => fireEvent.click(button(recent)));
+  expect(screen.getByText("等待来源团队 · 调研、校对")).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(screen.getByText("等待来源团队 · 校对")).toBeTruthy();
+  for (let i = 0; i < 2; i++) {
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.queryByText(/等待来源团队/)).toBeNull();
+    expect(screen.getByText("来源团队已完成 · 调研、校对")).toBeTruthy();
+  }
+  expect(rpc).toHaveBeenCalledTimes(4);
+});
+
+it("distinguishes a skipped reader after a failed source from a team still waiting in the active queue", async () => {
+  const items = [
+    { ...queue.items[0], name: "年报", status: "failed" },
+    { ...queue.items[1], name: "年报", status: "skipped", after_teams: ["a", "a", "b", "foreign"] },
+  ];
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: { ...queue, items } });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  await screen.findByText("来源团队未完成 · 年报 · a");
+  expect(screen.getByText("已跳过")).toBeTruthy();
+  expect(screen.queryByText(/等待来源团队|foreign/)).toBeNull();
+});
+
 it("requires explicit team selection, submits only reviewed revisions once and stops further dispatch", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(preview).mockResolvedValueOnce({ queue })
     .mockResolvedValueOnce({ queue: { ...queue, status: "stopping" } });
@@ -284,6 +341,26 @@ const resumed = {
 };
 const check = "检查未完成任务";
 const confirm = "确认续办所选 1 个团队";
+
+it("marks stopped source dependencies as historical during resume and uses the current preview when present", async () => {
+  const saved = { ...previous, status: "stopped", items: previous.items.map(item => item.team_id === "d"
+    ? { ...item, after_teams: ["a"] } : item) };
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: saved }).mockResolvedValueOnce(resumePlan)
+    .mockResolvedValueOnce({ ...resumePlan, items: resumePlan.items.map(item => item.team_id === "d"
+      ? { ...item, after_teams: [] } : item) });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  await screen.findByText("来源团队未完成 · 调研");
+  expect(screen.queryByText(/等待来源团队/)).toBeNull();
+  fireEvent.click(button(check));
+  await screen.findByText("上次来源团队 · 调研");
+  select("评审");
+  expect(button(confirm).disabled).toBe(false);
+  fireEvent.click(button("重新检查未完成任务"));
+  await screen.findByRole("button", { name: "返回队列" });
+  expect(screen.queryByText(/来源团队/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
 
 it("annotates only remaining roles with current and changed assignments in their original order", async () => {
   const items = resumePlan.items.map((item, i) => i === 0 ? {

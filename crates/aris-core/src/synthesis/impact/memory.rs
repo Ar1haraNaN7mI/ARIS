@@ -1,7 +1,11 @@
 //! Project memory dependencies are receipts from the exact publishing turn.
 //! Matching by title, similar prose, or other turns in the same chat is unsafe.
 use super::*;
-use crate::project_memory::{DeliveryVersion, MemoryReference};
+use crate::project_memory::{DeliveryVersion, MemoryReference, ResultSource};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MemoryImpact {
@@ -30,6 +34,8 @@ pub struct MemoryLane {
     pub name: String,
     pub files: Vec<String>,
     pub relation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_results: Vec<ResultSource>,
     pub version: Option<u64>,
     pub status: String,
 }
@@ -38,37 +44,58 @@ pub(super) fn timestamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
 }
 
-// A running role may have received several versions. An unambiguous citation
-// wins. Otherwise the latest version it actually received is the baseline,
-// even if its search happened before an in-turn update.
+// Receiving fresh context cannot revise an older report read during this
+// turn. A fresh explicit search or citation can supersede those older inputs.
 pub(super) fn baseline(references: &[MemoryReference]) -> Vec<(ReferenceKey, &'static str)> {
-    let mut by_id = std::collections::BTreeMap::new();
+    let mut by_id = BTreeMap::new();
     for item in references {
-        let (selected, searched) = by_id.entry(&item.id).or_insert((item, false));
-        *searched |= item.searched;
-        if (item.cited, item.updated_at) > (selected.cited, selected.updated_at) {
-            *selected = item;
-        }
+        by_id.entry(&item.id).or_insert_with(Vec::new).push(item);
     }
-    by_id
-        .into_values()
-        .map(|(item, searched)| {
+    let mut selected = Vec::new();
+    for (id, rows) in by_id {
+        let key = |updated_at| ReferenceKey {
+            id: id.clone(),
+            updated_at,
+        };
+        let indirect: BTreeSet<_> = rows
+            .iter()
+            .filter(|r| !r.via_results.is_empty())
+            .map(|r| r.updated_at)
+            .collect();
+        if indirect.is_empty() {
+            // A refreshed prompt supersedes the earlier prompt, but an older
+            // search is not proof that the publisher searched the new version.
+            let item = rows
+                .iter()
+                .max_by_key(|r| (r.cited, r.updated_at, r.searched))
+                .unwrap();
             let relation = if item.cited {
                 "cited"
-            } else if searched {
+            } else if item.searched {
                 "searched"
             } else {
                 "provided"
             };
-            (
-                ReferenceKey {
-                    id: item.id.clone(),
-                    updated_at: item.updated_at,
-                },
-                relation,
-            )
-        })
-        .collect()
+            selected.push((key(item.updated_at), relation));
+            continue;
+        }
+        let direct = rows
+            .iter()
+            .filter(|r| r.cited || r.searched)
+            .max_by_key(|r| (r.updated_at, r.cited));
+        if let Some(row) = direct {
+            selected.push((
+                key(row.updated_at),
+                if row.cited { "cited" } else { "searched" },
+            ));
+        }
+        for at in indirect {
+            if direct.is_none_or(|r| r.updated_at < at) {
+                selected.push((key(at), "result"));
+            }
+        }
+    }
+    selected
 }
 
 fn apply(
@@ -77,6 +104,7 @@ fn apply(
     relation: &str,
     state: &DeliveryVersion,
     enabled: bool,
+    references: &[MemoryReference],
 ) {
     let Some(change) = state.change else {
         return;
@@ -94,11 +122,21 @@ fn apply(
     reason.version = state.version;
     reason.current_version = state.current_version;
     reason.relation = Some(relation.into());
+    // Keep provenance local to the exact reader and version. Descendants
+    // depend on this role, not on a tool call they did not make.
+    let mut seen = HashSet::new();
+    reason.via_results = references
+        .iter()
+        .filter(|r| r.id == key.id && r.updated_at == key.updated_at)
+        .flat_map(|r| &r.via_results)
+        .filter(|source| seen.insert(&source.result_id))
+        .cloned()
+        .collect();
     reason.before = Some(timestamp(key.updated_at));
     reason.after = state.target.as_ref().map(|t| timestamp(t.updated_at));
-    // A lane can be updating for a different reason. Only an actual
-    // citation or search should force this note into its recheck_versions.
-    if actionable && matches!(relation, "cited" | "searched") {
+    // A lane can be updating for a different reason. Never force a
+    // prompt-only note into its recheck_versions.
+    if actionable && matches!(relation, "cited" | "searched" | "result") {
         reason.target = state.target.clone();
     }
     if relation == "provided" {
@@ -149,6 +187,9 @@ pub(super) fn annotate(
     let mut digest = Sha256::new();
     digest.update([u8::from(enabled)]);
     for (lane, refs) in lanes.iter_mut().zip(evidence) {
+        let Some(snapshot) = snapshots.get(lane.agent_id.as_str()) else {
+            continue;
+        };
         for (key, relation) in refs {
             let state = versions.get(&key).unwrap_or(&unknown);
             // Bind a click even to a same-content restoration, and distinguish
@@ -163,7 +204,14 @@ pub(super) fn annotate(
                 ])
                 .to_string(),
             );
-            apply(lane, &key, relation, state, enabled);
+            apply(
+                lane,
+                &key,
+                relation,
+                state,
+                enabled,
+                &snapshot.memory_references,
+            );
         }
     }
     format!("{:x}", digest.finalize())
@@ -177,17 +225,31 @@ pub(super) fn summarize(team: &Team, preview: &Impact, id: &str) -> Result<Optio
     let lanes = rows
         .into_iter()
         .map(|row| {
-            let link = row
-                .memories
-                .into_iter()
-                .next()
-                .expect("one matching memory per lane");
+            // Keep one row per agent. The detailed preview preserves the
+            // individual reasons if the reader combined different revisions.
+            let mut links = row.memories.into_iter();
+            let mut link = links.next().expect("at least one matching memory per lane");
+            for extra in links {
+                if link.version != extra.version {
+                    link.version = None;
+                }
+                for source in extra.via_results {
+                    if !link
+                        .via_results
+                        .iter()
+                        .any(|r| r.result_id == source.result_id)
+                    {
+                        link.via_results.push(source);
+                    }
+                }
+            }
             MemoryLane {
                 agent_id: row.agent_id,
                 session_id: row.session_id,
                 name: row.name,
                 files: row.files,
                 relation: link.relation,
+                via_results: link.via_results,
                 version: link.version,
                 status: row.status,
             }

@@ -2,13 +2,14 @@ import type { Issue } from "./ProjectMemory";
 import { byline, type Actor } from "./memoryOrigins";
 import { duplicateTags } from "./teamLabels";
 import type { MemoryStamp } from "./queuePlan";
+import type { ResultSource } from "../types";
 
 export type Note = { id: string; title: string; version: number; updated_at: string; deleted: boolean };
 export type Candidate = {
   id: string; entry_id: string; name: string; base_version: number; version: number;
   creator: Actor; author: Actor; updated_at: string; conflicts: ("title" | "content")[];
 };
-export const relations = { cited: "明确引用", searched: "主动检索", provided: "仅系统提供", downstream: "连带影响" };
+export const relations = { cited: "明确引用", searched: "主动检索", result: "经项目成果", provided: "仅系统提供", downstream: "连带影响" };
 export const changes = {
   memory_updated: "已修改", memory_merged: "已合并", memory_conflict: "内容冲突",
   memory_expired: "可能过期", memory_deleted: "已删除", memory_unavailable: "依据缺失",
@@ -19,7 +20,7 @@ export const statuses = {
   unpublished: "未交付", current: "已是最新版",
 };
 type Role = { agent_id: string; session_id: string };
-type Memory = { id: string; version?: number | null; relation: keyof typeof relations; change: keyof typeof changes };
+type Memory = { id: string; version?: number | null; relation: keyof typeof relations; change: keyof typeof changes; via_results?: ResultSource[] };
 export type DeliveryVersion = { note: Note; version: number; relation: Exclude<Memory["relation"], "downstream"> };
 export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean };
 
@@ -28,7 +29,7 @@ export function deliveryVersion(note: Note | undefined, memory: Memory): Deliver
   if (!note || !note.id || !note.updated_at || !Number.isSafeInteger(note.version) ||
     !version || !Number.isSafeInteger(version) || version < 1 || version > note.version ||
     (version === note.version && note.deleted) ||
-    (relation !== "cited" && relation !== "searched" && relation !== "provided")) return;
+    (relation !== "cited" && relation !== "searched" && relation !== "result" && relation !== "provided")) return;
   return { note, version, relation };
 }
 type Lane = Role & { name: string; files: string[]; status: keyof typeof statuses; memories: Memory[] };
@@ -84,7 +85,15 @@ function groupTeams(teams: Delivery[]) {
       }
     }
     team.lanes = [...lanes.values()];
-    for (const lane of team.lanes) lane.memories = distinct(lane.memories, m => JSON.stringify([m.id, m.version, m.relation, m.change]));
+    for (const lane of team.lanes) {
+      const merged = new Map<string, Memory>();
+      for (const m of lane.memories) {
+        const key = JSON.stringify([m.id, m.version, m.relation, m.change]);
+        const sources = [...(merged.get(key)?.via_results ?? []), ...(m.via_results ?? [])];
+        merged.set(key, sources.length ? { ...m, via_results: distinct(sources, source => source.result_id) } : m);
+      }
+      lane.memories = [...merged.values()];
+    }
     const roles = distinct([...team.lanes, ...team.plan], roleKey);
     if (!team.lanes.length || roles.some(role => !role.agent_id || !role.session_id) ||
       new Set(roles.map(role => role.agent_id)).size !== roles.length) team.revision = "";
@@ -124,7 +133,9 @@ export function inboxItems(value: Inbox) {
     const kind = team.archived ? "archived" : eligible ? "update" : "review";
     const search = [team.name, team.team_id, team.blocked, filters[kind], ...team.lanes.flatMap(lane =>
       [lane.name, statuses[lane.status], ...lane.files, ...lane.memories.flatMap(memory =>
-        [noteTitle(memory.id), relations[memory.relation], changes[memory.change]])])].join(" ");
+        [noteTitle(memory.id), relations[memory.relation], changes[memory.change],
+          ...(notes.get(memory.id)?.deleted === false ? memory.via_results ?? [] : []).flatMap(s =>
+            [relations.result, s.team_name, s.agent_name, s.result_id, ...s.files])])])].join(" ");
     items.push({ key: "team:" + team.team_id, kind, team, search });
   }
   return { notes, items, tags, warnings: [...warnings], teamCount: teams.length };

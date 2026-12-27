@@ -158,6 +158,7 @@ fn peer_rechecks_upstream_memory_versions_on_every_read() {
             searched: false,
             provided: true,
             needs_confirmation: false,
+            via_results: vec![],
         });
     save(rt, &team, &prior).unwrap();
     let read = || reusable_peer_result(rt, &team, &team.agents[1]).unwrap();

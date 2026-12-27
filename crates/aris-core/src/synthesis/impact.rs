@@ -10,11 +10,8 @@ pub mod queue;
 pub use inbox::{review_inbox, InboxLane, InboxLink, InboxRole, InboxTeam, ReviewInbox};
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
 
-pub(super) fn reference_keys(snapshot: &Snapshot) -> Vec<ReferenceKey> {
+pub(super) fn reference_baseline(snapshot: &Snapshot) -> Vec<(ReferenceKey, &'static str)> {
     memory::baseline(&snapshot.memory_references)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +56,8 @@ pub struct Reason {
     pub current_version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_results: Vec<crate::project_memory::ResultSource>,
     #[serde(skip)]
     pub(crate) target: Option<ReferenceKey>,
 }
@@ -105,6 +104,22 @@ impl Lane {
             changes.push(
                 "项目记忆已更新，请核对本轮 project_memory 中 recheck_versions 所指的条目".into(),
             );
+        }
+        let publishers: std::collections::BTreeSet<_> = self
+            .reasons
+            .iter()
+            .filter(|r| r.target.is_some())
+            .flat_map(|r| &r.via_results)
+            .map(|source| (&source.team_id, &source.agent_id, &source.session_id))
+            .collect();
+        if !publishers.is_empty() {
+            let lookup: Vec<_> = publishers.into_iter().map(|(team, agent, session)| {
+                json!({"action":"search","publisher":{"team_id":team,"agent_id":agent,"session_id":session}})
+            }).collect();
+            changes.push(format!(
+                "上一轮查阅的项目成果涉及变更。继续沿用时，先用 project_results 逐项查找原作者的新稿，再用 read 读取返回的 result_id。查不到新稿时请按最新依据独立核实，标出仍需确认的内容。检索参数 {}",
+                json!(lookup)
+            ));
         }
         if !ids.is_empty() {
             changes.push(format!("上游交付更新（{}）", ids.join("、")));

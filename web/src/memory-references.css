@@ -30,7 +30,7 @@
   background: var(--soft);
 }
 .mr svg { width: 13px; height: 13px; flex: none; }
-.mr .mr-toggle { margin-left: -4px; font-variant-numeric: tabular-nums; }
+.mr .mr-toggle { margin-left: -4px; font-variant-numeric: tabular-nums; flex-wrap: wrap; text-align: left; }
 .mr .mr-toggle[data-cited="true"], .mr .mr-history, .mr .mr-cited { color: var(--mr-accent); }
 .mr .mr-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
 .mr[data-memory-update] .mr-toggle {

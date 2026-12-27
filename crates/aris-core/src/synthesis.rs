@@ -17,7 +17,7 @@ use std::{
 
 pub mod impact;
 mod reuse;
-pub(crate) use reuse::{reusable_peer_result, reusable_result, reusable_url};
+pub(crate) use reuse::{reusable_peer_result, reusable_result, reusable_url, reusable_with_memory};
 
 // Transport granularity for offset-based reads. There is no maximum page count.
 const PAGE_CHARS: usize = 2048;
@@ -1914,6 +1914,7 @@ mod tests {
                 searched: false,
                 provided: true,
                 needs_confirmation: false,
+                via_results: vec![],
             });
         save(&rt, &t, &prior).unwrap();
         let load = || reusable_result(&rt, &t, &t.agents[1]).unwrap();
