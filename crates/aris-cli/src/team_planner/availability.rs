@@ -68,16 +68,11 @@ pub(super) async fn recheck<'a>(
         }
     }
     let mut updated = revised_catalog(&routes, &checks, catalog, additions, existing)?;
-    if !additions.is_empty() && !aris_core::model_evidence::still_current(runtime, sampled_at) {
-        // The opt-in check can outlast a change to learning preferences.
-        if let Some(profiles) = &mut updated {
-            super::routing::withdraw_history(profiles);
-        } else {
-            let mut local = catalog.to_vec();
-            if super::routing::withdraw_history(&mut local) {
-                updated = Some(local);
-            }
-        }
+    if !additions.is_empty() {
+        // Refresh explicit feedback even without opt-in balance checks.
+        // A removed rating must not survive in this role's receipt.
+        let profiles = updated.get_or_insert_with(|| catalog.to_vec());
+        super::routing::refresh_history(runtime, sampled_at, profiles);
     }
     if let Some(profiles) = &mut updated {
         // Only local rates, including a user refresh made during planning.

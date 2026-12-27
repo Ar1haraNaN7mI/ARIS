@@ -5,6 +5,7 @@ import { errorText, rpc } from "./api";
 import { HtmlArtifactPreview } from "./HtmlArtifactPreview";
 import { MemoryReferences } from "./MemoryReferences";
 import { DeliveryDependencies } from "./DeliveryDependencies";
+import { DeliveryFeedback } from "./DeliveryFeedback";
 import type { ImpactControls } from "./useDeliveryImpact";
 import type { Team } from "./teamTypes";
 import type { MemoryReference } from "./types";
@@ -18,6 +19,7 @@ type Delivery = {
 
 type Props = {
   team: Team; token: string; workspace?: string; impact?: ImpactControls;
+  feedbackDisabled?: boolean;
   onOpenTunnel: (id: string) => void;
   onPrepareRevision?: (text: string) => void;
 };
@@ -29,7 +31,7 @@ export function TeamDelivery(props: Props) {
   return <DeliverySnapshot key={scope} {...props} />;
 }
 
-function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrepareRevision }: Props) {
+function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrepareRevision, feedbackDisabled }: Props) {
   const [delivery, setDelivery] = useState<Delivery | null>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -73,25 +75,26 @@ function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrep
     </section>;
   }
   const actors = new Map(team.agents.map((a) => [a.id, a.name]));
-  const artifacts = new Map<string, Artifact & { author: string }>();
+  const artifacts = new Map<string, Artifact & { author: string; source?: boolean }>();
   for (const file of delivery.artifacts) artifacts.set(file.path, { ...file, author: delivery.agent_id });
   for (const source of delivery.sources) {
     for (const file of source.artifacts || []) {
-      if (!artifacts.has(file.path)) artifacts.set(file.path, { ...file, author: source.agent_id });
+      if (!artifacts.has(file.path)) artifacts.set(file.path, { ...file, author: source.agent_id, source: true });
     }
   }
   const chatDraft = !delivery.artifacts.length && !!delivery.text.trim();
   const selected = artifacts.get(path) || (chatDraft ? undefined : artifacts.values().next().value);
   const content = selected?.text ?? delivery.text;
-  const byline = selected?.author || delivery.agent_id;
+  const byline = selected ? selected.author : delivery.agent_id;
+  const authored = !selected?.source && byline === delivery.agent_id;
   const canRevise = onPrepareRevision && team.status === "completed" && !team.archived &&
-    byline === delivery.agent_id && content.trim() && author?.run_id && author.run_id === delivery.run_id;
+    authored && content.trim() && author?.run_id && author.run_id === delivery.run_id;
   const copy = async () => {
     try { await navigator.clipboard.writeText(content); setCopied("已复制"); }
     catch { setCopied("复制失败，请选中正文复制"); }
   };
   return <section className="lp-final" aria-label="最终交付" data-delivery-run={delivery.run_id}>
-    <header><div><small>{actors.get(byline) || byline} · {byline === delivery.agent_id ? "最终交付" : "研究依据"}</small><h2>{selected?.path.split("/").at(-1) || "最终稿"}</h2></div>
+    <header><div><small>{actors.get(byline) || byline} · {authored ? "最终交付" : "研究依据"}</small><h2>{selected?.path.split("/").at(-1) || "最终稿"}</h2></div>
       {canRevise && <button type="button" className="aw-button" title="返回对话填写修改要求，发送后由 ARIS 安排分工"
         onClick={() => onPrepareRevision?.(`请在现有终稿${selected ? "「" + selected.path + "」" : ""}基础上修改，沿用仍有效的资料，只更新受影响的部分。\n`)}>继续改稿</button>}
       <button className="aw-button" onClick={() => void copy()}>{copied || "复制正文"}</button></header>
@@ -101,6 +104,9 @@ function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrep
       {Array.from(artifacts.values(), (file) =>
       <button key={file.path} title={file.path} aria-pressed={file.path === selected?.path} onClick={() => { setPath(file.path); setCopied(""); }}>{file.path.split("/").at(-1)}</button>
     )}</nav>}
+    {authored && !!content.trim() && author && author.run_id === delivery.run_id &&
+      author.session_id === delivery.session_id && <DeliveryFeedback team={team} token={token}
+        workspace={workspace} agent={author} disabled={feedbackDisabled} />}
     {selected && /\.html?$/i.test(selected.path)
       ? <HtmlArtifactPreview key={selected.path} name={selected.path} content={content} />
       : <article className="message-body">

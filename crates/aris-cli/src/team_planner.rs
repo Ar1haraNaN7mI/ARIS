@@ -166,6 +166,12 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     runtime
         .attach_project_results(&mut messages, &request.goal, None)
         .await?;
+    if routing::refresh_history(runtime, sampled_at, &mut catalog) {
+        let current = messages.last_mut().context("Missing planner request")?;
+        let mut body: Value = serde_json::from_str(&current.text())?;
+        body["profiles"] = serde_json::to_value(&catalog)?;
+        *current = ChatMessage::user(serde_json::to_string(&body)?);
+    }
     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, "team-plan");
     let timeout = planning_timeout("ARIS_PLAN_TIMEOUT_SECS", PLAN_TIMEOUT)?;
     let output = generate_scoped(
@@ -1060,7 +1066,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     None
                 };
                 let can_read = runtime.memory_access().0;
-                if new_roles && !aris_core::model_evidence::still_current(&runtime,sampled_at) && routing::withdraw_history(&mut catalog_public) {
+                if new_roles && routing::refresh_history(&runtime, sampled_at, &mut catalog_public) {
                     let current = &mut messages[request_index];
                     let mut body: Value = serde_json::from_str(&current.text())?;
                     body["profiles"] = serde_json::to_value(&catalog_public)?;

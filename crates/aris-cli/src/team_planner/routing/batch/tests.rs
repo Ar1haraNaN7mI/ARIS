@@ -240,6 +240,29 @@ fn budget(limits: Limits) -> TeamBudget {
 }
 
 #[test]
+fn the_team_budget_still_precedes_feedback() {
+    let mut ps = measured();
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.quality.insert(
+            "writing".into(),
+            aris_core::model_evidence::Quality {
+                adopted: [4, 1][i],
+                revise: [0, 3][i],
+            },
+        );
+    }
+    let roles = [assign(AUTO)];
+    let cap = budget(Limits {
+        max_requests: Some(3),
+        ..Default::default()
+    });
+    let mut batch = Batch::new(&roles, &[], &[], &ps, Some(&cap));
+    let pick = batch.choose(&roles[0], &ps, None).unwrap();
+    assert_eq!(pick.profile_id, "b");
+    assert_eq!(pick.reason, Some(Reason::Budget));
+}
+
+#[test]
 fn each_remaining_limit_can_change_the_choice_for_two_assignments_but_not_one() {
     let profiles = measured();
     let roles = [role("one", AUTO, &[]), role("two", AUTO, &[])];

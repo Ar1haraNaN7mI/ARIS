@@ -1,0 +1,37 @@
+.df-history { border-block: 1px solid var(--mc-line); min-width: 0; }
+.df-history > div { padding-block: 4px 8px; }
+.df-history button {
+  color: var(--mc-accent);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  padding: 5px 0;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.df-history button[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.df-history button:disabled { cursor: wait; opacity: .65; }
+.df-history .df-query { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+.df-history .df-query :is(input, select) {
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+  background: var(--sc-field, transparent);
+  border: 1px solid var(--mc-line);
+  border-radius: 5px;
+  padding: 3px 6px;
+}
+.df-history .df-query input { flex: 1 1 170px; }
+.df-history .df-query button { padding-inline: 4px; }
+.df-history ul { margin: 0; padding: 0; list-style: none; max-height: min(32dvh, 290px); overflow-y: auto; }
+.df-history li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  border-top: 1px solid var(--mc-line);
+  padding-block: 6px;
+}
+.df-history summary { cursor: pointer; color: var(--mc-muted); font-size: 11px; }

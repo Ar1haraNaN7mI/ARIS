@@ -1,0 +1,348 @@
+//! Explicit human judgements on one immutable worker delivery. Independent
+//! of automatic task feedback, runtime checks, and reviewer inferences.
+//! The planner only gets counts indexed by requested model and category.
+use super::{
+    delivery::{resolve, Resolved},
+    enabled,
+};
+use crate::{
+    workflow_reviewer::{last_clear, learning_lease},
+    Runtime,
+};
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Quality {
+    pub adopted: usize,
+    pub revise: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Rating {
+    Adopted,
+    Revise,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub token: String,
+    pub rated_at: DateTime<Utc>,
+    pub rating: Rating,
+    pub team_id: String,
+    pub team_name: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub turn_id: String,
+    pub model: String,
+    pub category: String,
+    revision: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Index {
+    project: String,
+    cleared_at: Option<DateTime<Utc>>,
+    records: Vec<Record>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct View {
+    pub workspace: String,
+    pub id: String,
+    pub agent_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub enabled: bool,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    pub turn_id: Option<String>,
+    pub model: Option<String>,
+    pub category: Option<String>,
+    pub revision: Option<String>,
+    pub token: Option<String>,
+    pub rating: Option<Rating>,
+}
+
+pub struct Change<'a> {
+    pub revision: &'a str,
+    pub expected: Option<&'a str>,
+    pub rating: Option<Rating>,
+}
+
+fn path(rt: &Runtime) -> PathBuf {
+    rt.project_memory
+        .home()
+        .join("learn/delivery-feedback.json")
+}
+
+fn project(rt: &Runtime) -> Result<String> {
+    Ok(rt
+        .project_memory
+        .home()
+        .file_name()
+        .and_then(|key| key.to_str())
+        .context("找不到当前项目的记忆目录")?
+        .to_owned())
+}
+
+fn read(rt: &Runtime) -> Result<Index> {
+    let project = project(rt)?;
+    let cleared_at = last_clear(rt)?;
+    let empty = || Index {
+        project: project.clone(),
+        cleared_at,
+        records: vec![],
+    };
+    let file = match fs::File::open(path(rt)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(empty()),
+        Err(e) => return Err(e).context("读取交付评价失败"),
+    };
+    let index: Index = serde_json::from_reader(std::io::BufReader::new(file))
+        .context("无法读取交付评价，请检查项目学习记录")?;
+    ensure!(index.project == project, "交付评价来自其他项目");
+    // A crash after publishing the clear barrier must not revive older votes.
+    if index.cleared_at != cleared_at {
+        return Ok(empty());
+    }
+    let mut tokens = HashSet::new();
+    let mut runs = HashSet::new();
+    for r in &index.records {
+        ensure!(
+            !r.token.is_empty()
+                && tokens.insert(&r.token)
+                && !r.run_id.is_empty()
+                && !r.session_id.is_empty()
+                && !r.turn_id.is_empty()
+                && runs.insert((&r.session_id, &r.run_id)),
+            "交付评价存在重复或缺失的轮次"
+        );
+    }
+    Ok(index)
+}
+
+fn persist(rt: &Runtime, index: &Index) -> Result<()> {
+    crate::settings::atomic_write(&path(rt), &serde_json::to_vec(index)?)
+        .context("保存交付评价失败")
+}
+
+// Caller owns the same cross-process learning lease as all rating changes.
+pub(crate) fn clear_locked(rt: &Runtime) -> Result<()> {
+    match fs::remove_file(path(rt)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context("清除交付评价失败"),
+        _ => Ok(()),
+    }
+}
+
+/// The local user may inspect or revoke earlier ratings while learning is off.
+pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
+    let mut index = read(rt)?;
+    index.records.reverse();
+    Ok(index.records)
+}
+
+pub fn forget(rt: &Runtime, token: &str) -> Result<()> {
+    let _lease = learning_lease(rt)?;
+    let mut index = read(rt)?;
+    let i = index
+        .records
+        .iter()
+        .position(|r| r.token == token)
+        .context("评价已变更或已撤销，请刷新记录")?;
+    index.records.remove(i);
+    persist(rt, &index)
+}
+
+pub fn quality(rt: &Runtime) -> BTreeMap<(String, String), Quality> {
+    if !enabled(rt) {
+        return BTreeMap::new();
+    }
+    let Ok(index) = read(rt) else {
+        return BTreeMap::new();
+    };
+    let mut counts = BTreeMap::<_, Quality>::new();
+    for r in index.records {
+        let q = counts.entry((r.model, r.category)).or_default();
+        match r.rating {
+            Rating::Adopted => q.adopted += 1,
+            Rating::Revise => q.revise += 1,
+        }
+    }
+    if enabled(rt) && last_clear(rt).is_ok_and(|now| now == index.cleared_at) {
+        counts
+    } else {
+        BTreeMap::new()
+    }
+}
+
+/// Pinned reads are used by the browser. A CLI preview can look up the
+/// current binding by role. The revision still pins a subsequent CLI write.
+pub fn access(
+    rt: &Runtime,
+    id: &str,
+    agent_id: &str,
+    binding: Option<(&str, &str)>,
+    change: Option<Change<'_>>,
+) -> Result<View> {
+    let team = rt.teams.inspection(rt, id)?;
+    let mut matches = crate::harness::admin_workers(&team).filter(|a| a.id == agent_id);
+    let agent = matches.next().context("当前团队找不到这个角色")?;
+    ensure!(matches.next().is_none(), "角色标识重复，请核对团队");
+    let session = agent.session_id.as_str();
+    let run = agent.run_id.as_deref().unwrap_or_default();
+    ensure!(
+        team.id == id && binding.is_none_or(|b| b == (session, run)),
+        "这份交付已变化，请重新打开当前版本"
+    );
+    let mut view = View {
+        workspace: rt.workspace_root.to_string_lossy().into_owned(),
+        id: id.into(),
+        agent_id: agent_id.into(),
+        session_id: session.into(),
+        run_id: run.into(),
+        enabled: enabled(rt),
+        available: false,
+        reason: None,
+        turn_id: None,
+        model: None,
+        category: None,
+        revision: None,
+        token: None,
+        rating: None,
+    };
+    let resolved = resolve(rt, &team, agent_id)?;
+    let Some(source) = resolved else {
+        ensure!(
+            change.is_none(),
+            "交付已变化或无法核实，原评价可在派工参考中撤销"
+        );
+        view.reason =
+            Some("需要可核对的当前交付和单一成功请求模型。请检查文件、任务状态和模型回执。");
+        return Ok(view);
+    };
+    ensure!(
+        source.session_id == session && source.run_id == run,
+        "交付轮次已变化，请刷新"
+    );
+    // No team, memory or session locks are held when waiting for this lease.
+    let _lease = change.as_ref().map(|_| learning_lease(rt)).transpose()?;
+    let mut index = read(rt)?;
+    if change.is_some() {
+        let current = rt.teams.inspection(rt, id)?;
+        ensure!(
+            resolve(rt, &current, agent_id)?.is_some_and(|row| row.revision == source.revision),
+            "交付已变化，请重新打开最新版本"
+        );
+    }
+    apply(
+        rt,
+        &mut index,
+        &mut view,
+        &team.name,
+        &agent.name,
+        source,
+        change,
+    )?;
+    Ok(view)
+}
+
+fn apply(
+    rt: &Runtime,
+    index: &mut Index,
+    view: &mut View,
+    team_name: &str,
+    agent_name: &str,
+    source: Resolved,
+    change: Option<Change<'_>>,
+) -> Result<()> {
+    // Invalidate previews when learning is cleared, even if there was no vote.
+    let revision = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            &index.project,
+            index.cleared_at,
+            &view.id,
+            &view.agent_id,
+            &source.session_id,
+            &source.run_id,
+            &source.turn_id,
+            &source.model,
+            &source.category,
+            &source.revision,
+        ))?)
+    );
+    let existing = index
+        .records
+        .iter()
+        .position(|r| r.session_id == source.session_id && r.run_id == source.run_id);
+    let mut record = existing.map(|i| &index.records[i]);
+    ensure!(
+        record.is_none_or(|r| r.revision == revision),
+        "已有评价对应另一份交付，请在派工参考中核对"
+    );
+    view.enabled = enabled(rt);
+    if let Some(request) = change {
+        ensure!(
+            request.revision == revision,
+            "交付或学习记录已变化，请重新打开评价"
+        );
+        ensure!(
+            request.expected == record.map(|r| r.token.as_str()),
+            "评价已变更，请重新打开确认"
+        );
+        ensure!(
+            request.rating.is_none() || view.enabled,
+            "请先开启项目记忆读取和自动生成"
+        );
+        if request.rating != record.map(|r| r.rating) {
+            if let Some(i) = existing {
+                index.records.remove(i);
+            }
+            record = None;
+            if let Some(rating) = request.rating {
+                index.records.push(Record {
+                    token: Uuid::new_v4().to_string(),
+                    rated_at: Utc::now(),
+                    rating,
+                    team_id: view.id.clone(),
+                    team_name: team_name.into(),
+                    agent_id: view.agent_id.clone(),
+                    agent_name: agent_name.into(),
+                    session_id: source.session_id.clone(),
+                    run_id: source.run_id.clone(),
+                    turn_id: source.turn_id.clone(),
+                    model: source.model.clone(),
+                    category: source.category.clone(),
+                    revision: revision.clone(),
+                });
+                record = index.records.last();
+            }
+            persist(rt, index)?;
+        }
+    }
+    view.available = true;
+    view.turn_id = Some(source.turn_id);
+    view.model = Some(source.model);
+    view.category = Some(source.category);
+    view.revision = Some(revision);
+    view.token = record.map(|r| r.token.clone());
+    view.rating = record.map(|r| r.rating);
+    Ok(())
+}

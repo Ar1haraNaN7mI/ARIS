@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+pub(crate) mod feedback;
 pub(crate) mod recovery;
 pub(crate) mod recovery_history;
 mod recovery_key;
@@ -78,6 +79,11 @@ pub async fn dispatch(
 
 async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<Value> {
     Ok(match method {
+        "teams/feedback" | "teams/feedbackHistory" => {
+            let history = method == "teams/feedbackHistory";
+            let params = params.clone();
+            tokio::task::spawn_blocking(move || feedback::rpc(&runtime, history, &params)).await??
+        }
         "kei/recoveryKey" => recovery_key::create(&runtime, params)?,
         "teams/recovery" => recovery::preview(&runtime, params)?,
         "teams/recoveryUsage" => recovery_history::rpc(runtime, params).await?,

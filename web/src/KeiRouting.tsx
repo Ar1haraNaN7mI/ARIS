@@ -1,11 +1,15 @@
 import { ChevronRightIcon, MixerHorizontalIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
-import { categories, comparison, Evidence, RouteReference } from "./ModelChoiceEvidence";
-import type { KeiConfig, ModelEvidence, ModelReference, TaskCategory } from "./teamTypes";
+import DeliveryFeedbackHistory from "./DeliveryFeedbackHistory";
+import { categories, comparison, Evidence, qualitySnapshot, RouteReference } from "./ModelChoiceEvidence";
+import type { KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
 
-type RecordRow = ModelReference & { history: Partial<Record<TaskCategory, ModelEvidence>> };
-type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean };
+type RecordRow = ModelReference & {
+  history: Partial<Record<TaskCategory, ModelEvidence>>;
+  quality?: Partial<Record<TaskCategory, ModelQuality>>;
+};
+type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string };
 type Props = { token: string; saved: KeiConfig; busy: boolean };
 type Operation = "records" | "prices";
 const topics = Object.keys(categories) as TaskCategory[];
@@ -62,10 +66,22 @@ function ReferencePanel({ token, saved, busy }: Props) {
     }
   }
 
+  function feedbackChanged() {
+    // An older in-flight snapshot must not reinstate a withdrawn rating,
+    // including when refreshing the current counts fails.
+    request.current?.abort();
+    request.current = null;
+    setReport(data => data && { ...data, profiles: Object.fromEntries(
+      Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined }])
+    ) });
+    void load("records");
+  }
+
   const rows = report ? saved.profiles.flatMap(p =>
     Object.hasOwn(report.profiles, p.id) ? [{ profile: p, info: report.profiles[p.id] }] : []) : [];
   const learning = report?.learning_enabled;
-  const category = selected ?? (learning ? topics.find(key => rows.some(({ info }) => info.history?.[key]?.turns)) : undefined) ?? "general";
+  const category = selected ?? (learning ? topics.find(key =>
+    rows.some(({ info }) => info.history?.[key]?.turns || qualitySnapshot(info.quality?.[key]))) : undefined) ?? "general";
   return <div className="mc-routing">
     <button type="button" disabled={busy} aria-expanded={open} onClick={() => open ? close() : void load("records")}>
       <MixerHorizontalIcon />派工参考<ChevronRightIcon />
@@ -85,12 +101,15 @@ function ReferencePanel({ token, saved, busy }: Props) {
         </button>
       </div>
       <div className="mc-note">{comparison}价格缓存 24 小时，手动刷新仅查询公开价，不调用模型。</div>
-      <div className="mc-note">在「用量 → KEI 余额」开启派工前检查后，本地会合计共用同一 Key 的角色用量。在视觉能力、线路状态、同类表现和预算相近时，自动选模优先考虑 Key 额度预计够用的档案，再比较耗时、价格和负载。角色的「选模依据」只展示估算结论和规模。</div>
+      <div className="mc-note">在「用量 → KEI 余额」开启派工前检查后，本地会合计共用同一 Key 的角色用量。在视觉能力、线路状态、同类表现和预算相近时，自动选模优先考虑 Key 额度预计够用的档案，再比较用户评价、耗时、价格和负载。</div>
       {pending && <div role="status">{pending === "prices" ? "正在刷新 KEI 公开价…" : "正在读取派工参考…"}</div>}
       {error && <div className="mc-incident" role="alert">{error}{report && " 以下保留上次读取结果。"}</div>}
       {report && <>
         {learning ? <div className="mc-note">同一模型的不同档案共享本项目近期记录。验证通过指已完成的轮次有检查记录，且各项检查均通过。</div>
           : <div>项目学习已关闭，仅显示模型、参考价和线路状态。</div>}
+        {learning && <div className="mc-note">同类交付至少有 3 份评价的模型才比较采纳率。与最高值相差 10 个百分点以内的模型和评价不足的模型继续参与后续比较。</div>}
+        {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token}
+          workspace={report.workspace} onChanged={feedbackChanged} />}
         <div className="mc-note">仅列出已保存的可用档案，线路状态取自读取时。</div>
         {!rows.length && <div>暂无可供派工的模型档案。</div>}
         <div className="mc-list">
@@ -101,7 +120,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
               {info.reference_usd == null && <span>暂无公开价</span>}
               <RouteReference info={info} />
             </div>
-            {learning && <Evidence history={info.history?.[category]} />}
+            {learning && <Evidence history={info.history?.[category]} quality={info.quality?.[category]} />}
           </div>)}
         </div>
       </>}

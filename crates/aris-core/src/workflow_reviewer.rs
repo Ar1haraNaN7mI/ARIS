@@ -97,7 +97,7 @@ fn root(runtime: &Runtime) -> PathBuf {
 
 // All workspace reviewers sharing an ARIS home commit learning through this lease.
 // The model call finishes before acquisition, so clearing memory never waits on a gateway.
-fn learning_lease(runtime: &Runtime) -> Result<File> {
+pub(crate) fn learning_lease(runtime: &Runtime) -> Result<File> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -138,6 +138,7 @@ pub fn clear_memory(runtime: &Runtime) -> Result<crate::learn::LearnState> {
         &serde_json::to_vec(&cutoff)?,
     )?;
     runtime.learn.clear()?;
+    crate::model_evidence::feedback::clear_locked(runtime)?;
     reviewer_policy::clear(runtime)?;
     crate::reviewer_rules::clear(runtime)?;
     Ok(before)

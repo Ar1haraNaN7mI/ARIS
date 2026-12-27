@@ -40,6 +40,24 @@ fn auto(ps: &[CatalogProfile]) -> ModelChoice {
 }
 
 #[test]
+fn a_high_adoption_rate_cannot_overrule_a_known_key_shortfall() {
+    let mut ps = priced();
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.quality.insert(
+            "writing".into(),
+            aris_core::model_evidence::Quality {
+                adopted: [1, 3][i],
+                revise: [2, 0][i],
+            },
+        );
+    }
+    assert_eq!(auto(&ps).reason, Some(Reason::Quality));
+    ps[1].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.05);
+    assert_eq!(auto(&ps).reason, Some(Reason::KeyQuota));
+    assert_eq!(auto(&ps).profile_id, "a");
+}
+
+#[test]
 fn same_model_different_keys_share_neither_quota_nor_estimates() {
     let mut ps = priced();
     ps[0].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.11234567);

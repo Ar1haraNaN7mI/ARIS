@@ -10,6 +10,9 @@ use std::path::Path;
 
 mod category;
 pub use category::category;
+mod delivery;
+pub mod feedback;
+pub use feedback::{quality, Quality};
 #[cfg(test)]
 mod tests;
 
@@ -238,19 +241,23 @@ impl Turn<'_> {
         };
         // The frozen brief identifies this assignment even after a user edits
         // an agent. Never classify on copied tool output or peer transcripts.
-        let packet = task["goal"]["outcome"].as_str()?.lines().last()?;
-        let brief: Value = serde_json::from_str(packet).ok()?;
-        if brief["type"] != "aris.brief" || brief["agent_id"] != agent {
-            return None;
-        }
-        let role = brief["role"].as_str()?;
-        let prompt = if brief["assignment_ref"] == "goal" {
-            nonempty(&brief["goal"])?
-        } else {
-            nonempty(&brief["assignment"])?
-        };
-        Some((category(role, prompt), completed))
+        let kind = brief_category(task["goal"]["outcome"].as_str()?, agent)?;
+        Some((kind, completed))
     }
+}
+
+fn brief_category(outcome: &str, agent: &str) -> Option<&'static str> {
+    let brief: Value = serde_json::from_str(outcome.lines().last()?).ok()?;
+    if brief["type"] != "aris.brief" || brief["agent_id"] != agent {
+        return None;
+    }
+    let role = brief["role"].as_str()?;
+    let prompt = if brief["assignment_ref"] == "goal" {
+        nonempty(&brief["goal"])?
+    } else {
+        nonempty(&brief["assignment"])?
+    };
+    Some(category(role, prompt))
 }
 
 fn summarize(

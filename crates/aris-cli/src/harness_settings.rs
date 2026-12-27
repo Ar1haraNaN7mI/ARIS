@@ -94,6 +94,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             let state = runtime.learn.list();
             Ok(
                 json!({"total":state.episodes.len(),"feedback_total":state.feedback.len(),
+                "delivery_ratings":aris_core::model_evidence::feedback::history(runtime).ok().map(|rows| rows.len()),
                 "memories":state.episodes,"feedback":state.feedback,"experiment_total":state.experiments.len(),
                 "experiments":state.experiments,"proposals":state.proposals}),
             )

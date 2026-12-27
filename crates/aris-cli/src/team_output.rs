@@ -42,6 +42,7 @@ pub(crate) fn render_choices(team: &Team) -> String {
                 Some(Reason::Vision) => "支持视觉输入",
                 Some(Reason::Health) => "避开冷却或恢复中的线路",
                 Some(Reason::Outcome) => "同类任务完成与验证记录",
+                Some(Reason::Quality) if choice.quality.is_some() => "同类交付的用户采纳率较高",
                 Some(Reason::Time) => "单次调用耗时较短",
                 Some(Reason::Price) => "参考价较低",
                 Some(Reason::Budget) => "预计占用预算比例较低",
@@ -54,6 +55,12 @@ pub(crate) fn render_choices(team: &Team) -> String {
             },
         };
         lines.push(format!("{} · {} · {mode}", agent.name, choice.model));
+        if let Some(q) = choice.quality.filter(|q| q.adopted > 0 || q.revise > 0) {
+            lines.push(format!(
+                "  本项目同类交付 · 已采纳 {} 份 · 需返工 {} 份",
+                q.adopted, q.revise
+            ));
+        }
         if let Some(s) = load.filter(|s| {
             s.active_key != 0
                 || s.parallel_key != 0

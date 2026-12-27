@@ -111,6 +111,7 @@ type Memories = {
   feedback: Memory[];
   total: number;
   feedback_total: number;
+  delivery_ratings?: number | null;
   experiments?: HarnessMemory[];
   proposals?: HarnessMemory[];
 };
@@ -232,7 +233,8 @@ export function SettingsCenter({
     ...(memories?.proposals ?? []).filter((entry) => !graded.has(entry.id)),
     ...experiments.slice().reverse(),
   ];
-  const memoryCount = (memories?.total ?? 0) + (memories?.feedback_total ?? 0) + harnessMemory.length;
+  const memoryCount = (memories?.total ?? 0) + (memories?.feedback_total ?? 0) + harnessMemory.length +
+    (memories?.delivery_ratings ?? 0);
   const archived = allSessions.filter((session) => session.archived);
 
   function navigate(section?: string, resetSearch = false) {
@@ -1090,7 +1092,7 @@ export function SettingsCenter({
                 title="任务经验与复盘"
                 description={
                   memories
-                    ? `${memories.total} 条工具经验 · ${memories.feedback_total} 条任务反馈 · ${harnessMemory.length} 条调度与优化记录`
+                    ? `${memories.total} 条工具经验 · ${memories.feedback_total} 条任务反馈 · ${harnessMemory.length} 条调度与优化记录 · ${memories.delivery_ratings ?? 0} 条交付评价`
                     : "读取项目学习记录"
                 }
               >
@@ -1181,6 +1183,7 @@ export function SettingsCenter({
                       </button>
                     </details>
                   ))}
+                  {!!memories?.delivery_ratings && <p className="sc-description">可在「KEI API 模型 → 派工参考」查看或撤销单条交付评价。</p>}
                   {memories &&
                     memoryCount === 0 && (
                       <p className="sc-description">这个项目还没有学习记录。</p>
@@ -1195,7 +1198,7 @@ export function SettingsCenter({
                     onClick={() =>
                       confirmAction(
                         "清除当前项目的学习记录？",
-                        "将清除这个项目的工具经验、任务反馈、优化记录和学习到的路由权重。共享的长期记忆会保留。此操作无法撤销。",
+                        "将清除这个项目的工具经验、任务反馈、交付评价、优化记录和学习到的路由权重。共享的长期记忆会保留。此操作无法撤销。",
                         "memory/clear",
                       )
                     }

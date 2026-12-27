@@ -127,3 +127,96 @@ fn skip_cooling_profiles_but_keep_explicit_bindings_and_allow_recovery() {
     ps[0].signals.availability = Some(KeiHealthState::ProbeReady);
     assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Outcome)));
 }
+
+fn ratings(a: (usize, usize), b: (usize, usize)) -> BTreeMap<(String, String), Quality> {
+    [("model-a", a), ("model-b", b)]
+        .into_iter()
+        .map(|(model, (adopted, revise))| {
+            (
+                (model.into(), "writing".into()),
+                Quality { adopted, revise },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn quality_needs_two_rated_models_and_keeps_cold_or_close_contenders() {
+    let mut ps = candidates();
+    for a in [(0, 0), (0, 2), (9, 1), (21, 2)] {
+        replace_quality(&mut ps, &ratings(a, (3, 0)));
+        assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Default)));
+    }
+    replace_quality(&mut ps, &ratings((0, 3), (3, 0)));
+    assert_eq!(recommend(&ps, "writing"), Some((1, Reason::Quality)));
+    assert_eq!(recommend(&ps, "coding"), Some((0, Reason::Default)));
+    let mut cold = candidates().remove(0);
+    cold.id = "c".into();
+    cold.model = "model-c".into();
+    ps.push(cold);
+    // A loses to B. C has no ratings and can still win on default.
+    assert_eq!(recommend(&ps, "writing"), Some((2, Reason::Default)));
+}
+
+#[test]
+fn explicit_feedback_precedes_speed_and_price_but_preserves_hard_filters_and_pins() {
+    let mut ps = candidates();
+    measure(&mut ps[0], 4, 4, 4, 10);
+    measure(&mut ps[1], 4, 4, 4, 600);
+    ps[0].signals.reference_usd = Some(0.01);
+    ps[1].signals.reference_usd = Some(0.1);
+    replace_quality(&mut ps, &ratings((1, 3), (3, 1)));
+    let choice = choose(&assign(AUTO), &ps, None).unwrap();
+    assert_eq!(choice.profile_id, "b");
+    assert_eq!(choice.reason, Some(Reason::Quality));
+    assert_eq!(choice.quality.unwrap().adopted, 3);
+    assert!(choose(&assign("a"), &ps, None).unwrap().reason.is_none());
+    let fixed = choose(&assign("a"), &ps, Some("a")).unwrap();
+    assert_eq!(fixed.profile_id, "a");
+    assert_eq!(fixed.mode, SelectionMode::Fixed);
+    assert!(fixed.reason.is_none() && fixed.suggested_model.is_none());
+    assert_eq!(fixed.quality.unwrap().revise, 3);
+    ps[0].signals.vision = true;
+    let mut vision = assign(AUTO);
+    vision.requires_vision = true;
+    assert_eq!(
+        choose(&vision, &ps, None).unwrap().reason,
+        Some(Reason::Vision)
+    );
+    ps[1].signals.availability = Some(KeiHealthState::Cooldown);
+    assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Health)));
+    ps[1].signals.availability = None;
+    measure(&mut ps[1], 4, 1, 1, 1);
+    assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Outcome)));
+}
+
+#[test]
+fn replacing_or_withdrawing_feedback_rebuilds_aliases_and_removes_old_recommendations() {
+    let mut ps = candidates();
+    let mut alias = ps[0].clone();
+    alias.id = "alias".into();
+    ps.push(alias);
+    let mut feedback = ratings((1, 2), (4, 0));
+    feedback.insert(("unlisted".into(), "writing".into()), Quality::default());
+    feedback.insert(("model-a".into(), "unexpected".into()), Quality::default());
+    assert!(replace_quality(&mut ps, &feedback));
+    assert!(!replace_quality(&mut ps, &feedback));
+    assert_eq!(ps[0].signals.quality, ps[2].signals.quality);
+    assert_eq!(ps[1].signals.recommended_for, ["writing"]);
+    let wire = serde_json::to_value(&ps).unwrap();
+    assert_eq!(
+        wire[0]["quality"],
+        json!({"writing":{"adopted":1,"revise":2}})
+    );
+    assert!(!wire.to_string().contains("unlisted"));
+    assert!(replace_quality(&mut ps, &ratings((1, 2), (2, 0))));
+    assert!(ps[1].signals.recommended_for.is_empty());
+    assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Default)));
+    assert!(replace_quality(&mut ps, &BTreeMap::new()));
+    assert!(!serde_json::to_string(&ps).unwrap().contains("quality"));
+    replace_quality(&mut ps, &feedback);
+    assert!(withdraw_history(&mut ps));
+    let wire = serde_json::to_string(&ps).unwrap();
+    assert!(!wire.contains("quality") && !wire.contains("recommended_for"));
+    assert!(choose(&assign(AUTO), &ps, None).unwrap().quality.is_none());
+}

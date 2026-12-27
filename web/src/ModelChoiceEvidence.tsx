@@ -4,7 +4,7 @@ import { routeReason, routeState } from "./keiHealthLabels";
 import { remainingText } from "./dispatchWave";
 import { upperPrice } from "./publicPrice";
 import { receiptDuration } from "./receiptSummary";
-import type { KeyFit, ModelChoice, ModelEvidence, ModelReference, RouteLoadFit, TaskCategory, TeamAgent } from "./teamTypes";
+import type { KeyFit, ModelChoice, ModelEvidence, ModelQuality, ModelReference, RouteLoadFit, TaskCategory, TeamAgent } from "./teamTypes";
 import "./model-choice-evidence.css";
 
 export const categories: Record<TaskCategory, string> = {
@@ -16,6 +16,7 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
   only: "当时只有这一个可用档案。",
   health: "其他线路当时正在冷却或恢复。",
   outcome: "根据同类任务的完成与验证记录选出此档案。",
+  quality: "本项目的同类交付中，用户对这个模型的采纳率更高。",
   time: "候选模型的完成表现相近，此模型单次调用耗时较短。",
   price: "剩余候选均有可比的公开价，此档案的参考价较低。",
   budget: "按全队当时的剩余额度比较，此模型预计占用的预算比例较低。",
@@ -28,8 +29,27 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
 };
 export const comparison = "按 1 万输入、2 千输出 Token 且无缓存时的 KEI 公开价上界比较，按次计费采用单次价格。实际费用以账单为准。";
 
-export function Evidence({ history }: { history?: ModelEvidence | null }) {
-  if (!history?.turns) return <span>暂无同类任务记录</span>;
+export function qualitySnapshot(quality?: ModelQuality | null) {
+  if (!quality || !Number.isSafeInteger(quality.adopted) || quality.adopted < 0 ||
+      !Number.isSafeInteger(quality.revise) || quality.revise < 0) return;
+  const total = quality.adopted + quality.revise;
+  if (!Number.isSafeInteger(total) || total === 0) return;
+  return { total, adopted: quality.adopted, revise: quality.revise };
+}
+
+export function Evidence({ history, quality }: { history?: ModelEvidence | null; quality?: ModelQuality | null }) {
+  const rated = qualitySnapshot(quality);
+  if (!rated && !history?.turns) return <span>暂无同类任务记录</span>;
+  return <>
+    {rated && <div className="mc-evidence">
+      <span>同类交付评价 · 采纳 {rated.adopted.toLocaleString("zh-CN")} 份 · 需返工 {rated.revise.toLocaleString("zh-CN")} 份</span>
+      {rated.total < 3 && <span className="mc-note">满 3 份评价后参与采纳率比较</span>}
+    </div>}
+    {history && history.turns > 0 && <RunEvidence history={history} />}
+  </>;
+}
+
+function RunEvidence({ history }: { history: ModelEvidence }) {
   const ms = history.median_ms;
   const perTurn = [
     history.median_requests != null && Number.isFinite(history.median_requests) && history.median_requests >= 0
@@ -111,10 +131,12 @@ function Choice({ choice }: { choice: ModelChoice }) {
   const remaining = budget && remainingText(budget);
   const fit = keySnapshot(choice.key_fit);
   const load = routeSnapshot(choice);
+  const quality = qualitySnapshot(choice.quality);
   const short = fit?.status === "shortfall";
   const reason = choice.mode === "auto" && typeof choice.reason === "string" &&
     Object.hasOwn(reasons, choice.reason) && (choice.reason !== "key_quota" || fit) &&
-    (choice.reason !== "route_load" || load) && reasons[choice.reason];
+    (choice.reason !== "route_load" || load) &&
+    (choice.reason !== "quality" || (quality && quality.total >= 3 && quality.adopted > 0)) && reasons[choice.reason];
   return <div className="mc-choice">
     <button type="button" aria-expanded={open} aria-label="选模依据" aria-controls={open ? id : undefined}
       aria-describedby={short && !open ? id + "-warning" : undefined} onClick={() => setOpen(!open)}>
@@ -133,7 +155,7 @@ function Choice({ choice }: { choice: ModelChoice }) {
       {load && <RouteLoad load={load} />}
       {choice.requires_vision && !(choice.mode === "auto" && choice.reason === "vision") && <div>任务需要直接读取图片。</div>}
       {fit && <KeyEstimate fit={fit} fixed={choice.mode === "fixed"} />}
-      <Evidence history={choice.history} />
+      <Evidence history={choice.history} quality={quality} />
       {budget && remaining && <>
         <div>选模时全队剩余 {remaining} · 本轮分派 {budget.assignments} 个角色</div>
         <div className="mc-note">本地推荐按角色均分余量来比较候选模型，执行时全队共享额度。请求数和 Token 分别取同类成功角色的每轮中位数。哪项缺少可比记录，整组就按该项基准比较（1 次请求、1.2 万 Token）。{budget.usd != null && "候选模型都有价格时，费用按参考请求数乘以单次参考价估算。"}</div>

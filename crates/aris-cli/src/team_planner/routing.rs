@@ -4,7 +4,7 @@ use super::{CatalogProfile, PlannedAgent};
 use anyhow::{Context, Result};
 use aris_core::{
     harness::{ModelChoice, SelectionMode, SelectionReason as Reason},
-    model_evidence::{self, Evidence},
+    model_evidence::{self, Evidence, Quality},
     synthesis::impact::estimate,
     KeiConfig, Runtime,
 };
@@ -22,7 +22,8 @@ mod tests;
 
 pub(super) const AUTO: &str = "@auto";
 pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
-Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget, then latency and price. ARIS balances equally suitable routes against project requests still running at dispatch and independent roles at the same dependency depth. Express real dependencies, and leave interchangeable choices on @auto.
+Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget and Key capacity, then project delivery feedback, latency and price. ARIS balances equally suitable routes against project requests still running at dispatch and independent roles at the same dependency depth. Express real dependencies, and leave interchangeable choices on @auto.
+Profile quality counts explicit user ratings (adopted, revise) by category. Let @auto compare adoption rates among models with at least three ratings each. Leave new models eligible. A rating refers to a past delivery and never requests more work.
 Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time per request. median_tokens and median_requests measure whole completed turns, including retries. Use these to allow for follow-ups on multi-step tasks. These are operational signals, not content ratings. recommended_for gives local suggestions before applying the current budget or workload. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
 const KINDS: [&str; 7] = [
     "coding", "research", "writing", "review", "analysis", "media", "general",
@@ -44,6 +45,8 @@ pub(super) struct Signals {
     pub(super) vision: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     history: BTreeMap<String, Evidence>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    quality: BTreeMap<String, Quality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_usd: Option<f64>,
     #[serde(skip)]
@@ -109,6 +112,7 @@ pub(super) fn apply_prices(rt: &Runtime, profiles: &mut [CatalogProfile]) {
 }
 
 fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
+    let sampled_at = chrono::Utc::now();
     let history = if model_evidence::enabled(rt) {
         model_evidence::collect(rt)
     } else {
@@ -122,25 +126,76 @@ fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
             }
         }
     }
-    suggest(profiles);
+    if !refresh_history(rt, sampled_at, profiles) {
+        suggest(profiles);
+    }
+}
+
+// Feedback can change while the planner is waiting on a balance check or
+// controller response. Replace all categories so withdrawals take effect too.
+fn replace_quality(
+    profiles: &mut [CatalogProfile],
+    ratings: &BTreeMap<(String, String), Quality>,
+) -> bool {
+    let mut changed = false;
+    for p in &mut *profiles {
+        let quality = KINDS
+            .into_iter()
+            .filter_map(|kind| {
+                let q = ratings.get(&(p.model.clone(), kind.into()))?;
+                (q.adopted > 0 || q.revise > 0).then(|| (kind.into(), *q))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if quality != p.signals.quality {
+            p.signals.quality = quality;
+            changed = true;
+        }
+    }
+    if changed {
+        suggest(profiles);
+    }
+    changed
+}
+
+pub(super) fn refresh_history(
+    rt: &Runtime,
+    sampled_at: chrono::DateTime<chrono::Utc>,
+    profiles: &mut [CatalogProfile],
+) -> bool {
+    if !model_evidence::enabled(rt) {
+        return withdraw_history(profiles);
+    }
+    let ratings = model_evidence::quality(rt);
+    if !model_evidence::still_current(rt, sampled_at) {
+        return withdraw_history(profiles);
+    }
+    replace_quality(profiles, &ratings)
 }
 
 pub(super) fn withdraw_history(profiles: &mut [CatalogProfile]) -> bool {
-    if profiles.iter().all(|p| p.signals.history.is_empty()) {
+    if profiles
+        .iter()
+        .all(|p| p.signals.history.is_empty() && p.signals.quality.is_empty())
+    {
         return false;
     }
     for p in &mut *profiles {
         p.signals.history.clear();
-        p.signals.recommended_for.clear();
+        p.signals.quality.clear();
     }
     suggest(profiles);
     true
 }
 
 fn suggest(profiles: &mut [CatalogProfile]) {
+    for p in &mut *profiles {
+        p.signals.recommended_for.clear();
+    }
     for kind in KINDS {
-        if let Some((index, Reason::Health | Reason::Outcome | Reason::Time | Reason::Price)) =
-            recommend(profiles, kind)
+        if let Some((
+            index,
+            Reason::Health | Reason::Outcome | Reason::Quality | Reason::Time | Reason::Price,
+        )) = recommend(profiles, kind)
         {
             profiles[index].signals.recommended_for.push(kind);
         }
@@ -172,6 +227,9 @@ pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
         let mut rows = BTreeMap::new();
         for p in profiles {
             let mut value = json!({"model":p.model,"history":p.signals.history});
+            if !p.signals.quality.is_empty() {
+                value["quality"] = json!(p.signals.quality);
+            }
             if let Some(price) = p.signals.reference_usd {
                 value["reference_usd"] = json!(price);
             }
@@ -180,7 +238,7 @@ pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
             }
             rows.insert(p.id, value);
         }
-        Ok(json!({"profiles":rows,"learning_enabled":model_evidence::enabled(&rt)}))
+        Ok(json!({"profiles":rows, "workspace":rt.workspace_root, "learning_enabled":model_evidence::enabled(&rt)}))
     })
     .await?
 }
@@ -264,6 +322,19 @@ fn rank(
             return Some((pool[0], Reason::KeyQuota));
         }
     }
+    // Compare only sufficiently rated models. A single rated candidate
+    // cannot displace any cold model. Keep differences up to 10 points tied.
+    let adoption = |i: usize| {
+        let q = profiles[i].signals.quality.get(kind)?;
+        let total = q.adopted.checked_add(q.revise)?;
+        (total >= 3).then(|| q.adopted as f64 / total as f64)
+    };
+    if let Some(best) = pool.iter().filter_map(|&i| adoption(i)).reduce(f64::max) {
+        pool.retain(|&i| adoption(i).is_none_or(|rate| rate + 0.10 + f64::EPSILON >= best));
+        if pool.len() == 1 {
+            return Some((pool[0], Reason::Quality));
+        }
+    }
     let evidence = |i: usize| profiles[i].signals.history.get(kind);
     // Speed is comparable only if everyone in the remaining group has
     // enough data. Within 20% of the fastest, prefer lower public cost.
@@ -334,7 +405,12 @@ fn select(
     })?;
     let informed = matches!(
         reason,
-        Reason::Health | Reason::Outcome | Reason::Time | Reason::Price | Reason::Budget
+        Reason::Health
+            | Reason::Outcome
+            | Reason::Quality
+            | Reason::Time
+            | Reason::Price
+            | Reason::Budget
     );
     let recommended = &catalog[index];
     let (selected, mode) = if automatic {
@@ -370,6 +446,7 @@ fn select(
         key_fit: None,
         route_load: None,
         history: signals.history.get(kind).cloned(),
+        quality: signals.quality.get(kind).copied(),
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),
         suggested_model: (informed

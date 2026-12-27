@@ -10,6 +10,7 @@ import { useTeams } from "./useTeams";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
+import { DeliveryFeedback } from "./DeliveryFeedback";
 import type { AnswerJump } from "./useTranscriptScroll";
 import { BudgetNotice, TaskBudget } from "./TaskBudget";
 import { TeamRecovery } from "./TeamRecovery";
@@ -313,8 +314,12 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             },
             openTunnel: (id, message) => openTunnel(activeTeam.id, id, message, true),
           }}
-          toolbar={<TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
-            team={activeTeam} save={state.setBudget} />}
+          toolbar={<>
+            <TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
+              team={activeTeam} save={state.setBudget} />
+            {view === "chat" && agent && <DeliveryFeedback token={data.token} workspace={data.workspace}
+              team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
+          </>}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {activeTeam && <BudgetNotice team={activeTeam} />}
         {view === "chat" && recovery && <TeamRecovery {...recovery} />}
@@ -331,6 +336,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             : view === "delivery" && data
             ? <Suspense fallback={<p className="lp-delivery-notice" role="status">正在读取最终交付…</p>}>
                 <TeamDelivery key={activeTeam.id} team={activeTeam} token={data.token} workspace={data.workspace}
+                  feedbackDisabled={state.busy || navigation?.busy}
                   onPrepareRevision={project && !state.busy && !running && !navigation?.busy ? text => {
                     selectAgent("overview");
                     setReviewDraft({ project, team: activeTeam.id, session: null, text });

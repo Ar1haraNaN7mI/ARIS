@@ -7,6 +7,10 @@ import { AgentModelChoice } from "./ModelChoiceEvidence";
 import type { KeiConfig, KeyFit, ModelChoice, TeamAgent } from "./teamTypes";
 
 vi.mock("./api", async original => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
+vi.mock("./DeliveryFeedbackHistory", () => ({
+  default: ({ workspace, onChanged }: { workspace: string; onChanged: () => void }) =>
+    <button onClick={onChanged}>模拟撤回 · {workspace}</button>,
+}));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 const saved: KeiConfig = {
@@ -66,15 +70,60 @@ it("compares saved profiles on demand without changing the draft or automaticall
 });
 
 it("hides evidence when learning is disabled and does not substitute a zero price", async () => {
-  vi.mocked(rpc).mockResolvedValue({ learning_enabled: false, profiles: { p: { ...report.profiles.p, reference_usd: null } } });
+  vi.mocked(rpc).mockResolvedValue({ learning_enabled: false, workspace: "/one", profiles: { p: {
+    ...report.profiles.p, reference_usd: null, quality: { general: { adopted: 5, revise: 1 } },
+  } } });
   render(panel());
   open();
   await screen.findByText(/项目学习已关闭/);
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByText(/同类任务完成/)).toBeNull();
+  expect(screen.queryByText(/同类交付评价/)).toBeNull();
+  expect(button("模拟撤回 · /one")).toBeTruthy();
   expect(screen.getByText(/请求限流/)).toBeTruthy();
   expect(screen.getByText("暂无公开价")).toBeTruthy();
   expect(screen.queryByText(/参考价 \$/)).toBeNull();
+});
+
+it("shows only the category's user decisions, even after the runtime evidence window has rolled over", async () => {
+  vi.mocked(rpc).mockResolvedValue({ learning_enabled: true, profiles: { p: {
+    model: "m1", history: {}, quality: { research: { adopted: 2, revise: 0 }, writing: { adopted: 6, revise: 1 } },
+  } } });
+  render(panel());
+  open();
+  await screen.findByText("同类交付评价 · 采纳 2 份 · 需返工 0 份");
+  expect(screen.getByText(/满 3 份评价后/)).toBeTruthy();
+  expect(screen.queryByText(/暂无同类任务记录|验证通过记录/)).toBeNull();
+  const selector = screen.getByRole("combobox", { name: "任务类型" });
+  fireEvent.change(selector, { target: { value: "writing" } });
+  expect(screen.getByText("同类交付评价 · 采纳 6 份 · 需返工 1 份")).toBeTruthy();
+  expect(screen.queryByText(/满 3 份评价后/)).toBeNull();
+  fireEvent.change(selector, { target: { value: "review" } });
+  expect(screen.queryByText(/同类交付评价/)).toBeNull();
+  expect(screen.getByText("暂无同类任务记录")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("retires a pending lookup and stale counts when a rating is withdrawn even if refreshing fails", async () => {
+  const snapshot = { ...report, workspace: "/notes", profiles: { p: {
+    ...report.profiles.p, quality: { writing: { adopted: 5, revise: 0 } },
+  } } };
+  let finish!: (value: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce(snapshot)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error("读取失败"));
+  render(panel());
+  open();
+  await screen.findByText(/同类交付评价/);
+  fireEvent.click(button("刷新本地记录"));
+  const signal = vi.mocked(rpc).mock.calls[1][3];
+  fireEvent.click(button("模拟撤回 · /notes"));
+  expect(signal?.aborted).toBe(true);
+  await screen.findByRole("alert");
+  await act(async () => finish(snapshot));
+  expect(screen.queryByText(/同类交付评价/)).toBeNull();
+  expect(screen.getByText("同类任务完成 4/5 轮")).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.map(([, method]) => method)).toEqual(Array(3).fill("kei/routing"));
 });
 
 it.each(["project", "revision", "collapse"])("retires a pending lookup on %s change", async change => {
@@ -134,6 +183,43 @@ function choiceWith(key_fit: ModelChoice["key_fit"], mode: ModelChoice["mode"] =
 }
 
 const idle = { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 };
+
+function withQuality(quality: ModelChoice["quality"], mode: ModelChoice["mode"] = "auto") {
+  const agent: TeamAgent = {
+    id: "author", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed",
+    model_choice: { profile_id: "p", model: "writer", category: "writing", reason: "quality", quality, mode },
+  };
+  return <AgentModelChoice agent={agent} />;
+}
+
+it("distinguishes user feedback from verification and credits the decision only on automatic assignments", () => {
+  const record = { adopted: 4, revise: 1, session_id: "hidden-session", note: "private-comment" };
+  const view = render(withQuality(record));
+  expect(screen.queryByText(/采纳/)).toBeNull();
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/采纳率更高/)).toBeTruthy();
+  expect(screen.getByText("同类交付评价 · 采纳 4 份 · 需返工 1 份")).toBeTruthy();
+  expect(view.container.innerHTML).not.toMatch(/hidden-session|private-comment|验证通过/);
+  for (const mode of ["admin", "fixed"] as const) {
+    view.rerender(withQuality(record, mode));
+    expect(screen.queryByText(/采纳率更高/)).toBeNull();
+    expect(screen.getByText(/采纳 4 份/)).toBeTruthy();
+  }
+  view.rerender(withQuality({ adopted: 2, revise: 0 }));
+  expect(screen.queryByText(/采纳率更高/)).toBeNull();
+  expect(screen.getByText(/满 3 份评价后/)).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it.each([null, undefined, {}, { adopted: 0, revise: 0 }, { adopted: -1, revise: 3 },
+  { adopted: 2, revise: "1" }, { adopted: 2, revise: 1.5 }, { adopted: Number.MAX_SAFE_INTEGER, revise: 1 }
+])("omits malformed or absent quality snapshots and their reason %j", value => {
+  const view = render(withQuality(value as ModelChoice["quality"]));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/指派 writer/)).toBeTruthy();
+  expect(view.container.textContent).not.toMatch(/评价|采纳|返工/);
+  expect(rpc).not.toHaveBeenCalled();
+});
 function withLoad(route_load: ModelChoice["route_load"], mode: ModelChoice["mode"] = "auto") {
   const agent: TeamAgent = {
     id: "author", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed",

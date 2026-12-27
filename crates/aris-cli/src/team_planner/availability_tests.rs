@@ -2,6 +2,94 @@ use super::*;
 use aris_core::kei_balance::{Preflight, Status};
 
 #[tokio::test]
+async fn a_withdrawal_during_planning_reaches_the_final_choice_without_balance_checks() {
+    use aris_core::harness::SelectionReason;
+    use aris_core::model_evidence::{feedback, Quality};
+    let root = TestRoot::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt = test_runtime(
+        &root,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+    );
+    assert_eq!(rt.outer_home, root.0.join("outer"));
+    let mut gateway = rt.config.kei.clone();
+    let mut alternative = gateway.profile("writer").unwrap();
+    alternative.id = "reviewer".into();
+    alternative.model = "exact-reviewer-model".into();
+    gateway.profiles.push(alternative);
+    aris_core::kei::save_kei_config(&rt.outer_home, &gateway).unwrap();
+    assert!(rt.kei_preflight().await.is_empty());
+
+    // Seed two equally eligible models in the isolated project's local
+    // feedback index. The reviewer has three adoptions and the writer one.
+    let home = rt.project_memory.home();
+    let records: Vec<_> = (0..6)
+        .map(|i| {
+            let model = if i < 3 {
+                "exact-writer-model"
+            } else {
+                "exact-reviewer-model"
+            };
+            let rating = if i < 2 { "revise" } else { "adopted" };
+            json!({
+                "token": format!("private-vote-{i}"), "rated_at":chrono::Utc::now(),
+                "rating":rating, "team_id":"some-team", "team_name":"private-team",
+                "agent_id":"author", "agent_name":"private-role", "session_id":"private-session",
+                "run_id":format!("run-{i}"), "turn_id":format!("turn-{i}"),
+                "model":model, "category":"writing", "revision":format!("content-{i}")
+            })
+        })
+        .collect();
+    let index = json!({
+        "project": home.file_name().unwrap().to_str().unwrap(),
+        "cleared_at":null, "records":records
+    });
+    std::fs::write(
+        home.join("learn/delivery-feedback.json"),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+    let planner = rt.clone();
+    let job = tokio::spawn(async move { plan(&planner, &json!({"goal": GOAL})).await.unwrap() });
+    let (mut controller, request) = pending_admin_request(&listener).await;
+    let input = request["messages"][1]["content"].as_str().unwrap();
+    let body: Value = serde_json::from_str(input).unwrap();
+    let suggested = body["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "reviewer")
+        .unwrap();
+    assert_eq!(suggested["recommended_for"], json!(["writing"]));
+    assert_eq!(
+        suggested["quality"]["writing"],
+        json!({"adopted":3,"revise":0})
+    );
+    assert!(!input.contains("private-"));
+    feedback::forget(&rt, "private-vote-5").unwrap();
+    let mut proposal = draft();
+    proposal["agents"][0]["profile_id"] = json!("@auto");
+    proposal["agents"][1]["role"] = json!("copywriter");
+    reply_fixture(&mut controller, chat_body(&proposal.to_string(), "stop")).await;
+    let team = tokio::time::timeout(Duration::from_secs(10), job)
+        .await
+        .unwrap()
+        .unwrap();
+    let writer = team.agents[0].model_choice.as_ref().unwrap();
+    assert_eq!(writer.profile_id, "writer");
+    assert_ne!(writer.reason, Some(SelectionReason::Quality));
+    let peer = team.agents[1].model_choice.as_ref().unwrap();
+    assert_eq!(peer.profile_id, "reviewer");
+    assert_eq!(
+        peer.quality,
+        Some(Quality {
+            adopted: 2,
+            revise: 0
+        })
+    );
+}
+
+#[tokio::test]
 async fn post_planning_quota_uses_the_latest_key_and_current_local_prices_only() {
     use aris_core::{
         harness::{KeyFitStatus, SelectionReason},

@@ -4,6 +4,7 @@ export type ModelEvidence = {
   turns: number; completed: number; verified: number; median_ms?: number | null;
   median_tokens?: number | null; median_requests?: number | null;
 };
+export type ModelQuality = { adopted: number; revise: number };
 export type BudgetRemaining = { requests?: number | null; tokens?: number | null; usd?: number | null };
 export type ModelReference = {
   model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
@@ -17,11 +18,12 @@ export type RouteLoadFit = {
 };
 export type ModelChoice = ModelReference & {
   profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
-  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | "route_load" | null;
+  reason?: "only" | "health" | "outcome" | "quality" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | "route_load" | null;
   requires_vision?: boolean;
   budget_fit?: (BudgetRemaining & { assignments: number }) | null;
   key_fit?: KeyFit | null;
   route_load?: RouteLoadFit | null;
+  quality?: ModelQuality | null;
   history?: ModelEvidence | null; suggested_model?: string | null;
 };
 export type ModelProfile = {

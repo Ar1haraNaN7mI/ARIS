@@ -100,6 +100,9 @@ pub struct ModelChoice {
     pub reason: Option<SelectionReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::model_evidence::Evidence>,
+    /// User decisions known when selecting this role, never per-delivery data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<crate::model_evidence::Quality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +162,7 @@ pub enum SelectionReason {
     Vision,
     Budget,
     KeyQuota,
+    Quality,
     Load,
     RouteLoad,
     Health,
