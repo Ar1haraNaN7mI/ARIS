@@ -90,8 +90,23 @@ fn matches_call(tunnel: &AgentTunnel, msg: &TunnelMessage, args: &Value, row: &V
     let reply = args["reply_to"].as_str().filter(|id| !id.trim().is_empty());
     match (msg.kind.as_str(), args["action"].as_str()) {
         ("cowork_invite", Some("invite")) => {
-            if msg.resume_on_reply != args["resume_on_reply"].as_bool().unwrap_or_default() {
+            if msg.resume_on_reply != args["resume_on_reply"].as_bool().unwrap_or_default()
+                || msg.idle_only != (args["idle_only"] == true)
+            {
                 return false;
+            }
+            if msg.idle_only {
+                return channel.is_none()
+                    && msg.reply_to.is_none()
+                    && args["topic"] == tunnel.topic
+                    && row["to"] == msg.to
+                    && msg.idle_requested.as_ref().is_some_and(|requested| {
+                        args["to"] == *requested
+                            && (requested == &msg.to
+                                || args["alternatives"]
+                                    .as_array()
+                                    .is_some_and(|ids| ids.iter().any(|id| id == &msg.to)))
+                    });
             }
             if let Some(id) = channel {
                 return id == tunnel.id && reply == msg.reply_to.as_deref();
@@ -250,10 +265,11 @@ fn inspect(
                     if msg.kind == "cowork_invite"
                         && row["to"] == msg.to
                         && args["to"].is_string()
-                        && args["alternatives"].as_array().is_some_and(|ids| {
-                            ids.iter()
-                                .any(|v| v.is_string() && v != &args["to"] && v != &msg.from)
-                        })
+                        && (msg.idle_only
+                            || args["alternatives"].as_array().is_some_and(|ids| {
+                                ids.iter()
+                                    .any(|v| v.is_string() && v != &args["to"] && v != &msg.from)
+                            }))
                         && original.at.is_some_and(|sent| sent < *called_at)
                         && *call != original.events[1]
                         && *id != original.events[2]
@@ -415,6 +431,9 @@ pub(super) fn resolve(
     digest.update(rt.workspace_root.as_os_str().as_encoded_bytes());
     serde_json::to_writer(&mut digest, &(&team.id, tunnel_id, &tunnel.topic))?;
     for (msg, proof) in [(invite, &sender), (accept, &peer), (result, &helper)] {
+        if msg.idle_only {
+            serde_json::to_writer(&mut digest, &("idle_only", &msg.idle_requested))?;
+        }
         serde_json::to_writer(
             &mut digest,
             &(

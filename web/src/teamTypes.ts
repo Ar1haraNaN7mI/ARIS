@@ -75,7 +75,8 @@ export type KeiConfig = {
 };
 export type TunnelMessage = {
   id: string; seq: number; from: string; to: string; text: string; at: string;
-  turn_id?: string; session_id?: string; run_id?: string;
+  turn_id?: string; session_id?: string; run_id?: string; task_id?: string;
+  idle_only?: boolean; idle_requested?: string | null;
   cowork_choice?: CoworkChoice | null;
   data?: unknown;
   data_json?: string;

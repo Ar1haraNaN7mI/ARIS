@@ -7,6 +7,8 @@ use tokio::{
     sync::oneshot,
 };
 
+#[path = "harness_tests/work_sharing.rs"]
+mod work_sharing;
 #[path = "harness_tests/recovery.rs"]
 mod worker_recovery;
 

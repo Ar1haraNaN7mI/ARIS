@@ -1,0 +1,51 @@
+import type { Team } from "./teamTypes";
+import { hasText, parseObject } from "./peerSources";
+import { workerAgents } from "./teamConversationModel";
+import { tunnelRequestState } from "./tunnelMessages";
+
+export const missingOffer = "分担建议记录不完整，无法核对当时的队友。";
+export type CapacityOffer = {
+  turn: string; actor: string; sender: string; label: string; detail: string;
+  invitation?: { tunnel: string; message: string };
+};
+
+// Availability is a historical snapshot, not the current roster status.
+// Only a persisted invite from this exact turn can establish a transfer.
+export function capacityOffer(team: Team, event: Team["events"][number]): CapacityOffer | undefined {
+  const row = parseObject(event.message);
+  const actor = event.agent_id;
+  if (!row || !hasText(actor) || !hasText(row.turn_id) ||
+      !Number.isSafeInteger(row.progress) || Number(row.progress) < 1 ||
+      (row.session_id != null && !hasText(row.session_id)) || (row.task_id != null && !hasText(row.task_id))) return;
+  const workers = workerAgents(team);
+  const names = new Map(workers.map(a => [a.id, workers.some(other => other.id !== a.id && other.name === a.name)
+    ? `${a.name}（${a.id}）` : a.name || a.id]));
+  const sender = names.get(actor);
+  const owner = workers.find(a => a.id === actor);
+  if (!sender || names.size !== workers.length || (row.session_id && row.session_id !== owner?.session_id)) return;
+  const validList = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.length > 0 &&
+    new Set(ids).size === ids.length && ids.every(id => id !== actor && names.has(id));
+  const { available, blocked } = row;
+  if (!validList(available) || !validList(blocked)) return;
+  const description = [
+    `${sender} 已完成 ${row.progress} 项不同操作`,
+    `当时可分担 · ${available.map(id => names.get(id)).join("、")}`,
+    `等待交付 · ${blocked.map(id => names.get(id)).join("、")}`,
+  ];
+  const matches = team.tunnels?.flatMap(tunnel => tunnel.messages
+    .filter(m => m.kind === "cowork_invite" && m.idle_only === true && m.from === actor &&
+      m.turn_id === row.turn_id && available.includes(m.to) && hasText(m.id) && hasText(tunnel.id) &&
+      tunnel.participants.includes(actor) && tunnel.participants.includes(m.to) &&
+      (!m.session_id || m.session_id === owner?.session_id) && (!row.task_id || !m.task_id || m.task_id === row.task_id) &&
+      Date.parse(m.at) >= Date.parse(event.at))
+    .map(message => ({ tunnel, message }))) ?? [];
+  const offer = { turn: row.turn_id, actor, sender };
+  if (matches.length === 1) {
+    const [{ tunnel, message }] = matches;
+    const recipient = names.get(message.to);
+    const status = tunnelRequestState(tunnel, message);
+    return { ...offer, label: `已邀请 ${recipient} · ${status}`, detail: description.join("\n"),
+      invitation: { tunnel: tunnel.id, message: message.id } };
+  }
+  return { ...offer, label: matches.length ? "无法确认关联邀请" : "仅建议，暂无邀请记录", detail: description.join("\n") };
+}

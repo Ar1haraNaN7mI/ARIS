@@ -7,6 +7,8 @@ use aris_core::{
 use clap::ValueEnum;
 use std::{collections::HashSet, path::Path};
 
+pub(crate) mod assists;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Format {
     Text,
@@ -396,13 +398,124 @@ mod tests {
             };
             action
         };
-        assert!(matches!(parse(&[]), TeamCmd::Get { choices: false, .. }));
+        assert!(matches!(
+            parse(&[]),
+            TeamCmd::Get {
+                choices: false,
+                assists: false,
+                json: false,
+                ..
+            }
+        ));
         assert!(!parse(&[]).inspection_only());
-        let cmd = parse(&["--choices"]);
-        assert!(cmd.inspection_only());
-        crate::run_team_command(rt, cmd).await.unwrap();
+        for flags in [&["--choices"][..], &["--assists"], &["--assists", "--json"]] {
+            let cmd = parse(flags);
+            assert!(cmd.inspection_only());
+            crate::run_team_command(rt.clone(), cmd).await.unwrap();
+        }
+        for flags in [&["--choices", "--assists"][..], &["--json"]] {
+            let args = ["aris", "team", "get", &record.id]
+                .into_iter()
+                .chain(flags.iter().copied());
+            assert!(Cli::try_parse_from(args).is_err());
+        }
         assert_eq!(std::fs::read(dir.join("team.json")).unwrap(), bytes);
         assert!(!dir.join("run.lock").exists() && !dir.join("state.lock").exists());
+    }
+
+    fn assist_team() -> Team {
+        let agent = |id: &str| {
+            let mut a = role(id, None, &[]);
+            a["session_id"] = json!(id);
+            a
+        };
+        let mut t = team(vec![agent("author"), agent("first"), agent("helper")], &[]);
+        let snapshot = json!({
+            "session_id":"author","task_id":"task","turn_id":"turn",
+            "available":["first","helper"],"blocked":["first"],"progress":3
+        });
+        t.events = serde_json::from_value(json!([
+            {"kind":"capacity_offer","agent_id":"author","at":"2026-01-01T10:00:00Z","message":snapshot.to_string()},
+            {"kind":"agent_started","agent_id":"helper","at":"2026-01-01T10:00:01.125Z","message":"helper"}
+        ])).unwrap();
+        let message = |id: &str, seq: usize, kind: &str, at: &str| {
+            let invite = kind == "cowork_invite";
+            let (from, to) = if invite {
+                ("author", "helper")
+            } else {
+                ("helper", "author")
+            };
+            json!({
+                "id":id,"seq":seq,"kind":kind,"text":"private-message","data":{"file":"private-file"},
+                "from":from,"to":to,"session_id":from,"task_id":"task","run_id":"run",
+                "turn_id":"turn","at":at,"expects_reply":invite,"reply_to":(!invite).then_some("ask")
+            })
+        };
+        let mut invite = message("ask", 1, "cowork_invite", "2026-01-01T10:00:01Z");
+        invite["idle_only"] = json!(true);
+        invite["idle_requested"] = json!("first");
+        invite["started_at"] = json!("2026-01-01T10:00:01.125Z");
+        invite["started_as"] = json!("co_work");
+        let mut decline = message("decline", 5, "cowork_decline", "2026-01-01T10:00:09Z");
+        decline["reply_to"] = json!("normal");
+        t.tunnels = serde_json::from_value(json!([{
+            "id":"t","topic":"private-topic","participants":["author","helper"],"status":"open",
+            "created_at":"now","updated_at":"now","messages":[invite,
+                message("accepted", 2, "cowork_accept", "2026-01-01T10:00:02Z"),
+                message("done", 3, "cowork_result", "2026-01-01T10:00:04.875Z"),
+                message("normal", 4, "cowork_invite", "2026-01-01T10:00:08Z"),decline]
+        }]))
+        .unwrap();
+        t
+    }
+
+    #[test]
+    fn assists_distinguish_dispatch_and_delivery_from_ordinary_requests() {
+        let mut t = assist_team();
+        t.events.push(t.events[0].clone());
+        let duplicate = t.tunnels[0].messages[0].clone();
+        t.tunnels[0].messages.push(duplicate);
+        let json = assists::render(&t, true).unwrap();
+        let text = assists::render(&t, false).unwrap();
+        assert!(!json.contains("private-") && !text.contains("private-"));
+        assert!(text.contains("首选 first") && text.contains("普通协作"));
+        assert!(text.contains("已接单") && text.contains("已交付") && text.contains("已婉拒"));
+        let report: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["offers"].as_array().unwrap().len(), 1);
+        assert_eq!(report["offers"][0]["invite_id"], "ask");
+        assert_eq!(report["invitations"].as_array().unwrap().len(), 2);
+        let first = &report["invitations"][0];
+        assert_eq!(first["requested"], "first");
+        assert_eq!(first["to"], "helper");
+        assert_eq!(first["accepted"], true);
+        assert_eq!(first["status"], "delivered");
+        assert_eq!(first["start_ms"], 125);
+        assert_eq!(first["result_ms"], 3875);
+        let ordinary = &report["invitations"][1];
+        assert_eq!(ordinary["idle_only"], false);
+        assert_eq!(ordinary["status"], "declined");
+        assert!(ordinary["start_ms"].is_null() && ordinary["result_ms"].is_null());
+    }
+
+    #[test]
+    fn assists_require_exact_turn_and_independent_start_and_result_evidence() {
+        let mut t = assist_team();
+        t.events[1].agent_id = Some("author".into());
+        let messages = &mut t.tunnels[0].messages;
+        messages[0].turn_id = "previous".into();
+        messages[2].reply_to = Some("unrelated".into());
+        let report: Value = serde_json::from_str(&assists::render(&t, true).unwrap()).unwrap();
+        assert!(report["offers"][0]["invite_id"].is_null());
+        let first = &report["invitations"][0];
+        assert_eq!(first["status"], "accepted");
+        assert!(first["start_ms"].is_null() && first["result_ms"].is_null());
+        assert!(assists::render(&t, false).unwrap().contains("仅建议"));
+        let messages = &mut t.tunnels[0].messages;
+        messages[0].turn_id = "turn".into();
+        messages[3].idle_only = true;
+        let report: Value = serde_json::from_str(&assists::render(&t, true).unwrap()).unwrap();
+        assert!(report["offers"][0]["invite_id"].is_null());
+        assert_eq!(report["offers"][0]["ambiguous"], true);
     }
 
     #[test]

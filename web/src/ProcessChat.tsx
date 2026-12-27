@@ -11,6 +11,7 @@ import { AgentGlyph } from "./AgentGlyph";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
 import { formatTime, ReusedSources } from "./TeamConversation";
 import { teamEventRows, type ReusedDelivery } from "./deliveryReuse";
+import type { CapacityOffer } from "./capacityOffer";
 import { RunningBorder } from "./RunningBorder";
 import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
@@ -27,11 +28,19 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  activity?: PeerActivity; peerTool?: PeerTool; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
-  for (const { index, event, reuse } of teamEventRows(team)) {
+  for (const { index, event, reuse, offer } of teamEventRows(team)) {
+    if (event.kind === "capacity_offer") {
+      if (offer && (!agentId || agentId === offer.actor)) {
+        entries.push({ id: `offer:${team.id}:${index}`, at: event.at, offer,
+          agent: team.agents.find(a => a.id === offer.actor), action: event.kind, note: offer.detail,
+          noteLabel: event.message });
+      }
+      continue;
+    }
     if (event.kind === "delivery_reused" || event.kind === "admin_replanned") {
       const relevant = event.kind === "admin_replanned" ? adminAgent(team)?.id === agentId
         : reuse?.recipient.id === agentId || reuse?.sources.some(source => source.author?.id === agentId);
@@ -224,7 +233,12 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
         {file && <div className="lp-delivery"><FileTextIcon /><span>产物 · <code>{file}</code></span></div>}
       </div>;
     }
-    if (entry.note) return <details className={`lp-note ${agent?.error === entry.note ? "failed" : ""}`} key={entry.id} {...attrs}><summary>{entry.action && <CollaborationIcon action={entry.action} />}{agent?.name} · {entry.noteLabel || (agent?.error === entry.note ? "执行失败" : "运行记录")}<time>{formatTime(entry.at)}</time></summary><pre>{entry.note}</pre></details>;
+    if (entry.note) return <details className={`lp-note ${agent?.error === entry.note ? "failed" : ""}`} key={entry.id} {...attrs}>
+      <summary>{entry.action && <CollaborationIcon action={entry.action} />}{agent?.name} · {entry.noteLabel || (agent?.error === entry.note ? "执行失败" : "运行记录")}<time>{formatTime(entry.at)}</time></summary>
+      <pre>{entry.note}</pre>
+      {entry.offer?.invitation && onOpenTunnel && <button type="button" className="lp-peer-topic"
+        onClick={() => onOpenTunnel(entry.offer!.invitation!.tunnel, entry.offer!.invitation!.message)}>查看分担邀请 ↗</button>}
+    </details>;
     const focused = !!selected && entry.event === selected;
     return <article className={`lp-assistant-message ${entry.partial ? "running" : ""}`} key={entry.id} {...attrs}
       data-memory-answer={focused || undefined} tabIndex={focused ? -1 : undefined}

@@ -1,6 +1,8 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
 pub mod budget;
+pub(crate) mod capacity;
+pub(crate) mod capacity_offer;
 pub mod continuation;
 mod dispatch;
 pub(crate) mod followup;
@@ -2677,9 +2679,11 @@ impl TeamStore {
         let outcome: Result<()> = async {
             let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             let profile = kei.profile(&agent.profile_id)?;
+            let side = cowork_only.then(|| capacity_offer::SideTurn::scope(&team, &agent.id, &invitations));
+            let idle_only = side.as_ref().is_some_and(|s| s.idle_only());
             let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?
                 .with_attempt_gate(runtime.team_attempt_gate(&team))
-                .with_cowork_only(cowork_only)
+                .with_side_turn(side)
                 .with_dispatch_progress(progress.clone());
             if let Some(budget) = &team.execution_budget {
                 runner = runner.with_execution_limits(
@@ -2695,7 +2699,7 @@ impl TeamStore {
             };
             let mut prompt = match &prepared {
                 Some(delivery) => delivery.prompt.clone(),
-                None => brief::cowork_prompt(&agent, &invitations),
+                None => brief::cowork_prompt(&agent, &invitations, idle_only),
             };
             let mut reused=vec![];
             let checkpoint=session.read().pending_mcp.clone();

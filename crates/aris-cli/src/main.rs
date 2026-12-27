@@ -530,12 +530,18 @@ enum TeamCmd {
         json: bool,
     },
     List,
-    /// 查看团队 JSON 或创建角色时的选模记录
+    /// 查看团队 JSON、选模记录或协作分担记录
     Get {
         id: String,
         /// 只读查看各角色的选模依据和派工时的线路负载
         #[arg(long)]
         choices: bool,
+        /// 只读查看动态分担建议、实际邀请与开工交付耗时
+        #[arg(long, conflicts_with = "choices")]
+        assists: bool,
+        /// 以 JSON 输出分担记录
+        #[arg(long, requires = "assists")]
+        json: bool,
     },
     /// 预览成果变更影响的角色、重跑顺序和版本号
     Impact {
@@ -696,6 +702,7 @@ impl TeamCmd {
             | Self::RecoveryHistory(_)
             | Self::Feedback(_)
             | Self::Get { choices: true, .. }
+            | Self::Get { assists: true, .. }
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
             Self::Recover(args) => args.apply.is_none(),
@@ -3177,12 +3184,24 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             return team_planner::budget_prices(runtime, refresh, json).await
         }
         TeamCmd::List => ("teams/list", json!({}), false),
-        TeamCmd::Get { id, choices: true } => {
+        TeamCmd::Get {
+            id,
+            assists: true,
+            json,
+            ..
+        } => {
+            let team = runtime.teams.inspection(&runtime, &id)?;
+            println!("{}", team_output::assists::render(&team, json)?);
+            return Ok(());
+        }
+        TeamCmd::Get {
+            id, choices: true, ..
+        } => {
             let team = runtime.teams.inspection(&runtime, &id)?;
             println!("{}", team_output::render_choices(&team));
             return Ok(());
         }
-        TeamCmd::Get { id, choices: false } => ("teams/get", json!({"id":id}), false),
+        TeamCmd::Get { id, .. } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
         TeamCmd::ResultDiff {

@@ -9,6 +9,196 @@ use crate::{
 use aris_llm::{AttemptReceipt, AttemptRoute};
 use serde_json::json;
 
+fn open_capacity(rt: &Runtime, actor: &Actor, offered: &[&str]) -> Team {
+    rt.teams
+        .mutate(&actor.team_id, |team| {
+            crate::harness::capacity::test_team(rt, team, &actor.agent_id, "b");
+            team.execution_budget
+                .as_mut()
+                .unwrap()
+                .agent_ids
+                .push("c".into());
+            let worker = team.agents.iter_mut().find(|a| a.id == "a").unwrap();
+            worker.task_id = Some(actor.task_id.clone());
+            let backup = team.agents.iter_mut().find(|a| a.id == "c").unwrap();
+            backup.status = "pending".into();
+            backup.depends_on = vec!["a".into()];
+            crate::harness::TeamStore::event(team, None, "started", "test");
+            crate::harness::TeamStore::event(team, Some(&actor.agent_id), "capacity_offer",
+            &json!({"session_id":actor.session_id,"task_id":actor.task_id,"turn_id":actor.turn_id,
+                "available":offered,"blocked":["b","c"],"progress":2}).to_string());
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn idle_request() -> Value {
+    json!({"action":"invite","idle_only":true,"to":"b","topic":"统计","data":{"row":1}})
+}
+
+#[test]
+fn idle_invitation_uses_one_turn_and_replays_only_the_same_request_even_after_close() {
+    let (fixture, team, _lease) = setup_with_memory(false);
+    let rt = &fixture.runtime;
+    let actor = participant(&team, "a");
+    let args = idle_request();
+    assert!(perform(rt, &actor, &args).is_err());
+    open_capacity(rt, &actor, &["b", "c"]);
+    let mut stale = participant(&team, "a");
+    stale.turn_id = "prior".into();
+    assert!(perform(rt, &stale, &args).is_err());
+    let receipt = perform(rt, &actor, &args).unwrap();
+    let first = rt.teams.read(&team.id).unwrap();
+    assert_eq!(receipt["tunnel"]["messages"][0]["to"], "b");
+    assert_eq!(perform(rt, &actor, &args).unwrap(), receipt);
+    for (key, value) in [
+        ("data", json!({"row":2})),
+        ("topic", json!("different")),
+        ("to", json!("c")),
+        ("resume_on_reply", json!(true)),
+    ] {
+        let mut changed = args.clone();
+        changed[key] = value;
+        assert!(perform(rt, &actor, &changed).is_err());
+    }
+    let state = rt.teams.read(&team.id).unwrap();
+    assert_eq!(state.tunnels.len(), 1);
+    assert_eq!(state.events.len(), first.events.len());
+    assert_eq!(state.tunnels[0].messages.len(), 1);
+    let msg = &state.tunnels[0].messages[0];
+    assert!(msg.idle_only && msg.cowork_choice.is_none());
+    assert_eq!(msg.idle_requested.as_deref(), Some("b"));
+    perform(
+        rt,
+        &actor,
+        &json!({"action":"close","tunnel_id":state.tunnels[0].id}),
+    )
+    .unwrap();
+    let replay = perform(rt, &actor, &args).unwrap();
+    assert_eq!(replay["tunnel"]["messages"], receipt["tunnel"]["messages"]);
+    assert_eq!(replay["tunnel"]["status"], "closed");
+    assert_eq!(rt.teams.read(&team.id).unwrap().tunnels.len(), 1);
+}
+
+#[test]
+fn spare_dispatch_rechecks_the_live_team_and_cannot_escape_the_offered_set() {
+    let (fixture, team, _lease) = setup_with_memory(false);
+    let rt = &fixture.runtime;
+    let actor = participant(&team, "a");
+    let mut args = idle_request();
+    args["alternatives"] = json!(["c"]);
+    let current = open_capacity(rt, &actor, &["b", "c"]);
+    let resolve = |team: &Team| {
+        prepare(rt, &actor, "invite", &args)
+            .unwrap()
+            .unwrap()
+            .resolve(team, &actor, &args, "b", "统计")
+    };
+    assert_eq!(resolve(&current).unwrap().to, "b");
+    let mut changed = current.clone();
+    changed
+        .agents
+        .iter_mut()
+        .find(|p| p.id == "b")
+        .unwrap()
+        .profile_id = "rebound".into();
+    assert_eq!(resolve(&changed).unwrap().to, "c");
+    changed.execution_budget.as_mut().unwrap().max_parallel = 1;
+    assert!(resolve(&changed).is_err());
+    let mut replaced = current.clone();
+    crate::harness::TeamStore::event(&mut replaced, None, "started", "another dispatch");
+    assert!(resolve(&replaced).is_err());
+    let busy = |t: &mut Team| {
+        t.agents.iter_mut().find(|p| p.id == "a").unwrap().files = vec!["sheet.csv".into()];
+        t.agents.iter_mut().find(|p| p.id == "b").unwrap().files = vec!["SHEET.CSV".into()];
+        Ok(())
+    };
+    open_capacity(rt, &actor, &["b"]);
+    rt.teams.mutate(&team.id, busy).unwrap();
+    assert!(perform(rt, &actor, &args).is_err());
+    assert!(rt.teams.read(&team.id).unwrap().tunnels.is_empty());
+    open_capacity(rt, &actor, &["b", "c"]);
+    rt.teams.mutate(&team.id, busy).unwrap();
+    assert!(perform(rt, &actor, &idle_request()).is_err());
+    let receipt = perform(rt, &actor, &args).unwrap();
+    assert_eq!(receipt["tunnel"]["messages"][0]["to"], "c");
+    assert_eq!(perform(rt, &actor, &args).unwrap(), receipt);
+    let saved = rt.teams.read(&team.id).unwrap();
+    let message = &saved.tunnels[0].messages[0];
+    assert_eq!(message.idle_requested.as_deref(), Some("b"));
+    assert!(message.idle_only && message.cowork_choice.is_none());
+    for packet in [
+        read_channel(rt, &actor, &receipt),
+        read_channel(rt, &participant(&team, "c"), &receipt),
+        receipt,
+    ] {
+        for key in [
+            "idle_only",
+            "idle_requested",
+            "alternatives",
+            "cowork_choice",
+        ] {
+            assert!(!packet.to_string().contains(key));
+        }
+    }
+}
+
+#[test]
+fn idle_routing_uses_verified_comparisons_without_inventing_scores_or_falling_back_to_a_busy_peer()
+{
+    let (_fixture, team, _lease) = setup_with_memory(false);
+    let select = |available: &[&str], b, c| {
+        idle_target(
+            vec![b, c],
+            &available.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            "b",
+        )
+    };
+    let both = &["b", "c"];
+    let chosen = select(both, peer(&team, "b", 0, 3), peer(&team, "c", 3, 0));
+    assert_eq!(chosen.to, "c");
+    assert_eq!(chosen.choice.unwrap().reason, "quality");
+    let same = select(both, peer(&team, "b", 3, 0), peer(&team, "c", 3, 0));
+    assert_eq!(same.to, "b");
+    assert!(same.choice.is_none());
+    let busy = select(&["c"], peer(&team, "b", 4, 0), peer(&team, "c", 1, 3));
+    assert_eq!(busy.to, "c");
+    assert_eq!(busy.choice.unwrap().reason, "idle");
+    let cold = select(&["c"], peer(&team, "b", 4, 0), peer(&team, "c", 1, 1));
+    assert_eq!(cold.to, "c");
+    assert!(cold.choice.is_none());
+}
+
+#[test]
+fn idle_only_cannot_convert_an_existing_tunnel_or_another_action() {
+    let (fixture, team, _lease) = setup_with_memory(false);
+    let rt = &fixture.runtime;
+    let actor = participant(&team, "a");
+    open_capacity(rt, &actor, &["b", "c"]);
+    let mut args = idle_request();
+    args["idle_only"] = json!("true");
+    assert!(perform(rt, &actor, &args).is_err());
+    args["action"] = json!("send");
+    args["idle_only"] = json!(true);
+    assert!(perform(rt, &actor, &args).is_err());
+    args["idle_only"] = Value::Null;
+    let notice = perform(rt, &actor, &args).unwrap();
+    let mut request = idle_request();
+    request["alternatives"] = json!(["c"]);
+    assert!(perform(rt, &actor, &request).is_err());
+    request["tunnel_id"] = notice["tunnel"]["id"].clone();
+    assert!(perform(rt, &actor, &request).is_err());
+    request["idle_only"] = json!(false);
+    perform(rt, &actor, &request).unwrap();
+    let after = rt.teams.read(&team.id).unwrap();
+    assert_eq!(after.tunnels.len(), 1);
+    assert_eq!(after.tunnels[0].messages.len(), 2);
+    assert!(after.tunnels[0]
+        .messages
+        .iter()
+        .all(|m| !m.idle_only && m.idle_requested.is_none()));
+}
+
 fn peer(team: &Team, id: &str, adopted: usize, revise: usize) -> Candidate {
     let p = team.agents.iter().find(|a| a.id == id).unwrap();
     Candidate {
@@ -31,6 +221,7 @@ fn select(team: &Team, b: Candidate, c: Candidate) -> Option<String> {
     let plan = Plan {
         alternatives: vec!["c"],
         candidates: vec![b, c],
+        idle: None,
     };
     let target = plan
         .resolve(team, &participant(team, "a"), &json!({}), "b", "统计")

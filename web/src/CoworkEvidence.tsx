@@ -59,11 +59,17 @@ const reasons: Record<CoworkChoice["reason"], string> = {
 
 export function CoworkDecision({ message, names }: { message: TunnelMessage; names: Map<string, string> }) {
   const selection = message.cowork_choice;
-  if (message.kind !== "cowork_invite" || !selection || !identifier(selection.requested) ||
+  if (message.kind !== "cowork_invite") return null;
+  const preferred = message.idle_only === true && message.idle_requested;
+  const alternative = preferred && identifier(preferred) && preferred !== message.to && preferred !== message.from &&
+    names.has(preferred) && names.has(message.to) ? <div className="lp-source-ref">
+      空闲队友改选 · {names.get(preferred)} → {names.get(message.to)}
+    </div> : null;
+  if (!selection || !identifier(selection.requested) || (preferred && preferred !== selection.requested) ||
       selection.requested === message.to || selection.requested === message.from ||
-      typeof selection.reason !== "string" || !Object.hasOwn(reasons, selection.reason)) return null;
+      typeof selection.reason !== "string" || !Object.hasOwn(reasons, selection.reason)) return alternative;
   const row = coworkSnapshot(selection.evidence);
-  if (!row) return null;
+  if (!row) return alternative;
   const cost = row.efficiency?.median_cost_microusd;
   return <details className="lp-source-ref">
     <summary><span>协助人改选 · {names.get(selection.requested) || selection.requested} → {names.get(message.to) || message.to}</span>

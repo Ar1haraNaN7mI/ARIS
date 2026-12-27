@@ -1,13 +1,14 @@
 import { hasText, objectValue, parseObject } from "./peerSources";
 import type { Team } from "./teamTypes";
 import { workerAgents } from "./teamConversationModel";
+import { capacityOffer, missingOffer, type CapacityOffer } from "./capacityOffer";
 import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
 
 type TeamEvent = Team["events"][number];
 type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
-type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding };
+type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -45,6 +46,7 @@ export function teamEventRows(team: Team): Row[] {
   const rows: Row[] = [];
   const seen = new Set<string>();
   const seenRecoveries = new Set<string>();
+  const offers = new Set<string>();
   const resolveRecovery = recoveryResolver(team);
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
@@ -54,6 +56,14 @@ export function teamEventRows(team: Team): Row[] {
       replanned = true;
       const message = hasText(event.message) && !/^\s*[[{]/.test(event.message) ? event.message : "前序交付发生变化，已重新规划。";
       rows.push({ index, event: { ...event, agent_id: null, message } });
+    } else if (event.kind === "capacity_offer") {
+      const offer = capacityOffer(team, event);
+      if (offer) {
+        const id = JSON.stringify([offer.actor, offer.turn]);
+        if (offers.has(id)) continue;
+        offers.add(id);
+      }
+      rows.push({ index, offer, event: { ...event, agent_id: offer?.actor, message: offer ? `分担建议 · ${offer.label}` : missingOffer } });
     } else if (event.kind === "recovery_started") {
       const recovery = resolveRecovery(event.message, event.agent_id);
       if (recovery) {

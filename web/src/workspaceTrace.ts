@@ -1,11 +1,12 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
+import type { CapacityOffer } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import type { RecoveryBinding } from "./recoveryTrace";
 import { peerActivities, peerTools } from "./peerTools";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
-import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
+import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
 import { actionLabels, messageAction, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { SessionEvent, SessionResult } from "./types";
 import { presentSessionEvent, presentTool, type ToolView } from "./toolPresentation";
@@ -14,7 +15,7 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source" | "delivery_reused" | "recovery";
+  | "budget_changed" | "budget_reached" | "dispatch_wave" | "capacity_offer" | "peer_source" | "delivery_reused" | "recovery";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source" | "reuse" | "recovery";
 export type TraceNode = {
@@ -26,6 +27,7 @@ export type TraceNode = {
   identity?: SessionModelIdentity;
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
   recovery?: RecoveryBinding;
+  offer?: CapacityOffer;
   update?: MemoryUpdateEvent;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
@@ -48,6 +50,7 @@ export const traceLabels: Record<TraceKind, string> = {
   delivery_reused: "沿用交付",
   peer_source: "跨角色来源",
   dispatch_wave: "派工批次",
+  capacity_offer: "分担建议",
   budget_changed: "预算变更", budget_reached: "预算受限",
   tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
@@ -385,7 +388,20 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     let batch = 0;
     let waiting: Map<string, string> | undefined;
     const starts = new Map<string, TraceNode>();
-    for (const { index, event, reuse, recovery } of teamEventRows(team)) {
+    for (const { index, event, reuse, recovery, offer } of teamEventRows(team)) {
+      if (event.kind === "capacity_offer") {
+        const lane = offer && roles.get(offer.actor);
+        const id = nodeId(team.id, "capacity", offer?.actor || "", offer?.turn || String(index));
+        // The same opportunity can later gain an invitation, an acceptance
+        // and an outcome. Only the original offer starts a lane animation.
+        const node: TraceNode = { id, revision: id, teamId: team.id, at: event.at, offer,
+          agentId: lane?.agent.id, laneId: lane?.id, source: "team", kind: event.kind, action: event.kind,
+          teamEventKind: event.kind, label: event.message, detail: offer?.detail ?? event.message,
+          parentIds: [], parentKinds: {}, y: 0 };
+        if (lane) lane.nodes.push(node);
+        else records.push(node);
+        continue;
+      }
       if (event.kind === "recovery_started") {
         const lane = recovery && roles.get(recovery.lane.agent_id);
         // Status, turns and elapsed time change in place. Only the original
@@ -463,9 +479,10 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       const sentId = nodeId(team.id, "tunnel", channel.id, message.id, "send");
       const receivedId = nodeId(team.id, "tunnel", channel.id, message.id, "receive");
       const review = reviewSource(channel, message);
-      const verb = tunnelMessageLabel(message, channel);
-      const base = { teamId: team.id, tunnelId: channel.id, tunnelMessageId: review && message.id, at: message.at, kind: "tunnel" as const,
-        action: messageAction(message, channel), source: "tunnel" as const,
+      const action = messageAction(message, channel);
+      const verb = actionLabels[action];
+      const base = { teamId: team.id, tunnelId: channel.id, tunnelMessageId: review || action === "idle_invite" ? message.id : undefined,
+        at: message.at, kind: "tunnel" as const, action, source: "tunnel" as const,
         detail: review ? `${message.text}\n${sourceText(review.source)}` : message.text, y: 0 };
       from.nodes.push({ ...base, id: sentId, revision: sentId, laneId: from.id, agentId: from.agent.id, tunnelOrder: 2 * message.seq,
         label: `${verb} → ${to.label}`, parentIds: [], parentKinds: {} });

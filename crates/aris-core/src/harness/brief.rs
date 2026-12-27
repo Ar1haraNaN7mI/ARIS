@@ -150,8 +150,12 @@ pub(crate) fn worker_prompt(team: &Team, agent: &TeamAgent) -> String {
     format!("{WORKER_GUIDANCE}\n{packet}")
 }
 
-pub(super) fn cowork_prompt(agent: &TeamAgent, invitations: &[String]) -> String {
+pub(super) fn cowork_prompt(agent: &TeamAgent, invitations: &[String], idle_only: bool) -> String {
     let mut packet = json!({"type":"aris.brief","agent_id":agent.id,"invitations":invitations});
+    if idle_only {
+        packet["read_only"] = json!(true);
+        return format!("Temporary read-only assistance. Inspect the invitation, accept_work, perform the independent check and complete_work with the result and sources, or decline_work if missing inputs or other actions are required. Use agent_tunnel with the exact tunnel_id and reply_to invitation ID. Return after delivery. Your primary assignment and output files come later.\n{packet}");
+    }
     if !agent.files.is_empty() {
         packet["owned_output_files"] = json!(agent.files);
     }

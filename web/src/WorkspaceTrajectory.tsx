@@ -99,7 +99,18 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const light = useRef<LightLayer | undefined>(undefined);
   const history = useRef(new Map<string, TraceHistory>());
   const flights = useRef(new Map<string, { teamId: string; cancel: () => void; cleanup: ReturnType<typeof setTimeout> }>());
-  const { lanes, teamEvents } = useMemo(() => projectWorkspaceTrace(teams, profiles, activeTeamId, sessions), [teams, profiles, activeTeamId, sessions]);
+  const { lanes, teamEvents } = useMemo(() => {
+    const trace = projectWorkspaceTrace(teams, profiles, activeTeamId, sessions);
+    // Include offers beside dispatch batches in the expandable team log.
+    // They have a single real marker on the requesting worker's lane.
+    const dirty = new Set<string>();
+    for (const lane of trace.lanes) for (const node of lane.nodes) if (node.offer) {
+      trace.teamEvents.get(node.teamId)?.push(node);
+      dirty.add(node.teamId);
+    }
+    for (const teamId of dirty) trace.teamEvents.get(teamId)?.sort((a,b) => Date.parse(a.at) - Date.parse(b.at));
+    return trace;
+  }, [teams, profiles, activeTeamId, sessions]);
   const visible = useMemo(() => focused ? lanes.filter((lane) => lane.team.id === activeTeamId) : lanes, [lanes, focused, activeTeamId]);
   const minimumWidth = visible.reduce((total, lane) => total + lane.width, 0);
   const canvasWidth = Math.max(width, minimumWidth);
@@ -236,6 +247,13 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     }
     setDetail(node.id); if (node.agentId) onSelectAgent(node.teamId, node.agentId);
   };
+  const offerLink = (node: TraceNode) => {
+    const link = node.offer?.invitation;
+    return link && onOpenTunnel && <button type="button" className="wt-open-session wt-invitation" onClick={() => {
+      setDetail(undefined); setShowTeamEvents(false);
+      onOpenTunnel(node.teamId, link.tunnel, link.message);
+    }}>查看分担邀请 ↗</button>;
+  };
   const legend: TraceKind[] = ["reply", "checkpoint", "start", "merge", "artifact", "tool", "model", "wait", "complete", "error", "cancelled", "message"];
   if (visible.some((lane) => lane.nodes.some((node) => node.kind === "receipt"))) legend.push("receipt");
   if (visible.some((lane) => lane.nodes.some((node) => node.kind === "memory"))) legend.push("memory");
@@ -349,8 +367,9 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
           {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
             <summary>{(isBudgetRecord(node) || node.kind === "recovery" || node.kind === "dispatch_wave" || node.kind === "peer_source" ||
-              node.kind === "delivery_reused" || node.action === "admin_replanned") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
+              node.kind === "capacity_offer" || node.kind === "delivery_reused" || node.action === "admin_replanned") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.offer && node.offer.sender + " · "}{node.label}</summary>
             <pre>{node.detail}</pre>
+            {offerLink(node)}
             {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}
           </details>)}
         </div>;
@@ -382,6 +401,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         {currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}
         {currentDetail.result !== undefined && currentDetail.tool?.name !== "project_results" && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}
       </>}
+      {offerLink(currentDetail)}
       {currentDetail.reusedFrom
         ? <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.reusedFrom!)}>查看原作者会话 ↗</button>
         : currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}

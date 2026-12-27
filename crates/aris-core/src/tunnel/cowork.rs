@@ -1,7 +1,7 @@
 //! Optional, project-local routing of one new invitation. The sender defines
 //! which peers can substitute for each other. Existing conversations stay put.
 use super::{
-    has_followup_budget, has_pending_work, matches_body, needs_attention, optional_text,
+    has_followup_budget, has_pending_work, idle, matches_body, needs_attention, optional_text,
     selected_for_run, text, wire, Actor, Team, TeamAgent, MAX_ACTIVE_PER_AGENT,
 };
 use crate::{
@@ -38,6 +38,7 @@ struct Candidate {
 pub(super) struct Plan<'a> {
     alternatives: Vec<&'a str>,
     candidates: Vec<Candidate>,
+    idle: Option<idle::Snapshot>,
 }
 
 pub(super) struct Target {
@@ -81,19 +82,22 @@ pub(super) fn prepare<'a>(
     action: &str,
     args: &'a Value,
 ) -> Result<Option<Plan<'a>>> {
+    let idle_only = args["idle_only"] == true;
     if action != "invite"
         || optional_text(args, "tunnel_id").is_some()
-        || args["alternatives"].is_null()
+        || (!idle_only && args["alternatives"].is_null())
     {
         return Ok(None);
     }
     let requested = text(args, "to")?;
     let topic = text(args, "topic")?;
     let mut alternatives = Vec::new();
-    for value in args["alternatives"]
-        .as_array()
-        .context("alternatives must list peer IDs")?
-    {
+    let listed = &args["alternatives"];
+    ensure!(
+        listed.is_null() || listed.is_array(),
+        "alternatives must list peer IDs"
+    );
+    for value in listed.as_array().into_iter().flatten() {
         let id = value
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -102,15 +106,22 @@ pub(super) fn prepare<'a>(
             alternatives.push(id);
         }
     }
-    if alternatives.is_empty() {
+    if alternatives.is_empty() && !idle_only {
         return Ok(None);
     }
+    let snapshot = if idle_only {
+        let team = rt.teams.read(&actor.team_id)?;
+        Some(idle::Snapshot::capture(rt, &team, actor, requested))
+    } else {
+        None
+    };
     let mut plan = Plan {
         alternatives,
         candidates: Vec::new(),
+        idle: snapshot,
     };
     let sampled_at = Utc::now();
-    if !model_evidence::enabled(rt) {
+    if plan.alternatives.is_empty() || !model_evidence::enabled(rt) {
         return Ok(Some(plan));
     }
     let Some(sender) = sender_model(rt, actor) else {
@@ -169,7 +180,7 @@ pub(super) fn prepare<'a>(
     Ok(Some(plan))
 }
 
-fn eligible<'a>(team: &'a Team, actor: &Actor, id: &str) -> Option<&'a TeamAgent> {
+pub(super) fn eligible<'a>(team: &'a Team, actor: &Actor, id: &str) -> Option<&'a TeamAgent> {
     let mut matches = admin_workers(team).filter(|p| p.id == id);
     let peer = matches.next()?;
     (matches.next().is_none()
@@ -251,6 +262,55 @@ fn rank(mut pool: Vec<Ranked>, requested: &str) -> Option<(String, CoworkChoice)
     ))
 }
 
+/// This list has already passed every idle-only gate. Unlike a direct
+/// invitation we must never fall back to a peer who is no longer idle.
+fn idle_target(candidates: Vec<Candidate>, available: &[String], requested: &str) -> Target {
+    let first = &available[0];
+    let pool = candidates
+        .into_iter()
+        .filter(|c| c.healthy && available.contains(&c.id))
+        .filter_map(|candidate| {
+            let votes = candidate
+                .evidence
+                .adopted
+                .checked_add(candidate.evidence.revise)?;
+            (votes >= 3).then_some(Ranked {
+                candidate,
+                votes,
+                idle: true,
+                available: true,
+            })
+        })
+        .collect::<Vec<_>>();
+    let fallback = if first != requested {
+        pool.first()
+            .filter(|p| p.candidate.id == *first)
+            .map(|p| CoworkChoice {
+                requested: requested.into(),
+                reason: "idle".into(),
+                evidence: p.candidate.evidence.clone(),
+            })
+    } else {
+        None
+    };
+    if let Some((to, mut choice)) = rank(pool, first) {
+        if first != requested {
+            choice.requested = requested.into();
+            choice.reason = "idle".into();
+        }
+        return Target {
+            to,
+            choice: Some(choice),
+            replay: None,
+        };
+    }
+    Target {
+        to: first.clone(),
+        choice: fallback,
+        replay: None,
+    }
+}
+
 impl Plan<'_> {
     pub(super) fn resolve(
         self,
@@ -265,6 +325,25 @@ impl Plan<'_> {
             choice: None,
             replay: None,
         };
+        if let Some(idle) = self.idle {
+            if let Some(replay) =
+                idle::Snapshot::replay(team, actor, args, requested, topic, &self.alternatives)?
+            {
+                target.replay = Some(replay);
+                return Ok(target);
+            }
+            let available = idle.eligible(team, actor, requested, topic, &self.alternatives)?;
+            let current = self
+                .candidates
+                .into_iter()
+                .filter(|candidate| {
+                    eligible(team, actor, &candidate.id).is_some_and(|p| {
+                        p.session_id == candidate.session && p.profile_id == candidate.profile
+                    })
+                })
+                .collect();
+            return Ok(idle_target(current, &available, requested));
+        }
         // Direct addresses pin an existing conversation. Also recover an
         // earlier substitution when the same shortlist is sent again.
         let channels = || {
@@ -278,6 +357,7 @@ impl Plan<'_> {
             let direct = channel.participants.iter().any(|id| id == requested);
             let earlier = channel.messages.iter().find(|m| {
                 m.from == actor.agent_id
+                    && !m.idle_only
                     && m.kind == "cowork_invite"
                     && channel.participants.contains(&m.to)
                     && self.alternatives.contains(&m.to.as_str())

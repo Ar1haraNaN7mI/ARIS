@@ -27,6 +27,7 @@ pub(crate) fn remaining_renewals(team: &Team, agent_id: &str) -> usize {
 pub(crate) struct WorkReceipts {
     seen: HashSet<u64>,
     credited: usize,
+    progress: usize,
     notice: bool,
 }
 
@@ -34,7 +35,15 @@ impl WorkReceipts {
     pub fn observe(&mut self, name: &str, arguments: &Value) {
         let mut key = DefaultHasher::new();
         (name, arguments).hash(&mut key);
-        self.seen.insert(key.finish());
+        if self.seen.insert(key.finish())
+            && !matches!(name, "agent_tunnel" | "skill_load" | "tool_search")
+        {
+            self.progress += 1;
+        }
+    }
+
+    pub fn progress(&self) -> usize {
+        self.progress
     }
 
     pub fn fresh(&self) -> usize {

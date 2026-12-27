@@ -190,6 +190,7 @@ impl AgentHandle {
 }
 
 type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
+use crate::harness::capacity_offer::SideTurn;
 
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
@@ -197,7 +198,7 @@ pub struct AgentLoop {
     dispatch_progress: Option<DispatchProgress>,
     profile: Option<crate::kei::ModelProfileConfig>,
     execution_limits: Option<(usize, u32, usize)>,
-    cowork_only: bool,
+    side_turn: Option<SideTurn>,
     required_files: Vec<String>,
 }
 
@@ -207,7 +208,7 @@ struct TurnControl {
     pause_rx: watch::Receiver<bool>,
     handle: AgentHandle,
     execution_limits: Option<(usize, u32, usize)>,
-    cowork_only: bool,
+    side_turn: Option<SideTurn>,
     required_files: Vec<String>,
 }
 
@@ -226,7 +227,7 @@ impl AgentLoop {
             dispatch_progress: None,
             profile: None,
             execution_limits: None,
-            cowork_only: false,
+            side_turn: None,
             required_files: Vec::new(),
         }
     }
@@ -243,7 +244,7 @@ impl AgentLoop {
             dispatch_progress: None,
             profile: Some(profile),
             execution_limits: None,
-            cowork_only: false,
+            side_turn: None,
             required_files: Vec::new(),
         })
     }
@@ -277,8 +278,8 @@ impl AgentLoop {
         self
     }
 
-    pub(crate) fn with_cowork_only(mut self, cowork_only: bool) -> Self {
-        self.cowork_only = cowork_only;
+    pub(crate) fn with_side_turn(mut self, side: Option<SideTurn>) -> Self {
+        self.side_turn = side;
         self
     }
 
@@ -467,7 +468,7 @@ impl AgentLoop {
         let control_handle = handle.clone();
         let reservation_id = task_override.clone();
         let execution_limits = self.execution_limits;
-        let cowork_only = self.cowork_only;
+        let side_turn = self.side_turn.clone();
         let required_files = self.required_files.clone();
         let dispatch_progress = self.dispatch_progress.clone();
         tokio::spawn(async move {
@@ -487,7 +488,7 @@ impl AgentLoop {
                     pause_rx,
                     handle: control_handle,
                     execution_limits,
-                    cowork_only,
+                    side_turn,
                     required_files,
                 },
             )
@@ -523,9 +524,11 @@ async fn run_turn_inner(
         pause_rx,
         handle: control_handle,
         execution_limits,
-        cowork_only,
+        side_turn,
         required_files,
     } = control;
+    let cowork_only = side_turn.is_some();
+    let idle = side_turn.as_ref().filter(|s| s.idle_only());
     let turn_id = Uuid::new_v4().to_string();
     let (session_id, session_goal, goal_paused) = {
         let current = session.read();
@@ -932,6 +935,7 @@ async fn run_turn_inner(
     let tool_slice = execution_limits.map_or(usize::MAX, |limits| limits.2);
     let mut tool_limit = tool_slice;
     let mut receipts = crate::harness::work_budget::WorkReceipts::default();
+    let mut sharing = crate::harness::capacity_offer::Opportunity::default();
     let renewable = available_renewals > 0;
     // A goal's explicit step limit and the small-model policy remain hard.
     let absolute_steps =
@@ -1166,6 +1170,7 @@ async fn run_turn_inner(
                 .definitions()
                 .into_iter()
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
+                .filter(|definition| idle.is_none() || SideTurn::visible(&definition.name))
                 .filter(|definition| match definition.name.as_str() {
                     crate::project_memory::SEARCH => access.0,
                     crate::project_results::NAME => policy.1,
@@ -1243,6 +1248,30 @@ async fn run_turn_inner(
         } else {
             tool_specs.clone()
         };
+        // Offer help on a real work step only. A hint never schedules a
+        // controller request or forces an extra step to consume the hint.
+        if renewable
+            && !cowork_only
+            && _step >= 2
+            && max_steps.saturating_sub(_step) >= 3
+            && tool_limit.saturating_sub(tool_calls_used) >= 2
+            && !documents_ready
+            && public_reply_draft.is_none()
+            && recovery_failures.is_empty()
+            && session.read().pending_mcp.is_none()
+            && tools_for_llm
+                .iter()
+                .any(|s| s.function.name == "agent_tunnel")
+        {
+            if let Some(owner) = &owner {
+                if let Some(hint) = sharing
+                    .next(&runtime, owner, &task_id, &turn_id, receipts.progress())
+                    .await
+                {
+                    messages.push(aris_llm::ChatMessage::user(hint));
+                }
+            }
+        }
         if tools_for_llm.iter().any(|spec| {
             crate::mcp_catalog::is_native(&spec.function.name)
                 || spec.function.name == crate::mcp_catalog::SEARCH
@@ -1734,7 +1763,11 @@ async fn run_turn_inner(
                     })
                     .await;
             }
-            if !closing_batch && name == crate::mcp_batch::NAME {
+            if idle.is_some_and(|s| !s.allows(&name, &args)) {
+                local_result = Some(aris_tools::ToolResult::error(
+                    "This temporary check is read-only. Use agent_tunnel to report findings or decline the original invitation. No action ran.",
+                ));
+            } else if !closing_batch && name == crate::mcp_batch::NAME {
                 match crate::mcp_batch::Batch::prepare(
                     &call,
                     &event_id,

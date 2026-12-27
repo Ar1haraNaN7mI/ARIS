@@ -281,7 +281,11 @@ pub(super) fn schedule(
             .cloned()
             .collect::<Vec<_>>();
         let pending_peer = tunnel::blocks_final(team, agent);
-        let cowork_only = pending_peer || !blockers.is_empty();
+        // The last prerequisite may have settled after the invitation was
+        // accepted by the scheduler. Keep optional help separate from the
+        // normal assignment and its publication in that race too.
+        let cowork_only =
+            pending_peer || !blockers.is_empty() || invite.is_some_and(|m| m.idle_only);
         if cowork_only
             && (invite.is_none() || (!reserved && !tunnel::has_followup_budget(team, &agent.id)))
         {

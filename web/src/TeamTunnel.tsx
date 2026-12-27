@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import type { Team, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { tunnelMessageLabel, tunnelRequestState } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
-import { messageAction } from "./collaborationActions";
+import { actionLabels, messageAction } from "./collaborationActions";
 import { CollaborationMemory } from "./CollaborationMemory";
 import { CoworkDecision } from "./CoworkEvidence";
 import { CoworkFeedback } from "./DeliveryFeedback";
@@ -52,23 +52,25 @@ export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpe
 }) {
   const state = tunnelRequestState(tunnel, message);
   const review = reviewSource(tunnel, message);
+  const action = messageAction(message, tunnel);
+  const targeted = !!review || action === "idle_invite";
   const parentId = message.reply_to || message.proposal_id;
   const parent = parentId ? tunnel.messages.find((item) => item.id === parentId) : undefined;
   return <article className="lp-tunnel-message" data-message-id={message.id} data-highlighted={highlighted || undefined} data-side={message.from === tunnel.participants[0] ? "first" : "second"} data-tunnel-from={message.from} data-tunnel-to={message.to} data-peer-kind={message.kind}>
-    <div className="lp-tunnel-byline"><strong><CollaborationIcon action={messageAction(message, tunnel)} />{tunnelMessageLabel(message, tunnel)}</strong>
+    <div className="lp-tunnel-byline"><strong><CollaborationIcon action={action} />{actionLabels[action]}</strong>
       <button onClick={() => onSelectActor(message.from)}>{names.get(message.from) || message.from}</button>
       <span aria-hidden="true">→</span><button onClick={() => onSelectActor(message.to)}>{names.get(message.to) || message.to}</button>
       {state && <span className="lp-peer-state">{state}</span>}
-      {highlighted && <span className="lp-memory-marker">{fromDispatch ? "本轮协作请求" : review ? "已定位" : "记忆来源"}</span>}
+      {highlighted && <span className="lp-memory-marker">{fromDispatch ? "本轮协作请求" : targeted ? "已定位" : "记忆来源"}</span>}
       <time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div>
     {parent && <blockquote className="lp-peer-reference" title={parent.text}>{tunnelMessageLabel(parent, tunnel)} · {parent.text}</blockquote>}
     {review && <SourceReference source={review.source} names={names} />}
-    {message.cowork_choice && <CoworkDecision message={message} names={names} />}
+    {(message.cowork_choice || message.idle_only) && <CoworkDecision message={message} names={names} />}
     <div className="message-body"><Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{message.text}</Markdown></div>
     {taggedReview(message) ? !review && <small>审阅来源记录不完整。</small>
       : message.data !== undefined && <PeerData value={message.data} exact={message.data_json} />}
     {children}
-    {onOpenTunnel && <button type="button" className="lp-peer-topic" onClick={() => review ? onOpenTunnel(tunnel.id, message.id) : onOpenTunnel(tunnel.id)}
+    {onOpenTunnel && <button type="button" className="lp-peer-topic" onClick={() => targeted ? onOpenTunnel(tunnel.id, message.id) : onOpenTunnel(tunnel.id)}
       aria-label={`${review ? "打开审阅问答" : "打开协作记录"} · ${tunnel.topic}`}>{tunnel.topic} ↗</button>}
   </article>;
 }

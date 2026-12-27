@@ -2,6 +2,7 @@
 //! Team.tunnels is the durable source of truth; tools never wait for another
 //! agent or start a second competing runner for a live conversation.
 mod cowork;
+mod idle;
 pub(crate) mod sources;
 mod wire;
 pub use cowork::CoworkChoice;
@@ -67,6 +68,10 @@ pub struct TunnelMessage {
     /// the two actual participants, never the candidates or their history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cowork_choice: Option<CoworkChoice>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_requested: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +238,8 @@ fn append(
         resumed_at: None,
         recipient_status_at_send: None,
         cowork_choice: None,
+        idle_only: false,
+        idle_requested: None,
         started_at: None,
         started_as: None,
         followup_closed_reason: None,
@@ -306,6 +313,7 @@ fn respond_to_invite(
 
 fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
     let action = text(args, "action")?;
+    idle::validate(action, args)?;
     match action {
         "sources" | "read_source" => return sources::read(runtime, actor, args),
         "review_source" => return sources::review(runtime, actor, args),
@@ -547,6 +555,10 @@ fn send(
                     .find(|agent| agent.id == message.to)
                     .map(|agent| agent.status.clone());
                 tunnel.messages[before].cowork_choice = cowork_choice;
+                if args["idle_only"] == true {
+                    tunnel.messages[before].idle_only = true;
+                    tunnel.messages[before].idle_requested = Some(text(args, "to")?.into());
+                }
             }
         }
         if !was_active && has_pending_work(tunnel) {
@@ -608,6 +620,7 @@ impl ToolHandler for TunnelTool {
                 "source_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"sources lists team evidence. Use read_source with the exact ID to open one page or finished delivery. After reading, review_source with that ID and a concrete discrepancy in text asks its owner once per turn. Set resume_on_reply only when you need their reply."},
                 "to":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Exact peer worker id. Pair with topic to open a tunnel or send directly."},
                 "alternatives":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"description":"For a new invite via to+topic only: optionally list other available peer IDs equally qualified for this work. Omit for a specific owner or named recipient. ARIS may choose ONE listed substitute based on project evidence. Use the returned recipient and tunnel ID; do not send a second invitation."},
+                "idle_only":{"anyOf":[{"type":"boolean"},{"type":"null"},{"enum":[""]}],"description":"Only for a live idle-peer offer: invite once with a new topic, to and optionally alternatives from the offered IDs. Assign one independent part. On expiry continue yourself without retrying."},
                 "topic":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Topic for the peer route. Reusing the same open topic reuses its transcript."},
                 "tunnel_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"For send/ask/invite use an existing tunnel id or address via to and topic."},
                 "text":{"anyOf":[{"type":"string"},{"type":"null"}]},
@@ -674,7 +687,7 @@ fn needs_attention(tunnel: &AgentTunnel, message: &TunnelMessage) -> bool {
             }))
 }
 
-fn has_pending_work(tunnel: &AgentTunnel) -> bool {
+pub(crate) fn has_pending_work(tunnel: &AgentTunnel) -> bool {
     tunnel
         .messages
         .iter()
