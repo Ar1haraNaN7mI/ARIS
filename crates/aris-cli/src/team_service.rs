@@ -162,6 +162,31 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let queue = crate::team_queue::status(runtime).await?;
             json!({"queue":queue})
         }
+        "teams/refreshQueueHistory" => {
+            anyhow::ensure!(
+                params.as_object().is_some_and(|fields| fields.is_empty()),
+                "历史批次仅查询当前项目，请传入空对象"
+            );
+            crate::team_queue::history::list(runtime).await?
+        }
+        "teams/refreshQueueUsage" => {
+            // Require a named object and an explicit boolean. Serde's struct
+            // deserializer can also accept positional arrays without this check.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Query {
+                id: String,
+                with_billing: bool,
+            }
+            anyhow::ensure!(params.is_object(), "查询用量需要队列编号和是否核对账单");
+            let query: Query = serde_json::from_value(params.clone())
+                .context("请提供队列编号 id 和布尔值 with_billing")?;
+            let id = crate::team_queue::queue_id(&query.id).map_err(anyhow::Error::msg)?;
+            let report =
+                aris_core::synthesis::impact::queue::usage(runtime, Some(id), query.with_billing)
+                    .await?;
+            serde_json::to_value(report)?
+        }
         "teams/stopRefreshQueue" => {
             let id = string(params, "id")?.to_owned();
             let queue = crate::team_queue::stop(runtime, id).await?;

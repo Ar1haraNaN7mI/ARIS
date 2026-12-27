@@ -558,6 +558,22 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 按时间从新到旧列出本项目已收尾批次、团队和预估上界
+    QueueHistory {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 对比已收尾队列的启动预估和实际用量。默认只查本地回执
+    QueueUsage {
+        /// 指定 queue-history 中的批次，省略时查看最近一次队列
+        #[arg(long, value_name = "QUEUE_ID", value_parser = team_queue::queue_id)]
+        id: Option<String>,
+        /// 使用已配置的 KEI Key 核对本批请求的近期用量日志
+        #[arg(long)]
+        with_billing: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 停止指定队列的后续派发，已开工的团队继续收尾
     QueueStop {
         #[arg(value_name = "QUEUE_ID")]
@@ -614,6 +630,8 @@ impl TeamCmd {
             | Self::MemoryImpact { .. }
             | Self::Estimate { .. }
             | Self::QueueStatus { .. }
+            | Self::QueueHistory { .. }
+            | Self::QueueUsage { .. }
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
             _ => false,
@@ -1091,7 +1109,10 @@ async fn run(cli: Cli) -> Result<()> {
                 .await??;
                 if !matches!(
                     &action,
-                    TeamCmd::QueueStatus { .. } | TeamCmd::QueueStop { .. }
+                    TeamCmd::QueueStatus { .. }
+                        | TeamCmd::QueueHistory { .. }
+                        | TeamCmd::QueueUsage { .. }
+                        | TeamCmd::QueueStop { .. }
                 ) {
                     anyhow::ensure!(
                         !runtime.tasks.inspection_incomplete(),
@@ -3079,6 +3100,16 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::QueueResume(args) => return team_queue::resume::run(runtime, args).await,
         TeamCmd::QueueStatus { id, json } => {
             return team_queue::show_status(runtime, id, json).await;
+        }
+        TeamCmd::QueueHistory { json } => {
+            return team_queue::history::show(runtime, json).await;
+        }
+        TeamCmd::QueueUsage {
+            id,
+            with_billing,
+            json,
+        } => {
+            return team_queue::usage::show(runtime, id, with_billing, json).await;
         }
         TeamCmd::QueueStop { id, json } => {
             return team_queue::show(Some(&team_queue::stop(runtime, id).await?), json);

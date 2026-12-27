@@ -3,6 +3,7 @@
 mod gateway;
 mod pricing;
 mod reference;
+pub(super) mod settlement;
 mod usage;
 
 pub use gateway::official;
@@ -436,6 +437,7 @@ fn prepare(
     for prior in history.values_mut() {
         prior.request_ids.retain(|id| lookup.unique(id));
     }
+    let incomplete = incomplete || history.values().any(|row| row.missing_attempts);
     Ok((plan, history, incomplete, lookup))
 }
 
@@ -443,6 +445,7 @@ fn lane(role: Role, prior: usage::Usage, rates: &gateway::Rates, billing: bool) 
     let fallback_models: Vec<_> = role.backups.into_iter().map(|(_, model)| model).collect();
     let (pricing, low_usd, high_usd) = match (role.official, &role.model, &rates.catalog) {
         _ if prior.attempts == 0 => ("no_receipts", None, None),
+        _ if prior.missing_attempts => ("incomplete_usage", None, None),
         (Some(false), _, _) => ("not_kei", None, None),
         (Some(true), Some(model), Some(catalog)) => {
             catalog.quote_routes(model, &fallback_models, &prior)
@@ -454,7 +457,7 @@ fn lane(role: Role, prior: usage::Usage, rates: &gateway::Rates, billing: bool) 
     let billing_attempts = if eligible { prior.request_ids.len() } else { 0 };
     let (billing, matched_attempts, billed_usd) = if !billing {
         ("not_requested", 0, None)
-    } else if !eligible {
+    } else if !eligible || prior.missing_attempts {
         ("unavailable", 0, None)
     } else {
         rates.reconcile(&prior.request_ids, prior.attempts)

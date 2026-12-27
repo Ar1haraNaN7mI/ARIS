@@ -74,7 +74,7 @@ pub(crate) async fn show(
     Ok(())
 }
 
-fn count(value: Option<u64>) -> String {
+pub(crate) fn count(value: Option<u64>) -> String {
     value.map_or_else(|| "未知".into(), |v| v.to_string())
 }
 

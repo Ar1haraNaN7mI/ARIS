@@ -11,11 +11,14 @@ type Target = (String, String);
 pub(super) struct Usage {
     pub calls: usize,
     pub attempts: usize,
+    pub missing_attempts: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub previous_model: Option<String>,
+    pub models: Vec<String>,
+    pub request_models: HashMap<String, String>,
     pub request_ids: Vec<String>,
     // Only populated for attempts on a backup. An empty model deliberately
     // fails matching instead of silently looking up the primary account.
@@ -29,6 +32,23 @@ struct Counter {
 }
 
 impl Counter {
+    fn finish(mut self) -> Usage {
+        // HTTP attempts are one-based and contiguous within a logical call.
+        // A retained backup receipt alone cannot establish the primary's cost.
+        self.usage.missing_attempts = self.attempts.iter().any(|(call, seen)| {
+            call.is_empty()
+                || seen.contains(&0)
+                || seen.iter().max().copied().unwrap_or(0) as usize != seen.len()
+        });
+        if self.usage.missing_attempts {
+            self.usage.input_tokens = None;
+            self.usage.output_tokens = None;
+            self.usage.cache_read_tokens = None;
+            self.usage.cache_write_tokens = None;
+        }
+        self.usage
+    }
+
     fn add(&mut self, transport: &Transport, usage: &ModelUsage) {
         if !self
             .attempts
@@ -64,10 +84,18 @@ impl Counter {
             .filter(|s| !s.is_empty())
             .or(transport.assigned_model.as_ref())
             .cloned();
+        if let Some(model) = &total.previous_model {
+            if !total.models.contains(model) {
+                total.models.push(model.clone());
+            }
+        }
         if let Some(id) = transport.kei_request_id.as_ref().filter(|id| {
             transport.kei_gateway && !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic())
         }) {
             total.request_ids.push(id.clone());
+            if let Some(model) = &total.previous_model {
+                total.request_models.insert(id.clone(), model.clone());
+            }
             if transport.route == aris_llm::AttemptRoute::Fallback
                 || (transport.route == aris_llm::AttemptRoute::ProtocolRetry
                     && usage.requested_model != transport.assigned_model)
@@ -104,7 +132,7 @@ fn complete_turns(chat: &Session, targets: &HashSet<&str>, found: &mut HashMap<T
             SessionEvent::TurnEnd { id, .. } => {
                 if let Some((start, counter)) = active.take() {
                     if start == id && counter.usage.attempts > 0 {
-                        found.insert((chat.id.clone(), id.clone()), counter.usage);
+                        found.insert((chat.id.clone(), id.clone()), counter.finish());
                     }
                 }
             }
@@ -164,7 +192,7 @@ pub(super) fn collect(runtime: &Runtime, targets: &[Target]) -> (HashMap<Target,
     if scan.is_ok() {
         for (target, counter) in pending {
             if counter.usage.attempts > 0 {
-                found.insert(target, counter.usage);
+                found.insert(target, counter.finish());
             }
         }
     }

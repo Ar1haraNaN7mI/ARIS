@@ -353,11 +353,29 @@ pub struct TeamSpec {
     pub files: Vec<String>,
 }
 
+/// Identifiers for joining this controller's worker turns to their receipts.
+/// A role may have several turns in the same session, including peer work.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RefreshTurn {
+    pub agent_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub name: String,
+    pub profile_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RefreshOutcome {
+    pub status: String,
+    pub turns: Vec<RefreshTurn>,
+}
+
 #[derive(Default)]
 struct ActiveTeam {
     wakeup: Arc<Notify>,
     handles: HashMap<String, AgentHandle>,
     refresh_notes: HashMap<String, Vec<crate::project_memory::ReferenceKey>>,
+    refresh_turns: Option<Arc<Mutex<Vec<RefreshTurn>>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1718,7 +1736,7 @@ impl TeamStore {
         id: &str,
         revision: &str,
     ) -> Result<Team> {
-        Ok(self.refresh_tracked(runtime, id, revision, None)?.0)
+        self.start_refresh(runtime, id, revision, None, None)
     }
 
     /// Observe this exact controller, even if a new turn starts immediately
@@ -1729,22 +1747,27 @@ impl TeamStore {
         id: &str,
         revision: &str,
         ticket: Option<checkpoint::Ticket<'_>>,
-    ) -> Result<(Team, tokio::sync::oneshot::Receiver<String>)> {
+    ) -> Result<(Team, tokio::sync::oneshot::Receiver<RefreshOutcome>)> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let team = self.start_refresh(runtime, id, revision, ticket, Some(tx))?;
+        Ok((team, rx))
+    }
+
+    fn start_refresh(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        id: &str,
+        revision: &str,
+        ticket: Option<checkpoint::Ticket<'_>>,
+        done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
+    ) -> Result<Team> {
         ensure!(
             revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "请重新检查交付变化"
         );
         self.ensure_workspace(&runtime, &self.read(id)?)?;
         let lease = self.run_lock(id)?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let team = self.start_with_preview(
-            runtime,
-            id,
-            lease.into(),
-            Some((revision, ticket)),
-            Some(tx),
-        )?;
-        Ok((team, rx))
+        self.start_with_preview(runtime, id, lease.into(), Some((revision, ticket)), done)
     }
 
     fn stage_refresh(
@@ -1812,7 +1835,7 @@ impl TeamStore {
         id: &str,
         lease: Arc<File>,
         revision: Option<(&str, Option<checkpoint::Ticket<'_>>)>,
-        done: Option<tokio::sync::oneshot::Sender<String>>,
+        done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
     ) -> Result<Team> {
         let mut team = if revision.is_some() {
             self.read(id)?
@@ -1843,7 +1866,10 @@ impl TeamStore {
                 &runtime.outer_home,
             )?;
         }
-        let mut active = ActiveTeam::default();
+        let mut active = ActiveTeam {
+            refresh_turns: done.as_ref().map(|_| Arc::default()),
+            ..ActiveTeam::default()
+        };
         let team = self.mutate(id, |team| {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
@@ -1959,11 +1985,18 @@ impl TeamStore {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, team_id=%id, "could not finalize team"),
             }
-            store.active_runs.lock().remove(&id);
+            let turns = store
+                .active_runs
+                .lock()
+                .remove(&id)
+                .and_then(|active| active.refresh_turns);
             drop(file_leases);
             drop(lease);
             if let Some(done) = done {
-                let _ = done.send(status);
+                let turns = turns
+                    .map(|turns| std::mem::take(&mut *turns.lock()))
+                    .unwrap_or_default();
+                let _ = done.send(RefreshOutcome { status, turns });
             }
         });
         Ok(team)
@@ -2377,14 +2410,14 @@ impl TeamStore {
             let handle = runner
                 .run_team_task(task.id.clone(), session, prompt, tx)
                 .await?;
-            {
-                self.active_runs
-                    .lock()
+            let refresh_turns = {
+                let mut active = self.active_runs.lock();
+                let run = active
                     .get_mut(id)
-                    .context("team coordinator missing")?
-                    .handles
-                    .insert(agent.id.clone(), handle.clone());
-            }
+                    .context("team coordinator missing")?;
+                run.handles.insert(agent.id.clone(), handle.clone());
+                run.refresh_turns.clone()
+            };
             let mut error = None;
             match self.read(id) {
                 Ok(team) if team.status == "cancelling" => handle.cancel(),
@@ -2424,7 +2457,18 @@ impl TeamStore {
                     if activity { *progress.lock() = Instant::now(); }
                 }
                 match event {
-                    AgentEvent::TurnStarted(_) => {
+                    AgentEvent::TurnStarted(turn_id) => {
+                        // Use the worker's own stream, before any subsequent
+                        // failure, cancellation, or replacement of its run ID.
+                        if let Some(turns) = &refresh_turns {
+                            turns.lock().push(RefreshTurn {
+                                agent_id: agent.id.clone(),
+                                session_id: agent.session_id.clone(),
+                                turn_id,
+                                name: agent.name.clone(),
+                                profile_id: agent.profile_id.clone(),
+                            });
+                        }
                         let run_id = runtime
                             .tasks
                             .latest_run_for_task(&task.id)

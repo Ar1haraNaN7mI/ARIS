@@ -197,6 +197,18 @@ impl Lookup {
         self.fetch_at(ORIGIN).await
     }
 
+    #[cfg(test)]
+    pub(super) async fn fetch_fixture(self) -> (Rates, Vec<(String, Option<String>)>) {
+        let (origin, server, mut requests) = tests::mock().await;
+        let rates = self.fetch_at(&origin).await;
+        server.abort();
+        let mut calls = vec![];
+        while let Ok(request) = requests.try_recv() {
+            calls.push(request);
+        }
+        (rates, calls)
+    }
+
     async fn fetch_at(mut self, origin: &str) -> Rates {
         let Ok(client) = Client::builder()
             .redirect(Policy::none())
@@ -316,7 +328,7 @@ mod tests {
         }
     }
 
-    async fn mock() -> (
+    pub(super) async fn mock() -> (
         String,
         tokio::task::JoinHandle<()>,
         tokio::sync::mpsc::UnboundedReceiver<(String, Option<String>)>,

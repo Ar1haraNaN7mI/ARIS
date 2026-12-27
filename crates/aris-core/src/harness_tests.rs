@@ -2672,6 +2672,44 @@ mod memory_delivery_refresh {
             }
         }
 
+        async fn batch_usage(rt: &Arc<Runtime>, q: &queue::Queue) -> queue::UsageReport {
+            let report = queue::usage(rt.clone(), Some(q.id.clone()), false)
+                .await
+                .unwrap();
+            assert_eq!(report.id, q.id);
+            assert_eq!(report.resumed_from, q.resumed_from);
+            assert_eq!(report.status, q.status);
+            assert!(
+                !report.with_billing && !report.incomplete,
+                "{}",
+                json!(report)
+            );
+            let selected: Vec<_> = q.items.iter().filter(|item| item.selected).collect();
+            assert_eq!(report.teams.len(), selected.len());
+            for item in selected {
+                let row = report
+                    .teams
+                    .iter()
+                    .find(|t| t.team_id == item.team_id)
+                    .unwrap();
+                assert_eq!(row.status, item.status);
+                assert_eq!(row.totals.verified_roles, row.totals.roles);
+            }
+            let wire = json!(report).to_string();
+            for private in [
+                ORIGINAL,
+                EDIT,
+                REVISED,
+                "loopback-only-credential",
+                "turn_id",
+                "session_id",
+                "request_id",
+            ] {
+                assert!(!wire.contains(private));
+            }
+            report
+        }
+
         fn keys(notes: &[&Entry]) -> Vec<queue::NoteVersion> {
             let mut keys: Vec<_> = notes
                 .iter()
@@ -2760,6 +2798,9 @@ mod memory_delivery_refresh {
             // Neither worker can finish before both requests have arrived.
             let first = request(&mut rx).await;
             let second = request(&mut rx).await;
+            assert!(queue::usage(rt.clone(), Some(q.id.clone()), false)
+                .await
+                .is_err());
             let active = queue::status(rt).unwrap().unwrap();
             assert_queue(
                 &active,
@@ -2775,7 +2816,11 @@ mod memory_delivery_refresh {
                     "single" => check_context(&req, &[&calendar]),
                     _ => panic!("unselected worker {name}"),
                 }
-                req.reply.send("已核对当前规则。".into()).unwrap();
+                req.reply.send(format!("LOCAL_TOOL_FIXTURE:{}",json!({
+                    "choices":[{"message":{"role":"assistant","content":"已核对当前规则。"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":250,"completion_tokens":15,
+                        "prompt_tokens_details":{"cached_tokens":32}}
+                }))).unwrap();
             }
             let done = queue_done(rt, &q.id).await;
             assert_queue(
@@ -2786,6 +2831,21 @@ mod memory_delivery_refresh {
             for (item, row) in done.items.iter().zip(&report.teams) {
                 assert_eq!(item.memories, row.memories);
                 assert_eq!(item.roles, 1);
+            }
+            let usage = batch_usage(rt, &done).await;
+            assert_eq!(usage.totals.planned.calls, 3);
+            assert_eq!(usage.totals.actual.calls, 2);
+            assert_eq!(usage.totals.actual.attempts, 2);
+            assert_eq!(usage.totals.actual.input_tokens, Some(500));
+            assert_eq!(usage.totals.actual.output_tokens, Some(30));
+            assert_eq!(usage.totals.actual.cache_read_tokens, Some(64));
+            assert_eq!(usage.totals.started_roles, 2);
+            for team in &usage.teams {
+                assert_eq!(team.lanes.len(), 1);
+                assert_eq!(team.lanes[0].turns, 1);
+                assert_eq!(team.lanes[0].actual.calls, 1);
+                assert_eq!(team.lanes[0].status, "recorded");
+                assert_eq!(team.lanes[0].billing, "not_requested");
             }
             let wire = json!([report, done]).to_string();
             for private in [EDIT, "周三发货", "二号仓", "loopback-only-credential"] {
@@ -2931,7 +2991,163 @@ mod memory_delivery_refresh {
         }
 
         #[tokio::test]
+        async fn fallback_is_one_call_with_two_attempts_and_later_chat_is_out_of_scope() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let note = setup(rt);
+            let mut config = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+            let mut backup = config.profile("native").unwrap();
+            backup.id = "standby".into();
+            backup.model = "standby-writer".into();
+            config.profiles.push(backup);
+            config
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == "native")
+                .unwrap()
+                .fallback_profile_ids = vec!["standby".into()];
+            crate::save_kei_config(&rt.outer_home, &config).unwrap();
+            let team = publish(rt, &mut rx, "author", FREIGHT_REPLY, false).await;
+            edit(rt, &note, EDIT);
+            let q = queue::start_inbox(rt.clone(), batch(selection(rt, &[&team]), 1))
+                .await
+                .unwrap();
+            let first = request(&mut rx).await;
+            assert_eq!(first.body["model"], "local-subagent-fixture");
+            first.reply.send("LOCAL_KEI_THROTTLED".into()).unwrap();
+            let second = request(&mut rx).await;
+            assert_eq!(second.body["model"], "standby-writer");
+            second.reply.send(REVISED.into()).unwrap();
+            let done = queue_done(rt, &q.id).await;
+            assert_eq!(done.status, "completed");
+            let usage = batch_usage(rt, &done).await;
+            let lane = &usage.teams[0].lanes[0];
+            assert_eq!(
+                (lane.turns, lane.actual.calls, lane.actual.attempts),
+                (1, 1, 2)
+            );
+            assert_eq!(lane.model.as_deref(), Some("local-subagent-fixture"));
+            for model in ["local-subagent-fixture", "standby-writer"] {
+                assert!(lane.models.iter().any(|m| m == model));
+            }
+
+            rt.teams
+                .chat_message(&team.id, Some("author"), "继续核对下一季度。")
+                .unwrap();
+            rt.teams.start(rt.clone(), &team.id).unwrap();
+            request(&mut rx)
+                .await
+                .reply
+                .send("下一季度已核对。".into())
+                .unwrap();
+            let follow = settled(rt, &team.id).await;
+            assert_eq!(follow.status, "completed");
+            assert_eq!(follow.agents[0].session_id, team.agents[0].session_id);
+            assert_eq!(json!(batch_usage(rt, &done).await), json!(usage));
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn cowork_and_the_same_lanes_later_assignment_are_both_in_batch_usage() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let note = setup(rt);
+            let team = published(rt, &mut rx).await;
+            edit(rt, &note, EDIT);
+            let q = queue::start_inbox(rt.clone(), batch(selection(rt, &[&team]), 1))
+                .await
+                .unwrap();
+            tool_reply(
+                queue_worker(&mut rx, "a").await,
+                "invite",
+                json!({"action":"invite","to":"b","topic":"结算日期","text":"请先核对出库日期。"}),
+            );
+            // B can help now, but its primary assignment still depends on A.
+            let first = request(&mut rx).await;
+            let second = request(&mut rx).await;
+            let (held, helper) = if worker_packet(&first)["agent_id"] == "a" {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            assert_eq!(worker_packet(&helper)["agent_id"], "b");
+            let active = rt.teams.read(&team.id).unwrap();
+            let tunnel = &active.tunnels[0];
+            let invite = &tunnel.messages[0];
+            assert_eq!(invite.started_as.as_deref(), Some("co_work"));
+            tool_reply(
+                helper,
+                "take",
+                json!({"action":"accept_work","tunnel_id":tunnel.id,"reply_to":invite.id}),
+            );
+            tool_reply(
+                request(&mut rx).await,
+                "return",
+                json!({"action":"complete_work","tunnel_id":tunnel.id,"reply_to":invite.id,"text":"周二出库。"}),
+            );
+            request(&mut rx)
+                .await
+                .reply
+                .send("日期已确认。".into())
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while rt.teams.read(&team.id).unwrap().agents[1].status != "pending" {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            held.reply.send(REVISED.into()).unwrap();
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send("运费已核对。".into())
+                .unwrap();
+            let done = queue_done(rt, &q.id).await;
+            assert_eq!(done.status, "completed");
+            let usage = batch_usage(rt, &done).await;
+            assert_eq!((usage.totals.roles, usage.totals.started_roles), (2, 2));
+            assert_eq!(
+                (usage.totals.planned.calls, usage.totals.actual.calls),
+                (2, 6)
+            );
+            for (id, turns, calls) in [("a", 1, 2), ("b", 2, 4)] {
+                let lane = usage.teams[0]
+                    .lanes
+                    .iter()
+                    .find(|l| l.agent_id == id)
+                    .unwrap();
+                assert_eq!(
+                    (lane.turns, lane.actual.calls, lane.actual.attempts),
+                    (turns, calls, calls)
+                );
+                assert_eq!(lane.status, "recorded");
+            }
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
         async fn waiting_item_tracks_only_its_own_checkpoint_and_never_replays_the_worker() {
+            use aris_tools::{ToolContext, ToolDefinition, ToolError, ToolHandler, ToolMetadata};
+
+            const LOOKUP: &str = "mcp.freight.shipments";
+            struct Shipments;
+            #[async_trait::async_trait]
+            impl ToolHandler for Shipments {
+                fn definition(&self) -> ToolDefinition {
+                    ToolDefinition::builtin(LOOKUP, "Review Aurora shipments at a warehouse",
+                        json!({"type":"object","properties":{"warehouse":{"type":"string"}},"required":["warehouse"]}))
+                        .with_metadata(ToolMetadata::read_only())
+                }
+
+                async fn call(&self, args: Value, _: &ToolContext) -> Result<String, ToolError> {
+                    assert_eq!(args["warehouse"], "west-dock");
+                    Ok(json!({"structuredContent":{"shipments":20}}).to_string())
+                }
+            }
+
             async fn check(rt: &Arc<Runtime>, id: &str, mode: &str, message: &str) {
                 let plan = queue::preview_resume(rt.clone(), id.to_owned())
                     .await
@@ -2947,6 +3163,7 @@ mod memory_delivery_refresh {
             let rt = &fixture.runtime;
             let freight = setup(rt);
             let team = publish(rt, &mut rx, "author", FREIGHT_REPLY, false).await;
+            rt.tools.register(Arc::new(Shipments));
             let freight = edit(rt, &freight, EDIT);
             let revisions = selection(rt, &[&team]);
             let q = queue::start_inbox(rt.clone(), batch(revisions.clone(), 1))
@@ -2954,29 +3171,39 @@ mod memory_delivery_refresh {
                 .unwrap();
             let req = request(&mut rx).await;
             check_context(&req, &[&freight]);
-            req.reply.send(REVISED.into()).unwrap();
-            let mut stale = queue_done(rt, &q.id).await;
-            assert_eq!(stale.status, "completed");
-            assert!(rt
-                .teams
-                .read(&team.id)
-                .unwrap()
-                .refresh_checkpoint
-                .is_some());
-
-            // Emulate a terminal queue receipt that predates the team's
-            // final write. Keep the actual dispatch checkpoint and delivery.
-            stale.status = "partial".into();
-            stale.items[0].status = "waiting_input".into();
-            stale.items[0].message = "请到原团队补充信息后继续".into();
+            let active = rt.teams.read(&team.id).unwrap();
+            let task_id = active.agents[0].task_id.as_deref().unwrap();
+            let instruction = rt.tasks.task(task_id).unwrap().goal.outcome;
+            worker_tool_reply(
+                req,
+                "need-warehouse",
+                crate::mcp_continuation::REQUEST,
+                json!({
+                    "question":"Which warehouse should I review?",
+                    "pending":[{"tool":LOOKUP,"arguments":{},"missing":["warehouse"],
+                        "basis":{"instruction":instruction,"target":"Aurora","evidence":team.goal,
+                            "rule":null,"check":null}}],
+                    "completed_tools":[]
+                }),
+            );
+            let waiting = queue_done(rt, &q.id).await;
+            assert_eq!(waiting.status, "partial");
+            assert_eq!(waiting.items[0].status, "waiting_input");
+            assert_eq!(
+                rt.tasks.task(task_id).unwrap().state,
+                TaskState::WaitingEvent
+            );
+            let before = batch_usage(rt, &waiting).await;
+            assert_eq!(before.totals.actual.calls, 1);
+            assert_eq!(before.teams[0].lanes[0].turns, 1);
             let path = rt
                 .workspace_outer
                 .join("refresh-queue")
                 .join("current.json");
-            let ledger = serde_json::to_vec(&stale).unwrap();
-            crate::settings::atomic_write(&path, &ledger).unwrap();
-            check(rt, &q.id, "completed", "已经完成").await;
+            let ledger = fs::read(&path).unwrap();
 
+            // A terminal queue receipt may predate a same-controller write.
+            // Vary only the observed state, then restore the real waiting team.
             let set_state = |status: &str| {
                 rt.teams
                     .mutate(&team.id, |t| {
@@ -2987,6 +3214,8 @@ mod memory_delivery_refresh {
                     .unwrap();
             };
             let lease = rt.teams.run_lock(&team.id).unwrap();
+            set_state("completed");
+            check(rt, &q.id, "completed", "已经完成").await;
             set_state("running");
             check(rt, &q.id, "blocked", "正在继续处理").await;
             set_state("waiting_input");
@@ -2994,7 +3223,7 @@ mod memory_delivery_refresh {
             check(rt, &q.id, "waiting_input", "补充信息").await;
 
             rt.teams
-                .chat_message(&team.id, Some("author"), "按补充规则完成复核。")
+                .chat_message(&team.id, Some("author"), "Use warehouse west-dock")
                 .unwrap();
             check(rt, &q.id, "blocked", "已收到消息").await;
             assert!(queue::resume(
@@ -3015,11 +3244,22 @@ mod memory_delivery_refresh {
             rt.teams.start(rt.clone(), &team.id).unwrap();
             let follow = request(&mut rx).await;
             check(rt, &q.id, "blocked", "另行处理").await;
-            follow.reply.send("运费已复核。".into()).unwrap();
+            let alias = aris_llm::provider_tool_alias(LOOKUP).unwrap();
+            worker_tool_reply(
+                follow,
+                "find-shipments",
+                &alias,
+                json!({"warehouse":"west-dock"}),
+            );
+            let answer = request(&mut rx).await;
+            assert!(answer.body["messages"].to_string().contains("shipments"));
+            answer.reply.send("运费已复核。".into()).unwrap();
             let done = settled(rt, &team.id).await;
             assert_eq!(done.status, "completed");
+            assert_eq!(done.agents[0].task_id.as_deref(), Some(task_id));
             assert!(done.refresh_checkpoint.is_none());
             check(rt, &q.id, "blocked", "另行处理").await;
+            assert_eq!(json!(batch_usage(rt, &waiting).await), json!(before));
             assert_eq!(fs::read(path).unwrap(), ledger);
             assert!(rx.try_recv().is_err());
             server.abort();
@@ -3055,6 +3295,19 @@ mod memory_delivery_refresh {
                 "stopped",
                 [(&first, "completed"), (&chain, "cancelled")],
             );
+            let initial_usage = batch_usage(rt, &stopped).await;
+            assert_eq!(initial_usage.totals.started_roles, 1);
+            assert_eq!(initial_usage.totals.actual.calls, 1);
+            let deferred = initial_usage
+                .teams
+                .iter()
+                .find(|t| t.team_id == chain.id)
+                .unwrap();
+            assert_eq!(deferred.lanes.len(), 2);
+            assert!(deferred
+                .lanes
+                .iter()
+                .all(|l| l.status == "not_started" && l.turns == 0 && l.actual.attempts == 0));
             let completed = rt.teams.read(&first.id).unwrap();
             assert_eq!(json!(chain), json!(rt.teams.read(&chain.id).unwrap()));
 
@@ -3094,6 +3347,14 @@ mod memory_delivery_refresh {
                 "partial",
                 [(&first, "completed"), (&chain, "failed")],
             );
+            let failed_usage = batch_usage(rt, &partial).await;
+            assert_eq!(failed_usage.teams.len(), 1);
+            assert_eq!(failed_usage.totals.started_roles, 2);
+            assert_eq!(failed_usage.totals.actual.calls, 2);
+            assert!(failed_usage.teams[0]
+                .lanes
+                .iter()
+                .all(|l| l.status == "recorded" && l.turns == 1 && l.actual.attempts == 1));
             let failed = rt.teams.read(&chain.id).unwrap();
             let author = failed.agents.iter().find(|a| a.id == "a").unwrap();
             let retained = current_worker_delivery(rt, &failed, author)
@@ -3124,6 +3385,22 @@ mod memory_delivery_refresh {
                 [(&first, "completed"), (&chain, "completed")],
             );
             assert_eq!(finished.items[1].memories, keys(&[&freight]));
+            let retried = batch_usage(rt, &finished).await;
+            assert_eq!(retried.teams.len(), 1);
+            assert_eq!((retried.totals.roles, retried.totals.actual.calls), (1, 1));
+            assert_eq!(retried.teams[0].lanes[0].agent_id, "b");
+            assert_eq!(retried.teams[0].lanes[0].turns, 1);
+            // The old window still sees the original attempts, including the
+            // failed turn. The same team and worker sessions have since run again.
+            assert_eq!(
+                json!(queue::usage(rt.clone(), None, false).await.unwrap()),
+                json!(retried)
+            );
+            assert_eq!(json!(batch_usage(rt, &partial).await), json!(failed_usage));
+            assert_eq!(json!(batch_usage(rt, &stopped).await), json!(initial_usage));
+            assert!(queue::usage(rt.clone(), Some(new_id()), false)
+                .await
+                .is_err());
             let done = rt.teams.read(&chain.id).unwrap();
             let original = done.agents.iter().find(|a| a.id == "a").unwrap();
             assert_eq!(

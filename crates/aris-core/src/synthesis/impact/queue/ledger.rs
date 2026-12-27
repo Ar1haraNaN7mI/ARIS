@@ -4,6 +4,8 @@
 use super::{Queue, Runtime};
 use anyhow::{ensure, Context, Result};
 use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -18,6 +20,38 @@ pub(super) struct Ledger {
 pub(super) struct Transaction<'a> {
     ledger: &'a Ledger,
     _guard: File,
+}
+
+// Commit the quote and the precise turn identities atomically with progress.
+// A pre-accounting queue remains readable but has no attributable spend.
+#[derive(Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    queue: Queue,
+    #[serde(default)]
+    accounting: BTreeMap<String, super::Scope>,
+}
+
+fn decode(bytes: &[u8]) -> Result<Queue> {
+    let Saved {
+        mut queue,
+        accounting,
+    } = serde_json::from_slice(bytes)?;
+    queue.accounting = accounting;
+    Ok(queue)
+}
+
+fn encode(queue: &Queue) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Record<'a> {
+        #[serde(flatten)]
+        queue: &'a Queue,
+        accounting: &'a BTreeMap<String, super::Scope>,
+    }
+    Ok(serde_json::to_vec(&Record {
+        queue,
+        accounting: &queue.accounting,
+    })?)
 }
 
 fn plain(path: &Path, directory: bool) -> Result<bool> {
@@ -125,8 +159,7 @@ impl Transaction<'_> {
         if !plain(&path, false)? {
             return Ok(None);
         }
-        let saved: Queue =
-            serde_json::from_slice(&fs::read(path)?).context("无法读取更新队列回执")?;
+        let saved = decode(&fs::read(path)?).context("无法读取更新队列回执")?;
         Ok(
             (saved.id == id && saved.workspace == self.ledger.workspace && !saved.live())
                 .then_some(saved),
@@ -144,7 +177,7 @@ impl Transaction<'_> {
             );
             let path = self.receipt_path(&previous.id)?;
             plain(&path, false)?;
-            crate::settings::atomic_write(&path, &serde_json::to_vec(&previous)?)?;
+            crate::settings::atomic_write(&path, &encode(&previous)?)?;
         }
         self.write(next)
     }
@@ -163,8 +196,7 @@ impl Transaction<'_> {
         if !plain(&path, false)? {
             return Ok(None);
         }
-        let queue: Queue =
-            serde_json::from_slice(&fs::read(path)?).context("无法读取本项目的更新队列")?;
+        let queue = decode(&fs::read(path)?).context("无法读取本项目的更新队列")?;
         // Copying a project folder must not expose the old project's queue.
         Ok((queue.workspace == self.ledger.workspace).then_some(queue))
     }
@@ -173,6 +205,6 @@ impl Transaction<'_> {
         let path = self.ledger.root.join("current.json");
         plain(&path, false)?;
         queue.updated_at = super::now();
-        crate::settings::atomic_write(&path, &serde_json::to_vec(queue)?)
+        crate::settings::atomic_write(&path, &encode(queue)?)
     }
 }

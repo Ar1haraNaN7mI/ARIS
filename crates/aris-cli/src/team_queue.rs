@@ -1,5 +1,7 @@
 //! Start only teams explicitly selected from a memory or inbox estimate.
+pub(crate) mod history;
 pub(crate) mod resume;
+pub(crate) mod usage;
 
 use anyhow::{ensure, Context, Result};
 use aris_core::{
@@ -19,7 +21,7 @@ use tokio::task::spawn_blocking;
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(
-    after_help = "待审中心    aris team estimate --inbox --json > plan.json\n单条记忆    aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n停止派发    aris team queue-stop <QUEUE_ID>"
+    after_help = "待审中心    aris team estimate --inbox --json > plan.json\n单条记忆    aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n历史批次    aris team queue-history\n核对用量    aris team queue-usage --id <QUEUE_ID>\n停止派发    aris team queue-stop <QUEUE_ID>"
 )]
 pub(crate) struct Args {
     /// 同一项目的 aris team estimate --inbox 或 --memory 预估 JSON 文件
@@ -213,6 +215,12 @@ pub(crate) async fn status(runtime: Arc<Runtime>) -> Result<Option<Queue>> {
     spawn_blocking(move || queue::status(&runtime)).await?
 }
 
+pub(crate) fn queue_id(raw: &str) -> Result<String, String> {
+    uuid::Uuid::parse_str(raw.trim())
+        .map(|id| id.to_string())
+        .map_err(|_| "队列 ID 无效，请提供完整的队列 ID".into())
+}
+
 pub(crate) async fn show_status(
     runtime: Arc<Runtime>,
     id: Option<String>,
@@ -221,9 +229,7 @@ pub(crate) async fn show_status(
     let Some(id) = id else {
         return show(status(runtime).await?.as_ref(), json);
     };
-    let id = uuid::Uuid::parse_str(id.trim())
-        .context("队列 ID 无效，请提供完整的队列 ID")?
-        .to_string();
+    let id = queue_id(&id).map_err(anyhow::Error::msg)?;
     let batch = spawn_blocking(move || {
         queue::status_for(&runtime, &id)?
             .with_context(|| format!("当前项目没有找到队列 {id}。请核对项目和队列 ID。"))
@@ -403,6 +409,9 @@ fn render_status(queue: Option<&Queue>, by_id: bool) -> String {
                 item.team_id
             ));
         }
+    }
+    if !matches!(q.status.as_str(), "running" | "stopping") {
+        lines.push(format!("查看本批用量  aris team queue-usage --id {}", q.id));
     }
     match q.status.as_str() {
         "running" => lines.push(format!(
@@ -662,6 +671,110 @@ mod tests {
             assert!(text.contains(expected), "{expected}");
         }
         assert!(render(None).contains("还没有"));
+    }
+
+    #[test]
+    fn queue_history_inspects_only_the_current_project_without_billing() {
+        for json in [false, true] {
+            let mut args = vec!["aris", "team", "queue-history"];
+            if json {
+                args.push("--json");
+            }
+            let Some(Commands::Team { action }) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected queue-history")
+            };
+            assert!(action.inspection_only());
+            assert!(matches!(action, TeamCmd::QueueHistory { json: value } if value == json));
+        }
+        for invalid in ["--with-billing", "--all", "--id"] {
+            assert!(Cli::try_parse_from(["aris", "team", "queue-history", invalid]).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_history_rpc_orders_terminal_batches_and_preserves_readable_receipts() {
+        const METHOD: &str = "teams/refreshQueueHistory";
+        let root = tempfile::tempdir().unwrap();
+        let mut config = aris_core::AppConfig::builtin_default();
+        config.paths.outer_home = root.path().join("outer").display().to_string();
+        let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+        let ledger = rt.workspace_outer.join("refresh-queue");
+        let empty = crate::app_server::dispatch_http(rt.clone(), METHOD, json!({})).await;
+        assert_eq!(empty["result"]["batches"], json!([]));
+        assert_eq!(empty["result"]["incomplete"], false);
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!({"workspace":"another"}),
+            json!({"with_billing":true}),
+        ] {
+            assert!(crate::team_service::dispatch(rt.clone(), METHOD, &invalid)
+                .await
+                .unwrap()
+                .is_err());
+        }
+
+        std::fs::create_dir_all(&ledger).unwrap();
+        let previous = uuid::Uuid::new_v4().to_string();
+        let latest = uuid::Uuid::new_v4().to_string();
+        let archive = |id: &str| ledger.join(format!("receipt-{id}.json"));
+        let batch = |id: &str, start: &str| {
+            json!({
+                "id":id, "workspace":rt.workspace_root, "memory_id":"note",
+                "latest_updated_at":"2026-01-04T00:00:00Z","created_at":start,
+                "updated_at":"2026-01-04T07:00:00Z","status":"completed","concurrency":2,
+                "high_usd":0.03, "budget_usd":0.5,
+                "items":[
+                    {"team_id":uuid::Uuid::new_v4().to_string(),"name":"财务月报","revision":"a".repeat(64),
+                        "roles":2,"high_usd":0.03,"selected":true,"message":"私有详情","status":"completed"},
+                    {"team_id":uuid::Uuid::new_v4().to_string(),"name":"上批保留","revision":"b".repeat(64),
+                        "roles":3,"high_usd":0.5,"selected":false,"message":"","status":"completed"}
+                ]
+            })
+        };
+        let mut prior = batch(&previous, "2026-01-04T11:00:00+08:00");
+        prior["status"] = json!("partial");
+        std::fs::write(archive(&previous), prior.to_string()).unwrap();
+        let mut current = batch(&latest, "2026-01-04T04:00:00Z");
+        current["resumed_from"] = json!(previous);
+        let path = ledger.join("current.json");
+        std::fs::write(&path, current.to_string()).unwrap();
+        let report = crate::app_server::dispatch_http(rt.clone(), METHOD, json!({})).await;
+        let result = &report["result"];
+        assert_eq!(result["workspace"], json!(rt.workspace_root), "{report}");
+        assert_eq!(result["incomplete"], false);
+        let rows = result["batches"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], latest);
+        assert_eq!(rows[0]["resumed_from"], previous);
+        assert_eq!(rows[1]["id"], previous);
+        assert_eq!(rows[1]["status"], "partial");
+        for row in rows {
+            assert_eq!(row["teams"], json!(["财务月报"]));
+            assert_eq!(row["roles"], 2);
+            assert_eq!(row["high_usd"], 0.03);
+            assert!(!row.to_string().contains("私有详情"));
+        }
+
+        // Archiving saves a receipt just before replacing current.json.
+        std::fs::write(&path, prior.to_string()).unwrap();
+        let overlap = history::list(rt.clone()).await.unwrap();
+        assert_eq!(overlap["batches"].as_array().unwrap().len(), 1);
+        assert_eq!(overlap["incomplete"], false);
+
+        let other = uuid::Uuid::new_v4().to_string();
+        let mut foreign = batch(&other, "2026-01-04T05:00:00Z");
+        foreign["workspace"] = json!("other");
+        std::fs::write(archive(&other), foreign.to_string()).unwrap();
+        std::fs::write(archive(&uuid::Uuid::new_v4().to_string()), b"broken").unwrap();
+        current["status"] = json!("running");
+        std::fs::write(&path, current.to_string()).unwrap();
+        let partial = crate::app_server::dispatch_http(rt, METHOD, json!({})).await;
+        let result = &partial["result"];
+        assert_eq!(result["incomplete"], true);
+        assert_eq!(result["batches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["batches"][0]["id"], previous);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), current.to_string());
     }
 
     #[tokio::test]

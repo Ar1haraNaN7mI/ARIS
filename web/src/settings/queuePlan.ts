@@ -1,5 +1,14 @@
 import { createContext } from "react";
 
+export const phases = {
+  running: "更新中", stopping: "等待已启动的团队结束", stopped: "已停止派发",
+  completed: "全部完成", partial: "部分未完成", interrupted: "已中断",
+};
+export const states = {
+  pending: "待派发", running: "更新中", completed: "已完成", waiting_input: "待补充信息",
+  failed: "更新失败", cancelled: "已取消", skipped: "已跳过", interrupted: "已中断",
+};
+
 export type MemoryStamp = { id: string; updated_at: string };
 export type QueueReturn = "active" | "settled";
 type Revision = { team_id: string; revision: string; memories?: MemoryStamp[] };

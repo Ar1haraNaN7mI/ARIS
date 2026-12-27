@@ -3,21 +3,14 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import { errorText, rpc } from "../api";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { QueueSelection } from "./QueueSelection";
+import { QueueUsage } from "./QueueUsage";
 import { labelTeams } from "./teamLabels";
-import { canResume, format, QueueContext, remainingRoles, sameMemories, upperPrice, validInboxTargets,
+import { canResume, format, phases, QueueContext, remainingRoles, sameMemories, states, upperPrice, validInboxTargets,
   type MemoryStamp, type QueueReturn, type ResumePlan, type Start } from "./queuePlan";
 import "./refresh-queue.css";
 
 export { QueueContext, upperPrice } from "./queuePlan";
 
-const phases = {
-  running: "更新中", stopping: "等待已启动的团队结束", stopped: "已停止派发",
-  completed: "全部完成", partial: "部分未完成", interrupted: "已中断",
-};
-const states = {
-  pending: "待派发", running: "更新中", completed: "已完成", waiting_input: "待补充信息",
-  failed: "更新失败", cancelled: "已取消", skipped: "已跳过", interrupted: "已中断",
-};
 const modes = {
   retry: "可重试", pending: "待派发", completed: "已完成", waiting_input: "待补充信息", blocked: "需先处理",
 };
@@ -309,6 +302,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
               <span>已启动的团队会继续执行。</span>
             </div>}
         </div>}
+        {!resume && !pending && !error && <QueueUsage token={token} workspace={workspace}
+          latest={queue} tags={tags} disabled={locked} />}
       </>}
     </div>
     {children}

@@ -4,6 +4,11 @@ pub(crate) mod checkpoint;
 pub(super) mod inbox;
 mod ledger;
 mod resume;
+use super::estimate::settlement::Scope;
+pub use super::estimate::settlement::{
+    usage, Counts, LaneUsage, TeamUsage, UsageReport, UsageSummary,
+};
+use crate::harness::RefreshOutcome;
 pub use crate::project_memory::ReferenceKey as NoteVersion;
 pub use inbox::{start_inbox, InboxRequest};
 pub(super) use resume::inspect;
@@ -51,6 +56,9 @@ pub struct Item {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Queue {
+    // Saved only inside the project ledger, never returned by status/stop.
+    #[serde(skip)]
+    pub(super) accounting: std::collections::BTreeMap<String, Scope>,
     #[serde(default)]
     pub inbox: bool,
     #[serde(default)]
@@ -158,6 +166,11 @@ impl Queue {
             )
         };
         Ok(Self {
+            accounting: report
+                .teams
+                .iter()
+                .map(|team| (team.team_id.clone(), Scope::new(team)))
+                .collect(),
             inbox: report.inbox,
             resumed_from: None,
             id: uuid::Uuid::new_v4().to_string(),
@@ -315,7 +328,7 @@ struct Driver {
 }
 
 enum Step {
-    Started(usize, oneshot::Receiver<String>),
+    Started(usize, oneshot::Receiver<RefreshOutcome>),
     Skipped,
     Wait,
     Finished,
@@ -422,6 +435,13 @@ impl Driver {
         // Commit the claim first. An unexpected exit can leave an uncertain
         // claim, but never causes a second dispatch on restart.
         self.queue.items[index].status = "running".into();
+        if let Some(scope) = self
+            .queue
+            .accounting
+            .get_mut(&self.queue.items[index].team_id)
+        {
+            scope.turns = None;
+        }
         tx.write(&mut self.queue)?;
         let item = &self.queue.items[index];
         match self.rt.teams.refresh_tracked(
@@ -433,6 +453,9 @@ impl Driver {
             Ok((_, rx)) => Ok(Step::Started(index, rx)),
             Err(err) => {
                 let item = &mut self.queue.items[index];
+                if let Some(scope) = self.queue.accounting.get_mut(&item.team_id) {
+                    scope.turns = Some(vec![]);
+                }
                 item.status = "skipped".into();
                 item.message = skip_reason(&err).into();
                 tx.write(&mut self.queue)?;
@@ -465,13 +488,21 @@ impl Driver {
             self = driver;
             match action {
                 Ok(Step::Started(i, rx)) => {
-                    active.spawn(
-                        async move { (i, rx.await.unwrap_or_else(|_| "interrupted".into())) },
-                    );
+                    active.spawn(async move { (i, rx.await.ok()) });
                 }
                 Ok(Step::Wait) => {
                     let (i, outcome) = active.join_next().await.context("缺少团队运行回执")??;
-                    self.completed(i, outcome);
+                    let status = if let Some(outcome) = outcome {
+                        if let Some(scope) =
+                            self.queue.accounting.get_mut(&self.queue.items[i].team_id)
+                        {
+                            scope.turns = Some(outcome.turns);
+                        }
+                        outcome.status
+                    } else {
+                        "interrupted".into()
+                    };
+                    self.completed(i, status);
                 }
                 Ok(Step::Skipped) => (),
                 Ok(Step::Finished) => return Ok(()),
