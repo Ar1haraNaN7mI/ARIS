@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 
 const ORIGIN: &str = "https://kei-code.com";
 
-pub(super) fn official(url: &str) -> bool {
+pub fn official(url: &str) -> bool {
     let Ok(url) = Url::parse(url) else {
         return false;
     };

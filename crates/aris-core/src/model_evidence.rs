@@ -1,0 +1,376 @@
+//! Recent, project-local evidence for routing worker assignments. A completed
+//! run and a passed runtime check are distinct signals. Neither scores prose.
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+mod category;
+pub use category::category;
+#[cfg(test)]
+mod tests;
+
+const WINDOW: u64 = 8 * 1024 * 1024;
+const MAX_TURNS: usize = 128;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Evidence {
+    pub turns: usize,
+    pub completed: usize,
+    pub verified: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_ms: Option<u64>,
+}
+
+pub fn enabled(runtime: &crate::Runtime) -> bool {
+    runtime.memory_access() == (true, true) && runtime.learn.generation_enabled()
+}
+
+/// A controller can retry after the user has cleared the project or
+/// withdrawn learning access. Do not resubmit an obsolete summary.
+pub fn still_current(runtime: &crate::Runtime, since: DateTime<Utc>) -> bool {
+    enabled(runtime)
+        && crate::workflow_reviewer::last_clear(runtime)
+            .is_ok_and(|cutoff| cutoff.is_none_or(|time| time < since))
+}
+
+pub fn collect(runtime: &crate::Runtime) -> BTreeMap<(String, String), Evidence> {
+    if !enabled(runtime) {
+        return BTreeMap::new();
+    }
+    let Ok(cutoff) = crate::workflow_reviewer::last_clear(runtime) else {
+        return BTreeMap::new();
+    };
+    // The shared event store is append-only. Snapshot its length, avoid the
+    // full replay API and never open teams (which can initiate recovery).
+    let path = runtime.outer_home.join("events/events.jsonl");
+    let Ok(bytes) = File::open(path).and_then(|file| tail(file, WINDOW)) else {
+        return BTreeMap::new();
+    };
+    let result = summarize(&bytes, &runtime.workspace_root, cutoff);
+    if enabled(runtime)
+        && crate::workflow_reviewer::last_clear(runtime).is_ok_and(|time| time == cutoff)
+    {
+        result
+    } else {
+        BTreeMap::new()
+    }
+}
+
+fn tail(mut file: impl Read + Seek, window: u64) -> std::io::Result<Vec<u8>> {
+    let len = file.seek(SeekFrom::End(0))?;
+    let offset = len.saturating_sub(window);
+    let start = offset.saturating_sub(1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.take(len - start).read_to_end(&mut bytes)?;
+    if offset > 0 {
+        let skip = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..skip);
+    }
+    Ok(bytes)
+}
+
+// Require recorded identities. EventEnvelope also accepts legacy records
+// with default sources and freshly generated IDs, unsuitable for attribution.
+#[derive(Deserialize)]
+struct Event<'a> {
+    event_id: &'a str,
+    occurred_at: Option<&'a str>,
+    event_type: Kind,
+    source: &'a str,
+    task_id: Option<&'a str>,
+    run_id: Option<&'a str>,
+    turn_id: Option<&'a str>,
+    payload: Value,
+}
+
+// The store writes event_type before payload. Reject irrelevant events here
+// so large tool results and chat messages need not be materialized.
+#[derive(Deserialize)]
+enum Kind {
+    #[serde(rename = "turn.started")]
+    Start,
+    #[serde(rename = "model.usage", alias = "model.attempt")]
+    Receipt,
+    #[serde(rename = "verification.passed")]
+    Passed,
+    #[serde(rename = "verification.failed")]
+    Failed,
+    #[serde(rename = "verification.skipped")]
+    Skipped,
+    #[serde(rename = "run.finished")]
+    Finish,
+    #[serde(rename = "turn.ended")]
+    End,
+}
+
+#[derive(PartialEq, Eq)]
+struct Attempt {
+    model: String,
+    success: bool,
+    ms: Option<u64>,
+}
+
+struct Turn<'a> {
+    task: &'a str,
+    run: &'a str,
+    session: String,
+    attempts: HashMap<(String, u64), Attempt>,
+    verified: Option<bool>,
+    finished: Option<(usize, &'static str, bool)>,
+    ended: bool,
+    invalid: bool,
+}
+
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+fn matches_project(value: &Value, root: &Path) -> bool {
+    // std::canonicalize on the transport may include a Windows verbatim
+    // prefix. Compare stored paths without resolving arbitrary disk paths.
+    nonempty(value).is_some_and(|s| dunce::simplified(Path::new(s)) == dunce::simplified(root))
+}
+
+impl Turn<'_> {
+    fn receipt(&mut self, p: &Value, root: &Path) -> Option<()> {
+        if !matches_project(&p["workspace"], root)
+            || p["session_id"] != self.session
+            || self.finished.is_some()
+        {
+            return None;
+        }
+        let t = &p["transport"];
+        let id = nonempty(&t["call_id"])?;
+        let n = t["attempt"].as_u64().filter(|n| *n > 0)?;
+        let success = match t["status"].as_str()? {
+            "success" => true,
+            "failed" | "timeout" | "truncated" => false,
+            _ => return None, // cancellation or unknown status
+        };
+        // The configured profile, assigned primary and provider's response
+        // label may all differ from the model actually sent on this attempt.
+        let model = nonempty(&p["usage"]["requested_model"])?;
+        if model.contains("://")
+            || model.chars().any(|c| c.is_control() || c.is_whitespace())
+            || crate::project_memory::sensitive(model)
+        {
+            return None;
+        }
+        let sample = Attempt {
+            model: model.into(),
+            success,
+            ms: t["elapsed_ms"].as_u64(),
+        };
+        match self.attempts.entry((id.into(), n)) {
+            std::collections::hash_map::Entry::Occupied(existing) => {
+                (existing.get() == &sample).then_some(())
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(sample);
+                Some(())
+            }
+        }
+    }
+
+    fn finish(&self, p: &Value, root: &Path) -> Option<(&'static str, bool)> {
+        let task = &p["task"];
+        let run = &p["run"];
+        let owner = &task["owner"];
+        if task["id"] != self.task
+            || run["task_id"] != self.task
+            || run["id"] != self.run
+            || task["session_id"] != self.session
+            || owner["parent_session_id"] == self.session
+            || !matches_project(&owner["workspace"], root)
+            || self.finished.is_some()
+        {
+            return None;
+        }
+        nonempty(&owner["team_id"])?;
+        nonempty(&owner["subagent_id"])?;
+        let agent = nonempty(&owner["agent_id"])?;
+        let completed = match (task["state"].as_str()?, run["state"].as_str()?) {
+            ("completed", "completed") => true,
+            ("failed", "failed") => false,
+            _ => return None,
+        };
+        // The frozen brief identifies this assignment even after a user edits
+        // an agent. Never classify on copied tool output or peer transcripts.
+        let packet = task["goal"]["outcome"].as_str()?.lines().last()?;
+        let brief: Value = serde_json::from_str(packet).ok()?;
+        if brief["type"] != "aris.brief" || brief["agent_id"] != agent {
+            return None;
+        }
+        let role = brief["role"].as_str()?;
+        let prompt = if brief["assignment_ref"] == "goal" {
+            nonempty(&brief["goal"])?
+        } else {
+            nonempty(&brief["assignment"])?
+        };
+        Some((category(role, prompt), completed))
+    }
+}
+
+fn summarize(
+    bytes: &[u8],
+    root: &Path,
+    cutoff: Option<DateTime<Utc>>,
+) -> BTreeMap<(String, String), Evidence> {
+    let mut seen = HashSet::new();
+    let mut turns = HashMap::<&str, Turn>::new();
+    let mut runs = HashMap::new();
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if !line.ends_with(b"\n") {
+            break; // a concurrent append has not finished
+        }
+        let Ok(e) = serde_json::from_slice::<Event>(line) else {
+            continue;
+        };
+        if e.event_id.is_empty() || !seen.insert(e.event_id) {
+            continue;
+        }
+        let p = &e.payload;
+        if e.source == "model" && matches!(e.event_type, Kind::Receipt) {
+            if p["stage"] == "worker" {
+                if let Some(turn) = e.turn_id.and_then(|id| turns.get_mut(id)) {
+                    if turn.receipt(p, root).is_none() {
+                        turn.invalid = true;
+                    }
+                }
+            }
+            continue;
+        }
+        let (Some(task), Some(run)) = (e.task_id, e.run_id) else {
+            continue;
+        };
+        if e.source == "core" && matches!(e.event_type, Kind::Start) {
+            if cutoff.is_some_and(|limit| {
+                e.occurred_at
+                    .and_then(|raw| raw.parse::<DateTime<Utc>>().ok())
+                    .is_none_or(|time| time <= limit)
+            }) {
+                continue;
+            }
+            let (Some(id), Some(session)) = (e.turn_id, nonempty(&p["session_id"])) else {
+                continue;
+            };
+            if id.is_empty() || task.is_empty() || run.is_empty() {
+                continue;
+            }
+            if let Some(previous) = runs.insert(run, id) {
+                if let Some(old) = turns.get_mut(previous) {
+                    old.invalid = true;
+                }
+                continue;
+            }
+            turns
+                .entry(id)
+                .and_modify(|t| t.invalid = true)
+                .or_insert_with(|| Turn {
+                    task,
+                    run,
+                    session: session.into(),
+                    attempts: HashMap::new(),
+                    verified: None,
+                    finished: None,
+                    ended: false,
+                    invalid: false,
+                });
+            continue;
+        }
+        let Some(&id) = runs.get(run) else { continue };
+        let Some(turn) = turns.get_mut(id) else {
+            continue;
+        };
+        if turn.task != task || turn.run != run || turn.invalid {
+            continue;
+        }
+        match (e.source, e.event_type) {
+            ("core", Kind::Finish) => {
+                if let Some((kind, done)) = turn.finish(p, root) {
+                    turn.finished = Some((index, kind, done));
+                } else {
+                    turn.invalid = true;
+                }
+            }
+            ("core", Kind::End) if e.turn_id == Some(id) => {
+                turn.ended = p["session_id"] == turn.session && turn.finished.is_some();
+            }
+            ("core", Kind::Passed) if e.turn_id == Some(id) && turn.finished.is_none() => {
+                let pass = p["passed"] == true
+                    && p["checks"].as_array().is_some_and(|checks| {
+                        !checks.is_empty()
+                            && checks.iter().all(|check| {
+                                check["passed"] == true && nonempty(&check["criterion"]).is_some()
+                            })
+                    });
+                turn.verified = Some(pass && turn.verified != Some(false));
+            }
+            ("system", Kind::Failed) | ("core", Kind::Skipped) if e.turn_id == Some(id) => {
+                turn.verified = Some(false)
+            }
+            _ => {}
+        }
+    }
+    aggregate(turns.into_values())
+}
+
+fn aggregate<'a>(turns: impl Iterator<Item = Turn<'a>>) -> BTreeMap<(String, String), Evidence> {
+    let mut recent: Vec<_> = turns
+        .filter_map(|turn| {
+            let (index, kind, done) = turn.finished?;
+            // Failures exit before turn.ended. A success requires that marker.
+            if turn.invalid || turn.attempts.is_empty() || (done && !turn.ended) {
+                return None;
+            }
+            if done {
+                let mut successes = turn.attempts.values().filter(|a| a.success);
+                let first = successes.next()?;
+                // Several successful models jointly contributed. There is no
+                // reliable way to credit the entire result to just one of them.
+                if successes.any(|a| a.model != first.model) {
+                    return None;
+                }
+            }
+            Some((index, kind, done, turn))
+        })
+        .collect();
+    recent.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
+    let mut groups = BTreeMap::<(String, String), (Evidence, Vec<u64>)>::new();
+    for (_, kind, done, turn) in recent.into_iter().take(MAX_TURNS) {
+        let mut outcomes = HashMap::new();
+        for attempt in turn.attempts.into_values() {
+            let key = (attempt.model, kind.to_owned());
+            if let Some(ms) = attempt.ms {
+                groups.entry(key.clone()).or_default().1.push(ms);
+            }
+            *outcomes.entry(key).or_insert(false) |= done && attempt.success;
+        }
+        for (key, completed) in outcomes {
+            let counts = &mut groups.entry(key).or_default().0;
+            counts.turns += 1;
+            counts.completed += usize::from(completed);
+            counts.verified += usize::from(completed && turn.verified == Some(true));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, (mut counts, mut times))| {
+            if !times.is_empty() {
+                times.sort_unstable();
+                let lo = times[(times.len() - 1) / 2];
+                let hi = times[times.len() / 2];
+                counts.median_ms = Some(lo + (hi - lo) / 2);
+            }
+            (key, counts)
+        })
+        .collect()
+}

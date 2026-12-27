@@ -1,0 +1,58 @@
+/// Use the same coarse labels for prospective assignments and frozen briefs.
+/// Prefer an explicit role to verbs in the rest of the assignment.
+pub fn category(role: &str, prompt: &str) -> &'static str {
+    classify(role)
+        .or_else(|| classify(prompt))
+        .unwrap_or("general")
+}
+
+// Chinese role fragments and whole English tokens. Apply the more specific
+// signals first, e.g. a code reviewer or a video editor.
+const RULES: &[(&str, &str, &str)] = &[
+    (
+        "review",
+        "审查 审核 审阅 审稿 校对 评审 核查 核验 复核 验收 质检 审计 测试 核对 校验 独立验证",
+        "review reviewer audit auditor critic verify verifier checker tester qa proofreader factcheck",
+    ),
+    (
+        "media",
+        "视频 剪辑 海报 插画 绘图 画图 视觉 生图 配音 图像 动画 设计师 美工 音频",
+        "video poster illustrator animation animator designer image media audio illustration",
+    ),
+    (
+        "writing",
+        "撰写 写作 写手 文案 编辑 写稿 润色 主笔 执笔 作者 主编 统稿 初稿 成稿 编写报告 翻译",
+        "writer copywriter writing editor draft author translate translator",
+    ),
+    (
+        "research",
+        "研究 科研 调研 检索 搜索 文献 搜集 采集 查证 查资料 资料员 调查 原始来源 寻找反例",
+        "research researcher scientist search retrieval sources investigate investigator literature",
+    ),
+    (
+        "analysis",
+        "分析 统计 建模 测算 策略 对比 比较 洞察 评估",
+        "analyst analysis analyze analyse statistics statistician compare evaluate strategist",
+    ),
+    (
+        "coding",
+        "代码 工程师 编程 程序员 开发 调试 重构 修复 前端 后端 全栈 运维 架构师",
+        "coding code coder programmer developer engineer frontend backend devops debug implement refactor fix",
+    ),
+    ("writing", "写一 撰稿 写出", "write edit"),
+];
+
+fn classify(text: &str) -> Option<&'static str> {
+    let text = text.to_ascii_lowercase();
+    RULES.iter().find_map(|&(category, chinese, english)| {
+        let found = chinese
+            .split_ascii_whitespace()
+            .any(|part| text.contains(part))
+            || text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|token| {
+                    !token.is_empty() && english.split_ascii_whitespace().any(|part| token == part)
+                });
+        found.then_some(category)
+    })
+}

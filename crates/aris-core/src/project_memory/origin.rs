@@ -10,6 +10,10 @@ pub struct Actor {
     pub via: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The open model turn that issued the save. User declarations and
+    /// historical records without a turn must never inherit a later receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,6 +43,7 @@ impl Actor {
             kind: kind.into(),
             via: via.into(),
             session_id: None,
+            turn_id: None,
             session_name: None,
             team_id: None,
             team_name: None,
@@ -138,15 +143,17 @@ impl Runtime {
                 chat_title(&chat)
             };
             if let Some(SessionEvent::TurnStart {
+                id,
                 model_id,
                 profile_id,
                 ..
-            }) = chat
-                .events
-                .iter()
-                .rev()
-                .find(|event| matches!(event, SessionEvent::TurnStart { .. }))
-            {
+            }) = chat.events.iter().rev().find(|event| {
+                matches!(
+                    event,
+                    SessionEvent::TurnStart { .. } | SessionEvent::TurnEnd { .. }
+                )
+            }) {
+                actor.turn_id = label(id);
                 actor.model = model_id.as_deref().and_then(label);
                 if actor.team_id.is_none() {
                     actor.agent_name = profile_id.as_deref().and_then(label);
@@ -164,14 +171,16 @@ mod tests {
     use aris_tools::ToolContext;
     use serde_json::json;
 
-    fn start_turn(chat: &mut Session, model: &str) {
+    fn start_turn(chat: &mut Session, model: &str) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
         chat.append(SessionEvent::TurnStart {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: id.clone(),
             at: chrono::Utc::now(),
             profile_id: Some("gpt".into()),
             model_id: Some(model.into()),
             family: None,
         });
+        id
     }
 
     #[test]
@@ -182,7 +191,7 @@ mod tests {
         let id = chat.read().id.clone();
         chat.write().rename("品牌初稿");
         start_turn(&mut chat.write(), "model-a");
-        start_turn(&mut chat.write(), "model-b");
+        let turn = start_turn(&mut chat.write(), "model-b");
         let actor = Actor::user_chat(&chat.read());
         assert_eq!(
             rt.remember_declaration_as("记住：品牌 | 天青色", actor)
@@ -194,7 +203,15 @@ mod tests {
         assert_eq!(actor.kind, "user");
         assert_eq!(actor.session_name.as_deref(), Some("品牌初稿"));
         assert_eq!(actor.session_id.as_deref(), Some(id.as_str()));
-        assert_eq!(rt.memory_agent_actor(&id).model.as_deref(), Some("model-b"));
+        assert!(actor.turn_id.is_none());
+        let frozen = rt.memory_agent_actor(&id);
+        assert_eq!(frozen.model.as_deref(), Some("model-b"));
+        assert_eq!(frozen.turn_id.as_deref(), Some(turn.as_str()));
+        chat.write().append(SessionEvent::TurnEnd {
+            id: turn,
+            at: chrono::Utc::now(),
+        });
+        assert!(rt.memory_agent_actor(&id).turn_id.is_none());
         chat.write().cwd = Some(rt.outer_home.to_string_lossy().into_owned());
         assert_eq!(rt.memory_agent_actor(&id), Actor::agent());
     }
@@ -212,7 +229,7 @@ mod tests {
         let team = rt.teams.create(rt, spec).unwrap();
         let sid = &team.agents[1].session_id;
         let chat = rt.sessions.get_or_load(sid).unwrap();
-        start_turn(&mut chat.write(), "frozen-model");
+        let turn = start_turn(&mut chat.write(), "frozen-model");
         let ctx = ToolContext {
             agent_id: sid.clone(),
             cwd: rt.workspace_root.clone(),
@@ -221,7 +238,8 @@ mod tests {
             cancel: tokio::sync::watch::channel(false).1,
         };
         let save = rt.tools.get(crate::project_memory::SAVE).unwrap();
-        save.call(json!({"title":"引用","content":"原始来源", "actor":{"kind":"user","agent_id":"first"}}), &ctx).await.unwrap();
+        save.call(json!({"title":"引用","content":"原始来源", "actor":{"kind":"user","agent_id":"first","turn_id":"forged"}}), &ctx).await.unwrap();
+        start_turn(&mut chat.write(), "later-model");
         let recipient = Actor::user_team(&team, Some("check"));
         assert_eq!(recipient.kind, "user");
         assert_eq!(recipient.agent_id.as_deref(), Some("check"));
@@ -242,5 +260,9 @@ mod tests {
         assert_eq!(actor.agent_name.as_deref(), Some("审稿人"));
         assert_eq!(actor.agent_id.as_deref(), Some("check"));
         assert_eq!(actor.model.as_deref(), Some("frozen-model"));
+        assert_eq!(actor.turn_id.as_ref(), Some(&turn));
+        let legacy: Actor =
+            serde_json::from_value(json!({"kind":"agent","via":"team","session_id":sid})).unwrap();
+        assert!(legacy.turn_id.is_none());
     }
 }

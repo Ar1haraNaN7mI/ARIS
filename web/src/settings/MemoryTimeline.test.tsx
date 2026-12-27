@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import { ProjectMemory } from "./ProjectMemory";
 import { MemoryNavigation } from "./MemoryNavigation";
+import { MemoryTimeline } from "./MemoryTimeline";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -24,6 +25,86 @@ const empty = { ...initial, entries: [] };
 const evidence = { kind: "decision", topic: "供应商筛选", tunnel_id: "tunnel-04", message_id: "proposal-8",
   related_id: "accept-9", from_name: "资料整理", to_name: "采购审查", at: "2026-10-08T07:19:04Z" };
 const directory = { conversations: [{ id: agent.team_id, kind: "team" }] };
+const save = { ...created, actor: { ...agent, turn_id: "writer-turn" } };
+const writeLabel = "写入当轮模型回执";
+const detail = (path = workspace) => <MemoryTimeline token="current" workspace={path}
+  id={created.entry.id} onBack={vi.fn()} onUpdate={vi.fn()} />;
+
+it("traces a rollback through earlier rollbacks to the actual writing turn, on demand", async () => {
+  const restore = (version: number, restored_from: number) => ({
+    version, restored_from, action: "rollback", actor: user,
+    entry: { ...created.entry, source: "user", updated_at: "2026-10-08T07:21:0" + version + "Z" },
+  });
+  const receipt = (id: string, turn_id: string) => ({
+    id, turn_id, at: created.entry.updated_at, type: "model_receipt",
+    receipt: { stage: "worker", call_id: id, attempt: 1, route: "primary", status: "success",
+      elapsed_ms: 50, usage: { requested_model: "requested", reported_model: "actual", request_id: id, protocol: "responses" } },
+  });
+  const session = { id: agent.session_id, cwd: workspace, events: [
+    receipt("stale", "other"), receipt("first", save.actor.turn_id), receipt("second", save.actor.turn_id),
+    { type: "assistant_message", id: "private", text: "无关回答" },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restore(4, 3), restore(3, 1), edited, save] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ session });
+  render(detail());
+  const toggle = await screen.findByRole("button", { name: writeLabel });
+  expect(screen.getByText(/内容来自 v1/)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(toggle);
+  expect(await screen.findByText(/整轮共 2 次请求 · 累计 100 ms/)).toBeTruthy();
+  expect(screen.getByText(/开工指派模型/).textContent).toContain(agent.model);
+  expect(screen.getByText(/包含该轮所有请求.*单次记忆写入/)).toBeTruthy();
+  expect(await screen.findByText("first")).toBeTruthy();
+  expect(screen.getByText("second")).toBeTruthy();
+  expect(screen.queryByText(/stale|无关回答/)).toBeNull();
+  expect(rpc).toHaveBeenNthCalledWith(2, "current", "projects/history", { path: workspace, all: true }, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenNthCalledWith(3, "current", "sessions/get", { id: agent.session_id }, expect.any(AbortSignal));
+  fireEvent.click(screen.getByText("创建"));
+  expect(screen.getByRole("button", { name: writeLabel }).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("first")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { ...save, actor: { ...save.actor, kind: "user" } },
+  { ...save, action: "legacy" },
+  { ...save, actor: { ...save.actor, via: "legacy" } },
+  { ...save, actor: { ...save.actor, session_id: "" } },
+  { ...save, actor: { ...save.actor, team_id: "" } },
+  created,
+])("omits the writing receipt control for untraceable or manual versions %#", async row => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [row] });
+  render(detail());
+  await screen.findByText("本版内容");
+  expect(screen.queryByText(writeLabel)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("does not expose writing receipts or log links inside an answer's read-only reference", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [save] });
+  render(<MemoryTimeline token="current" workspace={workspace} id={save.entry.id} onBack={vi.fn()}
+    reference={{ version: save.version, updated_at: save.entry.updated_at, onUnavailable: vi.fn() }} />);
+  await screen.findByText("回答时的版本");
+  expect(screen.queryByText(writeLabel)).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("drops a pending source check on a project switch before asking for a session", async () => {
+  let finish!: (response: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [save] })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ workspace: "/new", versions: [created] });
+  const view = render(detail());
+  fireEvent.click(await screen.findByRole("button", { name: writeLabel }));
+  const signal = vi.mocked(rpc).mock.calls[1][3];
+  view.rerender(detail("/new"));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish(directory));
+  await screen.findByText("本版内容");
+  expect(screen.queryByText(writeLabel)).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.some(call => call[1] === "sessions/get")).toBe(false);
+});
 
 async function openTimeline() {
   // The toolbar renders before the initial project snapshot is available.

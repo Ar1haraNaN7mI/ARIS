@@ -1,3 +1,4 @@
+import { rpc } from "../api";
 import type { Destination } from "../ProjectSidebar";
 import type { Entry } from "./ProjectMemory";
 
@@ -5,6 +6,7 @@ type Actor = {
   kind: "user" | "agent" | "unknown";
   via: "panel" | "cli" | "chat" | "team" | "legacy";
   session_id?: string;
+  turn_id?: string;
   session_name?: string;
   team_id?: string;
   team_name?: string;
@@ -56,6 +58,28 @@ export function sourceTarget(actor: Actor): Destination | undefined {
   if (actor.via === "chat" && actor.session_id) {
     return { kind: "chat", id: actor.session_id, origin: { session: actor.session_id } };
   }
+}
+
+// A worker session is listed under its team, not as an independent chat.
+// Recheck the directory on each explicit open or refresh, before reading it.
+export async function checkMemorySource(token: string, workspace: string, target: Destination, signal: AbortSignal) {
+  const { conversations } = await rpc<{ conversations: (Destination & { archived?: boolean })[] }>(
+    token, "projects/history", { path: workspace, all: true }, signal);
+  if (signal.aborted) return;
+  const source = conversations.find(item => item.kind === target.kind && item.id === target.id);
+  if (!source) throw new Error("当前项目中找不到来源会话，可能已移除。");
+  if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
+}
+
+export type WritingSource = { target: { kind: Destination["kind"]; id: string }; model?: string };
+
+export function writingTurn({ actor, action }: Revision) {
+  if ((action !== "created" && action !== "edited") || actor.kind !== "agent" ||
+    (actor.via !== "team" && actor.via !== "chat") || !actor.session_id?.trim() || !actor.turn_id?.trim()) return;
+  const target = sourceTarget(actor);
+  if (!target?.id) return;
+  return { sessionId: actor.session_id, turnId: actor.turn_id,
+    writing: { target: { kind: target.kind, id: target.id }, model: actor.model } };
 }
 
 // Follow only earlier revisions of this note. The rollback itself belongs

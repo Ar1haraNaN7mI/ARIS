@@ -5,8 +5,9 @@ import {
   ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { byline, contentOrigin, sourceTarget, type Revision } from "./memoryOrigins";
+import { byline, checkMemorySource, contentOrigin, sourceTarget, writingTurn, type Revision } from "./memoryOrigins";
 import { MemoryImpact } from "./MemoryImpact";
+import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import { CollaborationIcon } from "../CollaborationIcon";
@@ -94,8 +95,9 @@ function Difference({ field, before, after, versions }: {
   </div>;
 }
 
-function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
+function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts }: {
   row: Revision; before?: Revision; history: Revision[]; onSource?: (target: Destination) => void;
+  receipts?: { token: string; workspace: string };
   busy: boolean; sourceError?: string;
 }) {
   const { entry } = row;
@@ -107,6 +109,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
   const { actor } = source;
   const { evidence } = actor;
   const target = sourceTarget(actor);
+  const turn = receipts && writingTurn(source);
   const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
   const head = history.find(item => item.entry.id === entry.id);
   const current = head && head !== row && head.action !== "deleted" && row.action !== "deleted" ? head : undefined;
@@ -150,6 +153,8 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
       {actor.session_id && <><dt>会话</dt><dd>{actor.session_name} <code>{actor.session_id}</code></dd></>}
       {actor.agent_id && <><dt>智能体</dt><dd>{actor.agent_name} <code>{actor.agent_id}</code></dd></>}
     </dl>}
+    {receipts && turn && <MemoryTurnReceipts {...receipts} {...turn} memoryId={entry.id}
+      updatedAt={entry.updated_at} disabled={busy} />}
     {target && onSource && <button type="button" className="sc-button mt-open-source"
       disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
       {evidence ? "查看协作原文" : "打开来源会话"}</button>}
@@ -157,7 +162,13 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError }: {
   </div>;
 }
 
-export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph }: Props) {
+export function MemoryTimeline(props: Props) {
+  const { token, workspace, id, reference } = props;
+  // Retire the entire disclosure before showing a new project or a read-only reference.
+  return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at])} {...props} />;
+}
+
+function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
@@ -218,12 +229,8 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
     setPurge("");
     try {
       // Never search a different workspace by conversation title or role name.
-      const result = await rpc<{ conversations: (Destination & { archived?: boolean })[] }>(
-        token, "projects/history", { path: workspace, all: true }, signal);
+      await checkMemorySource(token, workspace, target, signal);
       if (signal.aborted) return;
-      const source = result.conversations.find(item => item.kind === target.kind && item.id === target.id);
-      if (!source) throw new Error("当前项目中找不到来源会话，可能已移除。");
-      if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
       if (target.origin?.evidence) {
         const { team } = await rpc<{ team: Team }>(token, "teams/get", { id: target.id }, signal);
         if (signal.aborted) return;
@@ -449,6 +456,7 @@ export function MemoryTimeline({ token, workspace, id, onBack, onUpdate, referen
               setPurge(""); setSourceError("");
             }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions}
+            receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&
             <MemoryImpact token={token} workspace={workspace} current={head.entry} version={deleted ? undefined : row.version}

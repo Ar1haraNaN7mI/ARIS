@@ -165,6 +165,7 @@ pub fn save(home: &Path, mut template: TeamTemplate) -> Result<TeamTemplate> {
     Uuid::parse_str(&template.id)?;
     template.builtin = false;
     for agent in &mut template.agents {
+        agent.model_choice = None;
         agent.session_id.clear();
         agent.status = "pending".into();
         agent.output.clear();

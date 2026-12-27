@@ -37,6 +37,32 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("shows the creation-time model choice in its role conversation until that role is rebound", async () => {
+  const agent: TeamAgent = { ...worker, model_choice: {
+    profile_id: worker.profile_id, model: "assigned-model", mode: "admin", category: "research",
+    suggested_model: "local-pick", history: { turns: 3, completed: 2, verified: 1, median_ms: 200 },
+    reference_usd: .012,
+  } };
+  const active = { ...base, agents: [agent] };
+  mocks.state = { ...mocks.state, team: active, teams: [active] };
+  const view = render(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  const disclosure = await screen.findByRole("button", { name: "选模依据" });
+  expect(disclosure.textContent).toContain("Admin 指定 · 调研");
+  expect(screen.queryByText(/创建角色时指派/)).toBeNull();
+  fireEvent.click(disclosure);
+  expect(screen.getByText("创建角色时指派 assigned-model")).toBeTruthy();
+  expect(screen.getByText("当时本地推荐 local-pick")).toBeTruthy();
+  expect(screen.getByText("同类任务完成 2/3 轮")).toBeTruthy();
+  expect(screen.getByText("参考价 $0.012")).toBeTruthy();
+  expect(screen.getByText(/实际请求见模型回执/)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.some(call => call[1].startsWith("kei/routing"))).toBe(false);
+  const rebound = { ...base, agents: [{ ...agent, profile_id: "other" }] };
+  mocks.state = { ...mocks.state, team: rebound, teams: [rebound] };
+  view.rerender(<TeamWorkspace onChat={vi.fn()} />);
+  expect(screen.queryByText("选模依据")).toBeNull();
+  expect(screen.queryByText(/assigned-model/)).toBeNull();
+});
 it("opens only a preview when following a memory change to a team without a final owner", async () => {
   const dependencies = { workspace: "/workspace", roles: [{ agent_id: worker.id, session_id: worker.session_id! }] };
   vi.mocked(rpc).mockImplementation(async (_token, method) => {

@@ -2,7 +2,11 @@
 //! including dependencies unrelated to the selected note in a given team.
 mod gateway;
 mod pricing;
+mod reference;
 mod usage;
+
+pub use gateway::official;
+pub use reference::{reference_prices, refresh_reference_prices};
 
 use super::{admin_workers, memory, preview, Impact, Team};
 use crate::{load_kei_config, KeiConfig, Runtime};
@@ -456,13 +460,18 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
         .await??;
     let catalog = lookup.catalog;
     let rates = if lookup.needed() {
+        let requested_at = chrono::Utc::now();
         let rates = lookup.fetch().await;
         // No team locks across the network. Reject stale results even when
         // only the set of other affected teams changed while we were waiting.
         let rt = runtime.clone();
-        let latest = tokio::task::spawn_blocking(move || {
+        let (latest, rates) = tokio::task::spawn_blocking(move || {
+            if let Some(public) = rates.catalog.as_ref() {
+                // A cache write failure does not invalidate a live quote.
+                let _ = reference::store(&rt.outer_home, requested_at, public);
+            }
             let config = load_kei_config(&rt.outer_home, &rt.config.kei).ok();
-            plan(&rt, &target, config.as_ref())
+            plan(&rt, &target, config.as_ref()).map(|latest| (latest, rates))
         })
         .await??;
         ensure!(latest == planned, CHANGED);

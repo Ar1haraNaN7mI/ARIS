@@ -4,6 +4,7 @@ import { errorText, rpc } from "../api";
 import { answerReferences } from "../memoryTrace";
 import { receiptDuration, receiptGroups, receiptSummary, type ReceiptEvent } from "../receiptSummary";
 import type { Session, SessionResult } from "../types";
+import { checkMemorySource, type WritingSource } from "./memoryOrigins";
 import "../model-receipts.css";
 import "./memory-turn-receipts.css";
 
@@ -11,11 +12,13 @@ const ReceiptDetails = lazy(() => import("../ReceiptDetails"));
 type Props = {
   token: string; workspace: string; sessionId: string; turnId: string;
   assistantId?: string; memoryId?: string; updatedAt?: string; disabled: boolean;
+  writing?: WritingSource;
 };
 
-function extract(session: Session, { sessionId, workspace, turnId, assistantId, memoryId, updatedAt }: Props) {
+function extract(session: Session & { archived?: boolean }, { sessionId, workspace, turnId, assistantId, memoryId, updatedAt, writing }: Props) {
   if (!sessionId || !turnId || session?.id !== sessionId || (session.cwd && session.cwd !== workspace)
-    || !Array.isArray(session.events)) throw new Error("会话与所选项目记录不符，请刷新影响范围。");
+    || !Array.isArray(session.events)) throw new Error(writing ? "会话与写入来源不符，请刷新版本历史。" : "会话与所选项目记录不符，请刷新影响范围。");
+  if (session.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
   const { events } = session;
   // An active turn or retained delivery may have no surviving answer. When
   // there is an answer anchor, validate the exact adjacent trace as well.
@@ -31,8 +34,9 @@ function extract(session: Session, { sessionId, workspace, turnId, assistantId, 
 }
 
 export function MemoryTurnReceipts(props: Props) {
-  const { token, workspace, sessionId, turnId, assistantId, memoryId } = props;
-  return <Disclosure key={JSON.stringify([token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt])} {...props} />;
+  const { token, workspace, sessionId, turnId, assistantId, memoryId, writing } = props;
+  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id];
+  return <Disclosure key={JSON.stringify(identity)} {...props} />;
 }
 
 function Disclosure(props: Props) {
@@ -40,7 +44,7 @@ function Disclosure(props: Props) {
   return <div className="mi-turn">
     <button type="button" className="mi-toggle" aria-expanded={open} disabled={props.disabled}
       onClick={() => setOpen(!open)}>
-      <StopwatchIcon aria-hidden="true" />本轮模型回执<ChevronRightIcon aria-hidden="true" />
+      <StopwatchIcon aria-hidden="true" />{props.writing ? "写入当轮模型回执" : "本轮模型回执"}<ChevronRightIcon aria-hidden="true" />
     </button>
     {open && <TurnDetails {...props} />}
   </div>;
@@ -53,15 +57,26 @@ function TurnDetails(props: Props) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    rpc<SessionResult>(props.token, "sessions/get", { id: props.sessionId }, signal)
-      .then(({ session }) => { if (!signal.aborted) setEvents(extract(session, props)); })
-      .catch(reason => { if (!signal.aborted) setError(errorText(reason) || "读取回执失败"); });
+    async function load() {
+      try {
+        if (props.writing) {
+          await checkMemorySource(props.token, props.workspace, props.writing.target, signal);
+          if (signal.aborted) return;
+        }
+        const { session } = await rpc<SessionResult>(props.token, "sessions/get", { id: props.sessionId }, signal);
+        if (!signal.aborted) setEvents(extract(session, props));
+      } catch (reason) {
+        if (!signal.aborted) setError(errorText(reason) || "读取回执失败");
+      }
+    }
+    void load();
     return () => controller.abort();
   }, [revision]); // The enclosing disclosure remounts on any change of identity.
 
   if (!events && !error) return <span role="status">正在读取本轮回执…</span>;
   const summary = receiptSummary(events ?? []);
   return <div className="rc-receipts">
+    {!error && props.writing && <div>开工指派模型 <strong>{props.writing.model || "未记录"}</strong></div>}
     <div className="mi-turn-summary">
       {error ? <span className="rc-failure" role="alert">{error}</span> : events?.length
         ? <span>整轮共 {summary.total} 次请求 · 累计 {receiptDuration(summary.elapsedMs)}
@@ -75,7 +90,9 @@ function TurnDetails(props: Props) {
       </button>
     </div>
     {!!events?.length && <>
-      <div className="mi-note">包含该轮所有请求。记忆引用按回答记录。</div>
+      <div className="mi-note">{props.writing
+        ? "包含该轮所有请求。用量与费用涵盖整轮工作，单次记忆写入的成本未单独统计。"
+        : "包含该轮所有请求。记忆引用按回答记录。"}</div>
       <Suspense fallback={<span role="status">正在加载请求明细…</span>}><ReceiptDetails events={events} /></Suspense>
     </>}
   </div>;

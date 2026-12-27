@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { KeiImport } from "./KeiImport";
 import { fallbackOptions, KeiFallbacks } from "./KeiFallbacks";
 import { HealthSummary, KeiRouteHealth, ProfileHealth } from "./KeiRouteHealth";
+import { KeiRouting } from "./KeiRouting";
 import { keiChanged, readKei, watchKei } from "./keiSync";
 import { CheckCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, Pencil1Icon, PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
@@ -205,6 +206,7 @@ function KeiPanel({ token, onChanged }: Props) {
         setModels(result.models.map((model) => model.id));
         setNotice(`已读取 ${result.models.length} 个模型，可在模型 ID 中选择。`);
       })}><ReloadIcon />从网关获取模型</button></div>
+      <KeiRouting token={token} saved={editor.saved} busy={locked} />
       <KeiRouteHealth token={token} saved={editor.saved} draft={config} keyDraft={!!key.trim()} busy={locked}>
       {!!indicators.length && <div className="kei-status-summary">
         {config.profile_status && <strong>本地就绪 {ready}/{indicators.length}</strong>}

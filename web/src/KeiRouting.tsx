@@ -1,0 +1,109 @@
+import { ChevronRightIcon, MixerHorizontalIcon, ReloadIcon } from "@radix-ui/react-icons";
+import { useLayoutEffect, useRef, useState } from "react";
+import { errorText, rpc } from "./api";
+import { categories, comparison, Evidence, RouteReference } from "./ModelChoiceEvidence";
+import type { KeiConfig, ModelEvidence, ModelReference, TaskCategory } from "./teamTypes";
+
+type RecordRow = ModelReference & { history: Partial<Record<TaskCategory, ModelEvidence>> };
+type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean };
+type Props = { token: string; saved: KeiConfig; busy: boolean };
+type Operation = "records" | "prices";
+const topics = Object.keys(categories) as TaskCategory[];
+
+export function KeiRouting(props: Props) {
+  const { token, saved } = props;
+  // Replacing a binding retires both reads and prices. Unsaved input can
+  // change freely while a lookup for the saved configuration is in flight.
+  const scope = JSON.stringify([token, saved.revision ?? saved.profiles]);
+  return <ReferencePanel key={scope} {...props} />;
+}
+
+function ReferencePanel({ token, saved, busy }: Props) {
+  const [open, setOpen] = useState(false);
+  const [report, setReport] = useState<Report>();
+  const [selected, setSelected] = useState<TaskCategory>();
+  const [pending, setPending] = useState<Operation>();
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const locked = busy || !!pending;
+
+  function close() {
+    request.current?.abort();
+    request.current = null;
+    setOpen(false);
+    setReport(undefined);
+    setPending(undefined);
+    setError("");
+  }
+  useLayoutEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => { if (busy) close(); }, [busy]);
+
+  async function load(operation: Operation) {
+    if (busy || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setOpen(true);
+    setError("");
+    setPending(operation);
+    try {
+      const method = operation === "prices" ? "kei/routing/prices" : "kei/routing";
+      const value = await rpc<Report>(token, method, {}, signal);
+      if (signal.aborted) return;
+      const models = new Map(saved.profiles.map(p => [p.id, saved.profile_status?.[p.id]?.model || p.model.trim()]));
+      if (!value?.profiles || typeof value.learning_enabled !== "boolean" ||
+        Object.entries(value.profiles).some(([id, row]) => !models.has(id) || (models.get(id) && models.get(id) !== row.model)))
+        throw new Error("派工参考与已保存的档案不一致，请重新打开模型设置。");
+      setReport(value);
+    } catch (reason) {
+      if (!signal.aborted) setError(errorText(reason));
+    } finally {
+      if (request.current === controller) { request.current = null; setPending(undefined); }
+    }
+  }
+
+  const rows = report ? saved.profiles.flatMap(p =>
+    Object.hasOwn(report.profiles, p.id) ? [{ profile: p, info: report.profiles[p.id] }] : []) : [];
+  const learning = report?.learning_enabled;
+  const category = selected ?? (learning ? topics.find(key => rows.some(({ info }) => info.history?.[key]?.turns)) : undefined) ?? "general";
+  return <div className="mc-routing">
+    <button type="button" disabled={busy} aria-expanded={open} onClick={() => open ? close() : void load("records")}>
+      <MixerHorizontalIcon />派工参考<ChevronRightIcon />
+    </button>
+    {open && <div className="mc-body">
+      <div className="mc-controls">
+        {learning && <label>任务类型
+          <select aria-label="任务类型" value={category} onChange={event => setSelected(event.target.value as TaskCategory)}>
+            {topics.map(key => <option key={key} value={key}>{categories[key]}</option>)}
+          </select>
+        </label>}
+        <button type="button" className="outline-button" disabled={locked} onClick={() => void load("records")}>
+          <ReloadIcon />刷新本地记录
+        </button>
+        <button type="button" className="outline-button" disabled={locked} onClick={() => void load("prices")}>
+          刷新 KEI 公开价
+        </button>
+      </div>
+      <div className="mc-note">{comparison}价格缓存 24 小时，手动刷新仅查询公开价，不调用模型。</div>
+      {pending && <div role="status">{pending === "prices" ? "正在刷新 KEI 公开价…" : "正在读取派工参考…"}</div>}
+      {error && <div className="mc-incident" role="alert">{error}{report && " 以下保留上次读取结果。"}</div>}
+      {report && <>
+        {learning ? <div className="mc-note">同一模型的不同档案共享本项目近期记录。验证通过指已完成的轮次有检查记录，且各项检查均通过。</div>
+          : <div>项目学习已关闭，仅显示模型、参考价和线路状态。</div>}
+        <div className="mc-note">仅列出已保存的可用档案，线路状态取自读取时。</div>
+        {!rows.length && <div>暂无可供派工的模型档案。</div>}
+        <div className="mc-list">
+          {rows.map(({ profile, info }) => <div className="mc-record" key={profile.id}>
+            <div className="mc-evidence">
+              <strong>{profile.name.trim() || profile.id}</strong>
+              {info.model !== (profile.name.trim() || profile.id) && <code>{info.model}</code>}
+              {info.reference_usd == null && <span>暂无公开价</span>}
+              <RouteReference info={info} />
+            </div>
+            {learning && <Evidence history={info.history?.[category]} />}
+          </div>)}
+        </div>
+      </>}
+    </div>}
+  </div>;
+}

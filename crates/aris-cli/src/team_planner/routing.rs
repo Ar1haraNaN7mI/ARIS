@@ -1,0 +1,279 @@
+//! Local selection for newly generated roles. Exact profile assignments
+//! always win. Only aggregate measurements enter the controller request.
+use super::{CatalogProfile, PlannedAgent};
+use anyhow::{Context, Result};
+use aris_core::{
+    harness::{ModelChoice, SelectionMode, SelectionReason as Reason},
+    model_evidence::{self, Evidence},
+    synthesis::impact::estimate,
+    KeiConfig, Runtime,
+};
+use aris_llm::{KeiHealth, KeiHealthSnapshot, KeiHealthState, LlmConfig};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) const AUTO: &str = "@auto";
+pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
+Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time. These are operational signals, not content ratings. recommended_for gives local suggestions. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
+const KINDS: [&str; 7] = [
+    "coding", "research", "writing", "review", "analysis", "media", "general",
+];
+
+#[derive(Default, Clone, Serialize)]
+pub(super) struct Signals {
+    #[serde(skip)]
+    official: bool,
+    #[serde(skip)]
+    preferred: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    vision: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    history: BTreeMap<String, Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_usd: Option<f64>,
+    #[serde(skip)]
+    health: Option<KeiHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    availability: Option<KeiHealthState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recommended_for: Vec<&'static str>,
+}
+
+pub(super) fn catalog(
+    rt: &Runtime,
+    gateway: &KeiConfig,
+    defaults: &LlmConfig,
+) -> Vec<(CatalogProfile, LlmConfig)> {
+    let health = KeiHealthSnapshot::read(&rt.outer_home);
+    gateway
+        .profiles
+        .iter()
+        .filter_map(|profile| {
+            let config = profile.resolve(gateway, defaults, &rt.outer_home).ok()?;
+            let state = health.lookup(&config);
+            let signals = Signals {
+                official: estimate::official(&config.base_url),
+                preferred: defaults.model == config.model
+                    && defaults.base_url == config.base_url
+                    && defaults.api_key == config.api_key,
+                vision: profile.vision,
+                availability: state.as_ref().map(|h| h.state),
+                health: state,
+                ..Signals::default()
+            };
+            Some((
+                CatalogProfile {
+                    id: profile.id.clone(),
+                    name: profile.name.clone(),
+                    family: profile.family.id().into(),
+                    model: config.model.clone(),
+                    signals,
+                },
+                config,
+            ))
+        })
+        .collect()
+}
+
+fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
+    let history = if model_evidence::enabled(rt) {
+        model_evidence::collect(rt)
+    } else {
+        Default::default()
+    };
+    let names = profiles
+        .iter()
+        .filter(|p| p.signals.official)
+        .map(|p| p.model.clone())
+        .collect::<Vec<_>>();
+    let prices = if names.is_empty() {
+        Default::default()
+    } else {
+        estimate::reference_prices(&rt.outer_home, &names)
+    };
+    for p in &mut *profiles {
+        if p.signals.official {
+            p.signals.reference_usd = prices.get(&p.model).copied();
+        }
+        for kind in KINDS {
+            if let Some(row) = history.get(&(p.model.clone(), kind.into())) {
+                p.signals.history.insert(kind.into(), row.clone());
+            }
+        }
+    }
+    suggest(profiles);
+}
+
+pub(super) fn withdraw_history(profiles: &mut [CatalogProfile]) -> bool {
+    if profiles.iter().all(|p| p.signals.history.is_empty()) {
+        return false;
+    }
+    for p in &mut *profiles {
+        p.signals.history.clear();
+        p.signals.recommended_for.clear();
+    }
+    suggest(profiles);
+    true
+}
+
+fn suggest(profiles: &mut [CatalogProfile]) {
+    for kind in KINDS {
+        if let Some((index, Reason::Health | Reason::Outcome | Reason::Time | Reason::Price)) =
+            recommend(profiles, kind)
+        {
+            profiles[index].signals.recommended_for.push(kind);
+        }
+    }
+}
+
+pub(super) async fn enrich(
+    rt: &Arc<Runtime>,
+    mut profiles: Vec<CatalogProfile>,
+) -> Result<Vec<CatalogProfile>> {
+    let runtime = rt.clone();
+    Ok(tokio::task::spawn_blocking(move || {
+        fill(&runtime, &mut profiles);
+        profiles
+    })
+    .await?)
+}
+
+pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
+    if refresh {
+        estimate::refresh_reference_prices(rt.outer_home.clone()).await?;
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut profiles: Vec<_> = super::configured_catalog(&rt)?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        fill(&rt, &mut profiles);
+        let mut rows = BTreeMap::new();
+        for p in profiles {
+            let mut value = json!({"model":p.model,"history":p.signals.history});
+            if let Some(price) = p.signals.reference_usd {
+                value["reference_usd"] = json!(price);
+            }
+            if let Some(status) = p.signals.health {
+                value["health"] = json!(status);
+            }
+            rows.insert(p.id, value);
+        }
+        Ok(json!({"profiles":rows,"learning_enabled":model_evidence::enabled(&rt)}))
+    })
+    .await?
+}
+
+// Use three comparable turns before ranking by outcomes. Smooth completion
+// toward 2/3 and give a smaller bonus for explicitly verified completions.
+// Missing data stays neutral. Never infer a model's abilities from its name.
+fn reliability(row: Option<&Evidence>) -> f64 {
+    let Some(r) = row.filter(|r| r.turns >= 3) else {
+        return 2.0 / 3.0;
+    };
+    (r.completed as f64 + 2. + 0.10 * r.verified.min(r.completed) as f64) / (r.turns as f64 + 3.)
+}
+
+// Record the step that actually decided the selection. A tie broken by
+// configuration or profile order is never presented as a measured advantage.
+fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)> {
+    if profiles.len() == 1 {
+        return Some((0, Reason::Only));
+    }
+    let mut pool: Vec<_> = (0..profiles.len()).collect();
+    let available = |i: usize| {
+        !matches!(
+            profiles[i].signals.availability,
+            Some(KeiHealthState::Cooldown | KeiHealthState::Probing)
+        )
+    };
+    if pool.iter().any(|&i| available(i)) {
+        pool.retain(|&i| available(i));
+        if pool.len() == 1 {
+            return Some((pool[0], Reason::Health));
+        }
+    }
+    let evidence = |i: usize| profiles[i].signals.history.get(kind);
+    let score = |i: usize| reliability(evidence(i));
+    let best = pool.iter().map(|&i| score(i)).reduce(f64::max)?;
+    pool.retain(|&i| score(i) + 0.05 + f64::EPSILON >= best);
+    if pool.len() == 1 {
+        return Some((pool[0], Reason::Outcome));
+    }
+    // Speed is comparable only if everyone in the remaining group has
+    // enough data. Within 20% of the fastest, prefer lower public cost.
+    let time = |i: usize| {
+        evidence(i)
+            .filter(|r| r.turns >= 3)
+            .and_then(|r| r.median_ms)
+    };
+    if pool.iter().all(|&i| time(i).is_some()) {
+        let fastest = pool.iter().filter_map(|&i| time(i)).min()?;
+        pool.retain(|&i| time(i).is_some_and(|v| v <= fastest.saturating_add(fastest / 5)));
+        if pool.len() == 1 {
+            return Some((pool[0], Reason::Time));
+        }
+    }
+    let price = |i: usize| profiles[i].signals.reference_usd;
+    if pool.iter().all(|&i| price(i).is_some()) {
+        let lowest = pool.iter().filter_map(|&i| price(i)).reduce(f64::min)?;
+        pool.retain(|&i| price(i) == Some(lowest));
+        if pool.len() == 1 {
+            return Some((pool[0], Reason::Price));
+        }
+    }
+    if let Some(&i) = pool.iter().find(|&&i| profiles[i].signals.preferred) {
+        Some((i, Reason::Default))
+    } else {
+        Some((*pool.first()?, Reason::Order))
+    }
+}
+
+pub(super) fn choose(
+    agent: &PlannedAgent,
+    catalog: &[CatalogProfile],
+    fixed: Option<&str>,
+) -> Result<ModelChoice> {
+    let kind = model_evidence::category(&agent.role, &agent.prompt);
+    let (index, reason) = recommend(catalog, kind).context("No available model profile")?;
+    let informed = matches!(
+        reason,
+        Reason::Health | Reason::Outcome | Reason::Time | Reason::Price
+    );
+    let recommended = &catalog[index];
+    let (selected, mode) = if agent.profile_id == AUTO && fixed.is_none() {
+        (recommended, SelectionMode::Auto)
+    } else {
+        let exact = catalog
+            .iter()
+            .find(|p| p.id == agent.profile_id)
+            .context("Unknown model profile")?;
+        (
+            exact,
+            if fixed.is_some() {
+                SelectionMode::Fixed
+            } else {
+                SelectionMode::Admin
+            },
+        )
+    };
+    let signals = &selected.signals;
+    Ok(ModelChoice {
+        profile_id: selected.id.clone(),
+        model: selected.model.clone(),
+        mode,
+        reason: (mode == SelectionMode::Auto).then_some(reason),
+        category: kind.into(),
+        history: signals.history.get(kind).cloned(),
+        reference_usd: signals.reference_usd,
+        health: signals.health.clone(),
+        suggested_model: (informed
+            && mode == SelectionMode::Admin
+            && selected.model != recommended.model)
+            .then(|| recommended.model.clone()),
+    })
+}

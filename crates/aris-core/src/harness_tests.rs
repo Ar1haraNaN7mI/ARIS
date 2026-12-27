@@ -91,7 +91,9 @@ async fn fixture_with_learning(
     let runtime = &fixture.runtime;
     fs::write(
         runtime.outer_home.join("credentials.env"),
-        "KEI_API_KEY=local-subagent-fixture\n",
+        // A credential equal to the model name is deliberately redacted
+        // from transport receipts, making per-model attribution impossible.
+        "KEI_API_KEY=loopback-only-credential\n",
     )
     .unwrap();
     let mut kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei).unwrap();
@@ -3435,6 +3437,56 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         .unwrap()
         .contains(&origin.id));
     assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn model_evidence_uses_completed_worker_requests_in_this_project() {
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    let team = rt
+        .teams
+        .create(
+            rt,
+            TeamSpec {
+                name: "Routing evidence".into(),
+                goal: "Analyze the provided observations".into(),
+                agents: vec![worker("observer", &[])],
+                files: vec![],
+            },
+        )
+        .unwrap();
+    rt.teams.start(rt.clone(), &team.id).unwrap();
+    let work = request(&mut rx).await;
+    let model = work.body["model"].as_str().unwrap().to_owned();
+    assert_eq!(worker_packet(&work)["role"], "analyst");
+    assert!(crate::model_evidence::collect(rt).is_empty());
+    work.reply.send("Observations summarized.".into()).unwrap();
+    let terminal = settled(rt, &team.id).await;
+    assert_eq!(terminal.status, "completed");
+    let reviewer = request(&mut rx).await;
+    reviewer
+        .reply
+        .send(json!({"summary":"Review completed", "findings":[], "proposal":null}).to_string())
+        .unwrap();
+    crate::workflow_reviewer::wait_for_team(rt, &terminal)
+        .await
+        .unwrap();
+    let evidence = crate::model_evidence::collect(rt);
+    assert_eq!(evidence.len(), 1);
+    let counts = &evidence[&(model, "analysis".to_owned())];
+    assert_eq!((counts.turns, counts.completed, counts.verified), (1, 1, 0));
+    assert!(counts.median_ms.is_some());
+    crate::workflow_reviewer::clear_memory(rt).unwrap();
+    assert!(crate::model_evidence::enabled(rt));
+    assert!(crate::model_evidence::collect(rt).is_empty());
+    rt.update_settings(crate::SettingsPatch {
+        memory_inject: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!crate::model_evidence::enabled(rt));
+    assert!(crate::model_evidence::collect(rt).is_empty());
     server.abort();
 }
 

@@ -28,6 +28,28 @@ const session = { id: props.sessionId, cwd: props.workspace, events: [
 ] };
 const click = () => fireEvent.click(screen.getByRole("button", { name: "本轮模型回执" }));
 
+it("checks chat ownership and archive state before every write receipt read", async () => {
+  const target = { kind: "chat" as const, id: props.sessionId };
+  vi.mocked(rpc).mockResolvedValueOnce({ conversations: [{ ...target, kind: "team" }] })
+    .mockResolvedValueOnce({ conversations: [{ ...target, archived: true }] })
+    .mockResolvedValueOnce({ conversations: [target] }).mockResolvedValueOnce({ session: { ...session, archived: true } })
+    .mockResolvedValueOnce({ conversations: [target] }).mockResolvedValueOnce({ session });
+  render(<MemoryTurnReceipts {...props} assistantId={undefined} writing={{ target }} />);
+  fireEvent.click(screen.getByRole("button", { name: "写入当轮模型回执" }));
+  await screen.findByText(/当前项目中找不到来源会话/);
+  const refresh = () => fireEvent.click(screen.getByLabelText("刷新本轮回执"));
+  refresh();
+  await screen.findByText(/来源会话已归档/);
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual(["projects/history", "projects/history"]);
+  refresh();
+  await screen.findByText(/来源会话已归档/);
+  expect(screen.queryByText("KEI7")).toBeNull();
+  refresh();
+  expect(await screen.findByText("KEI7")).toBeTruthy();
+  expect(screen.getByText(/开工指派模型/).textContent).toContain("未记录");
+  expect(rpc).toHaveBeenCalledTimes(6);
+});
+
 it("loads only the chosen session on demand, linking all attempts in the exact turn to KEI logs", async () => {
   vi.mocked(rpc).mockResolvedValue({ session });
   render(<MemoryTurnReceipts {...props} />);

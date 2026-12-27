@@ -82,6 +82,46 @@ fn replace_team_state(staged: &Path, target: &Path) -> std::io::Result<()> {
     fs::rename(staged, target)
 }
 
+/// The local facts available when a new role was assigned. This is never
+/// populated from the controller's prose or a caller-supplied template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub profile_id: String,
+    pub model: String,
+    pub category: String,
+    pub mode: SelectionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SelectionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<crate::model_evidence::Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<aris_llm::KeiHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionMode {
+    Auto,
+    Admin,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionReason {
+    Only,
+    Health,
+    Outcome,
+    Time,
+    Price,
+    Default,
+    Order,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamAgent {
     #[serde(default = "new_id")]
@@ -90,6 +130,8 @@ pub struct TeamAgent {
     #[serde(default)]
     pub role: String,
     pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_choice: Option<ModelChoice>,
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
@@ -970,6 +1012,14 @@ impl TeamStore {
         Ok(task)
     }
     pub fn create(&self, runtime: &Runtime, mut spec: TeamSpec) -> Result<Team> {
+        for agent in &mut spec.agents {
+            agent.model_choice = None;
+        }
+        self.create_planned(runtime, spec)
+    }
+
+    /// Call only with a validated local plan, after attaching routing evidence.
+    pub fn create_planned(&self, runtime: &Runtime, mut spec: TeamSpec) -> Result<Team> {
         ensure!(!spec.name.trim().is_empty(), "team name is required");
         ensure!(!spec.goal.trim().is_empty(), "goal is required");
         ensure!(
@@ -1327,6 +1377,7 @@ impl TeamStore {
                 .iter_mut()
                 .find(|agent| agent.id == agent_id)
                 .context("agent not found")?;
+            agent.model_choice = None;
             agent.profile_id = profile_id.into();
             Self::event(team, Some(agent_id), "model_changed", profile_id);
             Ok(())

@@ -113,7 +113,7 @@ fn learning_lease(runtime: &Runtime) -> Result<File> {
     Ok(lock)
 }
 
-fn last_clear(runtime: &Runtime) -> Result<Option<DateTime<Utc>>> {
+pub(crate) fn last_clear(runtime: &Runtime) -> Result<Option<DateTime<Utc>>> {
     let file = runtime
         .project_memory
         .home()

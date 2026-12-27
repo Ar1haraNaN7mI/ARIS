@@ -1,4 +1,16 @@
 export type ModelFamily = "deepseek" | "grok" | "gemini" | "gpt" | "glm" | "kimi";
+export type TaskCategory = "coding" | "research" | "writing" | "review" | "analysis" | "media" | "general";
+export type ModelEvidence = {
+  turns: number; completed: number; verified: number; median_ms?: number | null;
+};
+export type ModelReference = {
+  model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
+};
+export type ModelChoice = ModelReference & {
+  profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
+  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | null;
+  history?: ModelEvidence | null; suggested_model?: string | null;
+};
 export type ModelProfile = {
   id: string; name: string; family: ModelFamily; model: string;
   protocol?: "chat_completions" | "responses";
@@ -32,6 +44,7 @@ export type TeamTunnel = {
 };
 export type TeamAgent = {
   id: string; name: string; role: string; profile_id: string; prompt: string;
+  model_choice?: ModelChoice | null;
   delivery?: "final" | "supporting" | "independent" | null;
   depends_on: string[]; files: string[]; session_id?: string | null;
   subagent_id?: string | null; task_id?: string | null; run_id?: string | null;

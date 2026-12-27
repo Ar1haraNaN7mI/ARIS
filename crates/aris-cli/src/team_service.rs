@@ -233,6 +233,9 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             json!({"accepted":true,"team":runtime.teams.start(runtime.clone(),id)?})
         }
         "kei/config" => kei_status(&runtime)?,
+        "kei/routing" | "kei/routing/prices" => {
+            crate::team_planner::routing::report(runtime, method == "kei/routing/prices").await?
+        }
         "kei/health" | "kei/health/reset" => {
             let reset = if method == "kei/health/reset" {
                 Some((

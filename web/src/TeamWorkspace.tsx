@@ -16,6 +16,7 @@ import { ComputerSettings } from "./ComputerSettings";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTimeline, MessageComposer } from "./TeamConversation";
 import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
+import { AgentModelChoice } from "./ModelChoiceEvidence";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { WorkflowReview } from "./WorkflowReview";
 import { Emblem } from "./Emblem";
@@ -259,6 +260,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             <button aria-label="交付与回滚" title="查看交付依赖、共享文件与回滚" onClick={() => setDetails(true)}><FileTextIcon /></button>
           </div>}
         </header>
+        {view === "chat" && activeTeam && agent && <AgentModelChoice key={activeTeam.id} agent={agent} />}
         {initialTeam && restored.current !== project && !activeTeam
           ? <div role="status" className="lp-empty-chat">{state.pollError ? "暂时无法读取这段会话" : "正在读取会话…"}</div>
           : activeTeam ? <>

@@ -97,6 +97,10 @@ pub(super) fn parse(data: &[u8]) -> Option<Catalog> {
 }
 
 impl Catalog {
+    pub(super) fn models(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     /// The cheapest path may be a single successful backup. The conservative
     /// estimate includes a full set of attempts on *every* direct route.
     /// An unknown backup price invalidates the lane for budgeted dispatch.
