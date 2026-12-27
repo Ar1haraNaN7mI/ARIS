@@ -558,24 +558,27 @@ enum TeamCmd {
     },
     /// 按上次交付用量预估受影响角色的 KEI 费用，不启动任务
     Estimate {
-        /// 团队 ID。跨团队可使用 --memory 或 --inbox
+        /// 团队 ID。跨团队可使用 --memory、--inbox 或 --accepted
         #[arg(
             value_name = "TEAM_ID",
-            required_unless_present_any = ["memory", "inbox"],
-            conflicts_with_all = ["memory", "inbox"]
+            required_unless_present_any = ["memory", "inbox", "accepted"],
+            conflicts_with_all = ["memory", "inbox", "accepted"]
         )]
         id: Option<String>,
         /// 按这条记忆影响的各团队完整更新计划汇总
-        #[arg(long, value_name = "MEMORY_ID", conflicts_with = "inbox")]
+        #[arg(long, value_name = "MEMORY_ID", conflicts_with_all = ["inbox", "accepted"])]
         memory: Option<String>,
         /// 跨记忆汇总待审中心所有可直接更新的团队，每个团队只计一次
-        #[arg(long)]
+        #[arg(long, group = "estimate_batch")]
         inbox: bool,
-        /// 仅预估待审中心的指定团队，可重复，按待审中心顺序列出
+        /// 仅预估已采纳交付建议涉及的团队，包含团队全部待更新角色
+        #[arg(long, group = "estimate_batch")]
+        accepted: bool,
+        /// 在 --inbox 或 --accepted 中选择团队，可重复，按计划顺序列出
         #[arg(
             long,
             value_name = "TEAM_ID",
-            requires = "inbox",
+            requires = "estimate_batch",
             conflicts_with_all = ["id", "memory"]
         )]
         team: Vec<String>,
@@ -585,7 +588,7 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
-    /// 选择待审中心或单条记忆预估中的团队，按队列并发更新并等待结果
+    /// 选择待审中心、已采纳建议或单条记忆预估中的团队，按队列并发更新并等待结果
     Queue(team_queue::Args),
     /// 检查原队列的待办，传入续办计划并选择团队后才派发
     QueueResume(team_queue::resume::Args),
@@ -3159,10 +3162,14 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             id,
             memory,
             inbox,
+            accepted,
             team,
             with_billing,
             json,
         } => {
+            if accepted {
+                return team_estimate::show_accepted(runtime, team, with_billing, json).await;
+            }
             return team_estimate::show(runtime, id, memory, inbox, team, with_billing, json).await;
         }
         TeamCmd::Queue(args) => return team_queue::run(runtime, args).await,

@@ -10,7 +10,52 @@ export const states = {
 };
 
 export type MemoryStamp = { id: string; updated_at: string };
+export type AcceptedReview = {
+  pointer: MemoryStamp & { version: number; reviewed_at: string; check_id: string };
+  expected_sequence: number;
+};
+export type AcceptedTeam = { team_id: string; requests: AcceptedReview[] };
 export type SourceOrder = { team_id: string; after_teams?: string[] };
+
+export const changedAcceptance = "采纳记录与所选团队不一致，请重新准备更新。";
+const validId = (value: unknown): value is string =>
+  typeof value === "string" && !!value && !/\s/.test(value);
+const validStamp = (value: string) => validId(value) && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
+
+// Verify the entire roster before narrowing it to the checked teams. The
+// same note can have multiple recommendations, but a check belongs to one
+// team and every occurrence of a note must reference the same review.
+export function acceptedForTeams(rows: { team_id: string; memories?: MemoryStamp[] }[], accepted: AcceptedTeam[]) {
+  if (!Array.isArray(accepted) || !accepted.length || accepted.length !== rows.length) return;
+  const groups = new Map(accepted.map(group => [group?.team_id, group?.requests]));
+  const heads = new Map<string, string>();
+  const seen = new Set<string>();
+  const ordered: AcceptedTeam[] = [];
+  for (const { team_id, memories } of rows) {
+    const source = groups.get(team_id);
+    if (!validId(team_id) || !Array.isArray(source) || !source.length) return;
+    groups.delete(team_id);
+    const requests: AcceptedReview[] = [];
+    for (const request of source) {
+      if (!request?.pointer) return;
+      const { expected_sequence, pointer: { id, version, updated_at, reviewed_at, check_id } } = request;
+      if (!validId(id) || !validId(check_id) || !/^D[1-9]\d*$/.test(check_id) ||
+        !Number.isSafeInteger(version) || version < 2 || !Number.isSafeInteger(expected_sequence) || expected_sequence < 1 ||
+        !validStamp(updated_at) || !validStamp(reviewed_at) ||
+        (memories && !memories.some(note => note.id === id && note.updated_at === updated_at))) return;
+      const head = JSON.stringify([version, updated_at, reviewed_at]);
+      const key = JSON.stringify([id, check_id]);
+      if (seen.has(key) || (heads.has(id) && heads.get(id) !== head)) return;
+      heads.set(id, head);
+      seen.add(key);
+      // A review object may also contain private comments, search terms and
+      // model text. Only these exact fields may cross the RPC boundary.
+      requests.push({ pointer: { id, version, updated_at, reviewed_at, check_id }, expected_sequence });
+    }
+    ordered.push({ team_id, requests });
+  }
+  return ordered;
+}
 
 // Only resolve dependency IDs within this quote/queue. The caller supplies
 // the fully labelled roster so duplicate team names retain their suffixes.
@@ -30,6 +75,7 @@ type Revision = { team_id: string; revision: string; memories?: MemoryStamp[] };
 export type Start = {
   memory_id: string; latest_updated_at: string; revisions: Revision[];
   concurrency: number; budget_usd: number | null; resume_id?: string; inbox?: boolean;
+  accepted?: AcceptedTeam[];
 };
 export type ResumeItem = SourceOrder & {
   name: string; revision: string | null;
@@ -38,7 +84,7 @@ export type ResumeItem = SourceOrder & {
   remaining: string[]; retained: string[]; message: string; high_usd: number | null;
   models?: { name: string; model: string | null; previous_model: string | null }[];
 };
-export type ResumePlan = Omit<Start, "revisions" | "resume_id"> & {
+export type ResumePlan = Omit<Start, "revisions" | "resume_id" | "accepted"> & {
   id: string; workspace: string; items: ResumeItem[];
 };
 type Commands = {

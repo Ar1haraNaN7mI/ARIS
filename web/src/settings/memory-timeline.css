@@ -11,6 +11,11 @@
   text-overflow: ellipsis;
 }
 .mt-filters .sc-button { font-size: 12px; }
+.mt-filters .sc-button[aria-pressed="true"] {
+  background: var(--sc-selected);
+  border-color: var(--pm-accent);
+  color: var(--pm-accent);
+}
 .mt-origin {
   display: grid;
   gap: 5px;

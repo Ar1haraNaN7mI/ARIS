@@ -5,7 +5,7 @@ import { MemoryNavigation } from "./MemoryNavigation";
 import { QueueSelection } from "./QueueSelection";
 import { QueueUsage } from "./QueueUsage";
 import { labelTeams } from "./teamLabels";
-import { canResume, format, phases, QueueContext, remainingRoles, sameMemories, sourceTeams, states, teamNames, upperPrice, validInboxTargets,
+import { acceptedForTeams, canResume, changedAcceptance, format, phases, QueueContext, remainingRoles, sameMemories, sourceTeams, states, teamNames, upperPrice, validInboxTargets,
   type MemoryStamp, type QueueReturn, type ResumePlan, type SourceOrder, type Start } from "./queuePlan";
 import "./refresh-queue.css";
 
@@ -17,7 +17,7 @@ const modes = {
 type Item = Start["revisions"][number] & SourceOrder & {
   name: string; roles: number; high_usd: number | null; status: keyof typeof states; message: string; selected?: boolean;
 };
-type Queue = Omit<Start, "revisions" | "resume_id"> & {
+type Queue = Omit<Start, "revisions" | "resume_id" | "accepted"> & {
   id: string; workspace: string; created_at: string; updated_at: string; status: keyof typeof phases;
   high_usd: number | null; items: Item[]; resumed_from?: string | null;
 };
@@ -109,6 +109,12 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
     if (writing || (action === "poll" && call.current) || (action === "start" && (active || locked || call.current))) return false;
     if (action === "preview" && (!queue || active || locked)) return false;
     if (plan?.inbox && !validInboxTargets(plan.revisions)) return false;
+    const accepted = plan?.accepted === undefined ? undefined : acceptedForTeams(plan.revisions, plan.accepted);
+    if (plan?.accepted !== undefined && (!plan.inbox || plan.resume_id || !accepted)) {
+      setExpanded(true);
+      setError(changedAcceptance);
+      return false;
+    }
     if (plan?.resume_id && (!resume || plan.resume_id !== resume.id || !!resume.inbox !== !!plan.inbox ||
       !plan.revisions.every(revision => resume.items.some(item => canResume(item) &&
         revision.team_id === item.team_id && revision.revision === item.revision &&
@@ -143,6 +149,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
         ...(plan.resume_id ? { id: plan.resume_id } : plan.inbox ? {}
           : { memory_id: plan.memory_id, latest_updated_at: plan.latest_updated_at }),
         revisions: plan.revisions.map(({ team_id, revision }) => ({ team_id, revision })),
+        ...(accepted && { accepted: accepted.flatMap(team => team.requests) }),
         concurrency: plan.concurrency, budget_usd: plan.budget_usd,
       } : action === "stop" ? { id: queue?.id } : {};
       const { queue: result } = await rpc<{ queue: Queue | null }>(token, method, params, signal);

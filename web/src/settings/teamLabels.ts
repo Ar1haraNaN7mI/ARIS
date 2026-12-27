@@ -24,3 +24,12 @@ export function labelTeams<T extends TeamName>(teams: T[], known?: Map<string, s
     return tag && team.name ? { ...team, name: team.name + " · " + tag } : team;
   });
 }
+
+// Keep the same suffix on the preparation list and its per-role quote.
+export function labelRoles<T extends { agent_id: string; name: string }>(roles: T[]): T[] {
+  const tags = duplicateTags(roles.map(r => ({ team_id: r.agent_id, name: r.name })));
+  return roles.map(role => {
+    const tag = tags.get(role.agent_id);
+    return tag ? { ...role, name: role.name + " · " + tag } : role;
+  });
+}

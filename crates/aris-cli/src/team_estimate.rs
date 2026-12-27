@@ -1,13 +1,105 @@
 use crate::team_queue::{memory_versions, select, source_teams};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use aris_core::{
+    memory_sync::{self, AcceptedReview, ReviewPlan},
     synthesis::impact::{
         estimate::{self, upper_usd, Report, Revision, Target, Totals},
         review_inbox, ReviewInbox,
     },
     Runtime,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+
+type AcceptedByTeam = HashMap<String, Vec<AcceptedReview>>;
+
+// Unavailable suggestions may no longer have a team ID. Count them across
+// the project separately from skipped teams and user-selected subsets.
+fn unavailable_deliveries(plan: &ReviewPlan) -> usize {
+    plan.items
+        .iter()
+        .filter(|item| item.check.kind == "delivery" && item.unavailable.is_some())
+        .count()
+}
+
+fn accepted_target(plan: ReviewPlan, teams: &[String]) -> Result<(Vec<Revision>, AcceptedByTeam)> {
+    ensure!(
+        !plan.teams.is_empty(),
+        "当前没有可更新的已采纳交付建议。请用 aris memory sync --plan 核对来源。"
+    );
+    let revisions = select(
+        teams,
+        teams.is_empty(),
+        plan.teams.into_iter().map(|team| Revision {
+            team_id: team.team_id,
+            revision: team.revision,
+        }),
+    )?;
+    let mut by_team: AcceptedByTeam = revisions
+        .iter()
+        .map(|r| (r.team_id.clone(), Vec::new()))
+        .collect();
+    for step in plan.items {
+        if step.check.kind == "delivery" && step.unavailable.is_none() {
+            if let Some(pins) = step.team_id.and_then(|id| by_team.get_mut(&id)) {
+                pins.push(step.request);
+            }
+        }
+    }
+    ensure!(
+        by_team.values().all(|pins| !pins.is_empty()),
+        "团队缺少有效的已采纳交付建议，请重新核对"
+    );
+    Ok((revisions, by_team))
+}
+
+// Distinct from an ordinary inbox quote even for an older CLI. A missing
+// review pin must never silently downgrade a start to a generic team refresh.
+fn accepted_json(
+    report: &Report,
+    by_team: &AcceptedByTeam,
+    unavailable: usize,
+) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(report)?;
+    value["inbox"] = false.into();
+    value["accepted"] = true.into();
+    value["unavailable_deliveries"] = unavailable.into();
+    for (i, team) in report.teams.iter().enumerate() {
+        let pins = by_team.get(&team.team_id).context("团队与采纳记录不符")?;
+        value["teams"][i]["accepted"] = serde_json::to_value(pins)?;
+    }
+    Ok(value)
+}
+
+pub(crate) async fn show_accepted(
+    runtime: Arc<Runtime>,
+    teams: Vec<String>,
+    with_billing: bool,
+    json: bool,
+) -> Result<()> {
+    let rt = runtime.clone();
+    let plan = tokio::task::spawn_blocking(move || memory_sync::accepted_plan(&rt)).await??;
+    let incomplete = plan.incomplete;
+    let unavailable = unavailable_deliveries(&plan);
+    let (revisions, by_team) = accepted_target(plan, &teams)?;
+    let pins = revisions
+        .iter()
+        .flat_map(|r| by_team[&r.team_id].iter().cloned())
+        .collect();
+    let mut report = memory_sync::estimate_accepted(runtime, pins, revisions, with_billing).await?;
+    report.incomplete |= incomplete;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&accepted_json(&report, &by_team, unavailable)?)?
+        );
+    } else {
+        println!("{}", render(&report, Some(&by_team)));
+        if unavailable > 0 {
+            println!("本项目另有 {unavailable} 条已采纳的交付建议暂不可用，未计入预估。用 aris memory sync --plan 查看原因。");
+        }
+    }
+    Ok(())
+}
 
 fn inbox_target(scan: ReviewInbox, teams: &[String]) -> Result<(Target, usize)> {
     let total = scan.teams.len();
@@ -61,7 +153,9 @@ pub(crate) async fn show(
             skipped = excluded;
             target
         }
-        _ => anyhow::bail!("请选择一个团队、--memory 或 --inbox，--team 仅用于待审中心"),
+        _ => anyhow::bail!(
+            "请选择一个团队、--memory、--inbox 或 --accepted，--team 可配合后两项使用"
+        ),
     };
     let mut report = estimate::run(runtime, target, with_billing).await?;
     report.incomplete |= partial;
@@ -69,7 +163,7 @@ pub(crate) async fn show(
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("{}", render(&report));
+        println!("{}", render(&report, None));
     }
     Ok(())
 }
@@ -117,12 +211,18 @@ fn summary(t: &Totals, billing: bool) -> String {
     s
 }
 
-fn render(report: &Report) -> String {
+fn render(report: &Report, accepted: Option<&AcceptedByTeam>) -> String {
     let mut lines = vec![format!(
         "更新预估 · {} · {}",
         report.workspace, report.generated_at
     )];
-    if report.inbox {
+    if let Some(pins) = accepted {
+        lines.push(format!(
+            "已采纳交付建议 · {} 条 · {} 个团队 · 按团队完整更新范围估算，含其他待更新角色",
+            pins.values().map(Vec::len).sum::<usize>(),
+            report.teams.len()
+        ));
+    } else if report.inbox {
         lines.push(format!(
             "待审中心 · {} 个团队 · 同一团队涉及多条记忆也只计算一次，含其他待更新角色 · 跳过 {} 个归档、阻塞或仅需核对的团队",
             report.teams.len(), report.skipped_teams
@@ -148,6 +248,15 @@ fn render(report: &Report) -> String {
         .collect();
     for team in &report.teams {
         lines.push(format!("\n{} ({})", team.name, team.team_id));
+        if let Some(pins) = accepted.and_then(|rows| rows.get(&team.team_id)) {
+            for pin in pins {
+                let p = &pin.pointer;
+                lines.push(format!(
+                    "  已采纳  {} · v{} · {} · 处理序号 {}",
+                    p.id, p.version, p.check_id, pin.expected_sequence
+                ));
+            }
+        }
         if !team.after_teams.is_empty() {
             lines.push(format!(
                 "  本批先完成来源团队  {}",
@@ -229,7 +338,12 @@ fn render(report: &Report) -> String {
             .iter()
             .map(|t| format!(" --team {}", t.team_id))
             .collect::<String>();
-        Some(format!("--inbox{ids}"))
+        let mode = if accepted.is_some() {
+            "--accepted"
+        } else {
+            "--inbox"
+        };
+        Some(format!("{mode}{ids}"))
     } else {
         report.memory_id.as_ref().map(|id| format!("--memory {id}"))
     };
@@ -285,9 +399,42 @@ mod tests {
         };
         assert!(action.inspection_only());
         assert!(
-            matches!(action, TeamCmd::Estimate { id: None, memory: None, inbox:true, team, with_billing:true, json:true } if team == ["b", "a"])
+            matches!(action, TeamCmd::Estimate { id: None, memory: None, inbox:true, accepted:false, team, with_billing:true, json:true } if team == ["b", "a"])
         );
         assert!(parse(&["--inbox"]).is_ok());
+        let Some(Commands::Team { action }) = parse(&[
+            "--accepted",
+            "--team",
+            "b",
+            "--team",
+            "a",
+            "--with-billing",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected accepted estimate");
+        };
+        assert!(action.inspection_only());
+        assert!(
+            matches!(action, TeamCmd::Estimate { id: None, memory: None, inbox:false, accepted:true, team, with_billing:true, json:true } if team == ["b", "a"])
+        );
+        assert!(matches!(
+            parse(&["--accepted"]).unwrap().command,
+            Some(Commands::Team {
+                action: TeamCmd::Estimate {
+                    accepted: true,
+                    with_billing: false,
+                    json: false,
+                    ..
+                }
+            })
+        ));
+        assert!(parse(&["--team", "first"]).is_err());
+        assert!(parse(&["first", "--accepted"]).is_err());
+        assert!(parse(&["--memory", "note", "--accepted"]).is_err());
+        assert!(parse(&["--accepted", "--inbox"]).is_err());
         assert!(parse(&[]).is_err());
         assert!(parse(&["first", "--memory", "note"]).is_err());
         assert!(parse(&["first", "--inbox"]).is_err());
@@ -348,6 +495,10 @@ mod tests {
             crate::ApprovalPolicy::Untrusted
         );
         assert_eq!(runtime.llm.config().model, "local-override");
+        let error = show_accepted(runtime.clone(), vec![], false, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("没有可更新的已采纳交付建议"));
         let error = show(runtime, None, None, true, vec![], false, true)
             .await
             .unwrap_err();
@@ -355,6 +506,73 @@ mod tests {
         assert!(!aris_core::settings::settings_path(&home).exists());
         assert!(!home.join("plugins").exists());
         assert!(!home.join("events/events.jsonl").exists());
+    }
+
+    fn accepted_sample() -> ReviewPlan {
+        use memory_sync::{ReviewStep, ReviewTeam};
+        let step = |team: Option<&str>, id: &str| ReviewStep {
+            request: serde_json::from_value(json!({
+                "expected_sequence": 3,
+                "pointer":{"id":"brand", "version":2, "updated_at":"2026-05-04T02:00:00Z",
+                    "reviewed_at":"2026-05-04T03:00:00Z","check_id":id}
+            }))
+            .unwrap(),
+            title: "标题".into(),
+            check: serde_json::from_value(json!({
+                "id":id, "kind":if team.is_some() { "delivery" } else { "answer" },
+                "conversation":"月报", "role":"主编", "agent_id":"editor", "relation":"direct",
+                "versions":[1], "files":[], "reason":"旧口径", "action":"核对日期"
+            }))
+            .unwrap(),
+            team_id: team.map(str::to_owned),
+            unavailable: None,
+        };
+        let mut stale = step(Some("c"), "D4");
+        stale.unavailable = Some("旧交付".into());
+        stale.team_id = None;
+        ReviewPlan {
+            workspace: "project".into(),
+            generated_at: "now".into(),
+            incomplete: false,
+            items: vec![
+                step(Some("c"), "D1"),
+                step(None, "A1"),
+                step(Some("b"), "D2"),
+                step(Some("c"), "D3"),
+                stale,
+            ],
+            teams: ["c", "b"]
+                .into_iter()
+                .map(|id| ReviewTeam {
+                    team_id: id.into(),
+                    name: "月报".into(),
+                    revision: format!("revision-{id}"),
+                    roles: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn accepted_estimate_groups_valid_deliveries_once_by_team_and_filters_in_plan_order() {
+        let (teams, pins) = accepted_target(accepted_sample(), &["b".into(), "c".into()]).unwrap();
+        assert_eq!(teams.len(), 2);
+        assert_eq!(teams[0].team_id, "c");
+        assert_eq!(teams[1].team_id, "b");
+        assert_eq!(pins["c"].len(), 2);
+        assert_eq!(pins["c"][0].pointer.check_id, "D1");
+        assert_eq!(pins["c"][1].pointer.check_id, "D3");
+        assert_eq!(pins["b"].len(), 1);
+        let (teams, pins) = accepted_target(accepted_sample(), &["b".into()]).unwrap();
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].revision, "revision-b");
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins["b"][0].pointer.check_id, "D2");
+        assert!(accepted_target(accepted_sample(), &["missing".into()]).is_err());
+        assert!(accepted_target(accepted_sample(), &["b".into(), "b".into()]).is_err());
+        let mut invalid = accepted_sample();
+        invalid.items.retain(|s| s.team_id.as_deref() != Some("b"));
+        assert!(accepted_target(invalid, &[]).is_err());
     }
 
     #[test]
@@ -431,7 +649,7 @@ mod tests {
         };
         report.teams[0].after_teams.push("b".into());
         report.teams[1].name = "核对组".into();
-        let text = render(&report);
+        let text = render(&report, None);
         for part in [
             "待审中心 · 2 个团队",
             "本批先完成来源团队  核对组 (b)",
@@ -443,6 +661,23 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+        let (_, pins) = accepted_target(accepted_sample(), &[]).unwrap();
+        let text = render(&report, Some(&pins));
+        assert!(text.contains("已采纳交付建议 · 3 条 · 2 个团队"));
+        assert!(text.contains("brand · v2 · D3 · 处理序号 3"));
+        assert!(
+            text.contains("aris team estimate --accepted --team c --team b --with-billing --json")
+        );
+        assert!(!text.contains("--inbox"));
+        let quote =
+            accepted_json(&report, &pins, unavailable_deliveries(&accepted_sample())).unwrap();
+        assert_eq!(quote["unavailable_deliveries"], 1);
+        assert_eq!(quote["accepted"], true);
+        assert_eq!(quote["inbox"], false);
+        assert_eq!(quote["teams"][0]["accepted"], json!(pins["c"]));
+        assert_eq!(quote["teams"][1]["accepted"], json!(pins["b"]));
+        assert!(!quote.to_string().contains("旧口径"));
+        assert!(!quote.to_string().contains("核对日期"));
     }
 
     #[test]

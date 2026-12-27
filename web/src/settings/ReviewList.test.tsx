@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import { MemorySync, type SyncState } from "./MemorySync";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { ProjectQueue } from "./RefreshQueue";
 import type { ReviewCheck } from "./reviewCheck";
 import { isDecisionLog, saveReviewDecision, type DecisionLog, type DecisionStatus } from "./reviewDecision";
 
@@ -145,4 +147,77 @@ it("rejects invalid history, mismatched receipts and a replaced prefix after a s
     await expect(saveReviewDecision("t", workspace, key("east"), reviewed_at, shipping, existing, "completed", "",
       new AbortController().signal)).rejects.toThrow();
   }
+});
+
+const pin = (id: string, check_id: string) => ({
+  pointer: { ...key(id), reviewed_at, check_id }, expected_sequence: 1,
+});
+const accepted = [pin("east", "A1"), pin("east", "D1"), pin("west", "A1"), pin("west", "D1")];
+const prepared = {
+  workspace, generated_at: reviewed_at, incomplete: false,
+  items: accepted.map((request, i) => ({ request, title: "统计日期", check: i % 2 ? shipping : check,
+    team_id: i % 2 ? "team" : null, unavailable: i === 2 ? "原回答已归档" : null })),
+  teams: [{ team_id: "team", name: shipping.conversation, revision: "rev", roles: [
+    { agent_id: "writer", session_id: "w", name: "作者", files: ["book.md"] },
+    { agent_id: shipping.agent_id, session_id: "e", name: shipping.role, files: shipping.files },
+  ] }],
+};
+async function prepare() {
+  const navigate = vi.fn();
+  const notes = ["east", "west"].map(id => result(id, [
+    log(id, "accepted", check, "内部备注留在本机"), log(id, "accepted", shipping),
+  ]));
+  vi.mocked(rpc).mockResolvedValueOnce({ ...state, notes }).mockResolvedValueOnce(prepared);
+  const view = render(<MemoryNavigation.Provider value={{ open: navigate, busy: false }}>
+    <ProjectQueue token="t" workspace={workspace}>
+      <MemorySync token="t" workspace={workspace} selectedNote="" busy={false}
+        onReceipts={vi.fn()} onHistory={vi.fn()} />
+    </ProjectQueue>
+  </MemoryNavigation.Provider>);
+  fireEvent.click(button("自动复核项目记忆"));
+  fireEvent.click(await screen.findByRole("button", { name: "查看建议清单 · 4 条待跟进" }));
+  fireEvent.click(button("准备更新 · 已采纳 4 条"));
+  await screen.findByText("交付更新 · 1 个团队 · 2 个角色");
+  return { view, navigate };
+}
+
+it("groups accepted deliveries, discloses other roles and prices only the matching team", async () => {
+  await prepare();
+  expect(screen.getByText("原回答 1 条 · 暂不可用 1 条")).toBeTruthy();
+  expect(screen.getByText("同队待更新")).toBeTruthy();
+  expect(screen.getByText(/统计日期 · west · v2 · A1 .*原回答已归档/)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls[1][2]).toEqual({ accepted });
+  vi.mocked(rpc).mockRejectedValueOnce(new Error("参考价格已过期"));
+  fireEvent.click(button("预估所选团队用量与费用"));
+  await screen.findByText(/参考价格已过期/);
+  expect(vi.mocked(rpc).mock.calls[2][2]).toEqual({
+    accepted: [accepted[1], accepted[3]], with_billing: false, revisions: [{ team_id: "team", revision: "rev" }],
+  });
+  query("west revenue.csv");
+  expect(screen.queryByText("同队待更新")).toBeNull();
+  expect(screen.queryByText(/参考价格已过期/)).toBeNull();
+  vi.mocked(rpc).mockRejectedValueOnce(new Error("采纳记录已变化"));
+  fireEvent.click(button("准备更新 · 已采纳 1 条"));
+  await screen.findByText(/采纳记录已变化/);
+  expect(vi.mocked(rpc).mock.calls[3][2]).toEqual({ accepted: [accepted[3]] });
+  expect(vi.mocked(rpc).mock.calls.map(c => c[1])).toEqual([
+    "projectMemory/sync", "projectMemory/reviewPlan", "teams/estimateInbox", "projectMemory/reviewPlan",
+  ]);
+});
+
+it("rechecks the exact answer and navigates without sending or copying comments", async () => {
+  const { navigate } = await prepare();
+  vi.mocked(rpc).mockResolvedValueOnce({ ...key("east"), workspace, reviewed_at, check, answer: {
+    id: "chat", kind: "chat", session_id: "chat", turn_id: "q", assistant_id: "response", version: 1, cited: true,
+  } }).mockResolvedValueOnce({ conversations: [{ kind: "chat", id: "chat" }] });
+  fireEvent.click(button("去原回答 · 统计日期 · east · v2 · A1"));
+  await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+  expect(navigate.mock.calls[0][2]).toEqual({ kind: "chat", id: "chat", origin: {
+    session: "chat", assistant: "response", memoryCheck: { ...key("east"), turn_id: "q", seenVersion: 1,
+      review: { reviewed_at, check_id: "A1" } },
+  } });
+  expect(vi.mocked(rpc).mock.calls[2][2]).toEqual(accepted[0].pointer);
+  expect(vi.mocked(rpc).mock.calls.map(c => c[1])).toEqual([
+    "projectMemory/sync", "projectMemory/reviewPlan", "projectMemory/reviewCheck", "projects/history",
+  ]);
 });

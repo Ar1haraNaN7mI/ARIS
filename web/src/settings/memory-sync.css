@@ -101,3 +101,26 @@
 .msync-browser input[type="search"] { padding-inline-start: 25px; }
 .msync-browser .msync-fields svg { position: absolute; inset: 8px auto auto 6px; pointer-events: none; }
 .msync-browser .msync-line .mu-link { display: inline-flex; align-items: center; gap: 5px; }
+.msync-preparation {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: var(--sc-bg);
+  overflow-wrap: anywhere;
+}
+.msync-preparation .msync-line > button:first-child { font-weight: 600; }
+.msync-preparation [aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
+.msync-preparation > div + div { margin-top: 9px; }
+.msync-roster { display: grid; gap: 6px; margin-block: 7px; }
+.msync-roster section { padding: 7px 10px; background: var(--sc-field); border-radius: 5px; }
+.msync-roster ol { list-style: none; margin: 0; padding: 0; }
+.msync-roster li { border-inline-start: 2px solid var(--sc-line); padding-inline-start: 9px; margin-top: 6px; }
+.msync-roster li b { font-weight: 500; color: var(--sc-text); }
+.msync-roster li span { font-size: 11px; margin-inline-start: 8px; color: var(--pm-accent); }
+.msync-roster li span[data-extra="true"] { color: var(--pm-alert); }
+.msync-roster code { white-space: pre-wrap; user-select: text; }
+.msync-roster li p { margin-block: 2px; }
+.msync-answer-plan { border-top: 1px solid var(--sc-line); padding-top: 7px; margin-top: 7px; }
+.msync-answer-plan > div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; justify-content: space-between; }
+.msync-answer-plan svg { vertical-align: -2px; }

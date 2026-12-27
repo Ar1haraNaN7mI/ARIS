@@ -3519,6 +3519,83 @@ mod memory_delivery_refresh {
         }
 
         #[tokio::test]
+        async fn accepted_review_updates_only_the_confirmed_team_without_replaying_notes() {
+            use crate::memory_sync::{self, tests, DecisionRequest, DecisionStatus, DecisionVia};
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let first = publish(rt, &mut rx, "first", FREIGHT_REPLY, false).await;
+            let second = publish(rt, &mut rx, "second", FREIGHT_REPLY, false).await;
+
+            // Seed a local model receipt. Restore the loopback-only provider
+            // before any price lookup, queue execution or worker request.
+            let native = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+            rt.update_settings(crate::SettingsPatch {
+                memory_generate: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+            tests::enable_checks(rt, &freight.id);
+            let mut both = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+            both.profiles.extend(native.profiles.clone());
+            crate::save_kei_config(&rt.outer_home, &both).unwrap();
+            let current = edit(rt, &freight, EDIT);
+            let checks = tests::settle_checks(rt, &current, &["D1", "D2"]);
+            crate::save_kei_config(&rt.outer_home, &native).unwrap();
+            rt.update_settings(crate::SettingsPatch {
+                memory_generate: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+            for pointer in checks {
+                memory_sync::decide_review(
+                    rt,
+                    DecisionRequest {
+                        pointer,
+                        expected_sequence: 0,
+                        status: DecisionStatus::Accepted,
+                        note: Some("项目私密跟进备注".into()),
+                    },
+                    DecisionVia::Panel,
+                )
+                .unwrap();
+            }
+            let plan = memory_sync::accepted_plan(rt).unwrap();
+            assert_eq!(plan.teams.len(), 2);
+            let chosen = plan
+                .items
+                .iter()
+                .find(|item| item.team_id.as_ref() == Some(&first.id))
+                .unwrap();
+            let pins = vec![chosen.request.clone()];
+            let revisions = selection(rt, &[&first]);
+            let quote =
+                memory_sync::estimate_accepted(rt.clone(), pins.clone(), revisions.clone(), false)
+                    .await
+                    .unwrap();
+            assert_eq!(quote.teams.len(), 1);
+            assert_eq!(quote.teams[0].team_id, first.id);
+            assert!(rx.try_recv().is_err());
+            let q = queue::start_accepted(rt.clone(), batch(revisions, 1), pins)
+                .await
+                .unwrap();
+            let req = request(&mut rx).await;
+            check_context(&req, &[&current]);
+            assert_eq!(worker_packet(&req)["agent_id"], "first");
+            for private in ["项目私密跟进备注", "核对文中统计依据。"] {
+                assert!(!req.body.to_string().contains(private));
+                assert!(!json!(q).to_string().contains(private));
+            }
+            req.reply.send(FREIGHT_REPLY.into()).unwrap();
+            assert_eq!(queue_done(rt, &q.id).await.status, "completed");
+            assert!(rx.try_recv().is_err());
+            let remaining = memory_sync::accepted_plan(rt).unwrap();
+            assert_eq!(remaining.teams.len(), 1);
+            assert_eq!(remaining.teams[0].team_id, second.id);
+            server.abort();
+        }
+
+        #[tokio::test]
         async fn merged_aliases_point_to_one_current_official_target() {
             let (fixture, mut rx, server) = fixture_with_learning(true).await;
             let rt = &fixture.runtime;

@@ -30,6 +30,17 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、保存和复核时间及建议编号"))
             .and_then(|request| aris_core::memory_sync::resolve_check(runtime, request).map_err(internal))
             .and_then(|resolved| serde_json::to_value(resolved).map_err(internal)),
+        "projectMemory/reviewPlan" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                accepted: Vec<aris_core::memory_sync::AcceptedReview>,
+            }
+            serde_json::from_value::<Selection>(params.clone())
+                .map_err(|_| RpcFailure::invalid_params("请选择已采纳的复核建议"))
+                .and_then(|selection| aris_core::memory_sync::review_plan(runtime, &selection.accepted).map_err(internal))
+                .and_then(|plan| serde_json::to_value(plan).map_err(internal))
+        }
         "projectMemory/decideReview" => serde_json::from_value(params.clone())
             .map_err(|_| RpcFailure::invalid_params("请提供原建议、处理序号和处理状态"))
             .and_then(|request| aris_core::memory_sync::decide_review(runtime, request,
@@ -800,7 +811,7 @@ mod tests {
         assert_eq!(result["decision"]["events"][0]["via"], "panel");
         assert_eq!(result["decision"]["events"][0]["sequence"], 1);
         assert_eq!(result["decision"]["check"]["role"], "助手");
-        assert!(f.call(method, action).is_err());
+        assert!(f.call(method, action.clone()).is_err());
         let info = f.call("projectMemory/sync", json!({})).unwrap();
         assert_eq!(
             info["notes"][0]["result"]["decisions"][0],
@@ -815,6 +826,26 @@ mod tests {
         assert_eq!(plain["versions"], timeline["versions"]);
         assert!(plain.get("decisions").is_none());
         assert!(!plain.to_string().contains("内部处理备注"));
+        let mut accept = action.clone();
+        accept["status"] = json!("accepted");
+        accept["expected_sequence"] = json!(1);
+        f.call(method, accept).unwrap();
+        let selected = json!({"pointer":action["pointer"],"expected_sequence":2});
+        let request = json!({"accepted":[selected]});
+        let plan = f.call("projectMemory/reviewPlan", request.clone()).unwrap();
+        assert_eq!(plan["items"][0]["request"], selected);
+        assert!(plan["items"][0]["unavailable"].is_string());
+        assert_eq!(plan["teams"], json!([]));
+        assert!(!plan.to_string().contains("内部处理备注"));
+        for invalid in [
+            json!({}),
+            json!({"accepted":[]}),
+            json!({"accepted":[selected,selected]}),
+            json!({"accepted":[selected],"workspace":"/other"}),
+            json!({"accepted":[{"pointer":action["pointer"],"expected_sequence":2,"note":"private"}]}),
+        ] {
+            assert!(f.call("projectMemory/reviewPlan", invalid).is_err());
+        }
         assert!(!f
             .call("projectMemory/list", json!({}))
             .unwrap()
@@ -949,6 +980,14 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let item = json!({"team_id":id,"revision":"1".repeat(64)});
         for (method, params) in [
+            (
+                "teams/estimateInbox",
+                json!({"with_billing":false,"revisions":[item],"accepted":null}),
+            ),
+            (
+                "teams/startInboxQueue",
+                json!({"revisions":[item],"concurrency":1,"accepted":[]}),
+            ),
             ("teams/estimateInbox", json!({"revisions":[]})),
             (
                 "teams/estimateInbox",

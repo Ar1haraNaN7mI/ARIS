@@ -1,10 +1,11 @@
-//! Start only teams explicitly selected from a memory or inbox estimate.
+//! Start only teams explicitly selected from a memory, review or inbox estimate.
 pub(crate) mod history;
 pub(crate) mod resume;
 pub(crate) mod usage;
 
 use anyhow::{ensure, Context, Result};
 use aris_core::{
+    memory_sync::AcceptedReview,
     synthesis::impact::{
         estimate::{upper_usd, Revision},
         queue::{self, InboxRequest, NoteVersion, Queue, Request},
@@ -21,10 +22,10 @@ use tokio::task::spawn_blocking;
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(
-    after_help = "待审中心    aris team estimate --inbox --json > plan.json\n单条记忆    aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n历史批次    aris team queue-history\n核对用量    aris team queue-usage --id <QUEUE_ID>\n停止派发    aris team queue-stop <QUEUE_ID>"
+    after_help = "已采纳建议  aris team estimate --accepted --json > plan.json\n待审中心    aris team estimate --inbox --json > plan.json\n单条记忆    aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n历史批次    aris team queue-history\n核对用量    aris team queue-usage --id <QUEUE_ID>\n停止派发    aris team queue-stop <QUEUE_ID>"
 )]
 pub(crate) struct Args {
-    /// 同一项目的 aris team estimate --inbox 或 --memory 预估 JSON 文件
+    /// 同一项目的 aris team estimate --accepted、--inbox 或 --memory 预估 JSON 文件
     #[arg(long, value_name = "FILE")]
     plan: PathBuf,
     /// 更新指定团队，可多次传入，按预估文件中的顺序入队
@@ -65,6 +66,8 @@ struct Plan {
     #[serde(default)]
     inbox: bool,
     #[serde(default)]
+    accepted: bool,
+    #[serde(default)]
     incomplete: bool,
     memory_id: Option<String>,
     latest_updated_at: Option<String>,
@@ -77,11 +80,44 @@ struct PlannedTeam {
     revision: String,
     #[serde(default)]
     memories: Vec<NoteVersion>,
+    #[serde(default)]
+    accepted: Vec<AcceptedReview>,
 }
 
 enum Dispatch {
     Memory(Request),
     Inbox(InboxRequest),
+    Accepted(InboxRequest, Vec<AcceptedReview>),
+}
+
+fn selected_reviews(teams: &[PlannedTeam], revisions: &[Revision]) -> Result<Vec<AcceptedReview>> {
+    let selected: HashSet<_> = revisions.iter().map(|r| &r.team_id).collect();
+    let mut pins = Vec::new();
+    let mut seen = HashSet::new();
+    for team in teams {
+        ensure!(
+            !team.accepted.is_empty(),
+            "团队缺少采纳记录，请用 --accepted 重新预估"
+        );
+        for pin in &team.accepted {
+            let p = &pin.pointer;
+            ensure!(
+                pin.expected_sequence > 0
+                    && p.version > 1
+                    && !p.check_id.trim().is_empty()
+                    && seen.insert((&p.id, &p.check_id))
+                    && team
+                        .memories
+                        .iter()
+                        .any(|note| { note.id == p.id && note.updated_at == p.updated_at }),
+                "采纳记录重复或与关联记忆不符，请用 --accepted 重新预估"
+            );
+        }
+        if selected.contains(&team.team_id) {
+            pins.extend_from_slice(&team.accepted);
+        }
+    }
+    Ok(pins)
 }
 
 fn validate_memories(teams: &[PlannedTeam]) -> Result<()> {
@@ -156,31 +192,49 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 
 impl Args {
     fn request(&self, workspace: &str, bytes: &[u8]) -> Result<Dispatch> {
-        let plan: Plan = decode(bytes)
-            .context("请用 aris team estimate --inbox 或 --memory 加 --json 保存预估文件")?;
+        let plan: Plan = decode(bytes).context(
+            "请用 aris team estimate --accepted、--inbox 或 --memory 加 --json 保存预估文件",
+        )?;
         ensure!(
             plan.workspace == workspace,
             "预估文件属于其他项目，请在原项目运行或重新预估"
         );
-        if plan.inbox {
+        ensure!(
+            !(plan.inbox && plan.accepted)
+                && (plan.accepted || plan.teams.iter().all(|t| t.accepted.is_empty())),
+            "采纳记录与预估类型不一致，请用 --accepted 重新预估"
+        );
+        if plan.inbox || plan.accepted {
             validate_memories(&plan.teams)?;
         }
         let revisions = select(
             &self.team,
             self.all,
-            plan.teams.into_iter().map(|t| Revision {
-                team_id: t.team_id,
-                revision: t.revision,
+            plan.teams.iter().map(|t| Revision {
+                team_id: t.team_id.clone(),
+                revision: t.revision.clone(),
             }),
         )?;
         let concurrency = self.concurrency.into();
         let budget_usd = self.budget_usd;
-        let request = match (plan.inbox, plan.memory_id, plan.latest_updated_at) {
-            (true, None, None) => Dispatch::Inbox(InboxRequest {
-                revisions,
-                concurrency,
-                budget_usd,
-            }),
+        let request = match (
+            plan.inbox || plan.accepted,
+            plan.memory_id,
+            plan.latest_updated_at,
+        ) {
+            (true, None, None) => {
+                let request = InboxRequest {
+                    revisions,
+                    concurrency,
+                    budget_usd,
+                };
+                if plan.accepted {
+                    let pins = selected_reviews(&plan.teams, &request.revisions)?;
+                    Dispatch::Accepted(request, pins)
+                } else {
+                    Dispatch::Inbox(request)
+                }
+            }
             (false, Some(memory_id), Some(latest_updated_at))
                 if !memory_id.trim().is_empty() && !latest_updated_at.trim().is_empty() =>
             {
@@ -193,7 +247,7 @@ impl Args {
                 })
             }
             _ => {
-                anyhow::bail!("需要待审中心或单条记忆的完整预估，请用 --inbox 或 --memory 重新预估")
+                anyhow::bail!("请用 --accepted、--inbox 或 --memory 重新生成完整预估")
             }
         };
         if plan.incomplete {
@@ -281,6 +335,9 @@ pub(crate) async fn run(runtime: Arc<Runtime>, args: Args) -> Result<()> {
     let batch = match request {
         Dispatch::Memory(request) => queue::start(runtime.clone(), request).await?,
         Dispatch::Inbox(request) => queue::start_inbox(runtime.clone(), request).await?,
+        Dispatch::Accepted(request, pins) => {
+            queue::start_accepted(runtime.clone(), request, pins).await?
+        }
     };
     wait(runtime, batch, json).await
 }
@@ -696,6 +753,101 @@ mod tests {
             let mut invalid = quote.clone();
             invalid["teams"][0]["memories"] = notes;
             assert!(request(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn accepted_dispatch_selects_exact_pins_in_plan_order_and_never_falls_back_to_inbox() {
+        let mut quote = plan();
+        quote["accepted"] = json!(true);
+        quote["inbox"] = json!(false);
+        quote["memory_id"] = json!(null);
+        quote["latest_updated_at"] = json!(null);
+        let at = "2026-05-04T02:00:00.000001Z";
+        let pin = |id: &str, check_id: &str| {
+            json!({
+                "pointer":{"id":id,"version":2,"updated_at":at,
+                    "reviewed_at":"2026-05-04T03:00:00Z","check_id":check_id},
+                "expected_sequence":3
+            })
+        };
+        for (i, id) in ["price", "brand", "date"].iter().enumerate() {
+            quote["teams"][i]["memories"] = json!([{"id":id,"updated_at":at}]);
+            quote["teams"][i]["accepted"] = json!([pin(id, "D1")]);
+        }
+        quote["teams"][0]["accepted"] = json!([pin("price", "D1"), pin("price", "D2")]);
+        let request = |flags: &[&str], value: &serde_json::Value| {
+            parse(flags)
+                .unwrap()
+                .request("project", value.to_string().as_bytes())
+        };
+        let subset = &[
+            "--team",
+            "c",
+            "--team",
+            "a",
+            "--concurrency",
+            "3",
+            "--budget-usd",
+            "0.4",
+        ];
+        let Dispatch::Accepted(selected, pins) = request(subset, &quote).unwrap() else {
+            panic!("expected a decision-bound dispatch");
+        };
+        assert_eq!(selected.concurrency, 3);
+        assert_eq!(selected.budget_usd, Some(0.4));
+        assert_eq!(
+            selected
+                .revisions
+                .iter()
+                .map(|t| &*t.team_id)
+                .collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        assert_eq!(
+            json!(pins),
+            json!([pin("price", "D1"), pin("price", "D2"), pin("date", "D1")])
+        );
+        assert!(matches!(request(&["--all"], &quote).unwrap(),
+            Dispatch::Accepted(all, pins) if all.revisions.len() == 3 && pins.len() == 4));
+        for (key, value) in [
+            ("workspace", json!("other")),
+            ("inbox", json!(true)),
+            ("accepted", json!(false)),
+            ("memory_id", json!("price")),
+            ("latest_updated_at", json!(at)),
+        ] {
+            let mut invalid = quote.clone();
+            invalid[key] = value;
+            assert!(request(subset, &invalid).is_err(), "{key}");
+        }
+        let mut downgraded = quote.clone();
+        downgraded.as_object_mut().unwrap().remove("accepted");
+        downgraded["inbox"] = json!(true);
+        assert!(request(subset, &downgraded).is_err());
+        let mut missing = quote.clone();
+        missing["teams"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("accepted");
+        assert!(request(subset, &missing).is_err());
+        let mut zero = pin("price", "D2");
+        zero["expected_sequence"] = json!(0);
+        let mut changed = pin("price", "D1");
+        changed["pointer"]["updated_at"] = json!("2026-05-04T02:00:00.000002Z");
+        let mut comment = pin("price", "D1");
+        comment["note"] = json!("private");
+        for pins in [
+            json!([]),
+            json!([pin("price", "D1"), pin("price", "D1")]),
+            json!([pin("brand", "D2")]),
+            json!([zero]),
+            json!([changed]),
+            json!([comment]),
+        ] {
+            let mut invalid = quote.clone();
+            invalid["teams"][0]["accepted"] = pins;
+            assert!(request(subset, &invalid).is_err());
         }
     }
 

@@ -148,7 +148,7 @@ const CHANGED: &str = "项目记忆或交付记录已变化，稍后重新核对
 const MISSING: &str = "部分会话或交付记录暂时无法读取，稍后重试";
 const EMPTY: &str = "未找到仍需复核的旧版回答或交付";
 
-fn label<'a>(text: &'a str, fallback: &'a str) -> &'a str {
+pub(super) fn label<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     let text = text.trim();
     if text.is_empty()
         || text.chars().any(char::is_control)

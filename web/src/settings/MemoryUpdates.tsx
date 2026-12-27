@@ -126,11 +126,11 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
         </option>)}
       </select>
     </div>
-    <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note} reviewReturn={reviewReturn}
-      onEditing={editingChanged}
-      onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />
     <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags}
       onHistory={onHistory} onFinished={load} reopen={reopen}>
+      <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note} reviewReturn={reviewReturn}
+        onEditing={editingChanged}
+        onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />
       {pending && <p role="status">{pending}</p>}
       {error && <div className="pm-error" role="alert">{error}</div>}
       {data && report && visible && <>

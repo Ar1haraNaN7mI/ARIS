@@ -170,6 +170,20 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
   const decisions = useMemo(() => indexDecisions(versions ?? [],
     !reference && pending !== "history" && !error && !history?.decisions_unavailable ? history?.decisions : undefined),
     [history, versions, reference, error, pending]);
+  // Keyword search includes the entire history. For follow-up, only the
+  // last decision on the actual head counts, even after a text-only rollback.
+  const accepted = useMemo(() => {
+    const byVersion = new Map<Revision, DecisionLog[]>();
+    let count = 0;
+    for (const [row, logs] of decisions) {
+      if ((activeId && row.entry.id !== activeId) || latest.get(row.entry.id) !== row) continue;
+      const open = logs.filter(log => log.events.at(-1)?.status === "accepted");
+      if (open.length) byVersion.set(row, open);
+      count += open.length;
+    }
+    return { byVersion, count };
+  }, [activeId, decisions, latest]);
+  const shownDecisions = filters.accepted ? accepted.byVersion : decisions;
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     // Search the full chain before filtering so an omitted author or
@@ -177,13 +191,14 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
     let rows = scoped;
     if (scoped && term) {
       rows = filterRevisions(scoped, term);
-      if (decisions.size) {
+      if (shownDecisions.size) {
         const matches = new Set(rows);
-        rows = scoped.filter(row => matches.has(row) || decisions.get(row)?.some(log => matchesDecision(log, term)));
+        rows = scoped.filter(row => matches.has(row) || shownDecisions.get(row)?.some(log => matchesDecision(log, term)));
       }
     }
+    if (filters.accepted) rows = rows?.filter(row => shownDecisions.has(row));
     return filters.writer || filters.action ? rows?.filter(row => matchesChange(row, filters)) : rows;
-  }, [scoped, query, filters, decisions]);
+  }, [scoped, query, filters, shownDecisions]);
   function clearFilters() {
     setFilters(allChanges);
     setQuery("");
@@ -415,7 +430,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
     </div>}
-    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || filters.action || filters.writer) && <div className="pm-toolbar mt-filters">
+    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || filters.action || filters.writer || filters.accepted) && <div className="pm-toolbar mt-filters">
       <label>
         <MagnifyingGlassIcon />
         <input className="sc-input" type="search" aria-label="搜索记忆历史"
@@ -430,7 +445,12 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
           {filters[key] && !items.some(item => item.value === filters[key]) && <option value={filters[key]}>原筛选项已移除</option>}
           {items.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
         </select>)}
-      {(query || filters.writer || filters.action) && <button type="button" className="sc-button"
+      {(accepted.count > 0 || filters.accepted) && <button type="button" className="sc-button"
+        aria-pressed={filters.accepted} disabled={busy} title="只看当前版本中处理状态仍为已采纳的建议"
+        onClick={() => { setFilters({ ...filters, accepted: !filters.accepted }); setPurge(""); }}>
+        当前已采纳 · {accepted.count} 条
+      </button>}
+      {(query || filters.writer || filters.action || filters.accepted) && <button type="button" className="sc-button"
         onClick={clearFilters} disabled={busy}>清除筛选</button>}
     </div>}
     {error && <p className="pm-error" role="alert">{error}
@@ -447,7 +467,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
     {!!visible?.length && <ol ref={list} className="mt-list">
       {visible.map(row => {
         const key = revisionKey(row);
-        const logs = decisions.get(row);
+        const logs = shownDecisions.get(row);
         const expanded = open === key;
         const head = latest.get(row.entry.id)!;
         const current = head === row;

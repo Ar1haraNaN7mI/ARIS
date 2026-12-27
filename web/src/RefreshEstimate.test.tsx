@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { RefreshEstimate } from "./RefreshEstimate";
+import type { AcceptedTeam } from "./settings/queuePlan";
 
 vi.mock("./api", async original => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -35,6 +36,99 @@ const props = {
 const memory = { memory_id: "style", latest_updated_at: "2026-12-01T01:00:00.000022Z" };
 const toggle = () => fireEvent.click(screen.getByRole("button", { name: "预估用量与费用" }));
 const bill = "用 KEI Key 核对上次用量";
+
+const stamp = { id: "style", updated_at: memory.latest_updated_at };
+const reviewed = { ...stamp, version: 3, reviewed_at: "2026-12-01T02:00:00.000001Z", check_id: "D1" };
+const d1 = { pointer: reviewed, expected_sequence: 1 };
+const d2 = { pointer: { ...reviewed, check_id: "D2" }, expected_sequence: 4 };
+const other = { pointer: { ...reviewed, id: "billing" }, expected_sequence: 3 };
+const qa = { ...team, memories: [stamp] };
+const qb = { ...team, team_id: "b", revision: "rev-b", name: "财务", memories: [{ ...stamp, id: "billing" }] };
+const inbox = { ...report, inbox: true, teams: [qa, qb] };
+const revisions = inbox.teams.map(({ team_id, revision }) => ({ team_id, revision }));
+const acceptedA = { team_id: "a", requests: [d1, d2] };
+const acceptedB = { team_id: "b", requests: [other] };
+const acceptedView = (accepted: AcceptedTeam[]) => <RefreshEstimate {...props} teams={inbox.teams}
+  target={{ inbox: true, revisions, accepted }} />;
+const quote = () => fireEvent.click(screen.getByRole("button", { name: "预估所选团队用量与费用" }));
+
+it("identifies same-name roles even when they share a model", async () => {
+  const twin = { ...proof, name: editor.name, model: editor.model };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...report, teams: [{ ...team, lanes: [editor, twin] }] });
+  render(<RefreshEstimate {...props} />);
+  toggle();
+  expect((await screen.findByText("编辑 · edit · new-model")).title).toBe("edit");
+  expect(screen.getByText("编辑 · proof · new-model").title).toBe("proof");
+});
+
+it("quotes every accepted team by ID, keeps opt-outs across reprice and billing, and dispatches only selected pointers once", async () => {
+  const extra = { ...d1, note: "私密操作记录", pointer: { ...d1.pointer, query: "本地搜索内容", role: "出版" } };
+  const queue = {
+    id: "selected", workspace: report.workspace, inbox: true, memory_id: "", latest_updated_at: "",
+    status: "completed", created_at: report.generated_at, updated_at: report.generated_at, concurrency: 2,
+    high_usd: null, budget_usd: null, items: [{ ...revisions[0], name: qa.name, roles: 2, memories: qa.memories,
+      status: "completed", high_usd: null, message: "" }],
+  };
+  vi.mocked(rpc).mockResolvedValueOnce(inbox).mockResolvedValueOnce(inbox)
+    .mockResolvedValueOnce({ ...inbox, with_billing: true }).mockResolvedValueOnce({ queue });
+  render(acceptedView([acceptedB, { ...acceptedA, requests: [extra, d2] }]));
+  quote();
+  const cost = { revisions, accepted: [d1, d2, other], with_billing: false };
+  fireEvent.click(await screen.findByRole("checkbox", { name: "选择团队 · 财务" }));
+  expect(rpc).toHaveBeenLastCalledWith("local", "teams/estimateInbox", cost, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", { name: "重新估算" }));
+  await screen.findByText("本次派发名单 · 出版");
+  expect(rpc).toHaveBeenLastCalledWith("local", "teams/estimateInbox", cost, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", { name: bill }));
+  await screen.findAllByText(/上次用量折算/);
+  expect(rpc).toHaveBeenLastCalledWith("local", "teams/estimateInbox", { ...cost, with_billing: true }, expect.any(AbortSignal));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "选择团队 · 财务" }).checked).toBe(false);
+  const start = screen.getByRole("button", { name: "开始更新所选 1 个团队" });
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await screen.findByText(/全部完成 · 已处理 1\/1/);
+  expect(rpc).toHaveBeenCalledTimes(4);
+  expect(rpc).toHaveBeenLastCalledWith("local", "teams/startInboxQueue", {
+    revisions: [revisions[0]], concurrency: 2, budget_usd: null, accepted: [d1, d2],
+  }, expect.any(AbortSignal));
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+});
+
+it.each([
+  { groups: [] }, { groups: [acceptedA] }, { groups: [acceptedA, acceptedA] },
+  { groups: [acceptedA, { ...acceptedB, team_id: "wrong" }] },
+  ...[
+    [], [d1], [other, other], [{ ...other, expected_sequence: 0 }], [{ ...other, expected_sequence: 1.5 }],
+    [{ ...other, pointer: { ...other.pointer, check_id: "A1" } }],
+    [{ ...other, pointer: { ...other.pointer, updated_at: "invalid" } }],
+    [{ ...other, pointer: { ...reviewed, version: 4, check_id: "D3" } }],
+  ].map(requests => ({ groups: [acceptedA, { ...acceptedB, requests }] })),
+])("rejects missing, duplicate, mismatched or invalid accepted requests before quoting %#", async ({ groups }) => {
+  render(acceptedView(groups));
+  quote();
+  expect((await screen.findByRole("alert")).textContent).toContain("采纳记录与所选团队不一致");
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it("rechecks each quoted team's exact memory stamps even when its revision still matches", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...inbox, teams: [qa, { ...qb, memories: qa.memories }] });
+  render(acceptedView([acceptedA, acceptedB]));
+  quote();
+  expect((await screen.findByRole("alert")).textContent).toContain("估算与当前交付不一致");
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+});
+
+it("retires an in-flight accepted quote when the sequence changes without a team revision change", async () => {
+  let finish!: (result: unknown) => void;
+  vi.mocked(rpc).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(acceptedView([acceptedA, acceptedB]));
+  quote();
+  view.rerender(acceptedView([acceptedA, { ...acceptedB, requests: [{ ...other, expected_sequence: 4 }] }]));
+  expect(vi.mocked(rpc).mock.calls[0][3]?.aborted).toBe(true);
+  await act(async () => finish(inbox));
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
 
 it("identifies the ordered backup path included in a role's public upper price", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({

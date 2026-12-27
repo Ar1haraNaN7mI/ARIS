@@ -1,5 +1,6 @@
 use super::*;
 mod decisions;
+mod plan;
 use serde_json::json;
 pub(super) fn search(entry: &Entry) -> MemoryTrace {
     let mut trace = MemoryTrace::default();
@@ -441,12 +442,12 @@ fn explicit_local_transport_rejection_releases_the_reservation_for_a_later_check
     assert!(worker::prepare_next(rt).unwrap().is_some());
 }
 
-pub(super) fn enable_checks(rt: &Runtime, id: &str) {
+pub(crate) fn enable_checks(rt: &Runtime, id: &str) {
     model::tests::configure(rt);
     configure(rt, selection(rt, &[id])).unwrap();
 }
 
-pub(super) fn settle_checks(rt: &Runtime, head: &Entry, ids: &[&str]) -> Vec<CheckRequest> {
+pub(crate) fn settle_checks(rt: &Runtime, head: &Entry, ids: &[&str]) -> Vec<CheckRequest> {
     let job = worker::plan(rt).unwrap().unwrap();
     let updates = crate::synthesis::impact::memory_updates(rt).unwrap();
     let version = updates

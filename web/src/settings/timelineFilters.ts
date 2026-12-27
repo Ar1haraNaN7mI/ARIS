@@ -1,7 +1,7 @@
 import { proposalSources, type Actor, type Revision } from "./memoryOrigins";
 
-export type HistoryFilters = { writer: string; action: string };
-export const allChanges: HistoryFilters = { writer: "", action: "" };
+export type HistoryFilters = { writer: string; action: string; accepted: boolean };
+export const allChanges: HistoryFilters = { writer: "", action: "", accepted: false };
 
 const labels = {
   created: "创建", edited: "修改", confirmed: "用户确认", rollback: "回滚",

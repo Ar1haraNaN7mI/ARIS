@@ -1,5 +1,5 @@
 import { useContext, useRef, useState, type ReactNode } from "react";
-import { canResume, QueueContext, sourceTeams, teamNames, upperPrice, type MemoryStamp,
+import { acceptedForTeams, canResume, changedAcceptance, QueueContext, sourceTeams, teamNames, upperPrice, type AcceptedTeam, type MemoryStamp,
   type ResumeItem, type ResumePlan, type SourceOrder } from "./queuePlan";
 import { labelTeams } from "./teamLabels";
 
@@ -14,6 +14,7 @@ export function useQueueFields(selected: { team_id: string }[], concurrency = 2)
 
 type Props<T extends Plan> = {
   memory_id: string; latest_updated_at: string; teams: T[]; pending: boolean; inbox?: boolean;
+  accepted?: AcceptedTeam[];
   batch?: ReturnType<typeof useQueueFields>;
   resume?: Pick<ResumePlan, "id" | "concurrency">;
   previous?: Map<string, SourceOrder>;
@@ -39,7 +40,7 @@ function sourceNote(team: Plan, roster: Map<string, Plan>, ids: string[], previo
     omitted.length && "来源团队未选 · " + teamNames(omitted)].filter(Boolean).join("。");
 }
 
-export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams: rows, pending, children, resume, inbox, batch, previous }: Props<T>) {
+export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams: rows, pending, children, resume, inbox, batch, previous, accepted }: Props<T>) {
   const queue = useContext(QueueContext)!;
   const teams = labelTeams(rows, queue.tags);
   const roster = new Map(teams.map(team => [team.team_id, team]));
@@ -58,7 +59,8 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
     return sum == null || price == null ? null : sum + price;
   }, 0);
   const budget = amount.trim() === "" ? null : Number(amount.trim());
-  const problem = budget == null ? "" :
+  const groups = accepted === undefined ? undefined : acceptedForTeams(rows, accepted);
+  const problem = accepted !== undefined && (!groups || !inbox || resume) ? changedAcceptance : budget == null ? "" :
     !/^\d*\.?\d+$/.test(amount.trim()) || !Number.isFinite(budget) || budget <= 0 ? "请输入大于 0 的美元金额，或留空。" :
     high == null ? "所选团队有角色未完整计价，请取消勾选相关团队或留空上限。" :
     high - budget > Number.EPSILON * high * 8 ? "预估上界超过上限，请调整选择、上限或重新估算。" : "";
@@ -71,6 +73,7 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
       if (await queue.start({
         memory_id, latest_updated_at, concurrency, budget_usd: budget,
         ...(resume && { resume_id: resume.id }), ...(inbox && { inbox: true }),
+        ...(groups && { accepted: groups.filter(group => ids.includes(group.team_id)) }),
         revisions: selected.map(({ team_id, revision, memories }) => ({
           team_id, revision: revision!, ...(inbox && { memories }),
         })),
@@ -82,6 +85,7 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
     <div className="re-note">{resume ? teams.some(selectable)
       ? "勾选要续办的团队。新预算只针对本次勾选的剩余工作，留空表示不设上限。"
       : "目前没有可续办的团队，请查看各团队的状态。"
+      : accepted ? "估算和用量核对覆盖整批团队。确认后只派发勾选的团队，按每队完整的待更新计划执行。"
       : inbox ? "展开查看角色和费用，确认后只派发勾选的团队。同一批次重新估算会保留勾选、并发数和费用上限。"
       : "勾选要更新的团队，展开可查看每个角色的模型与费用。"}</div>
     <div className={resume ? "rq-list" : undefined}>

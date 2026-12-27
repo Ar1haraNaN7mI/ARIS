@@ -307,12 +307,51 @@ async fn start_selected(
     launch(rt, ledger, lease, queue).await
 }
 
+/// Review requests are preconditions on the user's initial selection, not
+/// additional model instructions. Keep them out of persisted queue data.
+pub async fn start_accepted(
+    rt: Arc<Runtime>,
+    request: InboxRequest,
+    accepted: Vec<crate::memory_sync::AcceptedReview>,
+) -> Result<Queue> {
+    validate_request(&request.revisions, request.concurrency, request.budget_usd)?;
+    let ledger = Ledger::new(&rt);
+    let owner = ledger.clone();
+    let lease = spawn_blocking(move || owner.acquire()).await??;
+    let report = crate::memory_sync::estimate_accepted(
+        rt.clone(),
+        accepted.clone(),
+        request.revisions,
+        false,
+    )
+    .await?;
+    let queue = Queue::from_report(report, request.concurrency, request.budget_usd)?;
+    commit_queue(rt, ledger, lease, queue, Some(accepted)).await
+}
+
 async fn launch(rt: Arc<Runtime>, ledger: Ledger, lease: File, queue: Queue) -> Result<Queue> {
+    commit_queue(rt, ledger, lease, queue, None).await
+}
+
+async fn commit_queue(
+    rt: Arc<Runtime>,
+    ledger: Ledger,
+    lease: File,
+    queue: Queue,
+    accepted: Option<Vec<crate::memory_sync::AcceptedReview>>,
+) -> Result<Queue> {
     // Keep the initial commit and task launch together even if the caller's
     // connection closes while the commit is in the blocking pool.
     spawn_blocking(move || {
         let mut driver = Driver::new(rt, ledger, lease, queue)?;
-        driver.ledger.transaction()?.begin(&mut driver.queue)?;
+        {
+            let tx = driver.ledger.transaction()?;
+            let _guard = accepted
+                .as_deref()
+                .map(|items| crate::memory_sync::lock_accepted(&driver.rt, items))
+                .transpose()?;
+            tx.begin(&mut driver.queue)?;
+        }
         let result = driver.queue.clone();
         tokio::spawn(async move {
             if let Err(err) = driver.run().await {

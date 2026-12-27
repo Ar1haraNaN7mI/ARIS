@@ -127,6 +127,39 @@ it("searches decisions on their own revision and combines results with the actua
   expect(rpc).toHaveBeenCalledTimes(1);
 });
 
+it("filters on the latest decision of current heads without inheriting acceptances on rollback", async () => {
+  const head = { ...edited, entry: { ...edited.entry, id: "revenue", title: "月报口径" } };
+  const active = { ...decision, id: "revenue" };
+  const closed = { ...active, check: { ...active.check, id: "D2", files: ["complete.md"] },
+    events: [...decision.events, { ...decision.events[1], sequence: 3, status: "completed", note: "完结备注" }] };
+  const response = { workspace, versions: [sameText, head, edited, created], decisions: [active, closed, decision] };
+  vi.mocked(rpc).mockResolvedValueOnce(response).mockResolvedValueOnce({ ...response, decisions: [closed, decision] });
+  render(<MemoryTimeline workspace={workspace} token="current" onUpdate={vi.fn()} onBack={vi.fn()} />);
+  const filter = await screen.findByRole("button", { name: "当前已采纳 · 1 条" });
+  fireEvent.click(filter);
+  expect(filter.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByText("月报口径").closest("button")?.textContent).toContain("复核记录 2 条");
+  const search = screen.getByLabelText("搜索记忆历史");
+  fireEvent.change(search, { target: { value: "完结备注" } });
+  expect(screen.getByText("没有匹配的版本")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "poster.svg" } });
+  fireEvent.click(screen.getByText("月报口径"));
+  expect(screen.getByText(/交付 D1 · 秋季活动/)).toBeTruthy();
+  expect(screen.queryByText(/交付 D2 · 秋季活动/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "只看这条记忆的版本" }));
+  expect(screen.getByText("完结备注")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回项目时间线" }));
+  expect(screen.getByDisplayValue("poster.svg")).toBeTruthy();
+  expect(screen.queryByText("完结备注")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "刷新时间线" }));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "当前已采纳 · 0 条" }).disabled).toBe(false));
+  expect(screen.getByText("没有匹配的版本")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("omits decision notes from answer references even if an older host returns them", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created], decisions: [decision] });
   render(<MemoryTimeline token="current" workspace={workspace} id={edited.entry.id} onBack={vi.fn()}

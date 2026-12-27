@@ -9,6 +9,20 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 
 static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+// Missing means a normal inbox batch. An explicitly malformed selection
+// (including null) must not silently fall back to an unguarded dispatch.
+fn inbox_selection<T: serde::de::DeserializeOwned>(
+    params: &Value,
+) -> Result<(T, Option<Vec<aris_core::memory_sync::AcceptedReview>>)> {
+    let mut params = params.clone();
+    let accepted = params
+        .as_object_mut()
+        .and_then(|p| p.remove("accepted"))
+        .map(serde_json::from_value)
+        .transpose()?;
+    Ok((serde_json::from_value(params)?, accepted))
+}
+
 // CLI invocations and the app can run in separate processes. Lock a stable
 // sidecar because publication replaces kei.json. Never hold this over HTTP.
 pub(crate) struct KeiWrite {
@@ -120,18 +134,34 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 revisions: Vec<estimate::Revision>,
                 with_billing: bool,
             }
-            let Selection {
-                revisions,
-                with_billing,
-            } = serde_json::from_value(params.clone()).context("请先核对待审中心的团队和版本")?;
-            serde_json::to_value(
-                estimate::run(runtime, Target::Inbox { revisions }, with_billing).await?,
-            )?
+            let (
+                Selection {
+                    revisions,
+                    with_billing,
+                },
+                accepted,
+            ) = inbox_selection(params).context("请先核对待审中心的团队和版本")?;
+            let quote = match accepted {
+                Some(items) => {
+                    aris_core::memory_sync::estimate_accepted(
+                        runtime,
+                        items,
+                        revisions,
+                        with_billing,
+                    )
+                    .await?
+                }
+                None => estimate::run(runtime, Target::Inbox { revisions }, with_billing).await?,
+            };
+            serde_json::to_value(quote)?
         }
         "teams/startInboxQueue" => {
-            let request =
-                serde_json::from_value(params.clone()).context("请先预估并确认所选团队")?;
-            let queue = aris_core::synthesis::impact::queue::start_inbox(runtime, request).await?;
+            use aris_core::synthesis::impact::queue;
+            let (request, accepted) = inbox_selection(params).context("请先预估并确认所选团队")?;
+            let queue = match accepted {
+                Some(items) => queue::start_accepted(runtime, request, items).await?,
+                None => queue::start_inbox(runtime, request).await?,
+            };
             json!({"queue":queue})
         }
         "teams/estimateRefresh" => {

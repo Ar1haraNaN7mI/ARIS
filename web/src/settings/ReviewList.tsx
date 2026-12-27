@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { ArrowLeftIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
 import type { SyncState } from "./MemorySync";
 import { MemoryReview, type ReviewControls } from "./MemoryReview";
@@ -6,6 +6,9 @@ import { decisionLogs } from "./ReviewDecisionCard";
 import { decisionKey, decisionLabels, isClosedDecision, type DecisionFilter,
   type DecisionLog, type DecisionStatus } from "./reviewDecision";
 import { duplicateTags } from "./teamLabels";
+import { QueueContext } from "./queuePlan";
+import { ReviewPreparation } from "./ReviewPreparation";
+import type { SelectedCheck } from "./reviewPlan";
 
 const filters = { open: "待跟进", all: "全部建议", pending: "未处理", ...decisionLabels };
 type Filter = DecisionFilter["state"];
@@ -29,7 +32,12 @@ export function reviewList(notes: SyncState["notes"]) {
       if (!isClosedDecision(status)) counts.open++;
       const text = [check.id, check.conversation, check.role, check.agent_id, check.reason,
         check.action, ...check.files, ...(log?.events.map(event => event.note) ?? [])].join(" ").toLocaleLowerCase();
-      return { key: decisionKey(note, result.at, check.id), id: check.id, status, text };
+      const accepted: SelectedCheck | undefined = log && status === "accepted" ? {
+        title: note.title, check,
+        request: { pointer: { id: note.id, version: note.version, updated_at: note.updated_at,
+          reviewed_at: result.at, check_id: check.id }, expected_sequence: log.events.length },
+      } : undefined;
+      return { key: decisionKey(note, result.at, check.id), id: check.id, status, text, accepted };
     });
     return [{ note, result, title, items, common }];
   });
@@ -46,12 +54,14 @@ type Props = {
 };
 
 export function ReviewList({ list, controls, filter, change }: Props) {
+  const queue = useContext(QueueContext);
   const { groups, counts, invalid } = list;
   const disabled = controls.disabled || !!controls.editing;
   const [notice, setNotice] = useState("");
   const words = filter.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   function update(next: DecisionFilter) { setNotice(""); change(next); }
   let total = 0;
+  const selected: SelectedCheck[] = [];
   const visible = groups.flatMap(group => {
     // A refresh during conflict resolution may change a card's status.
     // Keep the unsaved editor mounted until the user saves or cancels.
@@ -61,6 +71,7 @@ export function ReviewList({ list, controls, filter, change }: Props) {
         (matches(item.status, filter.state) && words.every(word => group.common.includes(word) || item.text.includes(word))))
       .map(item => item.id));
     total += show.size;
+    for (const item of group.items) if (item.accepted && show.has(item.id)) selected.push(item.accepted);
     return show.size ? [{ ...group, show }] : [];
   });
   const saved = (log: DecisionLog) => {
@@ -95,6 +106,9 @@ export function ReviewList({ list, controls, filter, change }: Props) {
     </div>}
     {notice && !controls.editing && <div role="status">{notice}</div>}
     {!!invalid && <p className="msync-warn">有 {invalid} 条记忆的记录无法核对，请刷新复核状态。</p>}
+    {selected.length > 0 && !controls.editing && <ReviewPreparation
+      key={JSON.stringify([queue?.epoch, filter, selected.map(item => item.request)])}
+      controls={controls} selected={selected} titles={new Map(visible.map(g => [g.note.id, g.title]))} />}
     {!total && !filter.focus && <p>{filter.state === "open" && !words.length ? "当前没有待跟进的建议。" : "没有匹配的建议。"}
       <button className="mu-link" type="button" disabled={disabled} onClick={() => update({ state: "all", query: "" })}>
         查看全部建议</button></p>}

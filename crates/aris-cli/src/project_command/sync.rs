@@ -3,8 +3,8 @@
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     memory_sync::{
-        self, DecisionLog, DecisionRequest, DecisionStatus, DecisionVia, Selection, Snapshot,
-        Status,
+        self, DecisionLog, DecisionRequest, DecisionStatus, DecisionVia, ReviewPlan, Selection,
+        Snapshot, Status,
     },
     Runtime,
 };
@@ -13,13 +13,14 @@ use std::{collections::HashSet, io::Write};
 #[derive(clap::Args, Clone, Debug)]
 #[command(
     group = clap::ArgGroup::new("policy").args(["watch", "unwatch", "pause", "resume", "profile", "budget_usd", "off"])
-        .multiple(true).conflicts_with_all(["check", "decisions", "decide", "expected_sequence", "comment"]),
+        .multiple(true).conflicts_with_all(["check", "decisions", "decide", "expected_sequence", "comment", "plan"]),
     after_help = "省略修改选项时，仅查看本地设置、记忆 ID、KEI 档案和最近复核结果。
 首次开启  aris memory sync --watch <NOTE_ID> --profile <PROFILE_ID> --budget-usd 0.20
 增减记忆  aris memory sync --watch <NOTE_ID> --unwatch <OTHER_ID>
 查看影响  aris memory updates --pending
 核对来源  aris memory sync --check <NOTE_ID> 4 A1
 记录采纳  aris memory sync --check <NOTE_ID> 4 A1 --decide accepted --expected-sequence 0 --comment 已核对
+查看计划  aris memory sync --plan
 查看记录  aris memory sync --decisions <NOTE_ID>
 
 每条建议有独立的处理序号。首次处理用 0，后续请用 aris memory sync 显示的最新序号。处理只写入本地记录，记忆正文、文件和任务保持原样。
@@ -63,6 +64,9 @@ pub(crate) struct Options {
     /// 查看该记忆历次复核建议的处理记录
     #[arg(long, value_name = "NOTE_ID", conflicts_with_all = ["check", "decide", "expected_sequence", "comment"])]
     decisions: Option<String>,
+    /// 在本机核对已采纳建议，列出原回答和团队完整更新范围。只读，不派工
+    #[arg(long, conflicts_with_all = ["check", "decisions", "decide", "expected_sequence", "comment"])]
+    plan: bool,
     /// 输出所选结果的 JSON
     #[arg(long)]
     json: bool,
@@ -70,6 +74,9 @@ pub(crate) struct Options {
 
 impl Options {
     pub(super) fn run(self, runtime: &Runtime, out: impl Write) -> Result<()> {
+        if self.plan {
+            return write_plan(out, &memory_sync::accepted_plan(runtime)?, self.json);
+        }
         if let Some(id) = self.decisions.as_deref() {
             ensure!(!id.trim().is_empty(), "请提供完整的记忆 ID");
             let history = memory_sync::decision_history(runtime, Some(id))?;
@@ -230,6 +237,91 @@ fn decision_label(status: DecisionStatus) -> &'static str {
         DecisionStatus::Completed => "已完成",
         DecisionStatus::Reopened => "重新打开",
     }
+}
+
+fn write_plan(mut out: impl Write, plan: &ReviewPlan, json: bool) -> Result<()> {
+    if json {
+        serde_json::to_writer(&mut out, plan)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "已采纳建议 · {} 条 · {} · {}",
+        plan.items.len(),
+        plan.workspace,
+        plan.generated_at
+    )?;
+    if plan.incomplete {
+        writeln!(out, "部分记录未能核对，计划可能不完整。请刷新更新中心。")?;
+    } else if plan.items.is_empty() {
+        writeln!(out, "当前版本暂无已采纳的建议。")?;
+    }
+    // Role names and D1/A1 labels are only local to one team or review.
+    let mut direct = HashSet::new();
+    for item in &plan.items {
+        let p = &item.request.pointer;
+        let check = &item.check;
+        let kind = if check.kind == "answer" {
+            "回答"
+        } else {
+            "交付"
+        };
+        writeln!(
+            out,
+            "\n{} ({}) · v{} · {kind} {} · 处理序号 {}",
+            item.title, p.id, p.version, p.check_id, item.request.expected_sequence
+        )?;
+        writeln!(out, "  {} · {}", check.conversation, check.role)?;
+        writeln!(out, "  依据  {}\n  建议  {}", check.reason, check.action)?;
+        if let Some(reason) = &item.unavailable {
+            writeln!(out, "  暂不可用 · {reason}")?;
+        } else if check.kind == "answer" {
+            writeln!(
+                out,
+                "  核对原回答  aris memory sync --check {} {} {}",
+                p.id, p.version, p.check_id
+            )?;
+        } else if let (Some(team), Some(agent)) = (&item.team_id, &check.agent_id) {
+            direct.insert((team, agent));
+            writeln!(out, "  团队 {team} · 角色 {agent}")?;
+        }
+    }
+    if plan.teams.is_empty() {
+        return Ok(());
+    }
+    let roles: usize = plan.teams.iter().map(|team| team.roles.len()).sum();
+    writeln!(
+        out,
+        "\n完整更新范围 · {} 个团队 · {roles} 个角色",
+        plan.teams.len()
+    )?;
+    for team in &plan.teams {
+        writeln!(out, "  {} ({})", team.name, team.team_id)?;
+        for role in &team.roles {
+            let scope = if direct.contains(&(&team.team_id, &role.agent_id)) {
+                "建议涉及"
+            } else {
+                "额外角色"
+            };
+            writeln!(
+                out,
+                "    {scope} · {} ({}) · 会话 {}",
+                role.name, role.agent_id, role.session_id
+            )?;
+            if !role.files.is_empty() {
+                writeln!(out, "      文件  {}", role.files.join("、"))?;
+            }
+        }
+    }
+    if !plan.incomplete {
+        write!(out, "核对采纳状态并估算  aris team estimate --accepted")?;
+        for team in &plan.teams {
+            write!(out, " --team {}", team.team_id)?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 fn write_decisions(
@@ -663,6 +755,9 @@ mod tests {
     #[test]
     fn decision_flags_require_an_explicit_check_sequence_and_single_action() {
         let check = &["--check", "a", "v4", "A1"][..];
+        let plan = &["--plan"][..];
+        assert!(parse(&["--plan", "--json"]).unwrap().plan);
+        assert!(parse(&[plan, check].concat()).is_err());
         for (word, status) in [
             ("accepted", DecisionStatus::Accepted),
             ("deferred", DecisionStatus::Deferred),
@@ -684,6 +779,7 @@ mod tests {
             ]
             .concat();
             let opts = parse(&input).unwrap();
+            assert!(parse(&[plan, &input].concat()).is_err());
             assert_eq!(opts.decide, Some(status));
             assert_eq!(opts.expected_sequence, Some(0));
             assert_eq!(opts.comment.as_deref(), Some("已与团队核对"));
@@ -691,6 +787,7 @@ mod tests {
         }
         let decide = &["--decide", "accepted", "--expected-sequence", "1"][..];
         let history = &["--decisions", "a"][..];
+        assert!(parse(&[plan, history].concat()).is_err());
         assert!(parse(decide).is_err());
         assert!(parse(&[history, check].concat()).is_err());
         assert!(parse(&[history, decide].concat()).is_err());
@@ -720,12 +817,110 @@ mod tests {
             &["--budget-usd", "0.2"],
             &["--off"],
         ] {
+            assert!(parse(&[plan, policy].concat()).is_err(), "{policy:?}");
             assert!(parse(&[history, policy].concat()).is_err(), "{policy:?}");
             assert!(
                 parse(&[check, decide, policy].concat()).is_err(),
                 "{policy:?}"
             );
         }
+    }
+
+    #[test]
+    fn plan_uses_team_and_role_ids_for_duplicate_labels_and_shows_the_full_scope() {
+        use memory_sync::{
+            AcceptedReview, CheckRequest, ReviewCheck, ReviewRole, ReviewStep, ReviewTeam,
+        };
+        let step = |note: &str, team: Option<&str>, role: &str| {
+            let id = if team.is_some() { "D1" } else { "A1" };
+            ReviewStep {
+                request: AcceptedReview {
+                    pointer: CheckRequest {
+                        id: note.into(),
+                        version: 2,
+                        updated_at: Utc::now(),
+                        reviewed_at: Utc::now(),
+                        check_id: id.into(),
+                    },
+                    expected_sequence: 3,
+                },
+                title: "日期".into(),
+                check: ReviewCheck {
+                    id: id.into(),
+                    kind: if team.is_some() { "delivery" } else { "answer" }.into(),
+                    role: "主编".into(),
+                    conversation: "月报".into(),
+                    relation: if team.is_some() { "direct" } else { "cited" }.into(),
+                    agent_id: Some(role.into()),
+                    versions: vec![1],
+                    files: vec![],
+                    reason: "旧稿仍按签约日".into(),
+                    action: "核对统计日期".into(),
+                },
+                team_id: team.map(str::to_owned),
+                unavailable: None,
+            }
+        };
+        let team = |id: &str| ReviewTeam {
+            name: "月报".into(),
+            team_id: id.into(),
+            revision: "a".repeat(64),
+            roles: ["a", "b"]
+                .into_iter()
+                .map(|agent| ReviewRole {
+                    agent_id: agent.into(),
+                    session_id: format!("{id}-{agent}"),
+                    name: "主编".into(),
+                    files: vec![format!("{id}-{agent}.md")],
+                })
+                .collect(),
+        };
+        let mut stale = step("archived", None, "a");
+        stale.unavailable = Some("会话已归档".into());
+        let mut plan = ReviewPlan {
+            workspace: "/project".into(),
+            generated_at: Utc::now().to_rfc3339(),
+            incomplete: false,
+            items: vec![
+                step("east", Some("one"), "a"),
+                step("west", Some("two"), "b"),
+                step("north", Some("one"), "a"),
+                step("answer", None, "a"),
+                stale,
+            ],
+            teams: vec![team("one"), team("two")],
+        };
+        let render = |plan: &ReviewPlan| {
+            let mut out = Vec::new();
+            write_plan(&mut out, plan, false).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = render(&plan);
+        for token in [
+            "已采纳建议 · 5 条",
+            "日期 (east) · v2 · 交付 D1 · 处理序号 3",
+            "暂不可用 · 会话已归档",
+            "aris memory sync --check answer 2 A1",
+            "完整更新范围 · 2 个团队 · 4 个角色",
+            "建议涉及 · 主编 (a) · 会话 one-a",
+            "额外角色 · 主编 (a) · 会话 two-a",
+            "文件  two-a.md",
+            "aris team estimate --accepted --team one --team two",
+        ] {
+            assert!(text.contains(token), "{token}");
+        }
+        assert_eq!(text.matches("建议涉及").count(), 2);
+        assert!(!text.contains("--check archived"));
+        let mut out = Vec::new();
+        write_plan(&mut out, &plan, true).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
+            serde_json::to_value(&plan).unwrap()
+        );
+        plan.incomplete = true;
+        let text = render(&plan);
+        assert!(text.contains("计划可能不完整"));
+        assert!(!text.contains("aris team estimate"));
     }
 
     #[test]
@@ -921,6 +1116,17 @@ mod tests {
         assert_eq!(log["events"][0]["sequence"], 1);
         assert_eq!(log["events"][0]["note"], "已核实");
         assert!(run(&[]).unwrap().contains("已采纳 · 处理序号 1"));
+        let path = home.join("memory-rechecks.json");
+        let saved = std::fs::read(&path).unwrap();
+        let report = run(&["--plan", "--json"]).unwrap();
+        assert!(!report.contains("已核实"));
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["items"][0]["request"]["expected_sequence"], 1);
+        assert_eq!(report["items"][0]["request"]["pointer"]["id"], id);
+        assert!(report["items"][0]["unavailable"].is_string());
+        assert_eq!(report["teams"], json!([]));
+        assert!(run(&["--plan"]).unwrap().contains("暂不可用"));
+        assert_eq!(std::fs::read(path).unwrap(), saved);
         let complete = |sequence| {
             run(&[
                 check,
@@ -930,6 +1136,7 @@ mod tests {
         };
         assert!(complete("0").is_err());
         let reply = complete("1").unwrap();
+        assert!(run(&["--plan"]).unwrap().contains("暂无已采纳"));
         assert!(
             reply.contains("处理序号 2") && reply.contains("已完成") && reply.contains("命令行")
         );
@@ -968,6 +1175,15 @@ mod tests {
         config.paths.outer_home = root.path().join("profile").display().to_string();
         let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
         let before = memory_sync::snapshot(&rt).unwrap();
+        let mut out = Vec::new();
+        parse(&["--plan", "--json"])
+            .unwrap()
+            .run(&rt, &mut out)
+            .unwrap();
+        let empty: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(empty["workspace"], before.workspace);
+        assert_eq!(empty["items"], serde_json::json!([]));
+        assert_eq!(empty["teams"], serde_json::json!([]));
         for flags in [&[][..], &["--json"]] {
             let options = parse(flags).unwrap();
             assert!(options.selection(&before).unwrap().is_none());

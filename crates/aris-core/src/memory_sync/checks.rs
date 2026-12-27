@@ -34,7 +34,7 @@ pub struct ReviewCheck {
     pub action: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRequest {
     pub id: String,
@@ -61,6 +61,20 @@ pub struct ResolvedCheck {
 fn fingerprint(source: &Source, check: &ReviewCheck) -> Option<String> {
     let data = serde_json::to_vec(&("aris-review-check-v1", source, check)).ok()?;
     Some(format!("{:x}", Sha256::digest(data)))
+}
+
+pub(super) fn matching_source<'a>(
+    sources: &'a BTreeMap<String, Source>,
+    check: &ReviewCheck,
+    digest: &str,
+) -> Option<&'a Source> {
+    let mut matches = sources.values().filter(|s| {
+        s.kind() == check.kind
+            && s.agent_id() == check.agent_id.as_deref()
+            && fingerprint(s, check).as_deref() == Some(digest)
+    });
+    let source = matches.next()?;
+    matches.next().is_none().then_some(source)
 }
 
 pub(super) fn bind(
@@ -105,6 +119,19 @@ pub(super) fn selected_locked<'a>(
     state: &'a State,
     req: &CheckRequest,
 ) -> Result<(&'a super::Review, &'a ReviewCheck, &'a str)> {
+    ensure!(
+        memory.delivery_head(&req.id)? == (req.version, req.updated_at, false),
+        CHANGED
+    );
+    saved_check(state, req)
+}
+
+/// The caller has verified the live head under notes.lock. A batch can
+/// validate all heads against the same catalog before joining the receipts.
+pub(super) fn saved_check<'a>(
+    state: &'a State,
+    req: &CheckRequest,
+) -> Result<(&'a super::Review, &'a ReviewCheck, &'a str)> {
     let record = state
         .watched
         .get(&req.id)
@@ -120,10 +147,6 @@ pub(super) fn selected_locked<'a>(
     let check = checks.next().context(CHANGED)?;
     ensure!(checks.next().is_none(), CHANGED);
     let digest = record.bindings.get(&req.check_id).context(CHANGED)?;
-    ensure!(
-        memory.delivery_head(&req.id)? == (req.version, req.updated_at, false),
-        CHANGED
-    );
     Ok((result, check, digest))
 }
 
@@ -139,12 +162,7 @@ pub fn resolve_check(rt: &Runtime, request: CheckRequest) -> Result<ResolvedChec
         Evidence::Deferred(why) => anyhow::bail!("{why}"),
         Evidence::Skipped(_) => anyhow::bail!(STALE),
     };
-    let mut matching = packet
-        .sources
-        .values()
-        .filter(|s| fingerprint(s, check).as_ref() == Some(digest));
-    let source = matching.next().context(STALE)?;
-    ensure!(matching.next().is_none(), STALE);
+    let source = matching_source(&packet.sources, check, digest).context(STALE)?;
     let answer = source.answer(&updates, &request.id).cloned();
     let delivery = if let Some(team) = source.delivery(&updates) {
         let id = team.team_id.clone();

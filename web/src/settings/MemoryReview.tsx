@@ -1,13 +1,12 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { ArrowTopRightIcon, ChatBubbleIcon, FileTextIcon } from "@radix-ui/react-icons";
 import { errorText } from "../api";
-import type { Destination } from "../ProjectSidebar";
 import { upperPrice } from "../publicPrice";
 import { relations, type ReviewedVersion } from "./inboxItems";
-import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
-import { checkMemorySource } from "./memoryOrigins";
-import { resolveReviewCheck, type ReviewCheck } from "./reviewCheck";
-import { decisionKey, sameReviewCheck, isClosedDecision, type DecisionLog } from "./reviewDecision";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { openReviewSource } from "./reviewNavigation";
+import type { ReviewCheck } from "./reviewCheck";
+import { decisionKey, isClosedDecision, type DecisionLog } from "./reviewDecision";
 import { decisionLogs, ReviewDecisionCard, type DecisionControls } from "./ReviewDecisionCard";
 
 export type Review = {
@@ -66,24 +65,9 @@ export function MemoryReview({ note, result, controls, show }: Props) {
     setPending(item.id);
     setError(undefined);
     try {
-      const stamp = { id: note.id, version: note.version, updated_at: note.updated_at };
-      const review = { reviewed_at: result.at, check_id: item.id };
-      const { check, answer, delivery } = await resolveReviewCheck(token, workspace, stamp, review, signal);
-      if (signal.aborted) return;
-      if (!sameReviewCheck(item, check)) throw new Error(stale);
-      if (check.kind === "answer") {
-        if (!answer) throw new Error(stale);
-        const target: Destination = { kind: answer.kind, id: answer.id, origin: {
-          session: answer.session_id, agent: answer.agent_id, assistant: answer.assistant_id,
-          memoryCheck: { ...stamp, turn_id: answer.turn_id, seenVersion: answer.version, review },
-        } };
-        await checkMemorySource(token, workspace, target, signal);
-        if (!signal.aborted) await navigation.open(token, workspace, target, undefined, signal);
-      } else {
-        const focus = delivery?.lanes.find(lane => lane.agent_id === check.agent_id);
-        if (!delivery || !focus) throw new Error(stale);
-        await inspectMemoryDelivery(token, workspace, { ...delivery, lanes: [focus], focus }, navigation, signal);
-      }
+      await openReviewSource(token, workspace, item, {
+        id: note.id, version: note.version, updated_at: note.updated_at, reviewed_at: result.at, check_id: item.id,
+      }, navigation, signal);
     } catch (failure) {
       if (!signal.aborted) setError({ id: item.id, message: errorText(failure) || stale });
     } finally {

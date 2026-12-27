@@ -4,12 +4,14 @@ import { errorText, rpc } from "./api";
 import { matchesDeliveryRoles } from "./settings/MemoryNavigation";
 import { ProjectQueue, QueueContext, upperPrice } from "./settings/RefreshQueue";
 import { QueueSelection, useQueueFields } from "./settings/QueueSelection";
-import { sameMemories, validInboxTargets, type MemoryStamp, type SourceOrder } from "./settings/queuePlan";
+import { labelRoles } from "./settings/teamLabels";
+import { acceptedForTeams, changedAcceptance, sameMemories, validInboxTargets,
+  type AcceptedTeam, type MemoryStamp, type SourceOrder } from "./settings/queuePlan";
 import "./refresh-estimate.css";
 
 type Role = { agent_id: string; session_id: string };
 type Target = { id: string; revision: string } | { memory_id: string; latest_updated_at: string }
-  | { inbox: true; revisions: { team_id: string; revision: string }[] };
+  | { inbox: true; revisions: { team_id: string; revision: string }[]; accepted?: AcceptedTeam[] };
 type Props = {
   token: string; workspace: string; target: Target;
   teams: { team_id: string; lanes: Role[] }[];
@@ -46,6 +48,7 @@ function matches(value: Estimate, { workspace, target, teams }: Props, priced?: 
     if (value.inbox !== true || value.memory_id != null || value.latest_updated_at != null || value.skipped_teams ||
       !validInboxTargets(value.teams) ||
       !teams.length || value.teams.length !== target.revisions.length || value.teams.length !== teams.length) return false;
+    if (target.accepted !== undefined && !acceptedForTeams(value.teams, target.accepted)) return false;
     if (!value.teams.every((team, i) => {
       const requested = target.revisions[i];
       return team.team_id === requested.team_id && team.revision === requested.revision &&
@@ -105,7 +108,7 @@ function RoleEstimate({ lane }: { lane: Lane }) {
   return <details className="re-role">
     <summary>
       <ChevronRightIcon aria-hidden="true" />
-      <span>{lane.name || lane.agent_id} · {lane.model || "本轮模型待确认"}</span>
+      <span title={lane.agent_id}>{lane.name || lane.agent_id} · {lane.model || "本轮模型待确认"}</span>
       {!!lane.fallback_models?.length && <small>{lane.fallback_models.length} 个备用</small>}
       <strong>{price(lane)}</strong>
     </summary>
@@ -125,7 +128,9 @@ function RoleEstimate({ lane }: { lane: Lane }) {
   </details>;
 }
 
-function Results({ value, pending, batch }: { value: Estimate; pending: boolean; batch?: ReturnType<typeof useQueueFields> }) {
+function Results({ value, pending, batch, accepted }: {
+  value: Estimate; pending: boolean; batch?: ReturnType<typeof useQueueFields>; accepted?: AcceptedTeam[];
+}) {
   return <>
     {value.incomplete && <div className="re-warning">部分记录无法读取，以下仅统计已查到的数据。</div>}
     {value.pricing === "unavailable" && <div className="re-warning">KEI 公开价暂不可用，可先查看上次用量。</div>}
@@ -134,7 +139,7 @@ function Results({ value, pending, batch }: { value: Estimate; pending: boolean;
       <Summary totals={value.totals} billing={value.with_billing} />
       {value.inbox || (value.memory_id && value.latest_updated_at) ? <QueueSelection
         inbox={value.inbox} memory_id={value.memory_id ?? ""} latest_updated_at={value.latest_updated_at ?? ""}
-        teams={value.teams} pending={pending} batch={batch}>
+        teams={value.teams} pending={pending} batch={batch} accepted={accepted}>
         {team => <details className="re-team" open={value.teams.length === 1}>
           <summary>
             <ChevronRightIcon aria-hidden="true" />
@@ -144,10 +149,10 @@ function Results({ value, pending, batch }: { value: Estimate; pending: boolean;
           </summary>
           <div className="re-body">
             {value.teams.length > 1 && <Summary totals={team.totals} billing={value.with_billing} />}
-            {team.lanes.map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
+            {labelRoles(team.lanes).map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
           </div>
         </details>}
-      </QueueSelection> : value.teams[0].lanes.map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
+      </QueueSelection> : labelRoles(value.teams[0].lanes).map(lane => <RoleEstimate key={lane.agent_id} lane={lane} />)}
       <div className="re-note">
         按各角色上次交付的用量和本轮模型估算，未计入 Admin 和复盘。区间受 KEI 公开分组价格和缓存命中情况影响。
         {value.teams.some(team => team.lanes.some(lane => lane.pricing === "request")) &&
@@ -194,14 +199,25 @@ function Panel(props: Props) {
     setPending(billing ? "billing" : "pricing");
     setError("");
     try {
-      const revisions = billing && "memory_id" in props.target
+      const { target } = props;
+      const revisions = billing && "memory_id" in target
         ? value?.teams.map(({ team_id, revision }) => ({ team_id, revision })) : undefined;
-      const result = "inbox" in props.target
+      // A price refresh and optional bill cover the original quote. The
+      // user's checked subset is applied only at dispatch.
+      const accepted = "inbox" in target && target.accepted !== undefined
+        ? acceptedForTeams(target.revisions, target.accepted) : undefined;
+      if ("inbox" in target && target.accepted !== undefined) {
+        const roster = new Set(props.teams.map(team => team.team_id));
+        if (!accepted || roster.size !== props.teams.length || roster.size !== target.revisions.length ||
+          target.revisions.some(row => !roster.has(row.team_id) || !row.revision?.trim())) throw new Error(changedAcceptance);
+      }
+      const result = "inbox" in target
         ? await rpc<Estimate>(props.token, "teams/estimateInbox", {
-          revisions: props.target.revisions, with_billing: billing,
+          revisions: target.revisions.map(({ team_id, revision }) => ({ team_id, revision })), with_billing: billing,
+          ...(accepted && { accepted: accepted.flatMap(team => team.requests) }),
         }, signal)
         : await rpc<Estimate>(props.token, "teams/estimateRefresh", {
-          ...props.target, with_billing: billing, ...(revisions && { revisions }),
+          ...target, with_billing: billing, ...(revisions && { revisions }),
         }, signal);
       if (signal.aborted) return;
       if (!matches(result, props, billing ? value : undefined)) throw new Error("估算与当前交付不一致，请重新核对交付。");
@@ -234,7 +250,8 @@ function Panel(props: Props) {
     {error && <div className="re-warning" role="alert">{error}</div>}
     {pending && <div role="status">{pending === "billing" ? "正在核对上次用量…" : "正在核对用量与公开价…"}</div>}
     {value && <>
-      <Results value={value} pending={!!pending} batch={value.inbox ? batch : undefined} />
+      <Results value={value} pending={!!pending} batch={value.inbox ? batch : undefined}
+        accepted={"inbox" in props.target ? props.target.accepted : undefined} />
       {checkable === 0 && hasKeiRequests && <div className="re-billing re-note">上次回执缺少可核对的 KEI 请求编号。</div>}
       {checkable > 0 && (!value.with_billing || value.totals.matched_attempts < checkable) && <div className="re-billing">
         {!value.with_billing && checkable < value.totals.attempts &&
