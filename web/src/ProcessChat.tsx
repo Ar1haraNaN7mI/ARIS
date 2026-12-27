@@ -12,7 +12,9 @@ import { sessionModelIdentities, type SessionModelIdentity } from "./sessionMode
 import { formatTime } from "./TeamConversation";
 import { RunningBorder } from "./RunningBorder";
 import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from "./teamTypes";
-import { TunnelMessageCard } from "./TeamTunnel";
+import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
+import { peerActivities, peerTools, type PeerTool } from "./peerTools";
+import type { PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { actionLabels, toolAction, type CollaborationAction } from "./collaborationActions";
@@ -23,10 +25,16 @@ import { pendingMcpInput } from "./types";
 import { ModelReceipts } from "./ModelReceipts";
 import { conversationAgents, messageSource } from "./teamConversationModel";
 
-type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean };
+type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
+  activity?: PeerActivity; peerTool?: PeerTool };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
-  for (const event of team.events) {
+  const sources = peerActivities(team);
+  for (const [index, event] of team.events.entries()) {
+    const activity = sources.get(event);
+    if (activity && !activity.review && (!agentId || activity.reader === agentId || activity.source.owner_id === agentId)) {
+      entries.push({ id: `peer-source:${team.id}:${index}`, at: event.at, activity });
+    }
     if (event.kind !== "cowork_turn_started" && event.kind !== "cowork_turn_finished"
       && event.kind !== "final_review" && event.kind !== "dependency_refresh") continue;
     if (agentId && agentId !== event.agent_id) continue;
@@ -44,6 +52,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
   for (const agent of conversationAgents(team).filter((item) => !agentId || item.id === agentId)) {
     const snapshot = sessions[agent.id];
     const events = agent.session_id && snapshot?.session.id === agent.session_id ? snapshot.session.events : [];
+    const sourceTools = peerTools(events, agent.id, sources);
     const identities = sessionModelIdentities(events, profiles);
     const isAdmin = !!team.admin && agent.session_id === team.admin.session_id;
     let firstAdminUser = true;
@@ -70,7 +79,11 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
         }
       }
       if (item.kind === "message" && item.event.type === "assistant_message") entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), event: item.event, references: item.references });
-      if (item.kind === "tool") entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), event: item.event, tool: item });
+      if (item.kind === "tool") {
+        const peerTool = sourceTools.get(item.event);
+        if (!peerTool?.covered) entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent,
+          identity: identities.get(item.event.id), event: item.event, tool: item, peerTool });
+      }
       if (item.kind === "note" && !mirrorsReceivedTunnelMessage(team, agent.id, item.event.id)) entries.push({ id: `${agent.id}:${item.event.id}`, at: item.event.at, agent, identity: identities.get(item.event.id), note: item.event.text, event: item.event });
     }
     const latestStart = team.events.filter((event) => event.agent_id === agent.id && event.kind === "agent_started").at(-1)?.at;
@@ -117,7 +130,7 @@ function recipientsFromReceipt(team: Team, result?: SessionEvent): TeamAgent[] {
 export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, onOpenTunnel, token, workspace, jump, onPrepareReview }: {
   token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; profiles: ModelProfile[];
   onPrepareReview?: (actor: TeamAgent, text: string) => void;
-  agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string) => void; jump?: AnswerJump;
+  agentId?: string; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string, messageId?: string) => void; jump?: AnswerJump;
 }) {
   const entries = useMemo(() => conversationEntries(team, sessions, agentId, profiles), [team, sessions, agentId, profiles]);
   const actorNames = useMemo(() => new Map(team.agents.map((agent) => [agent.id, agent.name])), [team.agents]);
@@ -132,6 +145,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
     if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.activity) return <PeerSourceCard key={entry.id} activity={entry.activity} names={actorNames} onSelectActor={onSelectAgent} />;
     if (entry.update) return <div key={entry.id} {...attrs}>
       <MemoryUpdate event={entry.update} owner={agent?.name} token={token} workspace={workspace}
         onPrepareReview={onPrepareReview && agent?.session_id && sessions[agent.id]?.session.id === agent.session_id
@@ -150,7 +164,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       const duration = result ? Date.parse(result.at) - Date.parse(event.at) : NaN;
       const file = result?.ok === true ? writtenFile(event) : undefined;
       const toolName = event.name || result?.name || "";
-      const action = toolAction(toolName, event.arguments);
+      const action = entry.peerTool?.action ?? toolAction(toolName, event.arguments);
       const tool = presentTool(toolName, event.arguments);
       const state = toolState(result?.ok, !!result, live);
       const adminTool = team.admin && agent?.session_id === team.admin.session_id ? adminTools.get(toolName) : undefined;
@@ -167,8 +181,10 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
           <div className="lp-tool-body">
             {toolName === "project_results" && result &&
               <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content} />}
-            {event.type === "tool_call" && <details open={!result || toolName !== "project_results"}><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
-            {result && toolName !== "project_results" && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}
+            {entry.peerTool ? <pre>{entry.peerTool.detail}</pre> : <>
+              {event.type === "tool_call" && <details open={!result || toolName !== "project_results"}><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
+              {result && toolName !== "project_results" && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}
+            </>}
           </div>
         </details>
         {recipients.length > 0 && <div className="lp-agent-receipts">{recipients.map((actor) =>

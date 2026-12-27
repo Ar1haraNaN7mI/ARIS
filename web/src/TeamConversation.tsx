@@ -6,6 +6,10 @@ import type { SessionEvent, SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
 import { CollaborationIcon } from "./CollaborationIcon";
+import { actionLabels } from "./collaborationActions";
+import { peerActivities, peerTools } from "./peerTools";
+import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
+import { tunnelRequestState } from "./tunnelMessages";
 import { answerReferences, appendReviewDraft, memoryUpdates } from "./memoryTrace";
 import { MemoryReferences, MemoryUpdate, UpdateIcon } from "./MemoryReferences";
 import { ModelReceipts } from "./ModelReceipts";
@@ -48,16 +52,31 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
   </form>;
 }
 
-export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; onSelectAgent: (id: string) => void }) {
+function sourceDetail(activity: PeerActivity) {
+  const { source, review } = activity;
+  const text = sourceText(source);
+  if (activity.action === "read_source") return text;
+  if (!review) return [text, missingReview].join("\n");
+  const { tunnel, message } = review;
+  const answers = tunnel.messages.filter(row => row.reply_to === message.id &&
+    reviewSource(tunnel, row)?.question.id === message.id);
+  return [text, `${tunnelRequestState(tunnel, message)} · ${message.text}`,
+    ...answers.map(row => `审阅答复 · ${row.text}`)].join("\n");
+}
+
+export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string, messageId: string) => void }) {
   const [filter, setFilter] = useState("all");
   const agents = conversationAgents(team);
+  const sources = peerActivities(team);
   let batch = 0;
   const entries = [
     ...team.events.map((event, i) => {
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
-      return { key: `team-${i}`, at: event.at, agentId: wave ? undefined : event.agent_id, type: "flow",
+      const activity = sources.get(event);
+      return { key: `team-${i}`, at: event.at, agentId: wave || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
         references: undefined, update: undefined, receipts: undefined, project: undefined,
-        title: wave?.label ?? event.message, body: wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
+        activity, action: activity?.action, title: isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
+        body: activity ? sourceDetail(activity) : wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
     }),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
@@ -67,6 +86,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
       const updates = agent.session_id ? memoryUpdates(session.events) : undefined;
       const groups = agent.session_id ? receiptGroups(session.events) : undefined;
       const receipts = new Map<SessionEvent, SessionEvent[]>();
+      const tools = peerTools(session.events, agent.id, sources);
       for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);
       const project = new Map<SessionEvent, { view: ReturnType<typeof presentTool>; args: unknown; result?: SessionEvent }>();
       if (session.events.some(event => event.name === "project_results")) {
@@ -78,17 +98,20 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
           if (item.result) project.set(item.result, { view, args, result: item.result });
         }
       }
-      return session.events.map((event, i) => ({ event, update: updates?.get(i) })).filter(({ event, update }) => event.type === "assistant_message"
+      return session.events.map((event, i) => ({ event, update: updates?.get(i), tool: tools.get(event) }))
+        .filter(({ event, tool }) => !tool || (!tool.covered && tool.event === event))
+        .filter(({ event, update }) => event.type === "assistant_message"
         ? event.text?.trim() || event.reasoning?.trim()
-        : update || receipts.has(event) || ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map(({ event, update }) => ({
-          key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: event.at,
+        : update || receipts.has(event) || ["user_message", "tool_call", "tool_result", "reasoning"].includes(event.type)).map(({ event, update, tool }) => ({
+          key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: tool?.result?.at ?? event.at,
           agentId: agent.id, references: references?.get(event), update,
           receipts: receipts.get(event),
-          project: project.get(event),
+          project: project.get(event), activity: undefined, action: tool?.action,
           type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
-          title: update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
-          body: event.text || event.content || event.reasoning || (event.arguments ? JSON.stringify(event.arguments, null, 2) : ""),
-          failed: event.ok === false, kind: event.type,
+          title: tool ? actionLabels[tool.action] + (tool.result?.ok === false ? " · 失败" : tool.result ? "" : " · 未收到结果")
+            : update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
+          body: tool?.detail || event.text || event.content || event.reasoning || (event.arguments ? JSON.stringify(event.arguments, null, 2) : ""),
+          failed: tool?.result?.ok === false || event.ok === false, kind: event.type,
         }));
     }),
   ].sort((a, b) => a.at.localeCompare(b.at));
@@ -102,7 +125,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
     <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
       <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
     <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
-      <span className="aw-timeline-icon">{entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
+      <span className="aw-timeline-icon">{entry.action ? <CollaborationIcon action={entry.action} /> : entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
         state={entry.project.result && toolState(entry.project.result.ok, true, false)} /> : entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
         entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
       <div className="aw-timeline-item">
@@ -110,10 +133,13 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
         {entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>
           {agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon />
         </button>}
+        {entry.activity?.review && onOpenTunnel
+          ? <button type="button" className="aw-text-link" onClick={() => onOpenTunnel(entry.activity!.review!.tunnel.id, entry.activity!.review!.message.id)}>查看审阅问答<ArrowRightIcon /></button>
+          : entry.activity && <button type="button" className="aw-text-link" onClick={() => onSelectAgent(entry.activity!.source.owner_id)}>来源作者<ArrowRightIcon /></button>}
         {entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
-          <summary>查看{entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
+          <summary>查看{entry.action ? "来源详情" : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} /> : <pre>{entry.body}</pre>}
           {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
@@ -125,6 +151,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
+  if (isSourceEvent(event)) return event.kind === "peer_source_read" ? "查阅来源" : "交叉审阅";
   if (event.kind === "dispatch_wave") return "团队派工";
   if (event.kind === "created") return "建立共享工作区";
   if (event.kind === "started") return "开始一轮协作，按依赖调度子流程";

@@ -18,3 +18,11 @@
 .mi-turn .rc-detail .rc-attempt::before { content: none; }
 .mi-turn .rc-models > div { display: flex; gap: 6px; flex: 1 1 100%; }
 .mi-turn .rc-models dt { flex: none; }
+.mi-consulted { margin-block: 6px; min-width: 0; color: var(--ink); }
+.mi-consulted summary { cursor: pointer; color: var(--sc-text); }
+.mi-consulted ul { margin: 0; padding: 0; list-style: none; }
+.mi-consulted li { display: flex; gap: 7px; padding-block: 6px; border-top: 1px solid var(--line); }
+.mi-consulted li > svg { margin-top: 2px; flex: none; }
+.mi-consulted li > div { min-width: 0; overflow-wrap: anywhere; }
+.mi-consulted time, .mi-consulted li summary { font-size: 12px; color: var(--muted); }
+.mi-consulted code { white-space: normal; overflow-wrap: anywhere; }

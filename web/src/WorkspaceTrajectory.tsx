@@ -20,6 +20,7 @@ import "./WorkspaceTrajectory.css";
 const clock = (at?: string) => { const date = at ? new Date(at) : undefined; return date && Number.isFinite(date.getTime()) ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"; };
 
 function eventTitle(node: TraceNode) {
+  if (node.source === "peer") return node.label;
   if (node.tool) {
     const name = node.action ? `${actionLabels[node.action]} (${node.tool.name})` : node.tool.title;
     const state = node.source === "team" && !node.toolReturned ? "已调用" : toolStateLabels[toolState(node.ok, !!node.toolReturned, !!node.running)];
@@ -77,7 +78,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   token?: string; workspace?: string;
   teams: Team[]; activeTeamId?: string; selectedAgentId?: string; profiles?: ModelProfile[];
   sessions?: Record<string, SessionResult>; onSelectAgent: (teamId: string, agentId?: string) => void;
-  onOpenTunnel?: (teamId: string, tunnelId: string) => void;
+  onOpenTunnel?: (teamId: string, tunnelId: string, messageId?: string) => void;
 }) {
   const arrowId = useId();
   const [scope, setScope] = useState<"team" | "all">("team");
@@ -218,7 +219,12 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const choose = (node: TraceNode) => {
     setTip(undefined);
     setShowTeamEvents(false);
-    if (node.tunnelId && onOpenTunnel) { setDetail(undefined); onOpenTunnel(node.teamId, node.tunnelId); return; }
+    if (node.tunnelId && onOpenTunnel) {
+      setDetail(undefined);
+      if (node.tunnelMessageId) onOpenTunnel(node.teamId, node.tunnelId, node.tunnelMessageId);
+      else onOpenTunnel(node.teamId, node.tunnelId);
+      return;
+    }
     setDetail(node.id); if (node.agentId) onSelectAgent(node.teamId, node.agentId);
   };
   const legend: TraceKind[] = ["reply", "checkpoint", "start", "merge", "artifact", "tool", "model", "wait", "complete", "error", "cancelled", "message"];
@@ -256,7 +262,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         {activeTunnels.map(({ team, tunnel, left, width: span, names }) => <div key={tunnel.id}>
           <button type="button" className="wt-tunnel-rail" style={{ marginLeft: left, width: span }}
             title={`${names} · ${tunnel.topic}`} aria-label={`打开协商 · ${names} · ${tunnel.topic}`}
-            onClick={() => onOpenTunnel?.(team.id, tunnel.id)}><span><CollaborationIcon size={12} action={tunnel.messages.length ? messageAction(tunnel.messages[tunnel.messages.length - 1]) : "open"} />{tunnel.topic}</span></button>
+            onClick={() => onOpenTunnel?.(team.id, tunnel.id)}><span><CollaborationIcon size={12} action={tunnel.messages.length ? messageAction(tunnel.messages[tunnel.messages.length - 1], tunnel) : "open"} />{tunnel.topic}</span></button>
         </div>)}
       </div>}
     </div>
@@ -291,11 +297,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
                 ? `M${rail} ${parent.node.y} V${node.y}`
                 : `M${parent.x} ${parent.node.y} C${parent.x} ${mid},${rail} ${mid},${rail} ${node.y}`;
               const kind = node.parentKinds[parentId];
-              if (kind === "tunnel") {
+              if (kind === "tunnel" || kind === "source") {
                 const midX = (parent.x + rail) / 2;
                 return <path key={node.id} d={`M${parent.x} ${parent.node.y} Q${parent.x} ${mid},${midX} ${mid} T${rail} ${node.y}`}
                   className="wt-tunnel-edge" data-live={Date.now() - Date.parse(node.at) < 6500} markerMid={`url(#${arrowId})`}
-                  data-edge-kind="tunnel" data-tunnel-id={node.tunnelId} data-edge-from-lane={parent.laneId} data-edge-to-lane={lane.id} />;
+                  data-edge-kind={kind} data-tunnel-id={node.tunnelId} data-edge-from-lane={parent.laneId} data-edge-to-lane={lane.id} />;
               }
               return <path key={JSON.stringify([parentId, node.id])} d={path} opacity={node.kind === "tool" ? .55 : .8}
                 strokeDasharray={kind === "handoff" ? "5 3" : undefined} data-edge-kind={kind}
@@ -328,7 +334,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         if (!records?.length) return null;
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
           {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
-            <summary>{(isBudgetRecord(node) || node.kind === "dispatch_wave") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
+            <summary>{(isBudgetRecord(node) || node.kind === "dispatch_wave" || node.kind === "peer_source") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
             <pre>{node.detail}</pre>
             {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}
           </details>)}

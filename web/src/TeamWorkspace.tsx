@@ -184,9 +184,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
   function selectTeam(id: string, agentId = "overview") { setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
   function selectAgent(id: string) { setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
-  function openTunnel(id: string, tunnelId: string) {
+  function openTunnel(id: string, tunnelId: string, focusMessageId?: string) {
     if (activeTeam?.id !== id) selectTeam(id);
-    setChannel({ id: tunnelId, team: id, project }); setView("tunnel"); setMobileNav(false);
+    setChannel({ id: tunnelId, team: id, project, focusMessageId }); setView("tunnel"); setMobileNav(false);
   }
   function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); if (mode !== "home") setBudgetDraft(undefined); }
   function createTeam(draft: TeamDraft) {
@@ -311,7 +311,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                   impact={impact} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />
               </Suspense>
             : view === "timeline"
-            ? <div className="lp-content-scroll"><TeamTimeline team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions} onSelectAgent={selectAgent} /></div>
+            ? <div className="lp-content-scroll"><TeamTimeline team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions} onSelectAgent={selectAgent}
+                onOpenTunnel={(id, message) => openTunnel(activeTeam.id, id, message)} /></div>
             : view === "browser" && agent && data
             ? <div className="lp-content-scroll"><ComputerSettings token={data.token} agentId={agent.session_id || agent.id} /></div>
             : <ProcessChat team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions}
@@ -322,7 +323,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                     setReviewDraft({ project, team: activeTeam.id, session: actor.session_id, text });
                   } : undefined}
                 jump={answerOrigin && activeTeam.id === initialTeam ? { origin: answerOrigin, clear: () => setAnswerOrigin(undefined) } : undefined}
-                profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />}
+                profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id, message) => openTunnel(activeTeam.id, id, message)} />}
           </Suspense>
           {activity.approvals.length > 0 && <section className="aw-approvals" aria-label="待确认的操作">
             {activity.approvals.map((approval) => <div key={approval.request_id}>

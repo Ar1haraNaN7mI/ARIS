@@ -1,6 +1,8 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
+import { peerActivities, peerTools } from "./peerTools";
+import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
 import { actionLabels, messageAction, toolAction, type CollaborationAction } from "./collaborationActions";
 import type { SessionEvent, SessionResult } from "./types";
@@ -10,13 +12,13 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached" | "dispatch_wave";
+  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
-export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel";
+export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source";
 export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
-  kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel";
-  tunnelId?: string; sentNodeId?: string; tunnelOrder?: number;
+  kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel" | "peer";
+  tunnelId?: string; tunnelMessageId?: string; sentNodeId?: string; tunnelOrder?: number;
   action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean;
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string;
   identity?: SessionModelIdentity;
@@ -38,6 +40,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
+  peer_source: "跨角色来源",
   dispatch_wave: "派工批次",
   budget_changed: "预算变更", budget_reached: "预算受限",
   tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
@@ -86,16 +89,19 @@ function receiptNode(team: Team, agent: TeamAgent, receipts: ReceiptEvent[]): Tr
   };
 }
 
-function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], profiles: ModelProfile[]): TraceNode[] {
+function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], profiles: ModelProfile[], sources: ReturnType<typeof peerActivities>): TraceNode[] {
   const nodes: TraceNode[] = [];
   const identities = sessionModelIdentities(events, profiles);
   const groups = receiptGroups(events);
   const updates = memoryUpdates(events);
+  const sourceTools = peerTools(events, agent.id, sources);
   const pending = new Map<string, TraceNode>();
   const occurrences = new Map<string, number>();
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
   for (const [index, raw] of events.entries()) {
+    const sourceTool = sourceTools.get(raw);
+    if (sourceTool && (sourceTool.covered || raw !== sourceTool.event)) continue;
     if (raw.type === "memory_update") {
       const update = updates.get(index);
       if (update) {
@@ -137,6 +143,16 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
     const recordKey = key(event.type, event.id);
     const occurrence = occurrences.get(recordKey) || 0; occurrences.set(recordKey, occurrence + 1);
     const id = nodeId(team.id, "session", agent.id, agent.session_id || "", event.type, event.id, String(occurrence));
+    if (sourceTool) {
+      const { action, result, detail } = sourceTool;
+      nodes.push({ id, revision: result ? `${id}/result/${key(result.id)}` : id, teamId: team.id,
+        laneId: traceLaneId(team.id, agent.id), agentId: agent.id, at: result?.at || event.at,
+        kind: "tool", source: "session", eventId: result?.id || event.id, anchorEventId: event.id,
+        label: actionLabels[action] + (result?.ok === false ? " · 失败" : ""), detail, action, tool: presentTool("agent_tunnel"),
+        toolReturned: !!result, ok: result?.ok, running: !result && !sourceTool.turnEnded && agent.status === "running" && team.status === "running",
+        identity: identities.get(event.id), parentIds: [], parentKinds: {}, y: 0 });
+      continue;
+    }
     const action = kind === "tool" ? toolAction(event.name, event.arguments) : undefined;
     const node: TraceNode = {
       id, revision: id, teamId: team.id, laneId: traceLaneId(team.id, agent.id), agentId: agent.id,
@@ -242,9 +258,9 @@ function arrangeRoleLanes(lanes: TraceLane[]) {
     const previous = latest.get(lane.agent.id);
     node.y = 24;
     link(node, previous, "sequence");
-    if (node.sentNodeId) link(node, sent.get(node.sentNodeId), "tunnel");
-    else if (node.source === "tunnel") sent.set(node.id, node);
-    const starting = node.teamEventKind === "agent_started" || (!previous && node.source !== "tunnel" && !node.handoffFrom && node.teamEventKind !== "subagent_created");
+    if (node.sentNodeId) link(node, sent.get(node.sentNodeId), node.source === "peer" ? "source" : "tunnel");
+    else if (node.source === "tunnel" || node.source === "peer") sent.set(node.id, node);
+    const starting = node.teamEventKind === "agent_started" || (!previous && node.source !== "tunnel" && node.source !== "peer" && !node.handoffFrom && node.teamEventKind !== "subagent_created");
     if (starting && lane.kind !== "admin") {
       const priorInputs = consumed.get(lane.agent.id) || new Map<string, string>();
       let newInputs = 0;
@@ -281,10 +297,26 @@ function arrangeRoleLanes(lanes: TraceLane[]) {
   }
 }
 
+function sourceNodes(team: Team, activity: PeerActivity, roles: Map<string, TraceLane>, index: number) {
+  if (activity.review) return; // The tunnel itself owns both ends and the exact message link.
+  const reader = roles.get(activity.reader), owner = roles.get(activity.source.owner_id);
+  if (!reader || !owner) return;
+  const read = activity.action === "read_source";
+  const [from, to] = read ? [owner, reader] : [reader, owner];
+  const id = nodeId(team.id, "peer", activity.event.at, activity.reader, activity.turn, activity.source.source_id, String(index));
+  const base = { teamId: team.id, at: activity.event.at, kind: "peer_source" as const, source: "peer" as const, y: 0,
+    action: activity.action, detail: [peerTitle(activity, team), sourceText(activity.source), !read && missingReview].filter(Boolean).join("\n") };
+  from.nodes.push({ ...base, id, revision: id, laneId: from.id, agentId: from.agent.id, tunnelOrder: 2 * index,
+    label: read ? `被 ${to.label} 查阅` : `交叉审阅 → ${to.label}`, parentIds: [], parentKinds: {} });
+  to.nodes.push({ ...base, id: id + "/to", revision: id + "/to", laneId: to.id, agentId: to.agent.id, sentNodeId: id,
+    tunnelOrder: 2 * index + 1, label: read ? `查阅 ${from.label} 的来源` : `交叉审阅 ← ${from.label}`, parentIds: [], parentKinds: {} });
+}
+
 export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = [], activeTeamId?: string, sessions: Record<string, SessionResult> = {}): WorkspaceTrace {
   const lanes: TraceLane[] = [];
   const teamEvents = new Map<string, TraceNode[]>();
   for (const team of teams) {
+    const sources = peerActivities(team);
     const admin = adminAgent(team);
     const agents = conversationAgents(team).map((agent) => {
       const original = team.agents.find((value) => value.id === agent.id);
@@ -305,7 +337,7 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       roles.set(agent.id, lane); lanes.push(lane);
       const snapshot = team.id === activeTeamId ? sessions[agent.id] : undefined;
       if (snapshot && agent.session_id && snapshot.session.id === agent.session_id) {
-        lane.nodes = sessionNodes(team, agent, snapshot.session.events, profiles);
+        lane.nodes = sessionNodes(team, agent, snapshot.session.events, profiles, sources);
         if (snapshot.session.events.some((event) => event.type === "tool_call" || event.type === "tool_result")) {
           toolCoverage.set(agent.id, snapshot.session.events.reduce((at, event) => event.type !== "model_receipt" && event.type !== "memory_update" && compareAt(event.at, at) > 0 ? event.at : at, ""));
         }
@@ -314,7 +346,18 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     const occurrences = new Map<string, number>();
     let batch = 0;
     let waiting: Map<string, string> | undefined;
-    for (const event of team.events) {
+    for (const [index, event] of team.events.entries()) {
+      if (isSourceEvent(event)) {
+        const activity = sources.get(event);
+        if (activity) sourceNodes(team, activity, roles, index);
+        else {
+          const id = nodeId(team.id, "peer", event.at, String(index));
+          records.push({ id, revision: id, teamId: team.id, at: event.at, kind: "peer_source", source: "team",
+            label: missingSource, detail: missingSource, action: event.kind === "peer_source_read" ? "read_source" : "review_source",
+            parentIds: [], parentKinds: {}, y: 0 });
+        }
+        continue;
+      }
       const recordKey = key(event.at, event.kind, event.agent_id || "");
       const occurrence = occurrences.get(recordKey) || 0; occurrences.set(recordKey, occurrence + 1);
       if (event.kind === "dispatch_wave") {
@@ -349,8 +392,11 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       if (!from || !to || from === to || !channel.participants.includes(message.from) || !channel.participants.includes(message.to)) continue;
       const sentId = nodeId(team.id, "tunnel", channel.id, message.id, "send");
       const receivedId = nodeId(team.id, "tunnel", channel.id, message.id, "receive");
-      const verb = tunnelMessageLabel(message);
-      const base = { teamId: team.id, tunnelId: channel.id, at: message.at, kind: "tunnel" as const, action: messageAction(message), source: "tunnel" as const, detail: message.text, y: 0 };
+      const review = reviewSource(channel, message);
+      const verb = tunnelMessageLabel(message, channel);
+      const base = { teamId: team.id, tunnelId: channel.id, tunnelMessageId: review && message.id, at: message.at, kind: "tunnel" as const,
+        action: messageAction(message, channel), source: "tunnel" as const,
+        detail: review ? `${message.text}\n${sourceText(review.source)}` : message.text, y: 0 };
       from.nodes.push({ ...base, id: sentId, revision: sentId, laneId: from.id, agentId: from.agent.id, tunnelOrder: 2 * message.seq,
         label: `${verb} → ${to.label}`, parentIds: [], parentKinds: {} });
       to.nodes.push({ ...base, id: receivedId, revision: receivedId, laneId: to.id, agentId: to.agent.id, tunnelOrder: 2 * message.seq + 1,

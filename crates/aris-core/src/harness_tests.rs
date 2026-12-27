@@ -7,12 +7,12 @@ use tokio::{
     sync::oneshot,
 };
 
-pub(super) struct Request {
-    pub(super) body: Value,
-    pub(super) reply: oneshot::Sender<String>,
+pub(crate) struct Request {
+    pub(crate) body: Value,
+    pub(crate) reply: oneshot::Sender<String>,
 }
 
-pub(super) fn worker_packet(request: &Request) -> Value {
+pub(crate) fn worker_packet(request: &Request) -> Value {
     request.body["messages"]
         .as_array()
         .unwrap()
@@ -25,7 +25,7 @@ pub(super) fn worker_packet(request: &Request) -> Value {
         .expect("worker receives a structured commission")
 }
 
-pub(super) async fn fixture() -> (
+pub(crate) async fn fixture() -> (
     crate::tests::RuntimeFixture,
     mpsc::Receiver<Request>,
     tokio::task::JoinHandle<()>,
@@ -112,7 +112,7 @@ pub(super) async fn fixture_with_learning(
     (fixture, rx, server)
 }
 
-pub(super) fn worker(id: &str, deps: &[&str]) -> TeamAgent {
+pub(crate) fn worker(id: &str, deps: &[&str]) -> TeamAgent {
     serde_json::from_value(json!({"id":id,"name":id,"role":"analyst","profile_id":"native","prompt":format!("Answer as {id}"),"depends_on":deps})).unwrap()
 }
 
@@ -516,14 +516,14 @@ async fn admin_window_preserves_pending_approval_and_explicit_cancel() {
     server.abort();
 }
 
-pub(super) async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
+pub(crate) async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
     tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
         .await
         .unwrap()
         .unwrap()
 }
 
-pub(super) async fn settled(runtime: &Runtime, id: &str) -> Team {
+pub(crate) async fn settled(runtime: &Runtime, id: &str) -> Team {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let team = runtime.teams.get(id).unwrap();
@@ -1150,11 +1150,11 @@ async fn team_execution_lock_protects_live_native_runs_and_released_lock_recover
     server.abort();
 }
 
-fn tool_reply(request: Request, call_id: &str, args: Value) {
+pub(crate) fn tool_reply(request: Request, call_id: &str, args: Value) {
     worker_tool_reply(request, call_id, "agent_tunnel", args);
 }
 
-fn worker_tool_reply(request: Request, call_id: &str, name: &str, args: Value) {
+pub(crate) fn worker_tool_reply(request: Request, call_id: &str, name: &str, args: Value) {
     let body = json!({"choices":[{"message":{"role":"assistant","content":"", "tool_calls":[{
         "id":call_id,"type":"function","function":{"name":name,"arguments":args.to_string()}
     }]},"finish_reason":"tool_calls"}]});

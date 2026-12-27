@@ -4,6 +4,10 @@ import type { CollaborationAction } from "./collaborationActions";
 // declines share a person outline; their action marks stay distinct in monochrome.
 const person = "M10 9a3 3 0 1 0-6 0 3 3 0 0 0 6 0ZM2 18v-1a5 5 0 0 1 10 0v1";
 const outlines: Record<CollaborationAction, string> = {
+  sources: "M3 4h2v2H3z M8 5h9 M3 9h2v2H3z M8 10h9 M3 14h2v2H3z M8 15h9",
+  read_source: "M9 2.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13 M6 7.5h6M6 10.5h4 M13.7 13.7l4 4",
+  review_source: "M8 3H3v14h7 M6 7h2 M6 10h2 M6 13h4 M12 6a2.7 2.7 0 1 1 4.1 2.3c-1.2.7-1.4 1-1.4 2.1 M14.7 13v.2",
+  source_answer: "M8 3H3v14h7 M6 7h3 M6 10h2 M6 13h3 M13.5 7l-3 3 3 3 M11 10h4a2.5 2.5 0 0 1 2.5 2.5V15",
   message: "M3 3.5h14v10H9l-5 3.5v-3.5H3z M6 7h8 M6 10h5",
   notice: "M4 8h4l7-4v12l-7-4H4z M6 12l1.5 5h3l-2-5 M17 8v4",
   question: "M10 2.5a7 7 0 0 1 0 14H8l-4.5 2 1.2-4.4A7 7 0 0 1 10 2.5Z M8.2 7.3a2 2 0 1 1 3.2 1.6c-1.1.7-1.4 1.1-1.4 2 M10 13h.01",

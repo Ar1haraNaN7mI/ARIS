@@ -1073,7 +1073,8 @@ async fn run_turn_inner(
                 "Project memory changed while you planned the last operation. ARIS discarded that unexecuted batch. Reassess the remaining work against the current reference data. Keep earlier successful receipts and do not repeat completed actions."
             ));
         }
-        let (inbox, scientific_lane) = crate::tunnel::context(&runtime, &task_id, &mut messages)?;
+        let (inbox, scientific_lane) =
+            crate::tunnel::context(&runtime, &task_id, &turn_id, &mut messages)?;
         if !scientific_loaded && (needs_scientific || scientific_lane) {
             let context = AgentEventContext {
                 session_id: Some(session_id.clone()),
@@ -1961,14 +1962,45 @@ async fn run_turn_inner(
                 recovery_failures.insert(class);
             }
 
+            let receipt_id = Uuid::new_v4().to_string();
+            let receipt_at = Utc::now();
             session.write().append(SessionEvent::ToolResult {
-                id: Uuid::new_v4().to_string(),
+                id: receipt_id.clone(),
                 call_id: call_id.clone(),
                 name: name.clone(),
                 ok: tool_result.ok,
                 content: content.clone(),
-                at: Utc::now(),
+                at: receipt_at,
             });
+            if let Some(owner) = owner.as_ref().filter(|_| tool_result.ok) {
+                // Publish only after the original receipt is readable. Do not
+                // acquire team locks while holding a session write guard.
+                if matches!(name.as_str(), "web_fetch" | "web_crawl") {
+                    crate::tunnel::sources::Observation {
+                        owner,
+                        session_id: &session_id,
+                        task_id: &task_id,
+                        run_id: &run_id,
+                    }
+                    .record(
+                        &runtime,
+                        &args,
+                        &name,
+                        &receipt_id,
+                        receipt_at,
+                        &content,
+                    );
+                }
+                if name == "agent_tunnel"
+                    && args["action"].as_str().map(str::trim) == Some("read_source")
+                    && !scientific_loaded
+                {
+                    needs_scientific |= serde_json::from_str::<serde_json::Value>(&content)
+                        .ok()
+                        .is_some_and(|v| v["scientific_workflow"] == true)
+                        || aris_skill::scientific_workflow::matches(&content);
+                }
+            }
             if let Some(active) = batch.as_mut() {
                 if let Some(reason) = approval_interruption {
                     active.stop(reason);
@@ -2404,6 +2436,7 @@ fn index_long_messages(
     use sha2::{Digest, Sha256};
     let mut evidence_reads = std::collections::HashSet::new();
     let mut result_calls = std::collections::HashSet::new();
+    let mut peer_calls = std::collections::HashSet::new();
     for (index, message) in messages.iter_mut().enumerate() {
         for call in message.tool_calls.iter().flatten() {
             let Some(id) = &call.id else { continue };
@@ -2411,6 +2444,7 @@ fn index_long_messages(
             // calls in sequence; an arbitrary tool's output cannot impersonate a read.
             evidence_reads.remove(id);
             result_calls.remove(id);
+            peer_calls.remove(id);
             let Some(function) = &call.function else {
                 continue;
             };
@@ -2421,7 +2455,7 @@ fn index_long_messages(
                 result_calls.insert(id.clone());
                 continue;
             }
-            if function.name.as_deref() != Some("read_file") {
+            if !matches!(function.name.as_deref(), Some("read_file" | "agent_tunnel")) {
                 continue;
             }
             let Some(args) = function
@@ -2431,6 +2465,12 @@ fn index_long_messages(
             else {
                 continue;
             };
+            if function.name.as_deref() == Some("agent_tunnel") {
+                if crate::tunnel::sources::lookup(&args) {
+                    peer_calls.insert(id.clone());
+                }
+                continue;
+            }
             if let Some(path) = args["path"].as_str() {
                 let path = std::path::Path::new(path);
                 let path = path.strip_prefix(&runtime.workspace_root).unwrap_or(path);
@@ -2456,6 +2496,11 @@ fn index_long_messages(
                     .tool_call_id
                     .as_ref()
                     .is_some_and(|id| result_calls.remove(id));
+        let peer_page = message.role == aris_llm::Role::Tool
+            && message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| peer_calls.remove(id));
         let inline = match message.role {
             aris_llm::Role::Tool => tool_page,
             aris_llm::Role::User => input_page,
@@ -2468,13 +2513,17 @@ fn index_long_messages(
             continue;
         }
         let mut digest = Sha256::new();
-        digest.update([u8::from(result_page)]);
+        digest.update([if peer_page { 2 } else { u8::from(result_page) }]);
         digest.update(body.as_bytes());
         let key: [u8; 32] = digest.finalize().into();
         let view = match cache.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let scope = result_page.then(|| crate::project_results::page_scope(session_id));
+                let scope = if peer_page {
+                    Some(crate::tunnel::sources::page_scope(session_id))
+                } else {
+                    result_page.then(|| crate::project_results::page_scope(session_id))
+                };
                 let reference = crate::synthesis::index_context_text(
                     runtime,
                     scope.as_deref().unwrap_or(session_id),
@@ -2791,14 +2840,21 @@ mod tests {
             "function":{"name":"project_results","arguments":"{}"}
         }))
         .unwrap()]);
+        let mut peer = aris_llm::ChatMessage::assistant("");
+        peer.tool_calls = Some(vec![serde_json::from_value(json!({
+            "index":0, "id":"found", "type":"function",
+            "function":{"name":"agent_tunnel","arguments":json!({"action":"read_source","source_id":"shared"}).to_string()}
+        })).unwrap()]);
         let mut messages = vec![
             aris_llm::ChatMessage::user(text.clone()),
             search,
+            aris_llm::ChatMessage::tool_result("found", text.clone()),
+            peer,
             aris_llm::ChatMessage::tool_result("found", text),
         ];
         let mut cache = HashMap::new();
         index_long_messages(rt, &session.id, &mut messages, 512, 512, None, &mut cache).unwrap();
-        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.len(), 3);
         let at = chrono::Utc::now();
         session.events.push(SessionEvent::TurnStart {
             id: "old".into(),
@@ -2807,7 +2863,11 @@ mod tests {
             model_id: None,
             family: None,
         });
-        for (index, value) in [(2, "prior-publication"), (0, "ordinary-page")] {
+        for (index, value) in [
+            (2, "prior-publication"),
+            (4, "prior-peer"),
+            (0, "ordinary-page"),
+        ] {
             let data: serde_json::Value =
                 serde_json::from_str(messages[index].text().lines().nth(1).unwrap()).unwrap();
             let call_id = "provider-id";
@@ -2829,6 +2889,7 @@ mod tests {
         }
         let current = serde_json::to_string(&session.derive_messages("test")).unwrap();
         assert!(current.contains("prior-publication") && current.contains("ordinary-page"));
+        assert!(current.contains("prior-peer"));
         session.events.push(SessionEvent::TurnEnd {
             id: "old".into(),
             at,
@@ -2838,6 +2899,7 @@ mod tests {
             session.transcript_lines().join("\n"),
         ] {
             assert!(!history.contains("prior-publication") && history.contains("ordinary-page"));
+            assert!(!history.contains("prior-peer"));
         }
     }
 

@@ -4,13 +4,17 @@ import { Difference } from "./MemoryDifference";
 import { authorTurn, byline, type ProposalVersion } from "./memoryOrigins";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import type { Entry } from "./ProjectMemory";
+import type { Destination } from "../ProjectSidebar";
 import "./memory-proposals.css";
 
 export type TextFields = Pick<Entry, "title" | "content">;
 export const fields = { title: "标题", content: "内容" };
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 
-type ReceiptScope = { token: string; workspace: string; memoryId: string; disabled: boolean };
+type ReceiptScope = {
+  token: string; workspace: string; memoryId: string; proposalId: string; disabled: boolean;
+  onSource?: (target: Destination) => void;
+};
 
 export function Submission({ version, scope }: { version: ProposalVersion; scope?: ReceiptScope }) {
   const date = new Date(version.updated_at);
@@ -19,6 +23,7 @@ export function Submission({ version, scope }: { version: ProposalVersion; scope
     {Number.isFinite(date.getTime()) ? time.format(date) : version.updated_at}
   </time></span>
     {scope && turn && <MemoryTurnReceipts key={version.version} {...scope} {...turn}
+      proposalRef={{ id: scope.proposalId, version: version.version }}
       draftNumber={version.version} updatedAt={version.updated_at} />}
   </>;
 }

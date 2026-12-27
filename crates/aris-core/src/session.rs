@@ -487,18 +487,19 @@ impl Session {
                 })
         });
         let mut replay_search = false;
+        let mut replay_peer = false;
         let mut prior_pages = std::collections::HashSet::new();
         let mut events = self.events.iter().peekable();
         while let Some(event) = events.next() {
             match event {
                 SessionEvent::TurnStart { model_id, id, .. } => {
                     original_model = model_id.as_deref();
-                    replay_search = active_turn == Some(id.as_str())
-                        && latest_refresh.is_none()
-                        && !suppress_project_tools;
+                    replay_peer = active_turn == Some(id.as_str()) && latest_refresh.is_none();
+                    replay_search = replay_peer && !suppress_project_tools;
                     prior_pages.clear();
                 }
                 SessionEvent::MemoryUpdate { id, .. } if latest_refresh == Some(id) => {
+                    replay_peer = true;
                     replay_search = !suppress_project_tools;
                 }
                 SessionEvent::UserMessage { text, .. } => {
@@ -531,7 +532,10 @@ impl Session {
                     // Large responses are transported by read_file pages. Do
                     // not re-inject those pages from an earlier lookup either.
                     prior_pages.remove(call_id.as_str());
-                    if !replay_search && crate::project_results::is_page(&self.id, name, arguments)
+                    if (!replay_search
+                        && crate::project_results::is_page(&self.id, name, arguments))
+                        || (!replay_peer
+                            && crate::tunnel::sources::is_lookup(&self.id, name, arguments))
                     {
                         prior_pages.insert(call_id.as_str());
                     }
@@ -575,7 +579,9 @@ impl Session {
                         "Prior project memory search. Use the current turn's project context or search again for the latest records.".to_owned()
                     } else if name == crate::project_results::NAME && !replay_search {
                         "Historical project result. Search and read again before reuse to check current source, file and memory versions.".to_owned()
-                    } else if name == "read_file" && prior_pages.remove(call_id.as_str()) {
+                    } else if matches!(name.as_str(), "read_file" | "agent_tunnel")
+                        && prior_pages.remove(call_id.as_str())
+                    {
                         "Prior evidence page. Retrieve the current source before using it."
                             .to_owned()
                     } else if *ok
@@ -758,7 +764,9 @@ impl Session {
                     ..
                 } => {
                     pages.remove(call_id.as_str());
-                    if crate::project_results::is_page(&self.id, name, arguments) {
+                    if crate::project_results::is_page(&self.id, name, arguments)
+                        || crate::tunnel::sources::is_lookup(&self.id, name, arguments)
+                    {
                         pages.insert(call_id.as_str());
                     }
                     lines.push(format!("→ tool {name}({arguments})"));
@@ -774,7 +782,8 @@ impl Session {
                     let preview: String = if name == crate::project_memory::SEARCH {
                         "Project memory search. Consult the current version.".into()
                     } else if name == crate::project_results::NAME
-                        || name == "read_file" && pages.remove(call_id.as_str())
+                        || matches!(name.as_str(), "read_file" | "agent_tunnel")
+                            && pages.remove(call_id.as_str())
                     {
                         "Prior work, not proof of a current delivery.".into()
                     } else {

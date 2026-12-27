@@ -42,13 +42,17 @@ pub(crate) fn page_scope(session: &str) -> String {
 }
 
 pub(crate) fn is_page(session: &str, name: &str, args: &Value) -> bool {
+    name == "read_file" && is_scoped_page(&page_scope(session), name, args)
+}
+
+pub(crate) fn is_scoped_page(scope: &str, name: &str, args: &Value) -> bool {
     if name != "read_file" {
         return false;
     }
     let Some(path) = args["path"].as_str() else {
         return false;
     };
-    let scope = format!("{:x}", Sha256::digest(page_scope(session)));
+    let scope = format!("{:x}", Sha256::digest(scope));
     let path = path.replace('\\', "/");
     let mut parts = path.split('/').rev().filter(|p| !p.is_empty() && *p != ".");
     parts.next().is_some()
@@ -136,7 +140,7 @@ fn eligible(team: &Team, agent: &TeamAgent) -> bool {
         }
 }
 
-fn shareable(text: &str) -> bool {
+pub(crate) fn shareable(text: &str) -> bool {
     if sensitive(text) {
         return false;
     }

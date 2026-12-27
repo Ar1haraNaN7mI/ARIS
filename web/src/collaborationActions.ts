@@ -1,6 +1,8 @@
-import type { TunnelMessage } from "./teamTypes";
+import type { TeamTunnel, TunnelMessage } from "./teamTypes";
+import { reviewSource } from "./peerSources";
 
 export type CollaborationAction = TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
+  "sources" | "read_source" | "review_source" | "source_answer" |
   "end_followup" | "handoff" | "dispatch" | "create" | "cowork_turn_started" | "cowork_turn_finished" | "final_review" | "dependency_refresh";
 
 export const actionLabels: Record<CollaborationAction, string> = {
@@ -11,9 +13,12 @@ export const actionLabels: Record<CollaborationAction, string> = {
   end_followup: "结束跟进", handoff: "交接", dispatch: "分工", create: "创建角色",
   cowork_turn_started: "独立协作开工", cowork_turn_finished: "返回主任务",
   final_review: "终稿复核", dependency_refresh: "按依赖更新",
+  sources: "查看来源目录", read_source: "查阅来源", review_source: "交叉审阅", source_answer: "审阅答复",
 };
 
-export function messageAction(message: TunnelMessage): TunnelMessage["kind"] {
+export function messageAction(message: TunnelMessage, tunnel?: TeamTunnel): CollaborationAction {
+  const review = tunnel && reviewSource(tunnel, message);
+  if (review) return review.answer ? "source_answer" : "review_source";
   if (message.kind === "message") {
     if (message.expects_reply) return "question";
     if (message.reply_to) return "answer";
@@ -27,6 +32,7 @@ export function toolAction(name: string | undefined, args: unknown): Collaborati
   if (name === "dispatch_sub_agents") return "dispatch";
   if (name !== "agent_tunnel" || !args || typeof args !== "object" || !("action" in args)) return;
   switch (args.action) {
+    case "sources": case "read_source": case "review_source": return args.action;
     case "open": case "close": case "read": case "accept": return args.action;
     case "send":
       if ("expects_reply" in args && args.expects_reply === true) return "question";

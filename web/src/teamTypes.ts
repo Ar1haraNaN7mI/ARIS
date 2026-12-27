@@ -36,6 +36,7 @@ export type KeiConfig = {
 };
 export type TunnelMessage = {
   id: string; seq: number; from: string; to: string; text: string; at: string;
+  turn_id?: string; session_id?: string;
   data?: unknown;
   data_json?: string;
   kind: "message" | "notice" | "question" | "answer" | "proposal" | "accept" | "cowork_invite" | "cowork_accept" | "cowork_decline" | "cowork_result";

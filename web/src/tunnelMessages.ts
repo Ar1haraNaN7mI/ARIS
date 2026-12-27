@@ -1,8 +1,9 @@
 import type { Team, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { actionLabels, messageAction } from "./collaborationActions";
+import { reviewSource } from "./peerSources";
 
-export function tunnelMessageLabel(message: TunnelMessage) {
-  return actionLabels[messageAction(message)];
+export function tunnelMessageLabel(message: TunnelMessage, tunnel?: TeamTunnel) {
+  return actionLabels[messageAction(message, tunnel)];
 }
 
 export function mirrorsReceivedTunnelMessage(team: Team, recipient: string, noteId: string): boolean {
@@ -17,6 +18,10 @@ export function tunnelRequestState(tunnel: TeamTunnel, request: TunnelMessage): 
   if (!invite && !question && request.kind !== "proposal") return;
   const replies = tunnel.messages.filter((message) =>
     message.reply_to === request.id && message.from === request.to && message.to === request.from);
+  if (reviewSource(tunnel, request)) {
+    if (replies.some(reply => reviewSource(tunnel, reply)?.question.id === request.id)) return "已答复";
+    return tunnel.status === "open" && !request.followup_closed_reason ? "待答复" : "未答复";
+  }
   if (invite) {
     if (replies.some((reply) => reply.kind === "cowork_result")) return "已交付";
     if (replies.some((reply) => reply.kind === "cowork_decline")) return "已婉拒";

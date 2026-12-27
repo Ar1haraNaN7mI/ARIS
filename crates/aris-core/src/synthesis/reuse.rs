@@ -1,7 +1,12 @@
-//! Cross-team reuse has a stricter contract than viewing a historical delivery.
+//! Reuse has a stricter contract than viewing a historical delivery.
 //! A stale retained publication remains readable in its original conversation.
 use super::*;
+use crate::harness::{admin_workers, selected_for_run};
+use crate::project_results::shareable;
 use aris_protocol::RunState;
+
+#[cfg(test)]
+mod tests;
 
 /// Public HTTP references only. Signed links and session-bearing URLs are
 /// inappropriate to forward to another role, even on public documentation sites.
@@ -146,8 +151,53 @@ pub(super) fn verified_receipt(
     Ok(Some((snapshot, digest)))
 }
 
-fn verified(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
-    Ok(verified_receipt(runtime, team, agent)?.map(|(snapshot, _)| snapshot))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Published,
+    Peer,
+}
+
+impl Scope {
+    fn allows(self, team: &Team, agent: &TeamAgent) -> bool {
+        !team.archived
+            && agent.status == "completed"
+            && match self {
+                Self::Published => team.status == "completed",
+                Self::Peer => {
+                    team.status == "running"
+                        && selected_for_run(team, agent)
+                        && admin_workers(team).any(|a| a.id == agent.id)
+                        && shareable(&agent.id)
+                        && shareable(&agent.name)
+                }
+            }
+    }
+}
+
+// An ordinary worker's brief contains only its direct peers' final replies.
+// Compare exactly the projection made in prepare(), without substituting any
+// files or references that the worker did not see.
+fn recorded_reply(recorded: &DeliverySource, owner: &DeliverySource, output: &str) -> bool {
+    recorded.artifacts.is_empty()
+        && recorded.references.is_empty()
+        && recorded.agent_id == owner.agent_id
+        && recorded.session_id == owner.session_id
+        && recorded.task_id == owner.task_id
+        && recorded.run_id == owner.run_id
+        && recorded.turn_id == owner.turn_id
+        && recorded.event_id == owner.event_id
+        && recorded.text == owner.text
+        && recorded.text == output
+}
+
+fn shareable_owner(source: &DeliverySource) -> bool {
+    shareable(&source.text)
+        && shareable(&source.turn_id)
+        && shareable(&source.event_id)
+        && source
+            .artifacts
+            .iter()
+            .all(|file| shareable(&file.path) && shareable(&file.text) && shareable(&file.event_id))
 }
 
 /// Only the owner publication crosses the team boundary. Dependencies supply
@@ -157,9 +207,30 @@ pub(crate) fn reusable_result(
     team: &Team,
     agent: &TeamAgent,
 ) -> Result<Option<(DeliverySource, String)>> {
-    if team.archived || team.status != "completed" || agent.status != "completed" {
+    resolve(runtime, team, agent, Scope::Published)
+}
+
+/// Same-team readers may also request supporting work from a selected worker.
+/// Never use the mutable lane output as a substitute for a missing publication.
+pub(crate) fn reusable_peer_result(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<Option<(DeliverySource, String)>> {
+    resolve(runtime, team, agent, Scope::Peer)
+}
+
+fn resolve(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+    scope: Scope,
+) -> Result<Option<(DeliverySource, String)>> {
+    if !scope.allows(team, agent) {
         return Ok(None);
     }
+    // read() does not recover leases and can be used inside the caller's
+    // team transaction. A selection or task may have changed since listing.
     let current = runtime.teams.read(&team.id)?;
     let Some(member) = current.agents.iter().find(|a| {
         a.id == agent.id
@@ -167,48 +238,82 @@ pub(crate) fn reusable_result(
             && a.task_id == agent.task_id
             && a.run_id == agent.run_id
             && a.delivery == agent.delivery
+            && a.subagent_id == agent.subagent_id
     }) else {
         return Ok(None);
     };
-    if current.archived || current.status != "completed" {
+    if current.id != team.id || !scope.allows(&current, member) {
         return Ok(None);
     }
-    let Some(mut snapshot) = verified(runtime, &current, member)? else {
-        return Ok(None);
-    };
-    if snapshot_stale(runtime, &current, &snapshot)? {
-        return Ok(None);
-    }
-    let dependencies = ancestors(&current, member)?;
-    if dependencies.len() != snapshot.sources.len() {
-        return Ok(None);
-    }
-    // Resolve the effective input per publishing turn. One worker seeing a
-    // newer version does not cancel another worker's old citation.
-    let mut keys = impact::reference_keys(&snapshot);
-    for dep in dependencies {
-        let Some(recorded) = snapshot.sources.iter().find(|s| s.agent_id == dep.id) else {
+    // Validate every edge, including indirect inputs of a manual brief. The
+    // topological order allows us to verify each receipt just once. A newer
+    // citation in one lane cannot cancel another lane's obsolete input.
+    let mut inputs = HashMap::new();
+    let mut keys = vec![];
+    let mut snapshot = None;
+    for lane in ancestors(&current, member)?
+        .into_iter()
+        .chain(std::iter::once(member))
+    {
+        let Some((receipt, _)) = verified_receipt(runtime, &current, lane)? else {
             return Ok(None);
         };
-        let Some(prior) = verified(runtime, &current, dep)? else {
+        if snapshot_stale(runtime, &current, &receipt)? {
             return Ok(None);
-        };
-        // Even when this writer saw current A and B, B may still rely on
-        // a superseded A. Compare each intermediate brief to the same set
-        // of immutable inputs before passing the result to another team.
-        let ancestors = ancestors(&current, dep)?;
-        if prior.owner != *recorded
-            || ancestors.len() != prior.sources.len()
-            || ancestors.iter().any(|ancestor| {
-                let expected = snapshot.sources.iter().find(|s| s.agent_id == ancestor.id);
-                expected.is_none()
-                    || expected != prior.sources.iter().find(|s| s.agent_id == ancestor.id)
-            })
-            || snapshot_stale(runtime, &current, &prior)?
+        }
+        // A peer must be able to verify every declared file, including
+        // manual and non-text outputs with no digest in older snapshots.
+        if scope == Scope::Peer
+            && (lane
+                .files
+                .iter()
+                .any(|path| !receipt.owner.artifacts.iter().any(|f| f.path == *path))
+                || runtime
+                    .tasks
+                    .task_for_session(&lane.session_id)
+                    .as_ref()
+                    .map(|t| &t.id)
+                    != lane.task_id.as_ref())
         {
             return Ok(None);
         }
-        keys.extend(impact::reference_keys(&prior));
+        let manual = scope == Scope::Peer && lane.delivery.is_none();
+        let mut count = 0;
+        for dep in ancestors(&current, lane)? {
+            if manual && !lane.depends_on.contains(&dep.id) {
+                continue;
+            }
+            count += 1;
+            let Some(recorded) = receipt.sources.iter().find(|s| s.agent_id == dep.id) else {
+                return Ok(None);
+            };
+            let Some(owner) = inputs.get(dep.id.as_str()) else {
+                return Ok(None);
+            };
+            let matches = if manual {
+                recorded_reply(recorded, owner, &dep.output)
+            } else {
+                owner == recorded
+            };
+            if !matches {
+                return Ok(None);
+            }
+        }
+        if count != receipt.sources.len() {
+            return Ok(None);
+        }
+        keys.extend(impact::reference_keys(&receipt));
+        if lane.id == member.id {
+            snapshot = Some(receipt);
+        } else {
+            inputs.insert(lane.id.as_str(), receipt.owner);
+        }
+    }
+    let Some(mut snapshot) = snapshot else {
+        return Ok(None);
+    };
+    if scope == Scope::Peer && !shareable_owner(&snapshot.owner) {
+        return Ok(None);
     }
     if runtime
         .project_memory
@@ -220,7 +325,13 @@ pub(crate) fn reusable_result(
     }
     let mut links = vec![];
     let mut seen = HashSet::new();
-    for source in std::iter::once(&snapshot.owner).chain(&snapshot.sources) {
+    // A peer receives only the publisher's own links, never a third party's
+    // private source material, transcript, or intermediate documents.
+    let sources = snapshot
+        .sources
+        .iter()
+        .filter(|_| scope == Scope::Published);
+    for source in std::iter::once(&snapshot.owner).chain(sources) {
         for reference in &source.references {
             let Some(url) = reference["url"].as_str().and_then(reusable_url) else {
                 continue;
@@ -228,7 +339,10 @@ pub(crate) fn reusable_result(
             let Some(event_id) = reference["event_id"].as_str().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            if reference["tool"] == "web_crawl" && seen.insert((&source.agent_id, url.clone())) {
+            if reference["tool"] == "web_crawl"
+                && (scope == Scope::Published || shareable(event_id))
+                && seen.insert((&source.agent_id, url.clone()))
+            {
                 links.push(json!({"url":url,"event_id":event_id,"tool":"web_crawl","source_agent_id":source.agent_id}));
             }
         }

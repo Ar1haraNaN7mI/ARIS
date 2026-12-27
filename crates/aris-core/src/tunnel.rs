@@ -1,6 +1,7 @@
 //! Bounded, nonblocking peer coordination between registered native workers.
 //! Team.tunnels is the durable source of truth; tools never wait for another
 //! agent or start a second competing runner for a live conversation.
+pub(crate) mod sources;
 mod wire;
 pub(crate) use wire::model_transcript;
 
@@ -292,6 +293,11 @@ fn respond_to_invite(
 
 fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
     let action = text(args, "action")?;
+    match action {
+        "sources" | "read_source" => return sources::read(runtime, actor, args),
+        "review_source" => return sources::review(runtime, actor, args),
+        _ => {}
+    }
     if action == "read" {
         let team = runtime.teams.get(&actor.team_id)?;
         let requested_id = optional_text(args, "tunnel_id");
@@ -310,6 +316,21 @@ fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
         );
         return Ok(json!({"tunnels":tunnels,"blocking":false}));
     }
+    send(runtime, actor, args, None)
+}
+
+fn send(
+    runtime: &Runtime,
+    actor: &Actor,
+    args: &Value,
+    review: Option<&sources::Review>,
+) -> Result<Value> {
+    let action = text(args, "action")?;
+    ensure!(
+        review.is_some() || args["data"]["type"] != "aris.cross_review",
+        "Use review_source after reading the exact source to request a cross-review"
+    );
+    let mut review_receipt = None;
     let mut selected_id = None;
     let mut wake = false;
     let mut appended = None;
@@ -318,6 +339,12 @@ fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
             team.status == "running",
             "Team is stopping; coordination is closed"
         );
+        if let Some(review) = review {
+            if let Some(receipt) = review.check(team, actor)? {
+                review_receipt = Some(receipt);
+                return Ok(());
+            }
+        }
         let address_peer = action == "open"
             || (matches!(action, "send" | "ask" | "invite")
                 && optional_text(args, "tunnel_id").is_none());
@@ -509,11 +536,23 @@ fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
                 );
             }
         }
-        TeamStore::event(team, Some(&actor.agent_id), event_kind, &summary);
+        if let Some(review) = review {
+            review_receipt = Some(review.record(
+                team,
+                actor,
+                index,
+                appended.context("Review question missing")?,
+            )?);
+        } else {
+            TeamStore::event(team, Some(&actor.agent_id), event_kind, &summary);
+        }
         Ok(())
     })?;
     if wake {
         runtime.teams.wake_coordinator(&actor.team_id);
+    }
+    if let Some(body) = review_receipt {
+        return Ok(body);
     }
     let tunnel = team
         .tunnels
@@ -536,7 +575,8 @@ impl ToolHandler for TunnelTool {
         ToolDefinition::builtin("agent_tunnel",
             "Coordinate asynchronously via compact JSON. Send parameters, facts and artifact references in data; use text for an exact question, reason or wording. Address send/ask/invite by to+topic or tunnel_id. open/send notify; ask requests an answer; invite requests work. Set resume_on_reply when your next step needs the return. Answer with send+reply_to. For co-work use accept_work then complete_work, or decline_work, with reply_to=invite ID. propose/accept records agreement via proposal_id. Writes return message IDs; read retrieves the full exchange. Up to two outstanding channels per worker. Continue without polling.",
             json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close"]},
+                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source"]},
+                "source_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"sources lists team evidence. Use read_source with the exact ID to open one page or finished delivery. After reading, review_source with that ID and a concrete discrepancy in text asks its owner once per turn. Set resume_on_reply only when you need their reply."},
                 "to":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Exact peer worker id. Pair with topic to open a tunnel or send directly."},
                 "topic":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Topic for the peer route. Reusing the same open topic reuses its transcript."},
                 "tunnel_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"For send/ask/invite use an existing tunnel id or address via to and topic."},
@@ -646,12 +686,25 @@ fn end_followups(tunnel: &mut AgentTunnel, messages: &[String], reason: &str) {
 pub(crate) fn context(
     runtime: &Runtime,
     task_id: &str,
+    turn_id: &str,
     history: &mut [aris_llm::ChatMessage],
 ) -> Result<(Option<String>, bool)> {
     let Some(owner) = runtime.tasks.task(task_id).and_then(|task| task.owner) else {
         return Ok((None, false));
     };
     let team = runtime.teams.get(&owner.team_id)?;
+    let sources = sources::hints(runtime, &team, &owner.agent_id, turn_id);
+    let packet = |inbox: Vec<Value>| {
+        let mut packet = json!({});
+        if !inbox.is_empty() {
+            packet["peer_inbox"] = Value::Array(inbox);
+        }
+        if !sources.is_empty() {
+            packet["peer_sources"] = json!(sources);
+            packet["source_guidance"]=json!("Metadata only. If relevant, use agent_tunnel read_source with source_id before re-fetching. Check dates and scope. Preserve requested independence and freshness. If evidence conflicts, ask its author once via review_source with the specific discrepancy. Continue without polling.");
+        }
+        (packet.as_object().is_some_and(|o| !o.is_empty())).then(|| packet.to_string())
+    };
     // Both the skill decision and the inbox must reflect the same peer messages.
     let research = team.research_for_worker(&owner.agent_id);
     if !team
@@ -659,7 +712,7 @@ pub(crate) fn context(
         .iter()
         .any(|t| t.participants.contains(&owner.agent_id))
     {
-        return Ok((None, research));
+        return Ok((packet(vec![]), research));
     }
     let agent = team
         .agents
@@ -693,7 +746,7 @@ pub(crate) fn context(
         })
         .collect();
     if relevant.is_empty() {
-        return Ok((None, research));
+        return Ok((packet(vec![]), research));
     }
     let unread: Vec<_> = relevant
         .iter()
@@ -746,10 +799,7 @@ pub(crate) fn context(
         .into_iter()
         .filter_map(|tunnel| wire::inbox(tunnel, &owner.agent_id, &visible))
         .collect();
-    Ok((
-        (!inbox.is_empty()).then(|| json!({"peer_inbox":inbox}).to_string()),
-        research,
-    ))
+    Ok((packet(inbox), research))
 }
 
 pub(crate) fn has_unread_request_or_result(runtime: &Runtime, task_id: &str) -> Result<bool> {

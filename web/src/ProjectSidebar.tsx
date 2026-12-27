@@ -5,6 +5,7 @@ import { isRunningState } from "./events";
 import type { Bootstrap, SessionSummary, ConversationChange } from "./types";
 import type { Team, ModelProfile } from "./teamTypes";
 import type { WriteFocus } from "./memoryWriteFocus";
+import type { PeerMeta } from "./peerSources";
 import { conversationAgents, isAdminOnly, progressAgents } from "./teamConversationModel";
 import { ModelGlyph } from "./ProcessRelay";
 import { ProjectActions } from "./ProjectActions";
@@ -19,6 +20,7 @@ export type Destination = {
     write?: WriteFocus;
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
+    review?: { turn: string; source: PeerMeta };
   };
 };
 export type ProjectNavigation = {

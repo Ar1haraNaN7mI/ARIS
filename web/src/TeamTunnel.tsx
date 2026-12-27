@@ -5,6 +5,7 @@ import { tunnelMessageLabel, tunnelRequestState } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { messageAction } from "./collaborationActions";
 import { CollaborationMemory } from "./CollaborationMemory";
+import { missingReview, reviewSource, sourceTitle, taggedReview, type PeerActivity, type PeerMeta } from "./peerSources";
 
 const tunnelStatus = { open: "通道开放", closed: "已结束", cancelled: "已取消", interrupted: "已中断" };
 
@@ -16,26 +17,56 @@ function PeerData({ value, exact }: { value: unknown; exact?: string }) {
   </details>;
 }
 
+function SourceReference({ source, names }: { source: PeerMeta; names: Map<string, string> }) {
+  return <details className="lp-source-ref">
+    <summary>{sourceTitle(source)}</summary>
+    <span>来自 {names.get(source.owner_id) || source.owner_id} · <time dateTime={source.observed_at}>{new Date(source.observed_at).toLocaleString()}</time></span>
+    <code>来源编号 {source.source_id}</code>
+  </details>;
+}
+
+export function PeerSourceCard({ activity, names, onSelectActor }: {
+  activity: PeerActivity; names: Map<string, string>; onSelectActor: (id: string) => void;
+}) {
+  const { reader, source, action, event } = activity;
+  return <article className="lp-source-card" data-peer-source={action}>
+    <div className="lp-tunnel-byline">
+      <CollaborationIcon action={action} />
+      <button type="button" onClick={() => onSelectActor(reader)}>{names.get(reader) || reader}</button>
+      {action === "read_source" ? "查阅了" : "向"}
+      <button type="button" onClick={() => onSelectActor(source.owner_id)}>{names.get(source.owner_id) || source.owner_id}</button>
+      {action === "read_source" ? "的来源" : "发起交叉审阅"}
+      <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
+    </div>
+    <SourceReference source={source} names={names} />
+    {action === "review_source" && <small>{missingReview}</small>}
+  </article>;
+}
+
 export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpenTunnel, highlighted, children }: {
   tunnel: TeamTunnel; message: TunnelMessage; names: Map<string, string>;
-  onSelectActor: (id: string) => void; onOpenTunnel?: (id: string) => void;
+  onSelectActor: (id: string) => void; onOpenTunnel?: (id: string, messageId?: string) => void;
   highlighted?: boolean; children?: React.ReactNode;
 }) {
   const state = tunnelRequestState(tunnel, message);
+  const review = reviewSource(tunnel, message);
   const parentId = message.reply_to || message.proposal_id;
   const parent = parentId ? tunnel.messages.find((item) => item.id === parentId) : undefined;
   return <article className="lp-tunnel-message" data-message-id={message.id} data-highlighted={highlighted || undefined} data-side={message.from === tunnel.participants[0] ? "first" : "second"} data-tunnel-from={message.from} data-tunnel-to={message.to} data-peer-kind={message.kind}>
-    <div className="lp-tunnel-byline"><strong><CollaborationIcon action={messageAction(message)} />{tunnelMessageLabel(message)}</strong>
+    <div className="lp-tunnel-byline"><strong><CollaborationIcon action={messageAction(message, tunnel)} />{tunnelMessageLabel(message, tunnel)}</strong>
       <button onClick={() => onSelectActor(message.from)}>{names.get(message.from) || message.from}</button>
       <span aria-hidden="true">→</span><button onClick={() => onSelectActor(message.to)}>{names.get(message.to) || message.to}</button>
       {state && <span className="lp-peer-state">{state}</span>}
-      {highlighted && <span className="lp-memory-marker">记忆来源</span>}
+      {highlighted && <span className="lp-memory-marker">{review ? "已定位" : "记忆来源"}</span>}
       <time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div>
-    {parent && <blockquote className="lp-peer-reference" title={parent.text}>{tunnelMessageLabel(parent)} · {parent.text}</blockquote>}
+    {parent && <blockquote className="lp-peer-reference" title={parent.text}>{tunnelMessageLabel(parent, tunnel)} · {parent.text}</blockquote>}
+    {review && <SourceReference source={review.source} names={names} />}
     <div className="message-body"><Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{message.text}</Markdown></div>
-    {message.data !== undefined && <PeerData value={message.data} exact={message.data_json} />}
+    {taggedReview(message) ? !review && <small>审阅来源记录不完整。</small>
+      : message.data !== undefined && <PeerData value={message.data} exact={message.data_json} />}
     {children}
-    {onOpenTunnel && <button type="button" className="lp-peer-topic" onClick={() => onOpenTunnel(tunnel.id)} aria-label={`打开协作记录 · ${tunnel.topic}`}>{tunnel.topic} ↗</button>}
+    {onOpenTunnel && <button type="button" className="lp-peer-topic" onClick={() => review ? onOpenTunnel(tunnel.id, message.id) : onOpenTunnel(tunnel.id)}
+      aria-label={`${review ? "打开审阅问答" : "打开协作记录"} · ${tunnel.topic}`}>{tunnel.topic} ↗</button>}
   </article>;
 }
 

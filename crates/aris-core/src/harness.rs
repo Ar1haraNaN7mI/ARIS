@@ -385,6 +385,7 @@ pub(crate) struct RefreshOutcome {
 #[derive(Default)]
 struct ActiveTeam {
     wakeup: Arc<Notify>,
+    sources: Arc<crate::tunnel::sources::Book>,
     handles: HashMap<String, AgentHandle>,
     refresh_notes: HashMap<String, Vec<crate::project_memory::ReferenceKey>>,
     refresh_turns: Option<Arc<Mutex<Vec<RefreshTurn>>>>,
@@ -809,6 +810,13 @@ impl TeamStore {
         if let Some(run) = self.active_runs.lock().get(id) {
             run.wakeup.notify_one();
         }
+    }
+
+    pub(crate) fn source_book(&self, id: &str) -> Option<Arc<crate::tunnel::sources::Book>> {
+        self.active_runs
+            .lock()
+            .get(id)
+            .map(|run| run.sources.clone())
     }
     /// Team.agents is the durable subagent registry. No second conversation or
     /// shadow role store is created. Legacy roles acquire an identity in place.
@@ -2656,7 +2664,7 @@ impl TeamStore {
                     prepared,
                 )?; }
             }
-            self.mutate(id, |t| {
+            let published = self.mutate(id, |t| {
                 let cancelling = t.status == "cancelling";
                 if cowork_only {
                     crate::tunnel::finish_side_turn(t, &agent.id, &invitations, error.as_deref());
@@ -2692,6 +2700,9 @@ impl TeamStore {
                 Self::event(t, Some(&agent.id), "agent_finished", &message);
                 Ok(())
             })?;
+            if !cowork_only {
+                crate::tunnel::sources::published(&runtime,&published,&agent.id);
+            }
             self.live_outputs
                 .lock()
                 .remove(&(id.into(), agent.id.clone()));
@@ -2755,7 +2766,7 @@ impl TeamStore {
 
 #[cfg(test)]
 #[path = "harness_tests.rs"]
-mod native_tests;
+pub(crate) mod native_tests;
 
 fn default_cascade() -> bool {
     true

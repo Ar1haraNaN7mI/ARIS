@@ -63,7 +63,7 @@ export function ProcessRelay({ teams, profiles, selectedTeamId, selectedAgentId,
           {predecessors && <small className="lp-relay-inputs" title={predecessors}>接收 {predecessors} 的交付</small>}
         </div>;
       })}{team.tunnels?.filter((t) => t.status === "open").map((t) => <button key={t.id} className="lp-tunnel-relay" data-live-tunnel={t.id} onClick={() => onOpenTunnel?.(team.id, t.id)}>
-        <CollaborationIcon action={t.messages.length ? messageAction(t.messages[t.messages.length - 1]) : "open"} /><strong>{t.participants.map((id) => names.get(id) || id).join(" · ")}</strong><span>{t.messages.length ? tunnelMessageLabel(t.messages[t.messages.length - 1]) : "协作通道"} · {t.topic}</span>
+        <CollaborationIcon action={t.messages.length ? messageAction(t.messages[t.messages.length - 1], t) : "open"} /><strong>{t.participants.map((id) => names.get(id) || id).join(" · ")}</strong><span>{t.messages.length ? tunnelMessageLabel(t.messages[t.messages.length - 1], t) : "协作通道"} · {t.topic}</span>
       </button>)}</div>
     </div>;
   })}{!teams.length && <div className="lp-relay-empty">会话开始后，智能体会在这里各自展开。</div>}</section>;

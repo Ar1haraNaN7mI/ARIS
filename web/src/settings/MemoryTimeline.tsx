@@ -99,7 +99,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
       <span>最后提交者 · {byline(proposal.author)}</span>
       <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>
       {receipts && !!proposal.versions?.length && <ProposalHistory versions={proposal.versions}
-        scope={{ ...receipts, memoryId: entry.id, disabled: busy }}
+        scope={{ ...receipts, memoryId: entry.id, proposalId: proposal.id, disabled: busy, onSource }}
         baseline={source.entry} label={"正式合并版 v" + source.version} />}
     </div>}
     {current && <button type="button" className="sc-button mt-compare-current" disabled={busy}
@@ -136,7 +136,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
       {actor.agent_id && <><dt>智能体</dt><dd>{actor.agent_name} <code>{actor.agent_id}</code></dd></>}
     </dl>}
     {receipts && turn && <MemoryTurnReceipts {...receipts} {...turn} memoryId={entry.id}
-      updatedAt={entry.updated_at} disabled={busy} />}
+      updatedAt={source.entry.updated_at} proposalRef={proposal && { id: proposal.id, version: proposal.version }} disabled={busy} onSource={onSource} />}
     {target && onSource && <button type="button" className="sc-button mt-open-source"
       disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
       {proposal ? "打开方案提交会话" : evidence ? "查看协作原文" : "打开来源会话"}</button>}
@@ -208,7 +208,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       // Never search a different workspace by conversation title or role name.
       await checkMemorySource(token, workspace, target, signal);
       if (signal.aborted) return;
-      if (target.origin?.evidence) {
+      if (target.origin?.evidence || target.origin?.review) {
         const { team } = await rpc<{ team: Team }>(token, "teams/get", { id: target.id }, signal);
         if (signal.aborted) return;
         if (team?.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");

@@ -2,6 +2,7 @@ import { createContext } from "react";
 import { rpc } from "../api";
 import type { Destination, ProjectNavigation } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
+import { peerActivity, sameSource } from "../peerSources";
 import type { DeliveryImpact } from "../useDeliveryImpact";
 
 // Settings render through a portal. Keep the originating workspace's
@@ -58,6 +59,19 @@ export function resolveMemoryTunnel(team: Team | undefined, target: Destination)
   const channel = team.tunnels?.find(item => item.id === origin.tunnel);
   const message = channel?.messages.find(item => item.id === origin.message);
   if (!channel || !message) return;
+  if (origin.review) {
+    const { turn, source } = origin.review;
+    // A writing receipt belongs to the requesting session. Match the exact
+    // question and server-recorded version again on arrival in the workspace.
+    if (!origin.session || !turn || message.session_id !== origin.session || message.turn_id !== turn ||
+      !team.agents.some(role => role.id === message.from && role.session_id === origin.session) ||
+      !team.events.some(event => {
+        if (event.kind !== "peer_source_review" || event.agent_id !== message.from) return false;
+        const activity = peerActivity(team, event);
+        return activity?.turn === turn && activity.review?.tunnel === channel &&
+          activity.review.message === message && sameSource(activity.source, source);
+      })) return;
+  }
   if (origin.evidence) {
     const related = channel.messages.find(item => item.id === origin.related);
     if (!related || related.from !== message.to || related.to !== message.from) return;

@@ -17,7 +17,7 @@ use std::{
 
 pub mod impact;
 mod reuse;
-pub(crate) use reuse::{reusable_result, reusable_url};
+pub(crate) use reuse::{reusable_peer_result, reusable_result, reusable_url};
 
 // Transport granularity for offset-based reads. There is no maximum page count.
 const PAGE_CHARS: usize = 2048;
@@ -1769,7 +1769,7 @@ mod tests {
         }
     }
 
-    fn published_team(rt: &Runtime) -> (Team, Snapshot, Snapshot) {
+    pub(super) fn published_team(rt: &Runtime) -> (Team, Snapshot, Snapshot) {
         use aris_protocol::{GoalSpec, RunState, TaskRecord, TeamTaskOwner};
         let mut t = team(vec![
             agent("research", DeliveryKind::Supporting, &[], &["evidence.md"]),
