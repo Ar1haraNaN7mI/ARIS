@@ -4,7 +4,7 @@ import { rpc } from "./api";
 import { KeiRouting } from "./KeiRouting";
 import { KeiSettings } from "./KeiSettings";
 import { AgentModelChoice } from "./ModelChoiceEvidence";
-import type { KeiConfig, TeamAgent } from "./teamTypes";
+import type { KeiConfig, KeyFit, ModelChoice, TeamAgent } from "./teamTypes";
 
 vi.mock("./api", async original => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -48,6 +48,7 @@ it("compares saved profiles on demand without changing the draft or automaticall
   expect(screen.getByText("HTTP 429 · 请求限流 · 冷却剩余 47 秒")).toBeTruthy();
   expect(screen.getByText("参考价 $0.0243")).toBeTruthy();
   expect(screen.getByText(/1 万输入、2 千输出 Token.*24 小时/)).toBeTruthy();
+  expect(screen.getByText(/用量 → KEI 余额.*同一 Key.*耗时、价格和负载/)).toBeTruthy();
   const selector = screen.getByRole("combobox", { name: "任务类型" });
   fireEvent.change(selector, { target: { value: "analysis" } });
   expect(screen.getByText("同类任务完成 0/1 轮")).toBeTruthy();
@@ -121,6 +122,71 @@ it("keeps legacy roles quiet and closes the snapshot when moving to a different 
   view.rerender(<AgentModelChoice agent={{ ...agent, id: "s", model_choice: { ...snapshot, mode: "auto" } }} />);
   expect(button("选模依据").getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByText("本地自动推荐 · 写作")).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+function choiceWith(key_fit: ModelChoice["key_fit"], mode: ModelChoice["mode"] = "auto") {
+  const agent: TeamAgent = {
+    id: "writer", name: "主笔", role: "撰稿", prompt: "", files: [], depends_on: [], profile_id: "p", status: "running",
+    model_choice: { profile_id: "p", model: "writer", category: "writing", reason: "key_quota", key_fit, mode },
+  };
+  return <AgentModelChoice agent={agent} />;
+}
+
+it("explains the complete Key group independently of concurrent roles without disclosing funding details", () => {
+  const fit = { status: "fits" as const, roles: 3, requests: 1250,
+    key_remaining_usd: 131.1489, key_group: "hidden-alias", api_key: "hidden-credential", wallet_usd: 15 };
+  const view = render(choiceWith(fit));
+  expect(screen.queryByText(/预计够用/)).toBeNull();
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/本地选模优先选择了 Key/)).toBeTruthy();
+  const group = screen.getByRole("region", { name: "创建角色时的 Key 额度评估" });
+  expect(group.textContent).toContain("本次计划共 3 个角色使用此 Key（含本角色），预计合计 1,250 次请求");
+  expect(group.textContent).toMatch(/所有阶段.*请求数中位数.*缺少记录时计 1 次/);
+  expect(screen.getByText(/1 万输入、2 千输出 Token.*按次计费/)).toBeTruthy();
+  expect(view.container.innerHTML).not.toMatch(/131\.1489|hidden-alias|hidden-credential|wallet_usd|\$/);
+  view.rerender(choiceWith(fit, "admin"));
+  expect(screen.queryByText(/本地选模优先选择了 Key/)).toBeNull();
+  expect(screen.getByText("Key 额度预计够用")).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it("warns on estimated Key shortfalls while preserving fixed profiles and opening local usage only by request", () => {
+  const usage = vi.fn();
+  window.addEventListener("aris-open-project-usage", usage, { once: true });
+  render(choiceWith({ status: "shortfall", roles: 1, requests: 2 }, "fixed"));
+  const disclosure = screen.getByRole("button", { name: "选模依据", description: "创建时 Key 额度预计不足" });
+  fireEvent.click(disclosure);
+  expect(screen.getByText(/仅本角色使用此 Key，预计合计 2 次请求/)).toBeTruthy();
+  expect(screen.getByText(/已保留固定档案.*仍可派工.*刷新余额.*更换模型档案/)).toBeTruthy();
+  expect(screen.queryByText(/本地选模优先选择了 Key/)).toBeNull();
+  expect(usage).not.toHaveBeenCalled();
+  fireEvent.click(button("打开项目用量"));
+  expect(usage).toHaveBeenCalledOnce();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it("distinguishes a Key with no cap from missing public prices", () => {
+  const view = render(choiceWith({ status: "unlimited", roles: 2, requests: 3 }, "admin"));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/不限额仅指 Key.*钱包、套餐和项目预算另计/)).toBeTruthy();
+  expect(screen.queryByText("打开项目用量")).toBeNull();
+  view.rerender(choiceWith({ status: "unknown_cost", roles: 2, requests: 3 }, "admin"));
+  expect(screen.getByText(/缺少公开价.*待确认/)).toBeTruthy();
+  expect(screen.getByText(/刷新 KEI 公开价.*下次派工/)).toBeTruthy();
+  expect(screen.queryByText(/预计不足|预计够用|未设限额/)).toBeNull();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it.each([undefined, null, {}, { status: "constructor", roles: 2, requests: 4 },
+  { status: "shortfall", roles: 1, requests: 0 }, { status: "fits", roles: 3, requests: 2 },
+  { status: "fits", roles: 0, requests: 2 }, { status: "shortfall", roles: 1, requests: 1.5 },
+  { status: "unlimited", roles: 1, requests: Number.MAX_SAFE_INTEGER + 1 },
+])("omits a missing or invalid Key snapshot %j", value => {
+  const view = render(choiceWith(value as KeyFit));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText("创建角色时指派 writer")).toBeTruthy();
+  expect(view.container.textContent).not.toMatch(/Key|打开项目用量/);
   expect(rpc).not.toHaveBeenCalled();
 });
 

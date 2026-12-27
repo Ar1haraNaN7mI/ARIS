@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDownIcon, ReloadIcon, TokensIcon } from "@radix-ui/react-icons";
-import { errorText } from "../api";
+import { errorText, rpc } from "../api";
 import { format } from "../publicPrice";
 import { Toggle } from "./Controls";
 import { MemoryNavigation } from "./MemoryNavigation";
@@ -8,7 +8,7 @@ import { keiBalance, keyStates, type BalanceReport, type KeyGroup } from "./keiB
 import "./kei-balance.css";
 
 type Props = { token: string; workspace: string };
-type Action = "read" | "refresh" | "save";
+type Action = "read" | "refresh" | "save" | "prices";
 const label = "本项目派工前检查 Key";
 const utc = (s: string) => new Date(s).toISOString().slice(0, 19).replace("T", " ") + " UTC";
 
@@ -58,6 +58,7 @@ export function KeiBalance({ token, workspace }: Props) {
   const [report, setReport] = useState<BalanceReport>();
   const [pending, setPending] = useState<Action>();
   const [error, setError] = useState("");
+  const [prices, setPrices] = useState<{ ok: boolean; message: string }>();
   const disabled = !token || !workspace || !!navigation?.busy;
   const busy = disabled || !!pending;
 
@@ -73,13 +74,23 @@ export function KeiBalance({ token, workspace }: Props) {
     active.current = controller;
     setPending(action);
     setError("");
+    setPrices(undefined);
     try {
+      if (action === "prices") {
+        await rpc(token, "kei/routing/prices", {}, controller.signal);
+        if (!controller.signal.aborted) setPrices({ ok: true, message: "已刷新 KEI 公开价，供后续派工使用。" });
+        return;
+      }
       const result = await keiBalance(token, workspace, controller.signal,
         action === "refresh" ? { refresh: true } : action === "save" && report
           ? { revision: report.revision, preflight: !report.preflight } : undefined);
       if (!controller.signal.aborted) setReport(result);
     } catch (e) {
       if (!controller.signal.aborted) {
+        if (action === "prices") {
+          setPrices({ ok: false, message: errorText(e) || "刷新公开价失败，请稍后重试。" });
+          return;
+        }
         setReport(undefined);
         setError(errorText(e) || "暂时无法读取 KEI 余额。");
       }
@@ -129,6 +140,14 @@ export function KeiBalance({ token, workspace }: Props) {
           <Toggle label={label} checked={report.preflight} disabled={busy} onChange={() => void run("save")} />
         </div>
         <p className="pu-caption">开启后，Admin 派工前向 KEI 查询，60 秒内复用结果。自动选模会跳过已失效、停用、过期或限额用完的 Key，固定模型保留绑定并提示处理。钱包为零或查询失败时仍可派工。</p>
+        <p className="pu-caption">ARIS 在本地合计同一 Key 在各阶段的预计用量。条件相近时，优先选额度预计够用的档案。估算不足仍可派工，「选模依据」里的 Key 评估只记录结论、角色数和请求数。</p>
+        <div className="pu-line kb-prices">
+          <span className="pu-caption">估算使用 24 小时内的本地公开价。刷新价格只做匿名查询。</span>
+          <button type="button" className="sc-button" disabled={busy} onClick={() => void run("prices")}>
+            <ReloadIcon aria-hidden="true" />{pending === "prices" ? "正在刷新…" : "刷新 KEI 公开价"}
+          </button>
+        </div>
+        {prices && <p className={prices.ok ? "pu-caption" : "pu-warning"} role={prices.ok ? "status" : "alert"}>{prices.message}</p>}
       </>}
     </section>}
   </>;

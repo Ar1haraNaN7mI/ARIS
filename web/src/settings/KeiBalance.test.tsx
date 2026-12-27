@@ -76,6 +76,25 @@ it("indicates stale snapshots after 60 seconds without polling", async () => {
   expect(rpc).toHaveBeenCalledTimes(1);
 });
 
+it("refreshes only public prices while retaining the displayed Key snapshot even on failure", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(checked).mockRejectedValueOnce(new Error("价格服务暂时离线")).mockResolvedValueOnce({});
+  render(view);
+  click(toggle);
+  await screen.findByText("有效");
+  expect(screen.getByText(/同一 Key.*估算不足仍可派工.*只记录结论/)).toBeTruthy();
+  expect(screen.getByText(/24 小时内.*匿名查询/)).toBeTruthy();
+  click("刷新 KEI 公开价");
+  await screen.findByText("价格服务暂时离线");
+  expect(screen.getByText("$3.123456")).toBeTruthy();
+  click("刷新 KEI 公开价");
+  await screen.findByText("已刷新 KEI 公开价，供后续派工使用。");
+  expect(screen.getByText("$3.123456")).toBeTruthy();
+  expect(screen.queryByText("价格服务暂时离线")).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.map(c => [c[1], c[2]])).toEqual([
+    [method, { workspace }], ["kei/routing/prices", {}], ["kei/routing/prices", {}],
+  ]);
+});
+
 it("saves the preflight opt-in using the displayed revision and reloads locally on conflict", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(checked).mockResolvedValueOnce({ ...local, preflight: true, revision: "r1" })
     .mockRejectedValueOnce(new Error("设置已变更")).mockResolvedValueOnce({ ...local, groups: [], revision: "r2" });

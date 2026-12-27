@@ -8,11 +8,15 @@ export type BudgetRemaining = { requests?: number | null; tokens?: number | null
 export type ModelReference = {
   model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
 };
+export type KeyFit = {
+  status: "fits" | "shortfall" | "unlimited" | "unknown_cost"; roles: number; requests: number;
+};
 export type ModelChoice = ModelReference & {
   profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
-  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | null;
+  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | null;
   requires_vision?: boolean;
   budget_fit?: (BudgetRemaining & { assignments: number }) | null;
+  key_fit?: KeyFit | null;
   history?: ModelEvidence | null; suggested_model?: string | null;
 };
 export type ModelProfile = {

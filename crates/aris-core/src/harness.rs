@@ -109,6 +109,26 @@ pub struct ModelChoice {
     pub requires_vision: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_fit: Option<budget::BudgetFit>,
+    /// Aggregate forecast at creation. Never persist account values or the
+    /// ephemeral grouping used by the planner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fit: Option<KeyFit>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyFit {
+    pub status: KeyFitStatus,
+    pub roles: usize,
+    pub requests: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyFitStatus {
+    Fits,
+    Shortfall,
+    Unlimited,
+    UnknownCost,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -125,6 +145,7 @@ pub enum SelectionReason {
     Only,
     Vision,
     Budget,
+    KeyQuota,
     Load,
     Health,
     Outcome,

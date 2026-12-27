@@ -1,0 +1,267 @@
+use super::super::{
+    tests::{assign, candidates, measure},
+    withdraw_history, Batch, CatalogProfile, KeiHealthState, ModelChoice, PlannedAgent, Reason,
+    SelectionMode, AUTO,
+};
+use aris_core::{
+    harness::{AdminAssignment, KeyFit, KeyFitStatus as Status},
+    kei_balance::Allowance,
+};
+use serde_json::json;
+
+fn priced() -> Vec<CatalogProfile> {
+    let mut ps = candidates();
+    for (idx, p) in ps.iter_mut().enumerate() {
+        p.signals.official = true;
+        p.signals.reference_usd = Some(0.1);
+        p.signals.allowance = Some(Allowance {
+            bucket: idx,
+            remaining_usd: Some(0.2),
+        });
+    }
+    ps
+}
+
+fn role(id: &str, profile: &str) -> PlannedAgent {
+    PlannedAgent {
+        id: id.into(),
+        ..assign(profile)
+    }
+}
+
+fn allocate(ps: &[CatalogProfile], roles: &[PlannedAgent]) -> Vec<ModelChoice> {
+    Batch::new(roles, &[], &[], ps, None)
+        .allocate(roles, ps, None)
+        .unwrap()
+}
+
+fn auto(ps: &[CatalogProfile]) -> ModelChoice {
+    allocate(ps, &[assign(AUTO)]).pop().unwrap()
+}
+
+#[test]
+fn same_model_different_keys_share_neither_quota_nor_estimates() {
+    let mut ps = priced();
+    ps[0].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.11234567);
+    ps[1].model = ps[0].model.clone();
+    let mut roles = [role("x", AUTO), role("y", AUTO), role("z", AUTO)];
+    roles[1].depends_on = vec!["x".into()];
+    roles[2].depends_on = vec!["y".into()];
+    let choices = allocate(&ps, &roles);
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| c.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "b"]
+    );
+    assert_eq!(choices[1].reason, Some(Reason::KeyQuota));
+    assert_eq!(
+        choices[0].key_fit,
+        Some(KeyFit {
+            status: Status::Fits,
+            roles: 1,
+            requests: 1
+        })
+    );
+    assert_eq!(
+        choices[1].key_fit,
+        Some(KeyFit {
+            status: Status::Fits,
+            roles: 2,
+            requests: 2
+        })
+    );
+    assert_eq!(choices[1].key_fit, choices[2].key_fit);
+    let wire = serde_json::to_string(&choices).unwrap();
+    assert!(wire.contains("key_quota"));
+    let restored: Vec<ModelChoice> = serde_json::from_str(&wire).unwrap();
+    assert_eq!(restored[1].key_fit, choices[1].key_fit);
+    let prompt = serde_json::to_string(&ps).unwrap();
+    for private in ["allowance", "bucket", "0.11234567", "remaining_usd"] {
+        assert!(!wire.contains(private) && !prompt.contains(private));
+    }
+    assert!(!prompt.contains("key_fit"));
+}
+
+#[test]
+fn selected_existing_and_later_explicit_roles_claim_their_shared_key_first() {
+    let mut ps = priced();
+    let mut alias = ps[0].clone();
+    alias.id = "gpt".into();
+    alias.model = "third-model".into();
+    ps.push(alias);
+    let existing = ["prior", "idle"].map(|id| {
+        serde_json::from_value(json!({
+            "id":id, "name":id, "profile_id":"codex"
+        }))
+        .unwrap()
+    });
+    let assignments = ["prior", "auto", "manual"].map(|id| AdminAssignment {
+        agent_id: id.into(),
+        instruction: "work".into(),
+    });
+    let mut roles = [role("auto", AUTO), role("manual", "a")];
+    roles[1].depends_on = vec!["auto".into()];
+    let choices = Batch::new(&roles, &existing, &assignments, &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[0].profile_id, "b");
+    assert_eq!(choices[0].reason, Some(Reason::KeyQuota));
+    assert_eq!(choices[1].mode, SelectionMode::Admin);
+    assert_eq!(
+        choices[1].key_fit,
+        Some(KeyFit {
+            status: Status::Fits,
+            roles: 2,
+            requests: 2
+        })
+    );
+    assert!(choices[1].suggested_model.is_none());
+}
+
+#[test]
+fn flexible_role_leaves_room_for_a_later_vision_role_without_reordering_the_team() {
+    let mut ps = priced();
+    ps[0].signals.vision = true;
+    ps[0].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.1);
+    let mut roles = [role("flexible", AUTO), role("vision", AUTO)];
+    roles[1].requires_vision = true;
+    roles[1].depends_on = vec!["flexible".into()];
+    let choices = allocate(&ps, &roles);
+    assert_eq!(choices[0].profile_id, "b");
+    assert_eq!(choices[0].reason, Some(Reason::KeyQuota));
+    assert_eq!(choices[1].profile_id, "a");
+    assert_eq!(choices[1].reason, Some(Reason::Vision));
+}
+
+#[test]
+fn median_requests_can_favor_a_higher_unit_price_on_the_same_key() {
+    let mut ps = priced();
+    ps[1].signals.allowance = ps[0].signals.allowance;
+    for (idx, p) in ps.iter_mut().enumerate() {
+        measure(p, 5, 5, 5, [50, 250][idx]);
+        p.signals
+            .history
+            .get_mut("writing")
+            .unwrap()
+            .median_requests = Some([5, 2][idx]);
+        p.signals.reference_usd = Some([0.05, 0.08][idx]);
+    }
+    let choice = auto(&ps);
+    assert_eq!(choice.profile_id, "b");
+    assert_eq!(choice.reason, Some(Reason::KeyQuota));
+    assert_eq!(
+        choice.key_fit,
+        Some(KeyFit {
+            status: Status::Fits,
+            roles: 1,
+            requests: 2
+        })
+    );
+    let fixed = [assign("a")];
+    let exact = Batch::new(&fixed, &[], &[], &ps, None)
+        .allocate(&fixed, &ps, Some("a"))
+        .unwrap();
+    assert_eq!(exact[0].mode, SelectionMode::Fixed);
+    assert_eq!(exact[0].profile_id, "a");
+    assert_eq!(
+        exact[0].key_fit,
+        Some(KeyFit {
+            status: Status::Shortfall,
+            roles: 1,
+            requests: 5
+        })
+    );
+    assert!(withdraw_history(&mut ps));
+    let after = auto(&ps);
+    assert_eq!(after.profile_id, "a");
+    assert_eq!(after.reason, Some(Reason::Price));
+    assert_eq!(after.key_fit.unwrap().requests, 1);
+}
+
+#[test]
+fn estimates_never_escape_health_reliability_and_the_configured_budget() {
+    let mut ps = priced();
+    ps[0].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.01);
+    ps[1].signals.availability = Some(KeiHealthState::Cooldown);
+    assert_eq!(auto(&ps).reason, Some(Reason::Health));
+    ps[1].signals.availability = None;
+    measure(&mut ps[0], 6, 6, 6, 120);
+    measure(&mut ps[1], 6, 1, 0, 30);
+    assert_eq!(auto(&ps).reason, Some(Reason::Outcome));
+    withdraw_history(&mut ps);
+    ps[1].signals.reference_usd = Some(0.2);
+    let mut batch = Batch::new(&[assign(AUTO)], &[], &[], &ps, None);
+    let budget = aris_core::harness::budget::BudgetFit {
+        assignments: 1,
+        requests: None,
+        tokens: None,
+        usd: Some(0.15),
+    };
+    let p = super::super::select(
+        &assign(AUTO),
+        &ps,
+        None,
+        Some(budget),
+        &Default::default(),
+        |_| 0,
+    )
+    .unwrap();
+    assert_eq!(p.reason, Some(Reason::Budget));
+    assert_eq!(p.profile_id, "a");
+    assert_eq!(
+        batch.choose(&assign(AUTO), &ps, None).unwrap().profile_id,
+        "b"
+    );
+}
+
+#[test]
+fn unknown_and_tight_are_not_unlimited_and_never_prohibit_work() {
+    let mut ps = priced();
+    for p in &mut ps {
+        p.signals.allowance.as_mut().unwrap().remaining_usd = Some(0.001);
+    }
+    let tight = auto(&ps);
+    assert_eq!(tight.reason, Some(Reason::Default));
+    assert_eq!(tight.key_fit.unwrap().status, Status::Shortfall);
+    ps[1].signals.allowance = None;
+    assert_eq!(auto(&ps).profile_id, "a");
+    ps[1].signals.allowance = Some(Allowance {
+        bucket: 1,
+        remaining_usd: None,
+    });
+    assert_eq!(auto(&ps).key_fit.unwrap().status, Status::Unlimited);
+    ps[0].signals.reference_usd = None;
+    assert_eq!(auto(&ps).key_fit.unwrap().status, Status::UnknownCost);
+    for p in &mut ps {
+        p.signals.allowance = None;
+    }
+    let disabled = auto(&ps);
+    assert_eq!(disabled.reason, Some(Reason::Default));
+    assert!(!serde_json::to_string(&disabled)
+        .unwrap()
+        .contains("key_fit"));
+}
+
+#[test]
+fn missing_price_in_any_stage_marks_the_whole_key_unknown_and_free_is_a_real_price() {
+    let mut ps = priced();
+    ps[1].signals.allowance = ps[0].signals.allowance;
+    ps[1].signals.reference_usd = None;
+    let roles = [role("manual", "a"), role("other", "b")];
+    for c in allocate(&ps, &roles) {
+        assert_eq!(
+            c.key_fit,
+            Some(KeyFit {
+                status: Status::UnknownCost,
+                roles: 2,
+                requests: 2
+            })
+        );
+    }
+    ps[1].signals.reference_usd = Some(0.);
+    for c in allocate(&ps, &roles) {
+        assert_eq!(c.key_fit.unwrap().status, Status::Fits);
+    }
+}

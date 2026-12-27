@@ -161,11 +161,54 @@ pub(crate) struct Cache {
     fetch: tokio::sync::Mutex<()>,
 }
 
-/// Local, opaque decision aid. Contains neither amounts nor plaintext keys.
+/// Key cap for a single planning pass. Bucket ordinals have no meaning across
+/// checks. Keep both the ordinal and the cap out of logs and model inputs.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Allowance {
+    pub bucket: usize,
+    /// None means that KEI explicitly reported an unlimited Key.
+    pub remaining_usd: Option<f64>,
+}
+
+struct KeyState {
+    status: Status,
+    allowance: Option<(Allowance, Instant)>,
+}
+
+impl Group {
+    fn allowance(&self, bucket: usize, received: Instant) -> Option<(Allowance, Instant)> {
+        if self.status != Status::Active {
+            return None;
+        }
+        let remaining_usd = self.key_remaining_usd;
+        match (remaining_usd, self.key_limit_usd) {
+            (Some(left), Some(limit)) if limit.is_finite() && left > 0. && left <= limit => (),
+            (None, None) => (),
+            _ => return None,
+        }
+        // A long planning turn may outlive the receipt or the Key itself.
+        let mut until = received + FRESH;
+        if let Some(at) = &self.expires_at {
+            let expires = chrono::DateTime::parse_from_rfc3339(at)
+                .ok()?
+                .with_timezone(&Utc);
+            let now = Instant::now();
+            let ttl = (expires - Utc::now()).to_std().ok()?;
+            until = until.min(now + ttl.min(FRESH));
+        }
+        let allowance = Allowance {
+            bucket,
+            remaining_usd,
+        };
+        Some((allowance, until))
+    }
+}
+
+/// Local decision aid keyed by the same credential identity as the receipt.
 /// An unknown status must never make a profile ineligible.
 #[derive(Default)]
 pub struct Preflight {
-    states: HashMap<KeyId, Status>,
+    states: HashMap<KeyId, KeyState>,
 }
 
 impl Preflight {
@@ -177,7 +220,7 @@ impl Preflight {
         if self.is_empty() {
             return None;
         }
-        match self.states.get(&identity(config)?)? {
+        match self.states.get(&identity(config)?)?.status {
             Status::Expired => Some("KEI Key 已过期"),
             Status::Invalid => Some("KEI Key 无效"),
             Status::Disabled => Some("KEI 账号或 Key 已停用"),
@@ -186,12 +229,43 @@ impl Preflight {
         }
     }
 
+    pub fn allowance(&self, config: &LlmConfig) -> Option<Allowance> {
+        if self.is_empty() {
+            return None;
+        }
+        let (allowance, until) = self.states.get(&identity(config)?)?.allowance?;
+        (Instant::now() < until).then_some(allowance)
+    }
+
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn for_test(config: &LlmConfig, status: Status) -> Self {
+        let state = KeyState {
+            status,
+            allowance: None,
+        };
         Self {
-            states: identity(config).map(|k| (k, status)).into_iter().collect(),
+            states: identity(config).map(|k| (k, state)).into_iter().collect(),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn with_allowance_for_test(mut self, config: &LlmConfig, allowance: Allowance) -> Self {
+        if let Some(key) = identity(config) {
+            let group = Group {
+                status: Status::Active,
+                key_remaining_usd: allowance.remaining_usd,
+                key_limit_usd: allowance.remaining_usd,
+                ..Default::default()
+            };
+            let state = KeyState {
+                status: group.status,
+                allowance: group.allowance(allowance.bucket, Instant::now()),
+            };
+            self.states.insert(key, state);
+        }
+        self
     }
 }
 
@@ -206,7 +280,14 @@ impl Snapshot {
                 .bindings
                 .iter()
                 .zip(&self.groups)
-                .map(|(b, g)| (b.id, g.status))
+                .enumerate()
+                .map(|(bucket, (b, g))| {
+                    let state = KeyState {
+                        status: g.status,
+                        allowance: g.allowance(bucket, self.received),
+                    };
+                    (b.id, state)
+                })
                 .collect(),
         }
     }

@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod batch;
+mod quota;
 pub(super) use batch::Batch;
 
 #[cfg(test)]
@@ -29,12 +30,16 @@ const KINDS: [&str; 7] = [
 
 #[derive(Default, Clone, Serialize)]
 pub(super) struct Signals {
+    // Only attached to the submission-time working copy. Neither the grouping
+    // nor the remaining Key cap is part of the controller's catalog.
     #[serde(skip)]
-    official: bool,
+    pub(super) allowance: Option<aris_core::kei_balance::Allowance>,
+    #[serde(skip)]
+    pub(super) official: bool,
     #[serde(skip)]
     preferred: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    vision: bool,
+    pub(super) vision: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     history: BTreeMap<String, Evidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,12 +88,7 @@ pub(super) fn catalog(
         .collect()
 }
 
-fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
-    let history = if model_evidence::enabled(rt) {
-        model_evidence::collect(rt)
-    } else {
-        Default::default()
-    };
+pub(super) fn apply_prices(rt: &Runtime, profiles: &mut [CatalogProfile]) {
     let names = profiles
         .iter()
         .filter(|p| p.signals.official)
@@ -103,6 +103,17 @@ fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
         if p.signals.official {
             p.signals.reference_usd = prices.get(&p.model).copied();
         }
+    }
+}
+
+fn fill(rt: &Runtime, profiles: &mut [CatalogProfile]) {
+    let history = if model_evidence::enabled(rt) {
+        model_evidence::collect(rt)
+    } else {
+        Default::default()
+    };
+    apply_prices(rt, profiles);
+    for p in &mut *profiles {
         for kind in KINDS {
             if let Some(row) = history.get(&(p.model.clone(), kind.into())) {
                 p.signals.history.insert(kind.into(), row.clone());
@@ -185,16 +196,17 @@ fn reliability(row: Option<&Evidence>) -> f64 {
 // Record the step that actually decided the selection. A tie broken by
 // configuration or profile order is never presented as a measured advantage.
 fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)> {
-    rank(profiles, kind, false, None, |_| 0)
+    rank(profiles, kind, false, None, None, |_| 0)
 }
 
-fn rank(
+// Hard requirements, comparable outcomes and the user's budget take
+// precedence over the provider's per-Key capacity estimate.
+fn contenders(
     profiles: &[CatalogProfile],
     kind: &str,
     vision: bool,
     budget: Option<aris_core::harness::budget::BudgetFit>,
-    load: impl Fn(&str) -> usize,
-) -> Option<(usize, Reason)> {
+) -> Option<(Vec<usize>, Reason)> {
     let mut pool: Vec<_> = (0..profiles.len())
         .filter(|&i| !vision || profiles[i].signals.vision)
         .collect();
@@ -202,10 +214,10 @@ fn rank(
         return None;
     }
     if profiles.len() == 1 {
-        return Some((0, Reason::Only));
+        return Some((pool, Reason::Only));
     }
     if pool.len() == 1 {
-        return Some((pool[0], Reason::Vision));
+        return Some((pool, Reason::Vision));
     }
     let available = |i: usize| {
         !matches!(
@@ -216,7 +228,7 @@ fn rank(
     if pool.iter().any(|&i| available(i)) {
         pool.retain(|&i| available(i));
         if pool.len() == 1 {
-            return Some((pool[0], Reason::Health));
+            return Some((pool, Reason::Health));
         }
     }
     let evidence = |i: usize| profiles[i].signals.history.get(kind);
@@ -224,14 +236,33 @@ fn rank(
     let best = pool.iter().map(|&i| score(i)).reduce(f64::max)?;
     pool.retain(|&i| score(i) + 0.05 + f64::EPSILON >= best);
     if pool.len() == 1 {
-        return Some((pool[0], Reason::Outcome));
+        return Some((pool, Reason::Outcome));
     }
     if let Some(balance) = budget {
         batch::prefer_fit(&mut pool, profiles, kind, balance);
+    }
+    Some((pool, Reason::Budget))
+}
+
+fn rank(
+    profiles: &[CatalogProfile],
+    kind: &str,
+    vision: bool,
+    budget: Option<aris_core::harness::budget::BudgetFit>,
+    usage: Option<&quota::Ledger>,
+    load: impl Fn(&str) -> usize,
+) -> Option<(usize, Reason)> {
+    let (mut pool, reason) = contenders(profiles, kind, vision, budget)?;
+    if pool.len() == 1 {
+        return Some((pool[0], reason));
+    }
+    if let Some(usage) = usage {
+        usage.prefer_fit(&mut pool, profiles, kind);
         if pool.len() == 1 {
-            return Some((pool[0], Reason::Budget));
+            return Some((pool[0], Reason::KeyQuota));
         }
     }
+    let evidence = |i: usize| profiles[i].signals.history.get(kind);
     // Speed is comparable only if everyone in the remaining group has
     // enough data. Within 20% of the fastest, prefer lower public cost.
     let time = |i: usize| {
@@ -280,22 +311,32 @@ fn select(
     catalog: &[CatalogProfile],
     fixed: Option<&str>,
     budget_fit: Option<aris_core::harness::budget::BudgetFit>,
+    quota: &quota::Ledger,
     load: impl Fn(&str) -> usize,
 ) -> Result<ModelChoice> {
     let kind = model_evidence::category(&agent.role, &agent.prompt);
-    let (index, reason) = rank(catalog, kind, agent.requires_vision, budget_fit, load).context(
-        if agent.requires_vision {
-            "没有可读取图片的模型，请在 KEI 模型设置中检查视觉能力"
-        } else {
-            "No available model profile"
-        },
-    )?;
+    // Explicit choices already count against the Key. Comparing that role
+    // again would reserve it twice and manufacture a spurious suggestion.
+    let automatic = agent.profile_id == AUTO && fixed.is_none();
+    let (index, reason) = rank(
+        catalog,
+        kind,
+        agent.requires_vision,
+        budget_fit,
+        automatic.then_some(quota),
+        load,
+    )
+    .context(if agent.requires_vision {
+        "没有可读取图片的模型，请在 KEI 模型设置中检查视觉能力"
+    } else {
+        "No available model profile"
+    })?;
     let informed = matches!(
         reason,
         Reason::Health | Reason::Outcome | Reason::Time | Reason::Price | Reason::Budget
     );
     let recommended = &catalog[index];
-    let (selected, mode) = if agent.profile_id == AUTO && fixed.is_none() {
+    let (selected, mode) = if automatic {
         (recommended, SelectionMode::Auto)
     } else {
         let exact = catalog
@@ -325,6 +366,7 @@ fn select(
         category: kind.into(),
         requires_vision: agent.requires_vision,
         budget_fit,
+        key_fit: None,
         history: signals.history.get(kind).cloned(),
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),

@@ -49,6 +49,7 @@ pub(super) fn dispatchable(catalog: &[CatalogProfile], worker: &TeamAgent) -> bo
 pub(super) async fn recheck<'a>(
     runtime: &Runtime,
     catalog: &[CatalogProfile],
+    sampled_at: chrono::DateTime<chrono::Utc>,
     additions: &[TeamAgent],
     existing: impl Iterator<Item = &'a TeamAgent>,
 ) -> Result<Option<Vec<CatalogProfile>>> {
@@ -56,13 +57,30 @@ pub(super) async fn recheck<'a>(
     if checks.is_empty() {
         return Ok(None);
     }
-    revised_catalog(
+    let mut updated = revised_catalog(
         &configured_catalog(runtime)?,
         &checks,
         catalog,
         additions,
         existing,
-    )
+    )?;
+    if !additions.is_empty() && !aris_core::model_evidence::still_current(runtime, sampled_at) {
+        // The opt-in check can outlast a change to learning preferences.
+        if let Some(profiles) = &mut updated {
+            super::routing::withdraw_history(profiles);
+        } else {
+            let mut local = catalog.to_vec();
+            if super::routing::withdraw_history(&mut local) {
+                updated = Some(local);
+            }
+        }
+    }
+    if let Some(profiles) = &mut updated {
+        // Only local rates, including a user refresh made during planning.
+        // An expired price must never make a Key appear to fit.
+        super::routing::apply_prices(runtime, profiles);
+    }
+    Ok(updated)
 }
 
 pub(super) fn revised_catalog<'a>(
@@ -72,20 +90,40 @@ pub(super) fn revised_catalog<'a>(
     additions: &[TeamAgent],
     existing: impl Iterator<Item = &'a TeamAgent>,
 ) -> Result<Option<Vec<CatalogProfile>>> {
-    let blocked = |id: &str| {
-        routes
-            .iter()
-            .find(|(profile, _)| profile.id == crate::kei_failover::canonical(id))
-            .and_then(|(_, config)| checks.blocked(config))
-    };
-    let mut rerank = false;
+    // Attach anonymous buckets only here, in one pass over the final
+    // snapshot. The original model-visible catalog never contains balances.
+    let mut available = Vec::with_capacity(catalog.len());
+    let mut excluded = std::collections::HashMap::new();
+    for original in catalog {
+        let current = routes.iter().find(|(p, _)| p.id == original.id);
+        let Some((_, config)) = current.filter(|(p, _)| {
+            p.model == original.model
+                && p.family == original.family
+                && p.signals.vision == original.signals.vision
+                && p.signals.official == original.signals.official
+        }) else {
+            excluded.insert(original.id.as_str(), "模型档案已变更或移除");
+            continue;
+        };
+        if let Some(reason) = checks.blocked(config) {
+            excluded.insert(original.id.as_str(), reason);
+            continue;
+        }
+        let mut local = original.clone();
+        local.signals.allowance = checks.allowance(config);
+        available.push(local);
+    }
+    let mut rerank =
+        !additions.is_empty() && available.iter().any(|p| p.signals.allowance.is_some());
     for (worker, new) in existing
         .map(|a| (a, false))
         .chain(additions.iter().map(|a| (a, true)))
     {
-        let Some(reason) = blocked(&worker.profile_id) else {
+        let id = crate::kei_failover::canonical(&worker.profile_id);
+        if available.iter().any(|p| p.id == id) {
             continue;
-        };
+        }
+        let reason = excluded.get(id).copied().unwrap_or("当前候选中没有此档案");
         if new
             && worker
                 .model_choice
@@ -104,11 +142,6 @@ pub(super) fn revised_catalog<'a>(
     if !rerank {
         return Ok(None);
     }
-    let available: Vec<_> = catalog
-        .iter()
-        .filter(|p| blocked(&p.id).is_none())
-        .cloned()
-        .collect();
     ensure!(
         !available.is_empty(),
         "已无可用的候选模型，请检查 KEI 状态后重试"

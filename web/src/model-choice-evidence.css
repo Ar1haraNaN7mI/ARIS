@@ -12,6 +12,7 @@
 .mc-routing { margin-block: -7px 10px; }
 .mc-choice > button, .mc-routing > button {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   padding: 5px 0;
@@ -26,6 +27,19 @@
 .mc-choice > button[aria-expanded=true] svg:last-of-type,
 .mc-routing > button[aria-expanded=true] svg:last-of-type { transform: rotate(90deg); }
 .mc-choice > button span, .mc-note { font-size: 11px; color: var(--mc-muted); font-weight: 400; }
+.mc-choice > button strong { font-size: 11px; font-weight: 550; }
+.mc-key { border-inline-start: 2px solid var(--mc-accent); padding-inline-start: 8px; }
+.mc-key > button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 3px 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mc-key > button:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 1px; }
 .mc-body { padding-block: 4px 9px; display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); }
 .mc-choice .mc-body { max-height: min(200px, 25dvh); overflow: auto; }
 .mc-controls, .mc-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; }

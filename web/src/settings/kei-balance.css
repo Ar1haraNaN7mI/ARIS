@@ -17,6 +17,7 @@
 .kb-active { color: var(--pu-ink); }
 .kb-preflight { border-top: 1px solid var(--sc-line); margin-top: 10px; padding-top: 10px; }
 .kb-preflight .sc-switch[aria-checked="true"] { background: var(--pu-ink); }
+.kb-prices span { flex: 1 1 190px; }
 @container (max-width: 440px) {
   .kb-group dl { grid-template-columns: 1fr; gap: 1px; }
   .kb-group dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

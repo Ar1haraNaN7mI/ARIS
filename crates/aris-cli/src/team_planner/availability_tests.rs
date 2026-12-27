@@ -1,6 +1,131 @@
 use super::*;
 use aris_core::kei_balance::{Preflight, Status};
 
+#[tokio::test]
+async fn post_planning_quota_uses_the_latest_key_and_current_local_prices_only() {
+    use aris_core::{
+        harness::{KeyFitStatus, SelectionReason},
+        kei_balance::Allowance,
+    };
+    use sha2::{Digest, Sha256};
+    let root = TestRoot::new();
+    let team = admin_context(&root);
+    let rt = test_runtime(&root, "http://127.0.0.1:1/v1".into());
+    let mut routes = routes();
+    for (p, _) in &mut routes {
+        p.signals.official = true;
+    }
+    let profiles = routes.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    let mut proposal = one_worker();
+    proposal["new_agents"][0]["profile_id"] = json!("@auto");
+    let parse = |c: &[CatalogProfile]| {
+        parse_admin(&proposal.to_string(), &team, c, true, &root.0)
+            .unwrap()
+            .1
+    };
+    let before = parse(&profiles);
+    assert_eq!(before[0].profile_id, "writer");
+    assert!(before[0].model_choice.as_ref().unwrap().key_fit.is_none());
+    let cap = |i, left| Allowance {
+        bucket: i,
+        remaining_usd: Some(left),
+    };
+    let checks = Preflight::default()
+        .with_allowance_for_test(&routes[0].1, cap(0, 0.0123456))
+        .with_allowance_for_test(&routes[1].1, cap(1, 1.));
+    let copy = |current: &Preflight| {
+        availability::revised_catalog(&routes, current, &profiles, &before, std::iter::empty())
+            .unwrap()
+    };
+    assert!(copy(&Preflight::default()).is_none());
+    let local = copy(&checks).unwrap();
+    assert_eq!(
+        serde_json::to_value(&local).unwrap(),
+        serde_json::to_value(&profiles).unwrap()
+    );
+    let price = |at: chrono::DateTime<chrono::Utc>| {
+        let mut rates = json!({});
+        for p in &local {
+            rates[format!("{:x}", Sha256::digest(p.model.as_bytes()))] = json!(0.05);
+        }
+        std::fs::write(
+            rt.outer_home.join("kei-public-prices-v1.json"),
+            json!({"requested_at":at,"usd":rates}).to_string(),
+        )
+        .unwrap();
+    };
+    price(chrono::Utc::now());
+    let mut live = local.clone();
+    routing::apply_prices(&rt, &mut live);
+    let after = parse(&live);
+    let picked = after[0].model_choice.as_ref().unwrap();
+    assert_eq!(picked.profile_id, "reviewer");
+    assert_eq!(picked.reason, Some(SelectionReason::KeyQuota));
+    assert_eq!(picked.key_fit.unwrap().status, KeyFitStatus::Fits);
+    let team_wire = serde_json::to_string(&after).unwrap();
+    assert!(!team_wire.contains("0.0123456") && !team_wire.contains("private-fixture"));
+    price(chrono::Utc::now() - chrono::TimeDelta::hours(25));
+    routing::apply_prices(&rt, &mut live);
+    let unknown = parse(&live);
+    assert_eq!(unknown[0].profile_id, "writer");
+    assert_eq!(
+        unknown[0]
+            .model_choice
+            .as_ref()
+            .unwrap()
+            .key_fit
+            .unwrap()
+            .status,
+        KeyFitStatus::UnknownCost
+    );
+    // Changing credentials without changing the upstream model must use
+    // the new grouping, including when the two profiles now share one Key.
+    let mut rotated = routes.clone();
+    rotated[1].1.api_key = rotated[0].1.api_key.clone();
+    let revised =
+        availability::revised_catalog(&rotated, &checks, &profiles, &before, std::iter::empty())
+            .unwrap()
+            .unwrap();
+    assert!(revised
+        .iter()
+        .all(|p| p.signals.allowance == Some(cap(0, 0.0123456))));
+}
+
+#[tokio::test]
+async fn changed_model_or_vision_is_excluded_instead_of_reusing_its_old_evidence() {
+    let root = TestRoot::new();
+    let team = admin_context(&root);
+    let routes = routes();
+    let profiles = catalog();
+    let checks = Preflight::for_test(&routes[0].1, Status::Active);
+    let mut choice = one_worker();
+    let explicit = parse_admin(&choice.to_string(), &team, &profiles, true, &root.0)
+        .unwrap()
+        .1;
+    choice["new_agents"][0]["profile_id"] = json!("@auto");
+    let auto = parse_admin(&choice.to_string(), &team, &profiles, true, &root.0)
+        .unwrap()
+        .1;
+    for change in 0..4 {
+        let mut changed = routes.clone();
+        match change {
+            0 => changed[0].0.model = "different-model".into(),
+            1 => changed[0].0.signals.vision = true,
+            2 => changed[0].0.signals.official = true,
+            _ => {
+                changed.remove(0);
+            }
+        }
+        let check = |agents: &[TeamAgent]| {
+            availability::revised_catalog(&changed, &checks, &profiles, agents, std::iter::empty())
+        };
+        assert!(check(&explicit).is_err());
+        let fresh = check(&auto).unwrap().unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].id, "reviewer");
+    }
+}
+
 fn routes() -> Vec<(CatalogProfile, LlmConfig)> {
     catalog()
         .into_iter()

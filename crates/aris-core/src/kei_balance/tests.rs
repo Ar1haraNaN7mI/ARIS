@@ -134,6 +134,106 @@ async fn unexpected(_: Vec<String>) -> Vec<Group> {
 }
 
 #[tokio::test]
+async fn allowance_tracks_the_credential_across_models_and_stays_out_of_reports() {
+    let f = fixture();
+    let rt = &f.runtime;
+    let mut config = LlmConfig {
+        backend: LlmBackend::Kei,
+        base_url: "https://kei-code.com/v1".into(),
+        api_key: "key-one".into(),
+        model: "shared".into(),
+        ..Default::default()
+    };
+    let active = |keys: Vec<String>| {
+        assert_eq!(keys, ["key-one", "key-two"]);
+        let mut source = receipt();
+        source["expiresAt"] = Value::Null;
+        let capped = gateway::parse(200, &source).unwrap();
+        source["unlimitedQuota"] = json!(true);
+        source["quota"] = json!({"unlimited":true,"unit":"USD","limit":0,"remaining":0});
+        std::future::ready(vec![capped, gateway::parse(200, &source).unwrap()])
+    };
+    let (_, disabled) = rt.balance_check(true, active).await.unwrap();
+    assert!(disabled.allowance(&config).is_none());
+    rt.set_kei_preflight(None, true).unwrap();
+    let (report, checks) = rt.balance_check(true, active).await.unwrap();
+    let first = checks.allowance(&config).unwrap();
+    assert_eq!(first.bucket, 0);
+    assert_eq!(first.remaining_usd, Some(1.2)); // Wallet $0, subscription $6.50.
+    config.model = "other".into();
+    config.base_url = "https://kei-code.com".into();
+    assert!(checks.allowance(&config) == Some(first));
+    config.model = "shared".into();
+    config.api_key = "key-two".into();
+    let other = checks.allowance(&config).unwrap();
+    assert_ne!(other.bucket, first.bucket);
+    assert!(other.remaining_usd.is_none());
+    assert!(checks.blocked(&config).is_none());
+    let (_, mut cached) = rt.balance_check(false, unexpected).await.unwrap();
+    assert!(cached.allowance(&config) == Some(other));
+    // Simulate a planner holding this result beyond its lifetime without sleeping.
+    let state = cached.states.get_mut(&identity(&config).unwrap()).unwrap();
+    state.allowance.as_mut().unwrap().1 = Instant::now();
+    assert!(cached.allowance(&config).is_none());
+    let public = serde_json::to_string(&report.unwrap()).unwrap();
+    for hidden in ["bucket", "allowance", "private", "key-one", "key-two"] {
+        assert!(!public.contains(hidden));
+    }
+
+    {
+        let mut cache = rt.kei_balances.snapshot.lock();
+        let snapshot = cache.as_mut().unwrap();
+        snapshot.received -= FRESH;
+        assert!(snapshot.decisions().allowance(&config).is_none());
+    }
+    config.backend = LlmBackend::DeepSeek;
+    assert!(checks.allowance(&config).is_none());
+    config.backend = LlmBackend::Kei;
+    config.base_url = "https://kei-code.com.example/v1".into();
+    assert!(checks.allowance(&config).is_none());
+    config.base_url = "https://kei-code.com/v1".into();
+    config.api_key = "replacement".into();
+    assert!(checks.allowance(&config).is_none());
+}
+
+#[test]
+fn allowance_requires_a_valid_active_key_cap_or_explicitly_unlimited_key() {
+    let now = Instant::now();
+    let mut group = gateway::parse(200, &receipt()).unwrap();
+    for status in [
+        Status::Unchecked,
+        Status::Unavailable,
+        Status::RateLimited,
+        Status::Disabled,
+        Status::Expired,
+        Status::Invalid,
+        Status::Exhausted,
+    ] {
+        group.status = status;
+        assert!(group.allowance(0, now).is_none());
+    }
+    group.status = Status::Active;
+    for expiry in ["invalid", "2000-01-01T00:00:00Z"] {
+        group.expires_at = Some(expiry.into());
+        assert!(group.allowance(0, now).is_none());
+    }
+    group.expires_at = None;
+    for (left, limit) in [
+        (None, Some(1.)),
+        (Some(1.), None),
+        (Some(0.), Some(1.)),
+        (Some(-1.), Some(1.)),
+        (Some(2.), Some(1.)),
+        (Some(f64::NAN), Some(1.)),
+        (Some(1.), Some(f64::INFINITY)),
+    ] {
+        group.key_remaining_usd = left;
+        group.key_limit_usd = limit;
+        assert!(group.allowance(0, now).is_none());
+    }
+}
+
+#[tokio::test]
 async fn groups_use_actual_credential_not_name_and_never_serialize_remote_metadata() {
     let f = fixture();
     let rt = &f.runtime;
@@ -167,8 +267,10 @@ async fn groups_use_actual_credential_not_name_and_never_serialize_remote_metada
         ..Default::default()
     };
     assert!(d.blocked(&config).is_some());
+    assert!(d.allowance(&config).is_none());
     config.api_key = "key-two".into();
     assert!(d.blocked(&config).is_none());
+    assert!(d.allowance(&config).is_none());
     config.api_key = "key-one".into();
     config.base_url = "https://example.org/v1".into();
     assert!(d.blocked(&config).is_none());

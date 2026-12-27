@@ -85,6 +85,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
         </button>
       </div>
       <div className="mc-note">{comparison}价格缓存 24 小时，手动刷新仅查询公开价，不调用模型。</div>
+      <div className="mc-note">在「用量 → KEI 余额」开启派工前检查后，本地会合计共用同一 Key 的角色用量。在视觉能力、线路状态、同类表现和预算相近时，自动选模优先考虑 Key 额度预计够用的档案，再比较耗时、价格和负载。角色的「选模依据」只展示估算结论和规模。</div>
       {pending && <div role="status">{pending === "prices" ? "正在刷新 KEI 公开价…" : "正在读取派工参考…"}</div>}
       {error && <div className="mc-incident" role="alert">{error}{report && " 以下保留上次读取结果。"}</div>}
       {report && <>

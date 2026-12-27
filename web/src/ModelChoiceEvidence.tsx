@@ -1,10 +1,10 @@
 import { ChevronRightIcon, MixerHorizontalIcon } from "@radix-ui/react-icons";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { routeReason, routeState } from "./keiHealthLabels";
 import { remainingText } from "./dispatchWave";
 import { upperPrice } from "./publicPrice";
 import { receiptDuration } from "./receiptSummary";
-import type { ModelChoice, ModelEvidence, ModelReference, TaskCategory, TeamAgent } from "./teamTypes";
+import type { KeyFit, ModelChoice, ModelEvidence, ModelReference, TaskCategory, TeamAgent } from "./teamTypes";
 import "./model-choice-evidence.css";
 
 export const categories: Record<TaskCategory, string> = {
@@ -19,6 +19,7 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
   time: "候选模型的完成表现相近，此模型单次调用耗时较短。",
   price: "剩余候选均有可比的公开价，此档案的参考价较低。",
   budget: "按全队当时的剩余额度比较，此模型预计占用的预算比例较低。",
+  key_quota: "分配到此角色时，本地选模优先选择了 Key 额度预计够用的档案。",
   vision: "任务需要直接读取图片，已选择支持视觉输入的模型。",
   load: "同批角色可独立执行，分配到不同模型以分散负载。",
   default: "候选条件相近，沿用当时的默认档案。",
@@ -51,30 +52,71 @@ export function RouteReference({ info }: { info: ModelReference }) {
   </>;
 }
 
+const keyLabels: Record<KeyFit["status"], string> = {
+  fits: "Key 额度预计够用", shortfall: "Key 额度预计不足",
+  unlimited: "Key 未设限额", unknown_cost: "缺少公开价，Key 额度能否覆盖本次计划待确认",
+};
+
+function keySnapshot(fit?: KeyFit | null) {
+  if (!fit || typeof fit.status !== "string" || !Object.hasOwn(keyLabels, fit.status) ||
+      !Number.isSafeInteger(fit.roles) || fit.roles < 1 ||
+      !Number.isSafeInteger(fit.requests) || fit.requests < fit.roles) return;
+  return fit;
+}
+
+function KeyEstimate({ fit, fixed }: { fit: KeyFit; fixed: boolean }) {
+  const { roles, requests, status } = fit;
+  const short = status === "shortfall";
+  return <section className="mc-key" aria-label="创建角色时的 Key 额度评估">
+    <div className="mc-evidence">
+      <strong className={short ? "mc-incident" : undefined}>{keyLabels[status]}</strong>
+      <span>{roles === 1 ? "本次计划仅本角色使用此 Key" : `本次计划共 ${roles} 个角色使用此 Key（含本角色）`}
+        ，预计合计 {requests.toLocaleString("zh-CN")} 次请求</span>
+    </div>
+    {short && <div>{fixed && "已保留固定档案。"}估算不足仍可派工。可在「KEI 余额」刷新余额，或为后续任务更换模型档案。</div>}
+    {status === "unknown_cost" && <div>可在「KEI 余额」刷新 KEI 公开价，供下次派工使用。</div>}
+    {status === "unlimited" && <div>不限额仅指 Key，钱包、套餐和项目预算另计。</div>}
+    <div className="mc-note">全组估算覆盖分工完成后的所有阶段。各角色按同类成功轮次的请求数中位数估算，缺少记录时计 1 次。
+      {status !== "unlimited" && "费用按各自模型的参考价估算。"}
+    </div>
+    {(short || status === "unknown_cost") && <button type="button"
+      onClick={() => window.dispatchEvent(new Event("aris-open-project-usage"))}>打开项目用量</button>}
+  </section>;
+}
+
 function Choice({ choice }: { choice: ModelChoice }) {
   const [open, setOpen] = useState(false);
+  const id = useId();
   const budget = choice.budget_fit;
   const remaining = budget && remainingText(budget);
+  const fit = keySnapshot(choice.key_fit);
+  const short = fit?.status === "shortfall";
+  const reason = choice.mode === "auto" && typeof choice.reason === "string" &&
+    Object.hasOwn(reasons, choice.reason) && (choice.reason !== "key_quota" || fit) && reasons[choice.reason];
   return <div className="mc-choice">
-    <button type="button" aria-expanded={open} aria-label="选模依据" onClick={() => setOpen(!open)}>
+    <button type="button" aria-expanded={open} aria-label="选模依据" aria-controls={open ? id : undefined}
+      aria-describedby={short && !open ? id + "-warning" : undefined} onClick={() => setOpen(!open)}>
       <MixerHorizontalIcon />选模依据<ChevronRightIcon />
       <span>{modes[choice.mode]} · {categories[choice.category]}</span>
+      {short && !open && <strong className="mc-incident" id={id + "-warning"}>创建时 Key 额度预计不足</strong>}
     </button>
-    {open && <div className="mc-body">
+    {open && <div className="mc-body" id={id}>
       <div className="mc-evidence">
         <strong>创建角色时指派 {choice.model}</strong>
         {choice.suggested_model && choice.suggested_model !== choice.model &&
           <span>当时本地推荐 {choice.suggested_model}</span>}
         <RouteReference info={choice} />
       </div>
-      {choice.mode === "auto" && choice.reason && reasons[choice.reason] && <div>{reasons[choice.reason]}</div>}
+      {reason && <div>{reason}</div>}
       {choice.requires_vision && !(choice.mode === "auto" && choice.reason === "vision") && <div>任务需要直接读取图片。</div>}
+      {fit && <KeyEstimate fit={fit} fixed={choice.mode === "fixed"} />}
       <Evidence history={choice.history} />
       {budget && remaining && <>
         <div>选模时全队剩余 {remaining} · 本轮分派 {budget.assignments} 个角色</div>
         <div className="mc-note">本地推荐按角色均分余量来比较候选模型，执行时全队共享额度。请求数和 Token 分别取同类成功角色的每轮中位数。哪项缺少可比记录，整组就按该项基准比较（1 次请求、1.2 万 Token）。{budget.usd != null && "候选模型都有价格时，费用按参考请求数乘以单次参考价估算。"}</div>
       </>}
-      <div className="mc-note">以上为创建角色时的记录。{(choice.reference_usd != null || budget?.usd != null) && comparison}实际请求见模型回执。</div>
+      <div className="mc-note">以上为创建角色时的记录。{(choice.reference_usd != null || budget?.usd != null ||
+        (fit && fit.status !== "unlimited")) && comparison}实际请求见模型回执。</div>
     </div>}
   </div>;
 }

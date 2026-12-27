@@ -196,8 +196,14 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
         )
     };
     let mut spec = parse(&catalog)?;
-    if let Some(available) =
-        availability::recheck(runtime, &catalog, &spec.agents, std::iter::empty()).await?
+    if let Some(available) = availability::recheck(
+        runtime,
+        &catalog,
+        sampled_at,
+        &spec.agents,
+        std::iter::empty(),
+    )
+    .await?
     {
         spec = parse(&available)?;
     }
@@ -459,7 +465,11 @@ fn parse_plan(
         paths.len() <= 32,
         "at most 32 distinct managed files are allowed"
     );
-    let mut routing = routing::Batch::new(&draft.agents, &[], &[], catalog, budget);
+    let choices = routing::Batch::new(&draft.agents, &[], &[], catalog, budget).allocate(
+        &draft.agents,
+        catalog,
+        fixed,
+    )?;
     let spec = TeamSpec {
         name: draft.name,
         goal: goal.into(),
@@ -467,28 +477,26 @@ fn parse_plan(
         agents: draft
             .agents
             .into_iter()
-            .map(|agent| -> Result<TeamAgent> {
-                let choice = routing.choose(&agent, catalog, fixed)?;
-                Ok(TeamAgent {
-                    id: agent.id,
-                    name: agent.name,
-                    role: agent.role,
-                    profile_id: choice.profile_id.clone(),
-                    model_choice: Some(choice),
-                    prompt: agent.prompt,
-                    depends_on: agent.depends_on,
-                    files: agent.files,
-                    delivery: agent.delivery,
-                    session_id: String::new(),
-                    subagent_id: None,
-                    task_id: None,
-                    run_id: None,
-                    status: "pending".into(),
-                    output: String::new(),
-                    error: None,
-                })
+            .zip(choices)
+            .map(|(agent, choice)| TeamAgent {
+                id: agent.id,
+                name: agent.name,
+                role: agent.role,
+                profile_id: choice.profile_id.clone(),
+                model_choice: Some(choice),
+                prompt: agent.prompt,
+                depends_on: agent.depends_on,
+                files: agent.files,
+                delivery: agent.delivery,
+                session_id: String::new(),
+                subagent_id: None,
+                task_id: None,
+                run_id: None,
+                status: "pending".into(),
+                output: String::new(),
+                error: None,
             })
-            .collect::<Result<Vec<_>>>()?,
+            .collect(),
     };
     validate_deliveries(&spec.agents)?;
     Ok(spec)
@@ -1117,7 +1125,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     if !assignments.is_empty() {
                         let existing = reserved.agents.iter()
                             .filter(|w| assignments.iter().any(|a| a.agent_id == w.id));
-                        if let Some(available) = availability::recheck(&runtime, candidates, additions, existing).await? {
+                        if let Some(available) = availability::recheck(&runtime, candidates, sampled_at, additions, existing).await? {
                             decision = parse(&available);
                         }
                     }
@@ -1484,15 +1492,7 @@ fn parse_admin(
     let mut ids: HashSet<_> = team.agents.iter().map(|a| a.id.clone()).collect();
     let profiles: HashSet<_> = catalog.iter().map(|p| p.id.as_str()).collect();
     let mut files = HashSet::new();
-    let mut additions = Vec::new();
-    let mut routing = routing::Batch::new(
-        &new,
-        &team.agents,
-        &assignments,
-        catalog,
-        team.usage_budget.as_ref(),
-    );
-    for agent in new {
+    for agent in &new {
         ensure!(
             !agent.id.is_empty()
                 && agent.id.len() <= 64
@@ -1532,7 +1532,17 @@ fn parse_admin(
             validate_file(file, workspace)?;
             files.insert(file.to_lowercase());
         }
-        let choice = routing.choose(&agent, catalog, None)?;
+    }
+    let mut additions = Vec::with_capacity(new.len());
+    let choices = routing::Batch::new(
+        &new,
+        &team.agents,
+        &assignments,
+        catalog,
+        team.usage_budget.as_ref(),
+    )
+    .allocate(&new, catalog, None)?;
+    for (agent, choice) in new.into_iter().zip(choices) {
         additions.push(TeamAgent {
             id: agent.id,
             name: agent.name,
