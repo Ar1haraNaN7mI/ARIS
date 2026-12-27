@@ -107,6 +107,96 @@ fn observation(original: &Record, id: usize, kind: &str, ms: u64, vote: Rating) 
 }
 
 #[test]
+fn scope_limits_votes_costs_recommendations_and_withdrawals_even_for_identical_teams() {
+    use crate::model_evidence::WorkflowScope::*;
+    let f = RuntimeFixture::new(Default::default(), true);
+    let rt = &f.runtime;
+    let base = example(rt);
+    let mut index = read(rt).unwrap();
+    index.records.clear();
+    // Same three teams try the same two graphs on tasks with opposite
+    // outcomes. Legacy, sparse and unrated modes must not supply votes.
+    for (scope_index, scope) in [None, Some(Focused), Some(Extended), Some(Condensed)]
+        .into_iter()
+        .enumerate()
+    {
+        for (offset, kind) in ["solo", "parallel"].into_iter().enumerate() {
+            for team in 0..3 {
+                if scope == Some(Condensed) && team == 2 {
+                    continue;
+                }
+                let vote = if (scope == Some(Extended)) == (kind == "parallel") {
+                    Rating::Adopted
+                } else {
+                    Rating::Revise
+                };
+                let mut r = observation(
+                    &base,
+                    scope_index * 6 + offset * 3 + team,
+                    kind,
+                    100 + scope_index as u64 * 100 + team as u64,
+                    vote,
+                );
+                r.team_id = format!("private-team-{team}");
+                r.workflow.as_mut().unwrap().scope = scope;
+                index.records.push(r);
+            }
+        }
+    }
+    persist(rt, &index).unwrap();
+    assert_eq!(workflows(rt).len(), 8);
+    let short = "调研后写一篇 200 字文案";
+    let long = "调研后写一篇 3000 字文案";
+    for (goal, expected, kind, time) in [
+        ("research and write", None, "solo", 101),
+        (short, Some(Focused), "solo", 201),
+        (long, Some(Extended), "parallel", 301),
+    ] {
+        let hints = workflow_hints(rt, goal, None);
+        assert_eq!(hints.len(), 2, "{goal}");
+        assert!(hints
+            .iter()
+            .all(|h| h.workflow.scope == expected && h.adopted + h.revise == 3));
+        assert_eq!(hints[0].modes[0].mode, kind);
+        assert_eq!(hints[0].modes[0].median_ms, time);
+        assert!(hints[0].modes[0].preferred && !hints[1].modes[0].preferred);
+        assert!(workflow_hints(rt, goal, Some("private-team-1")).is_empty());
+    }
+    assert!(workflow_hints(rt, "调研 5 家中转站，写 200 字文案", None).is_empty());
+    forget(rt, "sample-15").unwrap();
+    let remaining = workflow_hints(rt, long, None);
+    assert_eq!(remaining.len(), 1);
+    assert!(!remaining[0].modes[0].preferred);
+    assert!(workflow_hints(rt, short, None)[0].modes[0].preferred);
+    assert!(workflows(rt)
+        .iter()
+        .filter(|r| r.workflow.scope == Some(Extended))
+        .flat_map(|g| &g.modes)
+        .all(|m| !m.preferred));
+}
+
+#[test]
+fn unrecognized_scope_is_not_a_legacy_vote_or_a_reason_to_lose_the_index() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let rt = &f.runtime;
+    let base = example(rt);
+    let mut index = read(rt).unwrap();
+    index.records = (0..3)
+        .map(|i| observation(&base, i, "solo", 100, Rating::Adopted))
+        .collect();
+    let mut raw = serde_json::to_value(index).unwrap();
+    raw["records"][2]["workflow"]["scope"] = json!("private goal that should stay local");
+    fs::write(path(rt), raw.to_string()).unwrap();
+    let history = history(rt).unwrap();
+    assert_eq!(history.len(), 3);
+    assert!(history[0].workflow.is_none());
+    assert!(workflow_hints(rt, "research and write", None).is_empty());
+    assert_eq!(workflows(rt)[0].adopted, 2);
+    forget(rt, "sample-2").unwrap();
+    assert_eq!(read(rt).unwrap().records.len(), 2);
+}
+
+#[test]
 fn the_same_graph_can_run_in_series_or_in_parallel_and_team_revisions_replace_one_sample() {
     let f = RuntimeFixture::new(Default::default(), true);
     let rt = &f.runtime;

@@ -1,8 +1,16 @@
 //! A project-local recipe for a verified publication. Indices only refer
 //! to this topologically ordered list. No original IDs, names or text.
-use super::category;
-use crate::harness::ADMIN_WORKER_LIMIT;
+use super::{category, WorkflowScope};
+use crate::harness::{Team, ADMIN_WORKER_LIMIT};
 use serde::{Deserialize, Serialize};
+
+// A missing field denotes a legacy or unspecified scope. An explicit bad
+// value must never be counted as a valid vote in the unmarked group.
+fn present_scope<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<WorkflowScope>, D::Error> {
+    WorkflowScope::deserialize(d).map(Some)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct WorkflowNode {
@@ -13,7 +21,79 @@ pub struct WorkflowNode {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Workflow {
     pub intents: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_scope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scope: Option<WorkflowScope>,
     pub nodes: Vec<WorkflowNode>,
+}
+
+/// Only user-supplied requirements determine the comparison group. Freeze
+/// this on the dispatch, before the model's role descriptions can bias it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowTask {
+    pub intents: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_scope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scope: Option<WorkflowScope>,
+}
+
+impl WorkflowTask {
+    pub fn new(goal: &str) -> Self {
+        Self {
+            intents: category::intents(goal),
+            scope: WorkflowScope::detect(goal),
+        }
+    }
+
+    pub fn for_message(message: &str, team: &Team) -> Self {
+        let mut task = Self::new(message);
+        let text = message
+            .trim()
+            .trim_end_matches(['。', '!', '.', '！'])
+            .to_ascii_lowercase();
+        let resume = matches!(
+            text.as_str(),
+            "继续"
+                | "请继续"
+                | "接着做"
+                | "继续执行"
+                | "继续完成上一次未完成的请求"
+                | "continue"
+                | "resume"
+        );
+        if !resume
+            && !(task.intents == ["general"]
+                && task.scope.is_some()
+                && (crate::is_context_followup(&text)
+                    || text.starts_with("改成")
+                    || text.starts_with("改为")))
+        {
+            return task;
+        }
+        // Do not inherit a stale opening task after an unbound assignment.
+        let previous = team.messages.iter().rev().find(|m| !m.queued);
+        let prior = match previous {
+            Some(m) if m.source.as_deref() == Some("admin") => m.workflow_task.clone(),
+            Some(m) if m.source.as_deref() == Some("user") && m.agent_id.is_none() => {
+                Some(Self::new(&m.text))
+            }
+            None if team.admin.is_none() => Some(Self::new(&team.goal)),
+            _ => None,
+        };
+        if let Some(prior) = prior {
+            if resume {
+                return prior;
+            }
+            task.intents = prior.intents;
+        }
+        task
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -48,8 +128,13 @@ impl Workflow {
         if goal.trim().is_empty() {
             return None;
         }
+        Self::for_task(WorkflowTask::new(goal), nodes)
+    }
+
+    pub(super) fn for_task(task: WorkflowTask, nodes: Vec<WorkflowNode>) -> Option<Self> {
         let mut graph = Self {
-            intents: category::intents(goal),
+            intents: task.intents,
+            scope: task.scope,
             nodes,
         };
         graph.normalize().then_some(graph)

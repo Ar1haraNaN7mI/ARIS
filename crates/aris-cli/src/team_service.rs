@@ -79,6 +79,10 @@ pub async fn dispatch(
 
 async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<Value> {
     Ok(match method {
+        "teams/workflowPreview" => {
+            let params = params.clone();
+            tokio::task::spawn_blocking(move || feedback::preview(&runtime, &params)).await??
+        }
         "teams/feedback" | "teams/feedbackHistory" => {
             let history = method == "teams/feedbackHistory";
             let params = params.clone();

@@ -48,10 +48,10 @@ function recommendation(rows: Measurement[]) {
 export function WorkflowPerformance({ rows, reveal }: { rows: Graph[]; reveal: (index: number) => void }) {
   const entries = rows.flatMap(({ path, modes }, index) => modes.map(mode => ({ ...mode, path, index })));
   const preferred = recommendation(entries);
-  const label = rows[0].path.label;
+  const { label, caption, general } = rows[0].path;
   return <section className="mc-runs">
     <table aria-label={label + "的整轮执行对照"}>
-      <caption>整轮执行对照 · {label}</caption>
+      <caption>整轮执行对照 · {caption}</caption>
       <thead><tr>
         <th scope="col">执行方式</th><th scope="col">采纳 / 团队</th>
         <th scope="col">整轮耗时</th><th scope="col">估价上限</th>
@@ -78,7 +78,7 @@ export function WorkflowPerformance({ rows, reveal }: { rows: Graph[]; reveal: (
     <div className="mc-note mc-method">
       仅统计可核实的完整执行轮次。耗时、请求、Token 和估价取中位数。耗时从派工到执行结束，含工具调用，排除 Admin 规划和 Reviewer 复盘。
       {entries.some(row => row.median_cost_microusd != null) && "估价按当前 KEI 公开价与历史用量折算，实际费用以账单为准。"}
-      {preferred && "历史优选比较交付类型相同、各有至少 3 个团队的执行方式，优先看采纳率。"}
+      {!general && "任务规模和交付类型相同，且至少两种执行方式各有 3 个团队的完整记录，才会评出「历史优选」。优先看采纳率。"}
     </div>
   </section>;
 }

@@ -1,4 +1,4 @@
-.mc-choice, .mc-routing {
+.mc-choice, .mc-routing, .mc-preview {
   --mc-line: var(--aw-line, var(--line, #dce8ec));
   --mc-muted: var(--aw-muted, var(--muted, #697e87));
   --mc-accent: var(--aw-primary, var(--blue, #168ba8));

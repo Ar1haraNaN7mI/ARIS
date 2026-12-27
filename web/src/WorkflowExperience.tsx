@@ -1,19 +1,32 @@
 import { useMemo, useRef, useState } from "react";
 import { categories, qualitySnapshot } from "./ModelChoiceEvidence";
 import { executionModes, WorkflowPerformance } from "./WorkflowPerformance";
-import type { TaskCategory, Workflow, WorkflowGroup } from "./teamTypes";
+import type { TaskCategory, Workflow, WorkflowGroup, WorkflowScope } from "./teamTypes";
 import "./workflow-experience.css";
 
+export const workflowScopes: Record<WorkflowScope, string> = {
+  focused: "单项或短篇", extended: "多项、深度或长篇", condensed: "多项取材、精简交付",
+};
 const known = (topic: TaskCategory) => typeof topic === "string" && Object.hasOwn(categories, topic);
+
+export function workflowTaskSnapshot(value?: Pick<Workflow, "intents" | "scope"> | null) {
+  const { intents, scope } = value ?? {};
+  if ((scope !== undefined && (typeof scope !== "string" || !Object.hasOwn(workflowScopes, scope))) ||
+      !Array.isArray(intents) || !intents.length ||
+      intents.some((topic, i) => !known(topic) || (i > 0 && topic <= intents[i - 1])) ||
+      (intents.length > 1 && intents.includes("general"))) return;
+  const tasks = intents.map(t => categories[t]).join(" + ");
+  const label = scope ? tasks + " · " + workflowScopes[scope] : tasks;
+  const caption = scope ? label : tasks + " · 规模未标明";
+  return { label, caption, general: intents[0] === "general" };
+}
 
 // Each reference indexes an earlier role. Reject the whole structure if
 // a branch is ambiguous or doesn't reach the final delivery.
 export function workflowSnapshot(value?: Workflow | null, owner?: TaskCategory) {
-  const { intents, nodes } = value ?? {};
-  if (!Array.isArray(intents) || !intents.length ||
-      intents.some((topic, i) => !known(topic) || (i > 0 && topic <= intents[i - 1])) ||
-      (intents.length > 1 && intents.includes("general")) ||
-      !Array.isArray(nodes) || !nodes.length || nodes.length > 8 ||
+  const task = workflowTaskSnapshot(value);
+  const { intents, scope, nodes } = value ?? {};
+  if (!task || !Array.isArray(nodes) || !nodes.length || nodes.length > 8 ||
       (owner && nodes.at(-1)?.category !== owner)) return;
   const used = new Set<number>();
   const levels: number[] = [];
@@ -29,9 +42,10 @@ export function workflowSnapshot(value?: Workflow | null, owner?: TaskCategory) 
     (waves[level] ??= []).push(i);
   }
   if (used.size !== nodes.length - 1) return;
-  const label = intents.map(t => categories[t]).join(" + ");
-  const key = JSON.stringify([intents, nodes.map(n => [n.category, [...n.depends_on].sort()])]);
-  return { nodes, waves, key, label, general: intents[0] === "general" };
+  // An unmarked historical vote is only comparable to other unmarked votes,
+  // including when multiple scopes used precisely the same team and graph.
+  const key = JSON.stringify([intents, scope, nodes.map(n => [n.category, [...n.depends_on].sort()])]);
+  return { nodes, waves, key, ...task };
 }
 
 export type WorkflowSnapshot = NonNullable<ReturnType<typeof workflowSnapshot>>;
@@ -40,7 +54,7 @@ type Row = { path: WorkflowSnapshot; adopted: number; revise: number; total: num
 function groupWorkflows(values: WorkflowGroup[]) {
   const groups = new Map<string, Map<string, Row>>();
   const duplicates = new Set<string>();
-  if (!Array.isArray(values)) return groups;
+  if (!Array.isArray(values)) return new Map<string, Row[]>();
   for (const value of values) {
     const path = workflowSnapshot(value);
     const counts = qualitySnapshot(value);
@@ -62,7 +76,7 @@ function groupWorkflows(values: WorkflowGroup[]) {
     if (rows.size) groups.set(path.label, rows);
     else groups.delete(path.label);
   }
-  return groups;
+  return new Map<string, Row[]>([...groups].map(([label, rows]) => [label, [...rows.values()]]));
 }
 
 function Roles({ path }: { path: WorkflowSnapshot }) {
@@ -87,35 +101,22 @@ export function WorkflowDetails({ path }: { path: WorkflowSnapshot }) {
   </details>;
 }
 
-export function WorkflowExperience({ values, inspect }: {
-  values: WorkflowGroup[]; inspect?: (path: WorkflowSnapshot) => void;
-}) {
-  const groups = useMemo(() => groupWorkflows(values), [values]);
-  const [selection, setSelection] = useState("");
+type Inspect = (path: WorkflowSnapshot) => void;
+
+function WorkflowTables({ rows, inspect }: { rows: Row[]; inspect?: Inspect }) {
   const diagrams = useRef<HTMLTableElement>(null);
-  const group = groups.get(selection) ?? groups.values().next().value;
-  if (!group) return null;
-  const rows = [...group.values()];
-  const { label, general } = rows[0].path;
+  const { label, caption } = rows[0].path;
   const measured = rows.some(row => row.modes.length);
   const reveal = (index: number) => {
     const diagram = diagrams.current?.tBodies.item(index);
     diagram?.focus({ preventScroll: true });
     diagram?.scrollIntoView?.({ block: "nearest" });
   };
-  return <details className="mc-partners">
-    <summary>分工经验 · {groups.size} 类任务</summary>
-    {groups.size > 1 && <div className="mc-controls">
-      <label>任务组合
-        <select value={label} onChange={e => setSelection(e.target.value)} aria-label="任务组合">
-          {[...groups.keys()].map(key => <option key={key}>{key}</option>)}
-        </select>
-      </label>
-    </div>}
+  return <>
     <div className="mc-workflows" key={label}>
       {measured && <WorkflowPerformance rows={rows} reveal={reveal} />}
       <table ref={diagrams} aria-label={label + "的分工经验"}>
-        <caption>{label} · {rows.length} 种分工</caption>
+        <caption>{caption} · {rows.length} 种分工</caption>
         <thead><tr><th scope="col">角色数</th><th scope="col">采纳</th><th scope="col">需返工</th><th scope="col">采纳率</th></tr></thead>
         {rows.map(({ path, adopted, revise, total, modes }, i) => <tbody key={path.key} tabIndex={measured ? -1 : undefined}>
           <tr><th scope="rowgroup">{measured && <span className="mc-plan-number">分工 {i + 1}</span>}{path.nodes.length} 人</th><td>{adopted}</td><td>{revise}</td>
@@ -130,11 +131,43 @@ export function WorkflowExperience({ values, inspect }: {
         </tbody>)}
       </table>
     </div>
+    {!measured && <div className="mc-note mc-method">暂无可核对的整轮记录。</div>}
+  </>;
+}
+
+// The local input preview receives just the eligible planning suggestions.
+// Never promote a mixed response or a sparse settings group into a suggestion.
+export function WorkflowPreviewRows({ values }: { values: WorkflowGroup[] }) {
+  const groups = useMemo(() => groupWorkflows(values), [values]);
+  const rows = groups.size === 1 ? groups.values().next().value : undefined;
+  if (!rows || rows.length > 3 || rows.length !== values.length ||
+      rows.some(r => r.path.general || r.total < 3)) {
+    return <div>暂无匹配的分工经验，Admin 会按本次需求安排角色。</div>;
+  }
+  const eligible = rows.map(r => ({ ...r, modes: r.modes.filter(mode => mode.total >= 3) }));
+  return <div className="mc-partners mc-preview"><WorkflowTables rows={eligible} /></div>;
+}
+
+export function WorkflowExperience({ values, inspect }: { values: WorkflowGroup[]; inspect?: Inspect }) {
+  const groups = useMemo(() => groupWorkflows(values), [values]);
+  const [selection, setSelection] = useState("");
+  const rows = groups.get(selection) ?? groups.values().next().value;
+  if (!rows) return null;
+  const { label, general } = rows[0].path;
+  return <details className="mc-partners">
+    <summary>分工经验 · {groups.size} 类任务</summary>
+    {groups.size > 1 && <div className="mc-controls">
+      <label>任务组合
+        <select value={label} onChange={e => setSelection(e.target.value)} aria-label="任务组合">
+          {[...groups].map(([key, options]) => <option key={key} value={key}>{options[0].path.caption}</option>)}
+        </select>
+      </label>
+    </div>}
+    <WorkflowTables rows={rows} inspect={inspect} />
     <div className="mc-note mc-method">
-      {!measured && <div>暂无可核对的整轮记录。</div>}
-      每种分工按团队统计，同一团队只计最近一次有效评价。
+      同一团队在每种分工下只计最近一次有效评价。
       {general ? "通用任务仅供查看，Admin 会根据本次需求安排角色。" :
-        "排除当前会话后，同类任务中至少有 3 个团队评价过的分工才供 Admin 参考。每次最多参考 3 种，包含角色类型、交接关系、评价数量和可核对的整轮统计。"}
+        "排除当前会话后，任务类型和规模相同、至少有 3 个团队评价过的分工才供 Admin 参考，每次最多 3 种。"}
     </div>
   </details>;
 }

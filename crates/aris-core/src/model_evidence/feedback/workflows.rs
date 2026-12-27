@@ -5,7 +5,7 @@ use super::{
     modes::{self, MIN_TEAMS},
     prices, read, Quality, Record, Runtime, Workflow,
 };
-use crate::model_evidence::{category, still_current, WorkflowGroup};
+use crate::model_evidence::{still_current, WorkflowGroup, WorkflowTask};
 use std::collections::BTreeMap;
 
 const MAX_HINTS: usize = 3;
@@ -43,7 +43,11 @@ pub(super) fn validate(record: &mut Record) {
 /// Records are appended under a cross-process lock. The last surviving
 /// judgement from each team on this exact graph wins, including when the
 /// wall clock moved back. Withdrawing it exposes the previous judgement.
-fn groups(rt: &Runtime, intents: Option<&[String]>, omit_team: Option<&str>) -> Vec<WorkflowGroup> {
+fn groups(
+    rt: &Runtime,
+    task: Option<&WorkflowTask>,
+    omit_team: Option<&str>,
+) -> Vec<WorkflowGroup> {
     let sampled = chrono::Utc::now();
     if !enabled(rt) {
         return Vec::new();
@@ -58,7 +62,7 @@ fn groups(rt: &Runtime, intents: Option<&[String]>, omit_team: Option<&str>) -> 
             || record
                 .workflow
                 .as_ref()
-                .is_none_or(|w| intents.is_some_and(|k| k != w.intents))
+                .is_none_or(|w| task.is_some_and(|t| t.intents != w.intents || t.scope != w.scope))
         {
             continue;
         }
@@ -99,6 +103,7 @@ fn groups(rt: &Runtime, intents: Option<&[String]>, omit_team: Option<&str>) -> 
         a.workflow
             .intents
             .cmp(&b.workflow.intents)
+            .then_with(|| a.workflow.scope.cmp(&b.workflow.scope))
             .then_with(|| (b.adopted as u128 * n).cmp(&(a.adopted as u128 * m)))
             .then_with(|| a.workflow.nodes.len().cmp(&b.workflow.nodes.len()))
             .then_with(|| m.cmp(&n))
@@ -119,11 +124,20 @@ pub fn workflows(rt: &Runtime) -> Vec<WorkflowGroup> {
 /// The controller sees only anonymous graphs and aggregate measurements.
 /// A vague request should not inherit an unrelated team's structure.
 pub fn workflow_hints(rt: &Runtime, goal: &str, omit_team: Option<&str>) -> Vec<WorkflowGroup> {
-    let intents = category::intents(goal);
-    if intents.iter().any(|kind| kind == "general") {
+    matching_workflows(rt, &WorkflowTask::new(goal), omit_team)
+}
+
+/// Shared by the local preview and the live planner. A missing scope never
+/// supplies extra votes to a more specific request, even on a cold start.
+pub fn matching_workflows(
+    rt: &Runtime,
+    task: &WorkflowTask,
+    omit_team: Option<&str>,
+) -> Vec<WorkflowGroup> {
+    if task.intents.iter().any(|kind| kind == "general") {
         return Vec::new();
     }
-    let mut hints = groups(rt, Some(&intents), omit_team);
+    let mut hints = groups(rt, Some(task), omit_team);
     hints.retain(|g| g.adopted + g.revise >= MIN_TEAMS);
     for group in &mut hints {
         group.modes.retain(modes::eligible);

@@ -533,6 +533,7 @@ fn manual_steps_use_the_original_goal_and_only_complete_terminal_paths() {
         initial.workflow.as_ref().unwrap(),
         &Workflow {
             intents: vec!["research".into(), "writing".into()],
+            scope: None,
             nodes: vec![
                 stage("research", &[]),
                 stage("analysis", &[0]),
@@ -574,9 +575,81 @@ fn a_single_independent_worker_needs_a_nonempty_frozen_goal() {
             row.workflow,
             eligible.then(|| Workflow {
                 intents: vec!["coding".into()],
+                scope: None,
                 nodes: vec![stage("coding", &[])],
             })
         );
+    }
+}
+
+#[test]
+fn publication_uses_the_frozen_request_instead_of_the_opening_goal_or_the_admin_instruction() {
+    use crate::model_evidence::{WorkflowScope, WorkflowTask};
+    for (source, instruction, request, expected) in [
+        (
+            "admin",
+            "写一份长报告".to_owned(),
+            Some("调研五家企业，写 200 字文案"),
+            Some(WorkflowScope::Condensed),
+        ),
+        (
+            "admin",
+            "写 200 字文案".repeat(7000),
+            Some("调研后撰写一篇长报告"),
+            Some(WorkflowScope::Extended),
+        ),
+        ("admin", "写 200 字文案".into(), None, None),
+        (
+            "user",
+            "调研后写 200 字文案".into(),
+            None,
+            Some(WorkflowScope::Focused),
+        ),
+    ] {
+        let f = RuntimeFixture::new(Default::default(), true);
+        let rt = &f.runtime;
+        let team = rt.teams.create(rt, serde_json::from_value(json!({
+            "name":"Monthly","goal":"开发一个项目",
+            "agents":[{"id":"writer","name":"editor","role":"writer","prompt":"写一份长报告","profile_id":"gpt","delivery":"independent"}]
+        })).unwrap()).unwrap();
+        let team = rt
+            .teams
+            .mutate(&team.id, |t| {
+                t.messages.push(serde_json::from_value(json!({
+                    "id":"assignment", "agent_id":"writer","source":source,"text":instruction,
+                    "at":Utc::now(), "workflow_task":request.map(WorkflowTask::new)
+                }))?);
+                Ok(())
+            })
+            .unwrap();
+        if let Some(request) = request {
+            let prior = WorkflowTask::new(request);
+            assert_eq!(WorkflowTask::for_message("继续", &team), prior);
+            let abbreviated = WorkflowTask::for_message("改成 200 字", &team);
+            assert_eq!(abbreviated.intents, prior.intents);
+            assert_eq!(abbreviated.scope, Some(WorkflowScope::Focused));
+            assert_eq!(
+                WorkflowTask::for_message("修复代码", &team),
+                WorkflowTask::new("修复代码")
+            );
+        }
+        let mut team = publish_step(rt, &team, "writer", "writer-model", "done");
+        let read = |t: &Team| resolve(rt, t, "writer").unwrap().unwrap().workflow;
+        let original = read(&team);
+        assert_eq!(original.as_ref().and_then(|w| w.scope), expected);
+        if expected.is_some() {
+            assert_eq!(original.as_ref().unwrap().intents, ["research", "writing"]);
+        } else {
+            assert!(original.is_none());
+        }
+        // A later assignment must neither reclassify nor override a past delivery.
+        let mut next = team.messages[0].clone();
+        next.id = "later".into();
+        next.workflow_task = Some(WorkflowTask::new("批量处理文件"));
+        team.messages.push(next);
+        assert_eq!(read(&team), original);
+        team.messages[0].text = "replaced".into();
+        assert!(read(&team).is_none());
     }
 }
 

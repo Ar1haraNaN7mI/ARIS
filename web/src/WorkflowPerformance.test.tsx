@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { WorkflowExperience } from "./WorkflowExperience";
+import { WorkflowExperience, WorkflowPreviewRows } from "./WorkflowExperience";
 import type { WorkflowGroup, WorkflowMode } from "./teamTypes";
 
 afterEach(cleanup);
@@ -88,6 +88,43 @@ it("shows a preference only when a unique backend choice still has a comparable 
   for (const mode of [{ preferred: false }, { adopted: 1, revise: 2 }, { adopted: 2 }]) {
     page.rerender(view([solo, { ...team, modes: [{ ...concurrent, ...mode }] }]));
     expect(screen.queryByText("历史优选")).toBeNull();
+  }
+});
+
+it("requires a measured alternative within the same scope before showing a preference", () => {
+  const long: WorkflowGroup = { ...team, scope: "extended" };
+  const short: WorkflowGroup = { ...solo, scope: "focused" };
+  const page = show(long, short, solo);
+  const table = () => within(screen.getByRole("table", { name: "调研 + 写作 · 多项、深度或长篇的整轮执行对照" }));
+  expect(table().queryByText("独立执行")).toBeNull();
+  expect(table().queryByText("历史优选")).toBeNull();
+  expect(screen.getByText(/任务规模和交付类型相同/)).toBeTruthy();
+  page.rerender(view([long, short, { ...solo, scope: "extended" }]));
+  expect(table().getByText("独立执行")).toBeTruthy();
+  expect(table().getByText("历史优选")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("任务组合"), { target: { value: "调研 + 写作 · 单项或短篇" } });
+  expect(screen.queryByText("实际并行")).toBeNull();
+  expect(screen.queryByText("历史优选")).toBeNull();
+});
+
+it("previews just the eligible comparisons and role diagrams without history controls or sparse mode samples", () => {
+  const groups: WorkflowGroup[] = [team, solo].map(g => ({ ...g, scope: "condensed" }));
+  const page = render(<WorkflowPreviewRows values={groups} />);
+  expect(page.container.querySelector("details, select")).toBeNull();
+  expect(screen.queryByText("查看相关评价")).toBeNull();
+  expect(screen.getByText("历史优选")).toBeTruthy();
+  expect(screen.getByText("83.3%")).toBeTruthy();
+  expect(screen.getByText("接收 1、2")).toBeTruthy();
+  expect(screen.queryByText("串行执行")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看实际并行的第 1 种分工图" }));
+  expect(document.activeElement).toBe(screen.getByText("分工 1").closest("tbody"));
+  for (const bad of [
+    [], [groups[0], solo], [groups[0], { ...solo, scope: "focused" }],
+    [{ ...solo, adopted: 1, revise: 0 }], [{ ...solo, intents: ["general"] }], [{ ...solo, scope: "invalid" }],
+  ]) {
+    page.rerender(<WorkflowPreviewRows values={bad as WorkflowGroup[]} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText(/暂无匹配的分工经验/)).toBeTruthy();
   }
 });
 

@@ -38,8 +38,14 @@ async function openDecision() {
   click("项目记忆");
   // The first navigation loads the project memory module on demand.
   for (const name of ["更新中心", "自动复核项目记忆"]) {
-    await waitFor(() => expect(button(name).disabled).toBe(false), { timeout: 5000 });
-    click(name);
+    // A missing button is normal while the chunk loads. Avoid constructing
+    // an accessibility dump of the entire settings panel on every poll.
+    const ready = await waitFor(() => {
+      const target = screen.queryByRole<HTMLButtonElement>("button", { name });
+      expect(target?.disabled).toBe(false);
+      return target!;
+    }, { timeout: 5000 });
+    fireEvent.click(ready);
   }
   fireEvent.click(await screen.findByText(/最近复核 · v2/));
   click("处理建议 · A1 · 待处理");

@@ -113,6 +113,40 @@ it("shows the latest vote for each team before filtering, and restores an older 
   expect(screen.getByRole("row", { name: "4 人 2 2 50%" })).toBeTruthy();
 });
 
+it("keeps votes from the same graph and team separate across scopes, including unmarked earlier records", async () => {
+  const focused: WorkflowGroup = { ...parallel, scope: "focused", adopted: 5 };
+  const extended: WorkflowGroup = { ...parallel, scope: "extended", adopted: 7 };
+  const condensed: WorkflowGroup = { ...parallel, scope: "condensed", adopted: 9 };
+  const workflows = [focused, extended, condensed, parallel];
+  const names = ["短稿", "长文", "简报", "旧稿"];
+  const records = workflows.map((path, i) => ({ ...record(names[i], path), team_id: "同一个团队" }));
+  vi.mocked(rpc).mockResolvedValueOnce({ ...report, workflows }).mockResolvedValueOnce({ ...history, records });
+  render(panel());
+  click("派工参考");
+  fireEvent.click(await screen.findByText("分工经验 · 4 类任务"));
+  const select = screen.getByLabelText("任务组合");
+  for (const [i, scope] of ["单项或短篇", "多项、深度或长篇", "多项取材、精简交付", "规模未标明"].entries()) {
+    const label = "调研 + 写作 · " + scope;
+    const option = within(select).getByRole<HTMLOptionElement>("option", { name: label });
+    fireEvent.change(select, { target: { value: option.value } });
+    expect(screen.getByText(label + " · 1 种分工")).toBeTruthy();
+    expect(screen.getByRole("row", { name: new RegExp("4 人 " + workflows[i].adopted + " 1") })).toBeTruthy();
+    click("查看第 1 种分工的评价");
+    expect(await screen.findByText(names[i] + " · 主笔")).toBeTruthy();
+    expect(screen.getByText("仅看此分工 · " + label + " · 4 人")).toBeTruthy();
+    expect(screen.getByText("本次计入分工统计")).toBeTruthy();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    if (i < 3) expect(screen.getByText("当时的分工 · " + label + " · 4 人")).toBeTruthy();
+  }
+  click("清除分工筛选");
+  const search = screen.getByLabelText("搜索交付评价");
+  fireEvent.change(search, { target: { value: "精简交付" } });
+  expect(screen.getByRole("listitem").textContent).toContain("简报 · 主笔");
+  fireEvent.change(search, { target: { value: "规模未标明" } });
+  expect(screen.getByRole("listitem").textContent).toContain("旧稿 · 主笔");
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("discards project-specific views on a project change and hides automatic learning with the setting disabled", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(report).mockResolvedValueOnce(history)
     .mockResolvedValueOnce({ ...report, learning_enabled: false, workspace: "/other" });
@@ -132,6 +166,7 @@ it("discards project-specific views on a project change and hides automatic lear
 it("rejects disconnected, circular, ambiguous or corrupt graphs without affecting unrelated ratings", () => {
   const [source, , , writer] = parallel.nodes;
   const malformed = [
+    { scope: "constructor" }, { scope: ["focused"] }, { scope: "future" }, { scope: null },
     { intents: [] }, { intents: ["review", "review"] }, { intents: ["general", "research"] },
     { intents: ["writing", "coding"] }, { intents: ["constructor"] }, { nodes: null }, { nodes: [] },
     { nodes: [source, source] }, { nodes: [source, writer] }, { nodes: [source, { ...writer, depends_on: [1] }] },

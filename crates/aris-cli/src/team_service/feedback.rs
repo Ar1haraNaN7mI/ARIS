@@ -6,7 +6,7 @@ use aris_core::{
     model_evidence::{
         self,
         feedback::{self, Change, CoworkTarget, Rating},
-        CoworkGroup, CoworkOrigin, Workflow, WorkflowMode,
+        CoworkGroup, CoworkOrigin, Workflow, WorkflowMode, WorkflowScope, WorkflowTask,
     },
     Runtime,
 };
@@ -48,7 +48,7 @@ pub(crate) struct Args {
     /// 按同类任务对比分工、采纳率、执行耗时、请求数和 KEI 公开价估算
     #[arg(long, conflicts_with_all = ["id", "forget", "partners", "helpers", "cowork"])]
     workflows: bool,
-    /// 预览新会话中 Admin 能参考的同类分工，仅读取本项目记录
+    /// 按任务类型和规模预览新会话中 Admin 的分工参考，仅读取本项目记录
     #[arg(long, requires = "workflows", value_name = "任务描述")]
     for_goal: Option<String>,
     /// 列出团队的协作成果与评价所需的消息、通道和角色编号
@@ -94,6 +94,36 @@ fn scope(rt: &Runtime, workspace: &str) -> Result<()> {
         "当前项目已切换，请回到原项目查看交付评价"
     );
     Ok(())
+}
+
+/// Read exactly the historical candidates eligible for this draft. Do not
+/// reserve a controller, load credentials, persist the draft or call a model.
+pub(super) fn preview(rt: &Runtime, params: &Value) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Preview {
+        workspace: String,
+        goal: String,
+        id: Option<String>,
+    }
+    let request = Preview::deserialize(params).context("请核对派工预览参数")?;
+    scope(rt, &request.workspace)?;
+    let goal = request.goal.trim();
+    ensure!(!goal.is_empty(), "请先填写任务描述");
+    let task = if let Some(id) = &request.id {
+        ensure!(!id.trim().is_empty(), "请选择当前会话");
+        let team = rt.teams.inspection(rt, id)?;
+        ensure!(team.id == *id && !team.archived, "请先恢复当前会话");
+        WorkflowTask::for_message(goal, &team)
+    } else {
+        WorkflowTask::new(goal)
+    };
+    let groups = feedback::matching_workflows(rt, &task, request.id.as_deref());
+    let enabled = model_evidence::enabled(rt);
+    Ok(
+        json!({"workspace":rt.workspace_root, "id":request.id, "task":task,
+        "enabled":enabled, "workflows":if enabled { groups } else { Vec::new() }}),
+    )
 }
 
 fn list(rt: &Runtime, forget: Option<&str>) -> Result<Value> {
@@ -375,7 +405,12 @@ fn print_workflow(graph: &Workflow) {
         .iter()
         .map(|kind| category_label(kind))
         .collect::<Vec<_>>();
-    println!("  {} · {} 个角色", intents.join(" + "), graph.nodes.len());
+    println!(
+        "  {} · {} · {} 个角色",
+        intents.join(" + "),
+        graph.scope.map_or("规模未标明", WorkflowScope::label),
+        graph.nodes.len()
+    );
     for (i, node) in graph.nodes.iter().enumerate() {
         let sources = node
             .depends_on
@@ -438,27 +473,42 @@ fn mode_label(row: &WorkflowMode) -> String {
 }
 
 fn workflows(rt: &Runtime, goal: Option<&str>, json: bool) -> Result<()> {
-    let groups = if let Some(text) = goal {
+    let task = goal.map(WorkflowTask::new);
+    let groups = if let (Some(text), Some(task)) = (goal, &task) {
         ensure!(!text.trim().is_empty(), "请填写要预览的任务描述");
-        feedback::workflow_hints(rt, text, None)
+        feedback::matching_workflows(rt, task, None)
     } else {
         feedback::workflows(rt)
     };
     let enabled = model_evidence::enabled(rt);
     if json {
+        let mut report =
+            json!({"workspace":rt.workspace_root, "enabled":enabled, "workflows":groups});
+        if let Some(task) = task {
+            report["task"] = json!(task);
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if let Some(task) = task {
+        let kinds = task
+            .intents
+            .iter()
+            .map(|k| category_label(k))
+            .collect::<Vec<_>>()
+            .join(" + ");
         println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "workspace":rt.workspace_root, "enabled": enabled, "workflows":groups
-            }))?
+            "任务识别 · {kinds} · {}",
+            task.scope.map_or("规模未标明", WorkflowScope::label)
         );
-    } else if !enabled {
+    }
+    if !enabled {
         println!("项目学习已关闭，分工经验暂停使用。");
     } else if groups.is_empty() {
         println!(
             "{}",
             if goal.is_some() {
-                "新会话将按当前任务规划。尚无类别明确且至少有 3 个团队评价的相同任务组合。"
+                "新会话将按当前任务规划。任务类型或规模未匹配，或同一分工的评价不足 3 个团队。"
             } else {
                 "还没有带完整分工记录的交付评价。在团队完成后评价最终稿即可积累经验。"
             }

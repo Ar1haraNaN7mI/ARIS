@@ -5,8 +5,10 @@ export type ModelEvidence = {
   median_tokens?: number | null; median_requests?: number | null;
 };
 export type ModelQuality = { adopted: number; revise: number };
+export type WorkflowScope = "focused" | "extended" | "condensed";
 export type Workflow = {
   intents: TaskCategory[];
+  scope?: WorkflowScope;
   nodes: { category: TaskCategory; depends_on: number[] }[];
 };
 export type WorkflowMode = ModelQuality & Omit<PartnerEfficiency, "samples"> & {

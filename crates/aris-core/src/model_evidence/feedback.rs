@@ -26,7 +26,7 @@ use uuid::Uuid;
 mod effort;
 mod modes;
 mod workflows;
-pub use workflows::{workflow_hints, workflows};
+pub use workflows::{matching_workflows, workflow_hints, workflows};
 #[cfg(test)]
 mod tests;
 use effort::Samples;
@@ -63,11 +63,15 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cowork: Option<CoworkOrigin>,
     /// Frozen at the original vote, never inferred from a later roster.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "optional_evidence",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub workflow: Option<Workflow>,
     #[serde(
         default,
-        deserialize_with = "optional_run",
+        deserialize_with = "optional_evidence",
         skip_serializing_if = "Option::is_none"
     )]
     workflow_run: Option<WorkflowRun>,
@@ -82,9 +86,13 @@ pub struct Record {
 
 // A malformed optional measurement must not prevent viewing or revoking
 // the associated vote, or disable unrelated project learning.
-fn optional_run<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn optional_evidence<
+    'de,
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+>(
     d: D,
-) -> std::result::Result<Option<WorkflowRun>, D::Error> {
+) -> std::result::Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(value).ok())
 }

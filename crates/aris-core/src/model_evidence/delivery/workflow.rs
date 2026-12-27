@@ -2,13 +2,14 @@
 //! edge to a frozen assignment and its verified inputs, then drop all names,
 //! prompts and model identities before handing the graph to the planner.
 use super::{
-    author, dispatch, matches_delivery, worker, Author, DeliverySource, Runtime, Team, TeamAgent,
+    author, dispatch, matches_delivery, matches_value, worker, Author, DeliverySource, Runtime,
+    Team, TeamAgent,
 };
 use crate::{
-    model_evidence::{Workflow, WorkflowNode, WorkflowRun},
+    model_evidence::{Workflow, WorkflowNode, WorkflowRun, WorkflowTask},
     synthesis,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(super) fn capture(
@@ -23,7 +24,15 @@ pub(super) fn capture(
         return None;
     }
     let terminal: Value = serde_json::from_str(origin.brief.lines().last()?).ok()?;
-    let goal = terminal["goal"].as_str().filter(|s| !s.trim().is_empty())?;
+    let goal = &terminal["goal"];
+    let text = match goal.as_str() {
+        Some(text) => text,
+        None if matches_value(goal, &json!(team.goal))? => &team.goal,
+        _ => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
     let mut verified = HashMap::new();
     let mut nodes = Vec::with_capacity(sources.len() + 1);
     let mut dispatch = dispatch::Capture::begin(team, sources.len() + 1);
@@ -52,24 +61,75 @@ pub(super) fn capture(
     nodes.push(checked_node(
         team, owner, origin, goal, &terminal, &verified,
     )?);
-    let graph = Workflow::from_graph(goal, nodes)?;
+    // On follow-ups the shared goal still describes the opening request.
+    // Bind this vote to the final worker's actual frozen instruction.
+    let graph = if let Some(items) = terminal.get("instructions") {
+        let row = items.as_array()?.last()?;
+        let task = instruction_task(team, owner, &terminal, row)?;
+        Workflow::for_task(task, nodes)?
+    } else {
+        Workflow::from_graph(text, nodes)?
+    };
     let run = dispatch
         .and_then(|d| d.include(rt, owner, origin))
         .and_then(|d| d.finish());
     Some((graph, run))
 }
 
+fn instruction_task(
+    team: &Team,
+    owner: &TeamAgent,
+    packet: &Value,
+    row: &Value,
+) -> Option<WorkflowTask> {
+    let id = row["id"].as_str()?;
+    let mut messages = team.messages.iter().filter(|m| m.id == id);
+    let message = messages.next()?;
+    if messages.next().is_some()
+        || message.queued
+        || message.agent_id.as_ref().is_some_and(|v| v != &owner.id)
+    {
+        return None;
+    }
+    let source = message
+        .source
+        .as_deref()
+        .or_else(|| team.admin.is_none().then_some("user"))?;
+    // The brief may store a reference or a digest instead of copying a
+    // long instruction. Check the exact row without opening a model path.
+    let mut expected = json!({"id":id,"source":source,"at":message.at});
+    if let Some(target) = &message.agent_id {
+        expected["to"] = json!(target);
+    }
+    let body = json!(message.text);
+    if matches_value(&packet["goal"], &body)? {
+        expected["text_ref"] = json!("goal");
+    } else if matches_value(&packet["assignment"], &body)? {
+        expected["text_ref"] = json!("assignment");
+    } else {
+        expected["text"] = body;
+    }
+    if !matches_value(row, &expected)? {
+        return None;
+    }
+    match source {
+        "admin" => message.workflow_task.clone(),
+        "user" => Some(WorkflowTask::new(&message.text)),
+        _ => None,
+    }
+}
+
 fn checked_node(
     team: &Team,
     lane: &TeamAgent,
     proof: &Author,
-    goal: &str,
+    goal: &Value,
     packet: &Value,
     verified: &HashMap<&str, (usize, &DeliverySource)>,
 ) -> Option<WorkflowNode> {
     // Retaining the same transitive closure does not prove which steps
     // actually handed off to this role. Leaves omit both fields.
-    if packet["goal"] != goal
+    if &packet["goal"] != goal
         || packet["agent_id"] != lane.id
         || match packet.get("depends_on") {
             Some(ids) => ids != &serde_json::to_value(&lane.depends_on).ok()?,

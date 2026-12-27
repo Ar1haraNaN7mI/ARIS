@@ -1,0 +1,10 @@
+.tb-dialog.wp-dialog {
+  --aw-ink: var(--tb-ink);
+  --aw-muted: var(--tb-muted);
+  --aw-primary: var(--tb-accent);
+  --aw-line: var(--tb-line);
+  width: min(640px, calc(100vw - 24px));
+}
+.wp-task { display: block; margin-block: 12px 6px; color: var(--tb-accent); }
+.wp-dialog .mc-workflows { max-height: none; overflow: visible; }
+.wp-dialog .mc-votes { display: block; border: 0; padding: 0; font-size: 11px; text-align: start; }

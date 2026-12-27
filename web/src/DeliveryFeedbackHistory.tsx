@@ -111,7 +111,8 @@ function Panel({ token, workspace, historyRevision, onChanged, workflow, onClear
     if (filter && r.rating !== filter) return false;
     if (workflow && workflow.key !== r.path?.key) return false;
     const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category], r.partners,
-      r.path && ["分工", r.path.label, r.path.nodes.length + "人", ...r.path.nodes.map(n => categories[n.category])].join(" "),
+      r.path && ["分工", r.path.caption, r.path.nodes.length + "人",
+        ...r.path.nodes.map(n => categories[n.category])].join(" "),
       r.cowork ? "协助" : "交付", r.cowork?.requester_id, r.cowork?.requester_model, r.cowork?.tunnel_id,
       r.cowork?.invite_id, r.cowork?.message_id].join(" ").toLowerCase();
     return words.every(word => line.includes(word));
@@ -123,11 +124,11 @@ function Panel({ token, workspace, historyRevision, onChanged, workflow, onClear
     </button>
     {open && <div id={panel}>
       {workflow && <div className="mc-controls">
-        <span>仅看此分工 · {workflow.label} · {workflow.nodes.length} 人</span>
+        <span>仅看此分工 · {workflow.caption} · {workflow.nodes.length} 人</span>
         <button type="button" onClick={onClearWorkflow}>清除分工筛选</button>
       </div>}
       <div className="df-query">
-        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型、搭档、协助或任务类型"
+        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型、搭档、任务类型或规模"
           value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="筛选交付评价" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="">全部评价</option><option value="adopted">已采纳</option><option value="revise">需返工</option>

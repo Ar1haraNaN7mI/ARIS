@@ -972,6 +972,11 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         applied_effort: configured_effort(&config),
         scientific_workflow,
     };
+    let workflow_task = if existing {
+        aris_core::model_evidence::WorkflowTask::for_message(&request.message, &team)
+    } else {
+        aris_core::model_evidence::WorkflowTask::new(&request.message)
+    };
     let mut preview = team.clone();
     preview.admin = Some(state.clone());
     preview.usage_budget = project.effective(team.usage_budget.as_ref());
@@ -1063,7 +1068,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let team_period = reserved.usage_budget.as_ref().map(|b| b.started_at.clone());
             let gate = runtime.project_attempt_gate(runtime.team_attempt_gate(&reserved));
             let mut had_limits = false;
-            let mut hints = workflows::Hints::new(&request.message, Some(&id), sampled_at);
+            let mut hints = workflows::Hints::for_task(workflow_task, Some(&id), sampled_at);
             let (response, additions, assignments, late, baseline) = loop {
                 let (snapshot,prices) = prior::load(&runtime,&reserved,true).await?;
                 let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
@@ -1270,9 +1275,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
-            let team = runtime.teams.finish_admin_checked(
+            let team = runtime.teams.finish_admin_dispatch(
                 &runtime, &id, &request_id, &response, additions, assignments,
-                baseline.as_ref().map(|prior| (prior, turn_id.as_str())),
+                baseline.as_ref().map(|prior| (prior, turn_id.as_str())), Some(&hints.task),
             )?;
             if matches!(calls.as_slice(), [c] if c.name == "create_sub_agents") {
                 runtime.learn.observe_dispatch(&trial, &turn_id, attempt, DispatchOutcome::Created);

@@ -242,6 +242,14 @@ pub struct TeamMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Anonymous user requirements for this specific admin assignment.
+    /// The worker brief references the instruction by id, not this metadata.
+    #[serde(
+        default,
+        deserialize_with = "crate::model_evidence::feedback::optional_evidence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) workflow_task: Option<crate::model_evidence::WorkflowTask>,
     /// Inherited from the controller request that produced this assignment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scientific_workflow: bool,
@@ -1617,9 +1625,33 @@ impl TeamStore {
         id: &str,
         request_id: &str,
         response: &str,
+        additions: Vec<TeamAgent>,
+        assignments: Vec<AdminAssignment>,
+        prior: Option<(&continuation::Continuation, &str)>,
+    ) -> Result<Team> {
+        self.finish_admin_dispatch(
+            runtime,
+            id,
+            request_id,
+            response,
+            additions,
+            assignments,
+            prior,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_admin_dispatch(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+        request_id: &str,
+        response: &str,
         mut additions: Vec<TeamAgent>,
         assignments: Vec<AdminAssignment>,
         prior: Option<(&continuation::Continuation, &str)>,
+        task: Option<&crate::model_evidence::WorkflowTask>,
     ) -> Result<Team> {
         // A direct answer may have spent the last request. Check only
         // decisions that would create or wake workers, outside the team lock.
@@ -1777,6 +1809,7 @@ impl TeamStore {
                     agent_id: Some(assignment.agent_id),
                     text: assignment.instruction,
                     source: Some("admin".into()),
+                    workflow_task: task.cloned(),
                     scientific_workflow,
                     at: now(),
                     queued: false,
@@ -1885,6 +1918,7 @@ impl TeamStore {
                 agent_id: agent_id.map(str::to_owned),
                 text: text.trim().into(),
                 source: Some("user".into()),
+                workflow_task: None,
                 scientific_workflow: false,
                 at: now(),
                 queued: true,
@@ -3972,6 +4006,7 @@ mod tests {
             agent_id: Some("b".into()),
             text: text.into(),
             source: Some(from.into()),
+            workflow_task: None,
             scientific_workflow: false,
             at: "now".into(),
             queued: false,

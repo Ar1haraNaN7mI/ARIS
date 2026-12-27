@@ -17,6 +17,7 @@ fn seed(rt: &Runtime) {
                     {"category":"review","model":"sensitive-history-reviewer"}
                 ],
                 "workflow": {
+                    "scope":"extended",
                     "intents":["analysis","writing"],
                     "nodes": [
                         {"category":"analysis","depends_on":[]},
@@ -44,9 +45,11 @@ fn assert_patterns(request: &Value) -> Value {
     let body: Value = serde_json::from_str(wire["content"].as_str().unwrap()).unwrap();
     assert!(!request.to_string().contains("sensitive-history-"));
     let hints = &body["project_workflows"];
+    assert_eq!(body["request_scope"]["kind"], "extended");
     assert_eq!(
         hints["patterns"],
         json!([{
+            "scope":"extended",
             "intents":["analysis","writing"],"adopted":2,"revise":1,
             "nodes":[
                 {"category":"analysis","depends_on":[]},
@@ -58,6 +61,46 @@ fn assert_patterns(request: &Value) -> Value {
     assert!(hints["guidance"].as_str().unwrap().contains("zero-based"));
     assert!(!hints["guidance"].as_str().unwrap().contains("micro-USD"));
     body
+}
+
+#[tokio::test]
+async fn preview_matches_the_admin_without_creating_a_team_or_exposing_other_scopes() {
+    let root = TestRoot::new();
+    let rt = test_runtime(&root, "http://127.0.0.1:1/v1".into());
+    seed(&rt);
+    let workspace = &rt.workspace_root;
+    for (goal, scope, count) in [
+        (GOAL, "extended", 1),
+        ("比较方案后写 200 字文案", "focused", 0),
+        ("比较三个平台后写 200 字文案", "condensed", 0),
+    ] {
+        let report = crate::team_service::dispatch(rt.clone(), "teams/workflowPreview", &json!({"workspace":workspace,"goal":goal}))
+            .await.unwrap().unwrap();
+        assert_eq!(report["task"], json!({"intents":["analysis","writing"],"scope":scope}));
+        assert_eq!(report["workflows"].as_array().unwrap().len(), count);
+        assert!(!report.to_string().contains(goal));
+        let mut hints = workflows::Hints::new(goal, None, chrono::Utc::now());
+        let mut current = ChatMessage::user(json!({"message":goal}).to_string());
+        hints.refresh(&rt, &mut current, true).unwrap();
+        let wire: Value = serde_json::from_str(&current.text()).unwrap();
+        assert_eq!(wire["request_scope"]["kind"],scope);
+        if count == 0 {
+            assert!(wire.get("project_workflows").is_none());
+        } else {
+            assert_eq!(report["workflows"], wire["project_workflows"]["patterns"]);
+        }
+        hints.refresh(&rt, &mut current, false).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&current.text()).unwrap(), json!({"message":goal}));
+    }
+    for wrong in [
+        json!({"workspace":"other","goal":GOAL}),
+        json!({"workspace":workspace,"goal":GOAL,"scope":"focused"}),
+        json!({"workspace":workspace,"goal":GOAL,"id":"unknown-team"}),
+        json!({"workspace":workspace,"goal":"   "}),
+    ] {
+        assert!(crate::team_service::dispatch(rt.clone(), "teams/workflowPreview", &wrong).await.unwrap().is_err());
+    }
+    assert!(rt.teams.list_with_archived(true).unwrap().is_empty());
 }
 
 fn seed_measured(rt: &Runtime) {

@@ -309,6 +309,7 @@ it("routes a no-role home message through admin exactly once without a second ru
 it("only passes the applied limits on creation of a blank admin task", async () => {
   render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
   fireEvent.change(screen.getByLabelText("新消息"), { target: { value: "Review the market" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "派工预览" }).disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
   const limit = screen.getByLabelText("请求次数上限");
   fireEvent.change(limit, { target: { value: "16" } });
@@ -328,6 +329,7 @@ it("attaches the budget to a template team before its first run", async () => {
   render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
   await screen.findByRole("option", { name: "发布模板" });
   fireEvent.change(screen.getByLabelText("选择工作流模板"), { target: { value: template.id } });
+  expect(screen.queryByRole("button", { name: "派工预览" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
   fireEvent.change(screen.getByLabelText("Token 上限"), { target: { value: "12000" } });
   fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value: "0.3" } });
@@ -382,6 +384,7 @@ it("sends a selected worker's continuation directly to its original session rout
   const view = render(<TeamWorkspace onChat={vi.fn()} />);
   fireEvent.click(view.container.querySelector(".lp-session-row")!);
   fireEvent.change(screen.getByLabelText("发送给 Research"), { target: { value: "Clarify your estimate" } });
+  expect(screen.queryByRole("button", { name: "派工预览" })).toBeNull();
   fireEvent.keyDown(screen.getByLabelText("发送给 Research"), { key: "Enter" });
   await waitFor(() => expect(mocks.message).toHaveBeenCalledWith("t", "Clarify your estimate", "research"));
   expect(mocks.admin).not.toHaveBeenCalled(); expect(mocks.run).not.toHaveBeenCalled();

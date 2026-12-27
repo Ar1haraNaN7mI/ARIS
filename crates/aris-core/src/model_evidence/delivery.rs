@@ -202,8 +202,12 @@ fn direct_inputs(
 
 fn matches_delivery(row: &Value, source: &DeliverySource) -> Option<bool> {
     let expected = serde_json::to_value(source).ok()?;
+    matches_value(row, &expected)
+}
+
+fn matches_value(row: &Value, expected: &Value) -> Option<bool> {
     if row["encoding"] != "jsonl-utf8-parts" {
-        return Some(row == &expected);
+        return Some(row == expected);
     }
     // prepare() indexes the serialized JSON value, not the struct field
     // order. Verify the frozen digest without following a path in the brief.

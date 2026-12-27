@@ -158,7 +158,9 @@ pub(super) fn eligible(m: &WorkflowMode) -> bool {
 /// Missing prices are never a free bid. Compare cost only if every
 /// remaining contender has a complete quote. A true tie stays unmarked.
 pub(super) fn prefer(groups: &mut [WorkflowGroup]) {
-    for rows in groups.chunk_by_mut(|a, b| a.workflow.intents == b.workflow.intents) {
+    for rows in groups.chunk_by_mut(|a, b| {
+        a.workflow.intents == b.workflow.intents && a.workflow.scope == b.workflow.scope
+    }) {
         if rows[0].workflow.intents.iter().any(|k| k == "general") {
             continue;
         }
