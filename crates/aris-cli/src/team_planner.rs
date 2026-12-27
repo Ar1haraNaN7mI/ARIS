@@ -1,5 +1,6 @@
 //! Model-generated plans and bounded admin control calls. Only the admin can
 //! create/dispatch roles; worker tools and arbitrary execution stay separate.
+mod availability;
 mod prior;
 pub(crate) mod routing;
 mod spending;
@@ -105,6 +106,9 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     }
     let project = runtime.project_budget()?;
     project.ensure_available()?;
+    // A refresh can overlap a new import. Resolve the planning route after
+    // waiting, so a replaced credential never leaves with the old catalog.
+    let preflight = runtime.kei_preflight().await;
     let gateway = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
     let defaults = runtime.llm.config();
     // An explicitly selected profile must fail with its own actionable configuration error.
@@ -116,6 +120,7 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     }
     let mut resolved = routing::catalog(runtime, &gateway, &defaults);
     ensure!(!resolved.is_empty(), "No configured KEI model can plan this task. Import a model and key in model settings, or create a team manually.");
+    availability::filter(&mut resolved, &preflight, request.profile_id.as_deref())?;
     if project
         .limits
         .as_ref()
@@ -123,17 +128,18 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     {
         spending::filter_priced(runtime, &mut resolved, request.profile_id.as_deref())?;
     }
-    let selected = request
-        .profile_id
-        .as_deref()
-        .and_then(|id| resolved.iter().find(|(p, _)| p.id == id))
-        .or_else(|| {
-            resolved
-                .iter()
-                .find(|(_, c)| c.model == defaults.model && c.base_url == defaults.base_url)
-        })
-        .or_else(|| resolved.iter().find(|(p, _)| p.family == "gpt"))
-        .unwrap_or(&resolved[0]);
+    let selected = if let Some(id) = &request.profile_id {
+        resolved
+            .iter()
+            .find(|(p, _)| &p.id == id)
+            .context("指定的规划模型不可用，请检查 KEI 模型设置")?
+    } else {
+        resolved
+            .iter()
+            .find(|(_, c)| c.model == defaults.model && c.base_url == defaults.base_url)
+            .or_else(|| resolved.iter().find(|(p, _)| p.family == "gpt"))
+            .unwrap_or(&resolved[0])
+    };
     let sampled_at = chrono::Utc::now();
     let mut catalog =
         routing::enrich(runtime, resolved.iter().map(|(p, _)| p.clone()).collect()).await?;
@@ -175,15 +181,26 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
     if !aris_core::model_evidence::still_current(runtime, sampled_at) {
         routing::withdraw_history(&mut catalog);
     }
-    let spec = parse_plan(
-        &output.text,
-        &request.goal,
-        &catalog,
-        request.profile_id.as_deref(),
-        &runtime.workspace_root,
-        runtime.project_budget()?.effective(None).as_ref(),
-    )
-    .context("The model returned an invalid team plan. Retry planning or create a team manually")?;
+    let budget = runtime.project_budget()?.effective(None);
+    let parse = |profiles: &[CatalogProfile]| {
+        parse_plan(
+            &output.text,
+            &request.goal,
+            profiles,
+            request.profile_id.as_deref(),
+            &runtime.workspace_root,
+            budget.as_ref(),
+        )
+        .context(
+            "The model returned an invalid team plan. Retry planning or create a team manually",
+        )
+    };
+    let mut spec = parse(&catalog)?;
+    if let Some(available) =
+        availability::recheck(runtime, &catalog, &spec.agents, std::iter::empty()).await?
+    {
+        spec = parse(&available)?;
+    }
     runtime.teams.create_planned(runtime, spec)
 }
 
@@ -558,13 +575,15 @@ enum AdminDraft {
 /// These are controller-local capabilities. They are never registered as
 /// worker tools, so a worker cannot recursively create another execution tree.
 fn admin_tools(team: &Team, catalog: &[CatalogProfile], allow_new: bool) -> Vec<ToolSpec> {
-    let workers: Vec<_> = admin_workers(team).collect();
+    let workers: Vec<_> = admin_workers(team)
+        .filter(|w| availability::dispatchable(catalog, w))
+        .collect();
     let capacity = admin_worker_capacity(team);
     let assignment = serde_json::json!({
         "type":"object", "additionalProperties":false,
         "required":["agent_id","instruction"],
         "properties":{
-            "agent_id":{"type":"string"},
+            "agent_id":{"type":"string","enum":workers.iter().map(|agent| &agent.id).collect::<Vec<_>>()},
             "instruction":{"type":"string"}
         }
     });
@@ -609,9 +628,6 @@ fn admin_tools(team: &Team, catalog: &[CatalogProfile], allow_new: bool) -> Vec<
         }
     }
     if !workers.is_empty() {
-        let mut existing_assignment = assignment;
-        existing_assignment["properties"]["agent_id"]["enum"] =
-            serde_json::json!(workers.iter().map(|agent| &agent.id).collect::<Vec<_>>());
         tools.push(ToolSpec {
             kind: "function".into(),
             function: ToolFunctionSpec {
@@ -621,7 +637,7 @@ fn admin_tools(team: &Team, catalog: &[CatalogProfile], allow_new: bool) -> Vec<
                     "type":"object","additionalProperties":false,"required":["response","assignments"],
                     "properties":{
                         "response":{"type":"string"},
-                        "assignments":{"type":"array","items":existing_assignment}
+                        "assignments":{"type":"array","items":assignment}
                     }
                 }),
             },
@@ -834,9 +850,9 @@ fn configured_effort(config: &LlmConfig) -> Option<String> {
     .map(str::to_owned)
 }
 
-/// Returns immediately with a real, pollable team. The spawned controller makes
-/// one model request and owns the run lease until its answer or dispatch is saved.
-pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
+/// Validate the controller before reserving the team. The spawned controller
+/// owns the run lease until its answer or dispatch is saved.
+pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     let timeout = planning_timeout("ARIS_ADMIN_TIMEOUT_SECS", ADMIN_TIMEOUT)?;
     ensure!(
         params.get("budget").is_none_or(Value::is_object),
@@ -854,6 +870,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     ensure!(!request.message.trim().is_empty(), "message is required");
     let project = runtime.project_budget()?;
     project.ensure_available()?;
+    let preflight = runtime.kei_preflight().await;
     let mut catalog = configured_catalog(&runtime)?;
     let previous = request
         .id
@@ -866,6 +883,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             .as_ref()
             .and_then(|t| t.admin.as_ref().map(|a| a.profile_id.as_str()))
     });
+    availability::filter(&mut catalog, &preflight, fixed)?;
     let dollar_limit = project
         .limits
         .as_ref()
@@ -1092,8 +1110,18 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     routing::withdraw_history(&mut current_profiles);
                     &current_profiles
                 } else { &catalog_public };
-                let decision = parse_admin_output(&output, &proposed, &tools, &reserved,
-                    candidates, request.allow_new_roles, &runtime.workspace_root);
+                let parse = |profiles: &[CatalogProfile]| parse_admin_output(&output, &proposed, &tools, &reserved,
+                    profiles, request.allow_new_roles, &runtime.workspace_root);
+                let mut decision = parse(candidates);
+                if let Ok((_, additions, assignments)) = &decision {
+                    if !assignments.is_empty() {
+                        let existing = reserved.agents.iter()
+                            .filter(|w| assignments.iter().any(|a| a.agent_id == w.id));
+                        if let Some(available) = availability::recheck(&runtime, candidates, additions, existing).await? {
+                            decision = parse(&available);
+                        }
+                    }
+                }
                 if let Ok((_, additions, assignments)) = &decision {
                     if !assignments.is_empty() {
                         if let Some(reason) = settled.as_ref().and_then(|b| b.blocked.as_ref()) {
@@ -1392,12 +1420,16 @@ Preserve evidence links/file references, mark unknowns, and send workers to orig
     let mut messages = session.derive_messages_with_budget(&system, None, None, false);
     let context: Vec<_> = admin_workers(team)
         .map(|a| {
-            serde_json::json!({
+            let mut role = serde_json::json!({
                 "id":a.id,"name":a.name,"role":a.role,"profile_id":a.profile_id,
                 "instructions":a.prompt,"depends_on":a.depends_on,"files":a.files,
                 "status":a.status,"output":a.output,
                 "delivery":a.delivery,
-            })
+            });
+            if !availability::dispatchable(catalog, a) {
+                role["dispatch"] = Value::from("Unavailable this turn. Use prior results only. Keep this role and its binding unchanged.");
+            }
+            role
         })
         .collect();
     let mut request = serde_json::json!({
@@ -1657,6 +1689,10 @@ fn validate_deliveries(agents: &[TeamAgent]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    mod availability_tests {
+        include!("team_planner/availability_tests.rs");
+    }
     mod continuation_tests {
         include!("team_planner/continuation_tests.rs");
     }
@@ -2574,7 +2610,9 @@ mod tests {
             .project_memory
             .save("发货口径", "warehouse-v1", None)
             .unwrap();
-        let team = admin(runtime.clone(), &json!({"message":"按发货口径检查台账"})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"按发货口径检查台账"}))
+            .await
+            .unwrap();
         (listener, runtime, team, note)
     }
 
@@ -2815,6 +2853,7 @@ mod tests {
                 runtime.clone(),
                 &json!({"message":"安排八个角色，按依赖完成各自工作"}),
             )
+            .await
             .unwrap();
             let team = settled(&runtime, &queued.id).await;
             let calls = server.await.unwrap();
@@ -2943,6 +2982,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"请用一句中文报告本周新增订阅数。"}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.admin.as_ref().unwrap().response, answer);
@@ -3002,7 +3042,9 @@ mod tests {
             .project_memory
             .save("发布区域", "华东 private-v1", None)
             .unwrap();
-        let first = admin(runtime.clone(), &json!({"message":"先联系谁？"})).unwrap();
+        let first = admin(runtime.clone(), &json!({"message":"先联系谁？"}))
+            .await
+            .unwrap();
         let first = settled(&runtime, &first.id).await;
         let session_id = &first.admin.as_ref().unwrap().session_id;
         let updated = runtime
@@ -3017,6 +3059,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":first.id,"message":"按新安排继续。"}),
         )
+        .await
         .unwrap();
         let second = settled(&runtime, &second.id).await;
         assert_eq!(&second.admin.as_ref().unwrap().session_id, session_id);
@@ -3068,7 +3111,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let third = admin(runtime.clone(), &json!({"id":first.id,"message":"继续。"})).unwrap();
+        let third = admin(runtime.clone(), &json!({"id":first.id,"message":"继续。"}))
+            .await
+            .unwrap();
         let third = settled(&runtime, &third.id).await;
         assert_eq!(third.admin.as_ref().unwrap().response, replies[2]);
         assert!(!session
@@ -3102,7 +3147,9 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
-        let first = admin(runtime.clone(), &json!({"message":"查核 Aurora 货运台账"})).unwrap();
+        let first = admin(runtime.clone(), &json!({"message":"查核 Aurora 货运台账"}))
+            .await
+            .unwrap();
         let first = settled(&runtime, &first.id).await;
         assert_eq!(first.status, "completed", "{:?}", first.events);
         for enabled in [true, false] {
@@ -3112,7 +3159,9 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
-            let team = admin(runtime.clone(), &json!({"message":"更新 Aurora 货运数据"})).unwrap();
+            let team = admin(runtime.clone(), &json!({"message":"更新 Aurora 货运数据"}))
+                .await
+                .unwrap();
             let team = settled(&runtime, &team.id).await;
             assert_eq!(team.status, "completed", "{:?}", team.events);
             let session = runtime
@@ -3163,7 +3212,9 @@ mod tests {
         let saved = std::fs::read(rt.outer_home.join("kei.json")).unwrap();
         let before = crate::team_service::kei_status(&rt).unwrap();
         assert!(before.get("health").is_none());
-        let team = admin(rt.clone(), &json!({"message":"你好","profile_id":"writer"})).unwrap();
+        let team = admin(rt.clone(), &json!({"message":"你好","profile_id":"writer"}))
+            .await
+            .unwrap();
         let (mut first, main) = pending_admin_request(&listener).await;
         assert_eq!(main["model"], "exact-writer-model");
         first
@@ -3277,8 +3328,9 @@ mod tests {
             json!({"max_requests":-1}),
             json!({"max_usd":0.25}),
         ] {
-            let error =
-                admin(runtime.clone(), &json!({"message":"hello","budget":budget})).unwrap_err();
+            let error = admin(runtime.clone(), &json!({"message":"hello","budget":budget}))
+                .await
+                .unwrap_err();
             if budget.get("max_usd").is_some() {
                 assert!(error.to_string().contains("公开价"));
             }
@@ -3302,6 +3354,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"你好","budget":{"max_requests":1}}),
         )
+        .await
         .unwrap();
         let first = settled(&runtime, &queued.id).await;
         let spent = first.usage_budget.as_ref().unwrap();
@@ -3310,6 +3363,7 @@ mod tests {
         assert!(spent.blocked.is_some());
         let next = json!({"id":first.id,"message":"我们刚才聊了什么？"});
         assert!(admin(runtime.clone(), &next)
+            .await
             .unwrap_err()
             .to_string()
             .contains("请求数"));
@@ -3317,6 +3371,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":first.id,"message":"改额度","budget":{"max_requests":8}})
         )
+        .await
         .is_err());
         let mut raised = spent.limits.clone();
         raised.max_requests = Some(2);
@@ -3324,7 +3379,7 @@ mod tests {
             .teams
             .set_budget(&first.id, Some(&spent.revision), Some(raised))
             .unwrap();
-        admin(runtime.clone(), &next).unwrap();
+        admin(runtime.clone(), &next).await.unwrap();
         let second = settled(&runtime, &first.id).await;
         assert_eq!(second.status, "completed", "{:?}", second.events);
         assert_eq!(second.agents.len(), 1);
@@ -3358,6 +3413,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"核对现有材料","budget":{"max_requests":3}}),
         )
+        .await
         .unwrap();
         let done = settled(&runtime, &queued.id).await;
         assert_eq!(done.status, "completed", "{:?}", done.events);
@@ -3399,7 +3455,9 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
-        let first = admin(runtime.clone(), &json!({"message":"你好"})).unwrap();
+        let first = admin(runtime.clone(), &json!({"message":"你好"}))
+            .await
+            .unwrap();
         assert_eq!(first.status, "planning");
         let first = settled(&runtime, &first.id).await;
         assert_eq!(first.status, "completed");
@@ -3411,6 +3469,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":first.id,"message":"刚才说了什么？"}),
         )
+        .await
         .unwrap();
         let second = settled(&runtime, &second.id).await;
         assert_eq!(second.agents.len(), 1);
@@ -3464,6 +3523,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"读取 fixture.txt 后回答"}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed", "{:?}", team.events);
@@ -3524,6 +3584,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":old.id,"message":"只请甲复核本轮科研方案","allow_new_roles":false}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed");
@@ -3600,7 +3661,9 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
-        let team = admin(runtime.clone(), &json!({"message":GOAL})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":GOAL}))
+            .await
+            .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed", "{:?}", team.events);
         assert_eq!(team.agents.len(), 4);
@@ -3633,6 +3696,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"Ask a reader to check evidence."}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed", "{:?}", team.events);
@@ -3689,6 +3753,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"分别独立审查","profile_id":"writer","budget":{"max_requests":3}}),
         )
+        .await
         .unwrap();
         let done = settled(&runtime, &team.id).await;
         assert_eq!(done.status, "completed", "{:?}", done.events);
@@ -3749,6 +3814,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"请按指定模型读取图片","profile_id":"writer"}),
         )
+        .await
         .unwrap();
         let done = settled(&runtime, &queued.id).await;
         assert_eq!(done.status, "failed");
@@ -3782,6 +3848,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"两个独立角色分别给出结果，不需要汇总"}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed", "{:?}", team.events);
@@ -3883,6 +3950,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":team.id,"message":"确认一下两人的状态"}),
         )
+        .await
         .unwrap();
         let followup = settled(&runtime, &followup.id).await;
         assert_eq!(
@@ -3935,6 +4003,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"调研后写可直接发布的推广稿和邮件"}),
         )
+        .await
         .unwrap();
         let team = tokio::time::timeout(Duration::from_secs(12), async {
             loop {
@@ -4039,6 +4108,7 @@ mod tests {
             runtime.clone(),
             &json!({"message":"duplicate control fixture"}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "failed");
@@ -4079,13 +4149,16 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
-        let first = admin(runtime.clone(), &json!({"message":"first task"})).unwrap();
+        let first = admin(runtime.clone(), &json!({"message":"first task"}))
+            .await
+            .unwrap();
         let first = settled(&runtime, &first.id).await;
         assert_eq!(first.status, "completed");
         let second = admin(
             runtime.clone(),
             &json!({"id":first.id,"message":"invalid follow-up"}),
         )
+        .await
         .unwrap();
         let second = settled(&runtime, &second.id).await;
         assert_eq!(second.status, "failed");
@@ -4136,7 +4209,9 @@ mod tests {
         ])
         .await;
         let runtime = test_runtime(&root, url);
-        let team = admin(runtime.clone(), &json!({"message":"分别交付两个结果"})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"分别交付两个结果"}))
+            .await
+            .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed");
         assert_eq!(team.agents.len(), 3);
@@ -4216,7 +4291,9 @@ mod tests {
                 .project_memory
                 .save("验收范围", "fixture.txt", None)
                 .unwrap();
-            let requested = admin(runtime.clone(), &json!({"message":"查核验收材料"})).unwrap();
+            let requested = admin(runtime.clone(), &json!({"message":"查核验收材料"}))
+                .await
+                .unwrap();
             let team = settled(&runtime, &requested.id).await;
             assert_eq!(
                 team.status,
@@ -4375,6 +4452,7 @@ mod tests {
                 runtime.clone(),
                 &json!({"message":"invalid control fixture"}),
             )
+            .await
             .unwrap();
             let team = settled(&runtime, &team.id).await;
             assert_eq!(team.status, "failed");
@@ -4448,7 +4526,9 @@ mod tests {
             .project_memory
             .save("任务口径", "按周统计", None)
             .unwrap();
-        let team = admin(runtime.clone(), &json!({"message":"wait fixture"})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"wait fixture"}))
+            .await
+            .unwrap();
         receive.await.unwrap();
         let active = runtime.project_memory.active_turns(&note.id);
         assert_eq!(active.len(), 1);
@@ -4464,6 +4544,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":team.id,"message":"concurrent"})
         )
+        .await
         .is_err());
         assert!(runtime
             .teams
@@ -4505,7 +4586,9 @@ mod tests {
         let root = TestRoot::new();
         let (url, server) = mock_server(chat_body("not json", "stop"), "text/event-stream").await;
         let runtime = test_runtime(&root, url);
-        let team = admin(runtime.clone(), &json!({"message":"invalid fixture"})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"invalid fixture"}))
+            .await
+            .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "failed");
         assert_eq!(team.agents.len(), 1);
@@ -4526,7 +4609,9 @@ mod tests {
         let (url, server) = sequence_server(replies).await;
         let runtime = test_runtime(&root, url);
         register_files(&runtime);
-        let team = admin(runtime.clone(), &json!({"message":"bounded loop fixture"})).unwrap();
+        let team = admin(runtime.clone(), &json!({"message":"bounded loop fixture"}))
+            .await
+            .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "failed");
         assert_eq!(team.agents[1].status, "failed");
@@ -4589,6 +4674,7 @@ mod tests {
             runtime.clone(),
             &json!({"id":old.id,"message":"补充一个资料角色"}),
         )
+        .await
         .unwrap();
         let team = settled(&runtime, &team.id).await;
         assert_eq!(team.status, "completed");
@@ -4666,6 +4752,7 @@ mod tests {
                 runtime.clone(),
                 &json!({"id":old.id,"message":"按需求补位或派发"}),
             )
+            .await
             .unwrap();
             let team = settled(&runtime, &queued.id).await;
             assert_eq!(

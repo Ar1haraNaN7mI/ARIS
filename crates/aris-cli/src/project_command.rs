@@ -15,6 +15,7 @@ use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod balance;
 pub(crate) mod budget;
 mod combine;
 mod inbox;
@@ -52,6 +53,8 @@ pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
 pub enum ProjectCmd {
     /// 查看或调整本项目所有会话和智能体共用的模型预算
     Budget(budget::Options),
+    /// 按密钥查看 KEI 余额或设置派工前检查，默认只读本地配置
+    Balance(balance::Options),
     /// List chats and team conversations together, pinned first
     History {
         #[arg(long)]
@@ -82,6 +85,15 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
     let config = load_app_config(workspace, cli.config.as_ref())?;
     let home = config.resolve_outer_home()?;
     match action {
+        ProjectCmd::Balance(options) => {
+            let path = workspace.to_owned();
+            let runtime = tokio::task::spawn_blocking(move || {
+                aris_core::Runtime::open_for_inspection(config, path)
+            })
+            .await??;
+            let report = options.apply(runtime).await?;
+            options.write(&report, std::io::stdout().lock())?;
+        }
         ProjectCmd::Budget(options) => {
             let path = workspace.to_owned();
             let budget = tokio::task::spawn_blocking(move || {

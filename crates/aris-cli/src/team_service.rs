@@ -255,7 +255,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
         }
         "teams/plan" => json!({"team":crate::team_planner::plan(&runtime,params).await?}),
         "teams/admin" => {
-            json!({"accepted":true,"team":crate::team_planner::admin(runtime.clone(),params)?})
+            json!({"accepted":true,"team":crate::team_planner::admin(runtime.clone(),params).await?})
         }
         "teams/model" => json!({"team":runtime.teams.set_model(
             &runtime, string(params,"id")?, string(params,"agent_id")?, string(params,"profile_id")?

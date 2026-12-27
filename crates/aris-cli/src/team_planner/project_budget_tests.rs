@@ -25,7 +25,9 @@ async fn last_project_request_allows_a_direct_answer_without_leaving_a_team_limi
     runtime
         .set_project_budget(None, Some(requests(1)), Cycle::Manual)
         .unwrap();
-    let queued = admin(runtime.clone(), &json!({"message":"你好"})).unwrap();
+    let queued = admin(runtime.clone(), &json!({"message":"你好"}))
+        .await
+        .unwrap();
     let done = settled(&runtime, &queued.id).await;
     assert_eq!(done.status, "completed", "{:?}", done.events);
     assert!(done.usage_budget.is_none());
@@ -39,6 +41,7 @@ async fn last_project_request_allows_a_direct_answer_without_leaving_a_team_limi
     assert!(calls[0]["tools"].as_array().is_none_or(Vec::is_empty));
     assert_eq!(runtime.project_budget().unwrap().requests, 1);
     assert!(admin(runtime.clone(), &json!({"message":"另一个新任务"}))
+        .await
         .unwrap_err()
         .to_string()
         .contains("项目"));
@@ -67,6 +70,7 @@ async fn combined_limits_apply_to_replanning_and_model_selection_without_persist
             "message":"核对现有材料","budget":{"max_requests":9}
         }),
     )
+    .await
     .unwrap();
     let done = settled(&runtime, &queued.id).await;
     assert_eq!(done.status, "completed", "{:?}", done.events);
@@ -143,6 +147,7 @@ async fn dollar_projection_refuses_an_unpriced_pin_before_planning_or_creating_a
         runtime.clone(),
         &json!({"message":"核对材料","profile_id":"writer"}),
     )
+    .await
     .unwrap_err();
     assert!(err.to_string().contains("公开价"));
     let err = plan(&runtime, &json!({"goal":GOAL,"profile_id":"writer"}))

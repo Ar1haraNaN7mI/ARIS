@@ -1,0 +1,25 @@
+/* Keep both header buttons together even when either editor is expanded. */
+.pu-heading > .pb-section { order: 1; }
+.kb-group {
+  border-block-start: 1px solid var(--sc-line);
+  padding-block: 9px;
+  user-select: text;
+}
+.kb-group dl {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr 1.25fr;
+  gap: 6px;
+  margin: 7px 0 0;
+}
+.kb-group dt { color: var(--sc-muted); font-size: 11px; }
+.kb-group dd { margin: 0; font-size: 15px; font-weight: 550; }
+.kb-group dd small { font-weight: 400; }
+.kb-active { color: var(--pu-ink); }
+.kb-preflight { border-top: 1px solid var(--sc-line); margin-top: 10px; padding-top: 10px; }
+.kb-preflight .sc-switch[aria-checked="true"] { background: var(--pu-ink); }
+@container (max-width: 440px) {
+  .kb-group dl { grid-template-columns: 1fr; gap: 1px; }
+  .kb-group dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .kb-group dt { flex: none; }
+  .kb-group dd { font-size: 13px; text-align: right; }
+}

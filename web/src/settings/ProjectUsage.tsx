@@ -1,6 +1,7 @@
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText } from "../api";
+import { KeiBalance } from "./KeiBalance";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { ProjectBudget } from "./ProjectBudget";
 import { readProjectUsage, usageDestination, type Period, type ProjectReport } from "./projectUsageApi";
@@ -171,6 +172,7 @@ function Project(props: Props) {
     <div className="pu-tools pu-heading">
       <div className="pu-project"><h3>项目用量</h3><span title={props.workspace}>{props.workspace}</span></div>
       <ProjectBudget {...props} />
+      <KeiBalance {...props} />
     </div>
     <Panel key={days} {...props} days={days} change={setDays} />
   </section>;

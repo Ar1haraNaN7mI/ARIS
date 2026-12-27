@@ -15,6 +15,7 @@ pub mod features;
 pub mod harness;
 pub mod hooks;
 pub mod kei;
+pub mod kei_balance;
 pub mod learn;
 pub mod learn_tools;
 pub mod mcp;
@@ -127,6 +128,7 @@ pub struct Runtime {
     pub workspace_outer: PathBuf,
     pub llm: Arc<DeepSeekClient>,
     kei_binding: Mutex<Option<kei::ChatBinding>>,
+    kei_balances: kei_balance::Cache,
     pub tools: Arc<ToolRegistry>,
     pub pipeline: Arc<DefaultPipeline>,
     pub sessions: Arc<SessionStore>,
@@ -341,6 +343,7 @@ impl Runtime {
             workspace_outer,
             llm: Arc::new(llm),
             kei_binding: Mutex::new(None),
+            kei_balances: kei_balance::Cache::default(),
             tools,
             pipeline,
             sessions,

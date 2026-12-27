@@ -68,6 +68,7 @@ ARIS is a general-purpose multi-agent harness with KEI model profiles and shared
   aris project create <dir>    create or register a project
   aris project open <dir>      open its latest chat in the TUI
   aris project budget          view or adjust this project's shared budget
+  aris project balance         view KEI balances (--refresh to query KEI)
   aris chat [message]          continue this project's chat (--new to start another)
   aris usage --session <ID>    inspect local session usage (or --team <ID>)
   aris usage --project         project usage by conversation, agent and model
@@ -161,7 +162,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug, Clone)]
 enum Commands {
-    /// Create, list or open a project directory and manage its shared budget
+    /// Create, list or open a project, manage its shared budget and view KEI balances
     Project {
         #[command(subcommand)]
         action: project_command::ProjectCmd,

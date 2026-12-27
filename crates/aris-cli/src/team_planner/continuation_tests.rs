@@ -132,6 +132,7 @@ async fn an_edit_during_the_admin_request_withdraws_the_previous_dispatch_withou
         runtime.clone(),
         &json!({"message":"统计激活率并写一段简讯。","budget":{"max_requests":9}}),
     )
+    .await
     .unwrap();
     let (create, write) = cohort_setup();
     for body in [
@@ -149,6 +150,7 @@ async fn an_edit_during_the_admin_request_withdraws_the_previous_dispatch_withou
         runtime.clone(),
         &json!({"id":queued.id,"message":"保留当前数据，简化措辞。"}),
     )
+    .await
     .unwrap();
     let (mut before, initial) = pending_admin_request(&listener).await;
     prior(&initial, &first);
@@ -213,6 +215,7 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
         runtime.clone(),
         &json!({"message":"统计首周的激活率，写一段简讯。","budget":{"max_requests":6}}),
     )
+    .await
     .unwrap();
     let first = settled(&runtime, &queued.id).await;
     assert_eq!(first.status, "completed", "{:?}", first.events);
@@ -229,6 +232,7 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
         runtime.clone(),
         &json!({"id":first.id,"message":"只改写简讯，补上具体人数。","allow_new_roles":false}),
     )
+    .await
     .unwrap();
     let done = settled(&runtime, &first.id).await;
     assert_eq!(done.status, "completed", "{:?}", done.events);
@@ -364,6 +368,7 @@ async fn gap_in_chain(repeat_gap: bool) {
         runtime.clone(),
         &json!({"message":"汇总首周情况，复核后写一段简讯。","budget":{"max_requests":9}}),
     )
+    .await
     .unwrap();
     let first = settled(&runtime, &queued.id).await;
     assert_eq!(first.status, "completed", "{:?}", first.events);
@@ -371,6 +376,7 @@ async fn gap_in_chain(repeat_gap: bool) {
         runtime.clone(),
         &json!({"id":first.id,"message":"激活人数更新为 9 人，请重算后更新简讯。"}),
     )
+    .await
     .unwrap();
     let done = settled(&runtime, &first.id).await;
     assert_eq!(
