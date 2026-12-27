@@ -22,7 +22,7 @@ mod tests;
 
 pub(super) const AUTO: &str = "@auto";
 pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
-Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget, then latency and price. Equally suitable independent roles can use different models.
+Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget, then latency and price. ARIS balances equally suitable routes against project requests still running at dispatch and independent roles at the same dependency depth. Express real dependencies, and leave interchangeable choices on @auto.
 Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time per request. median_tokens and median_requests measure whole completed turns, including retries. Use these to allow for follow-ups on multi-step tasks. These are operational signals, not content ratings. recommended_for gives local suggestions before applying the current budget or workload. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
 const KINDS: [&str; 7] = [
     "coding", "research", "writing", "review", "analysis", "media", "general",
@@ -35,9 +35,11 @@ pub(super) struct Signals {
     #[serde(skip)]
     pub(super) allowance: Option<aris_core::kei_balance::Allowance>,
     #[serde(skip)]
+    pub(super) route: Option<aris_core::project_budget::RouteLoad>,
+    #[serde(skip)]
     pub(super) official: bool,
     #[serde(skip)]
-    preferred: bool,
+    pub(super) preferred: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) vision: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -45,9 +47,9 @@ pub(super) struct Signals {
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_usd: Option<f64>,
     #[serde(skip)]
-    health: Option<KeiHealth>,
+    pub(super) health: Option<KeiHealth>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    availability: Option<KeiHealthState>,
+    pub(super) availability: Option<KeiHealthState>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recommended_for: Vec<&'static str>,
 }
@@ -196,7 +198,7 @@ fn reliability(row: Option<&Evidence>) -> f64 {
 // Record the step that actually decided the selection. A tie broken by
 // configuration or profile order is never presented as a measured advantage.
 fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)> {
-    rank(profiles, kind, false, None, None, |_| 0)
+    rank(profiles, kind, false, None, None, &Default::default())
 }
 
 // Hard requirements, comparable outcomes and the user's budget take
@@ -250,7 +252,7 @@ fn rank(
     vision: bool,
     budget: Option<aris_core::harness::budget::BudgetFit>,
     usage: Option<&quota::Ledger>,
-    load: impl Fn(&str) -> usize,
+    load: &batch::Cohort,
 ) -> Option<(usize, Reason)> {
     let (mut pool, reason) = contenders(profiles, kind, vision, budget)?;
     if pool.len() == 1 {
@@ -285,10 +287,9 @@ fn rank(
             return Some((pool[0], Reason::Price));
         }
     }
-    let min = pool.iter().map(|&i| load(&profiles[i].model)).min()?;
-    pool.retain(|&i| load(&profiles[i].model) == min);
+    let load_reason = load.prefer_light(&mut pool, profiles, usage.is_some());
     if pool.len() == 1 {
-        return Some((pool[0], Reason::Load));
+        return Some((pool[0], load_reason));
     }
     if let Some(&i) = pool.iter().find(|&&i| profiles[i].signals.preferred) {
         Some((i, Reason::Default))
@@ -312,7 +313,7 @@ fn select(
     fixed: Option<&str>,
     budget_fit: Option<aris_core::harness::budget::BudgetFit>,
     quota: &quota::Ledger,
-    load: impl Fn(&str) -> usize,
+    load: &batch::Cohort,
 ) -> Result<ModelChoice> {
     let kind = model_evidence::category(&agent.role, &agent.prompt);
     // Explicit choices already count against the Key. Comparing that role
@@ -367,6 +368,7 @@ fn select(
         requires_vision: agent.requires_vision,
         budget_fit,
         key_fit: None,
+        route_load: None,
         history: signals.history.get(kind).cloned(),
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),

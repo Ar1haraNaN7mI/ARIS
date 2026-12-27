@@ -11,12 +11,17 @@ export type ModelReference = {
 export type KeyFit = {
   status: "fits" | "shortfall" | "unlimited" | "unknown_cost"; roles: number; requests: number;
 };
+export type RouteLoadFit = {
+  active_key: number; active_model: number;
+  parallel_key: number; parallel_model: number;
+};
 export type ModelChoice = ModelReference & {
   profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
-  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | null;
+  reason?: "only" | "health" | "outcome" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | "route_load" | null;
   requires_vision?: boolean;
   budget_fit?: (BudgetRemaining & { assignments: number }) | null;
   key_fit?: KeyFit | null;
+  route_load?: RouteLoadFit | null;
   history?: ModelEvidence | null; suggested_model?: string | null;
 };
 export type ModelProfile = {

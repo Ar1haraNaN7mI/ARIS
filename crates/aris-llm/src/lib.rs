@@ -3,7 +3,9 @@
 
 mod attempt;
 mod cache;
-pub use attempt::{AttemptGate, AttemptPermit, AttemptReceipt, AttemptRoute, AttemptStatus};
+pub use attempt::{
+    AttemptGate, AttemptPermit, AttemptReceipt, AttemptRoute, AttemptStatus, RouteIdentity,
+};
 mod client;
 mod health;
 pub use health::{

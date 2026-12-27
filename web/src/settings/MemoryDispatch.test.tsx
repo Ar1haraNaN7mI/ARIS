@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 const props = {
   token: "local", workspace: "/reports", teamId: "weekly", agentId: "editor",
-  sessionId: "writer-session", turnId: "assist", disabled: false, onSource: vi.fn(),
+  sessionId: "writer-session", turnId: "assist", model: "writer-v1", disabled: false, onSource: vi.fn(),
 };
 const at = "2026-12-19T10:00:00Z";
 const editor: TeamAgent = { id: props.agentId, session_id: props.sessionId, name: "编辑", profile_id: "model",
@@ -37,9 +37,36 @@ async function inspect(data: Team) {
   expect(rpc).not.toHaveBeenCalled();
   await act(async () => { open(); });
   expect(vi.mocked(rpc).mock.calls.map(([token, method, params]) => [token, method, params]))
-    .toEqual([[props.token, "teams/get", { id: props.teamId }]]);
+    .toEqual([[props.token, "teams/inspect", { id: props.teamId, workspace: props.workspace }]]);
   return view;
 }
+
+const assigned: TeamAgent = { ...editor, model_choice: {
+  mode: "auto", category: "writing", reason: "route_load", model: props.model, profile_id: editor.profile_id,
+  route_load: { active_key: 2, active_model: 1, parallel_key: 0, parallel_model: 0 },
+} };
+
+it("shows the original selection on first-round writes without requiring a follow-up plan", async () => {
+  const view = await inspect({ ...team, agents: [assigned, peer], followups: [] });
+  fireEvent.click(screen.getByRole("button", { name: "选模依据" }));
+  expect(screen.getByText("创建角色时指派 writer-v1")).toBeTruthy();
+  expect(screen.getByText(/当时有 2 个进行中的请求，其中 1 个使用此模型/)).toBeTruthy();
+  expect(hasSource()).toBeNull();
+  view.rerender(<MemoryDispatch {...props} model="writer-v2" />);
+  expect(screen.queryByText(/创建角色时指派/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["the same model in another session", [{ ...assigned, session_id: "elsewhere" }]],
+  ["a replaced profile", [{ ...assigned, profile_id: "new" }]],
+  ["a later model", [{ ...assigned, model_choice: { ...assigned.model_choice!, model: "writer-v2" } }]],
+  ["a duplicated role", [assigned, { ...assigned, session_id: "old" }]],
+  ["another role using the same session", [assigned, { ...peer, session_id: props.sessionId }]],
+] satisfies [string, TeamAgent[]][])("omits the selection for %s", async (_, agents) => {
+  await inspect({ ...team, agents });
+  expect(screen.queryByRole("button", { name: "选模依据" })).toBeNull();
+});
 
 it("opens the exact incoming invitation for the writing turn only on request", async () => {
   // The latest dispatch is unrelated. Look up the actual turn rather than the latest matching role.

@@ -1,11 +1,12 @@
 //! Selection across one roster. Explicit assignments reserve their models
 //! first, regardless of the order in which the controller listed the roles.
 use super::{
-    contenders, quota::Ledger, select, CatalogProfile, ModelChoice, PlannedAgent, Result, AUTO,
+    contenders, quota::Ledger, select, CatalogProfile, ModelChoice, PlannedAgent, Reason, Result,
+    AUTO,
 };
 use aris_core::harness::{
     budget::{BudgetFit, TeamBudget},
-    AdminAssignment, TeamAgent,
+    AdminAssignment, RouteLoadFit, TeamAgent,
 };
 use aris_core::model_evidence::category;
 use std::collections::{HashMap, HashSet};
@@ -13,9 +14,82 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod tests;
 
+/// Fixed roles are counted before auto allocation. A bucket exists only in
+/// this single catalog snapshot and never leaves the local planner.
+#[derive(Default)]
+pub(super) struct Cohort {
+    roles: Vec<(String, Option<usize>)>,
+}
+
+impl Cohort {
+    fn fit(&self, profile: &CatalogProfile, include_self: bool) -> Option<RouteLoadFit> {
+        let route = profile.signals.route?;
+        let peers = self
+            .roles
+            .iter()
+            .filter(|(_, group)| *group == Some(route.key_group));
+        let same_model = peers
+            .clone()
+            .filter(|(model, _)| *model == profile.model)
+            .count();
+        let own = usize::from(include_self);
+        Some(RouteLoadFit {
+            active_key: route.active_key,
+            active_model: route.active_model,
+            parallel_key: peers.count().saturating_sub(own),
+            parallel_model: same_model.saturating_sub(own),
+        })
+    }
+
+    pub(super) fn prefer_light(
+        &self,
+        pool: &mut Vec<usize>,
+        profiles: &[CatalogProfile],
+        automatic: bool,
+    ) -> Reason {
+        // Fall back to the original model-level rule if any binding is
+        // unknown. Never reward a route for missing measurements.
+        let model_load = |i: usize| {
+            self.roles
+                .iter()
+                .filter(|(model, _)| *model == profiles[i].model)
+                .count()
+        };
+        let min_model = pool
+            .iter()
+            .map(|&i| model_load(i))
+            .min()
+            .unwrap_or_default();
+        if automatic && pool.iter().all(|&i| profiles[i].signals.route.is_some()) {
+            let pressure = |i: usize| {
+                let fit = self.fit(&profiles[i], false).unwrap();
+                (
+                    fit.active_key.saturating_add(fit.parallel_key),
+                    fit.active_model.saturating_add(fit.parallel_model),
+                )
+            };
+            if let Some(best) = pool.iter().map(|&i| pressure(i)).min() {
+                // Plain model diversification already explains the choice if
+                // it would select the identical subset without route data.
+                let different = pool
+                    .iter()
+                    .any(|&i| (pressure(i) == best) != (model_load(i) == min_model));
+                pool.retain(|&i| pressure(i) == best);
+                if pool.len() == 1 && different {
+                    return Reason::RouteLoad;
+                }
+            }
+        }
+        if let Some(min) = pool.iter().map(|&i| model_load(i)).min() {
+            pool.retain(|&i| model_load(i) == min);
+        }
+        Reason::Load
+    }
+}
+
 pub(in crate::team_planner) struct Batch {
     depth: HashMap<String, usize>,
-    load: HashMap<usize, HashMap<String, usize>>,
+    load: HashMap<usize, Cohort>,
     budget: Option<BudgetFit>,
     keys: Ledger,
 }
@@ -76,7 +150,7 @@ impl Batch {
                 .iter()
                 .find(|p| p.id == crate::kei_failover::canonical(profile))
             {
-                batch.record(id, &p.model);
+                batch.record(id, p);
                 if p.signals.allowance.is_some() {
                     batch.keys.record(p, category(role, prompt));
                 }
@@ -85,13 +159,11 @@ impl Batch {
         batch
     }
 
-    fn record(&mut self, id: &str, model: &str) {
-        *self
-            .load
-            .entry(self.depth[id])
-            .or_default()
-            .entry(model.to_owned())
-            .or_default() += 1;
+    fn record(&mut self, id: &str, profile: &CatalogProfile) {
+        self.load.entry(self.depth[id]).or_default().roles.push((
+            profile.model.clone(),
+            profile.signals.route.map(|r| r.key_group),
+        ));
     }
 
     pub(in crate::team_planner) fn choose(
@@ -100,16 +172,17 @@ impl Batch {
         catalog: &[CatalogProfile],
         fixed: Option<&str>,
     ) -> Result<ModelChoice> {
-        let choice = select(agent, catalog, fixed, self.budget, &self.keys, |model| {
-            self.load
-                .get(&self.depth[&agent.id])
-                .and_then(|m| m.get(model))
-                .copied()
-                .unwrap_or_default()
-        })?;
+        let choice = select(
+            agent,
+            catalog,
+            fixed,
+            self.budget,
+            &self.keys,
+            self.load.entry(self.depth[&agent.id]).or_default(),
+        )?;
         if agent.profile_id == AUTO {
-            self.record(&agent.id, &choice.model);
             if let Some(p) = catalog.iter().find(|p| p.id == choice.profile_id) {
+                self.record(&agent.id, p);
                 self.keys.record(p, &choice.category);
             }
         }
@@ -156,8 +229,14 @@ impl Batch {
         choices.sort_unstable_by_key(|(idx, _)| *idx);
         Ok(choices
             .into_iter()
-            .map(|(_, mut choice)| {
+            .map(|(index, mut choice)| {
                 choice.key_fit = self.keys.receipt(&choice, catalog);
+                // Freeze the peer counts only after all roles are allocated.
+                // The first role also needs to see later reservations.
+                if let Some(profile) = catalog.iter().find(|p| p.id == choice.profile_id) {
+                    choice.route_load =
+                        self.load[&self.depth[&agents[index].id]].fit(profile, true);
+                }
                 choice
             })
             .collect())

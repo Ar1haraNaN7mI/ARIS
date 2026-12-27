@@ -1,6 +1,7 @@
 //! User-controlled project limits. All sessions and model jobs for one
 //! canonical workspace share the same spending period, even across processes.
 //! Project configuration never travels in a team, template or prompt.
+mod activity;
 mod gate;
 mod store;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod tests;
 
 pub use crate::harness::budget::Limits;
 use crate::{harness::budget::TeamBudget, Runtime};
+pub use activity::RouteLoad;
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Datelike, Months, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};

@@ -218,7 +218,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
       await checkMemorySource(token, workspace, target, signal);
       if (signal.aborted) return;
       if (target.origin?.evidence || target.origin?.review || target.origin?.dispatch) {
-        const { team } = await rpc<{ team: Team }>(token, "teams/get", { id: target.id }, signal);
+        const { team } = await rpc<{ team: Team }>(token, "teams/inspect", { id: target.id, workspace }, signal);
         if (signal.aborted) return;
         if (team?.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
         if (!resolveMemoryTunnel(team, target)) throw new Error("找不到对应的协作通道或消息，原文可能已移除。");

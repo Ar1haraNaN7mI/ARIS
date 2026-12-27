@@ -114,6 +114,18 @@ pub struct ModelChoice {
     /// ephemeral grouping used by the planner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_fit: Option<KeyFit>,
+    /// Local snapshot at assignment. No credentials, grouping tokens,
+    /// concurrent task names or project paths belong in the receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_load: Option<RouteLoadFit>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouteLoadFit {
+    pub active_key: usize,
+    pub active_model: usize,
+    pub parallel_key: usize,
+    pub parallel_model: usize,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -148,6 +160,7 @@ pub enum SelectionReason {
     Budget,
     KeyQuota,
     Load,
+    RouteLoad,
     Health,
     Outcome,
     Time,
@@ -633,6 +646,18 @@ impl TeamStore {
         tokio::task::spawn_blocking(move || fs2::FileExt::lock_shared(&file)).await??;
         Ok(())
     }
+    /// Read-only observers must not interrupt orphaned tasks, create leases
+    /// or migrate teams while reporting historical selection decisions.
+    pub fn inspection(&self, runtime: &Runtime, id: &str) -> Result<Team> {
+        ensure!(
+            std::ptr::eq(self, Arc::as_ref(&runtime.teams)),
+            "当前项目已切换，请在原项目查看团队"
+        );
+        let team = self.read(id)?;
+        self.ensure_workspace(runtime, &team)?;
+        Ok(team)
+    }
+
     pub fn get(&self, id: &str) -> Result<Team> {
         let _guard = self.transaction.lock();
         let _state = self.state_lock(id)?;

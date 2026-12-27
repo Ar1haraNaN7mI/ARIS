@@ -1,7 +1,8 @@
 //! Transport-level receipts. A logical model call can issue several HTTP
 //! requests. Each is timed independently, including cancelled requests.
-use crate::{AssembledResponse, FinishReason, LlmError, LlmProtocol, ModelUsage};
+use crate::{AssembledResponse, FinishReason, LlmConfig, LlmError, LlmProtocol, ModelUsage};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,9 +54,79 @@ pub trait AttemptGate: Send + Sync {
     fn acquire(&self, model: &str, kei_gateway: bool) -> Result<Box<dyn AttemptPermit>, String>;
 }
 
+/// An authenticated endpoint without the credential or any request body.
+/// The same account can serve several models and both wire protocols.
+/// This is deliberately neither serializable nor printable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RouteIdentity {
+    account: [u8; 32],
+    model: [u8; 32],
+}
+
+impl RouteIdentity {
+    pub fn for_config(config: &LlmConfig) -> Option<Self> {
+        Self::for_model(config, &config.model)
+    }
+
+    pub(crate) fn for_model(config: &LlmConfig, model: &str) -> Option<Self> {
+        if config.api_key.trim().is_empty() {
+            return None;
+        }
+        let base = if config.base_url.trim().is_empty() {
+            config.backend.default_base_url()
+        } else {
+            config.base_url.trim()
+        };
+        let url = reqwest::Url::parse(base).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let base = url.as_str().trim_end_matches('/');
+        let gateway = base
+            .strip_suffix("/chat/completions")
+            .or_else(|| base.strip_suffix("/responses"))
+            .unwrap_or(base);
+        let gateway = if gateway == "https://kei-code.com" {
+            "https://kei-code.com/v1"
+        } else {
+            gateway
+        };
+        let account = Sha256::new()
+            .chain_update(b"aris:load:v1\0")
+            .chain_update(gateway)
+            .chain_update([0])
+            .chain_update(&config.api_key)
+            .finalize()
+            .into();
+        Some(Self {
+            account,
+            model: Sha256::digest(model).into(),
+        })
+    }
+
+    /// Scope both opaque counters to a single project. Distinct endpoints
+    /// never share a model bucket even if their public model names match.
+    pub fn scoped(&self, scope: &[u8]) -> ([u8; 32], [u8; 32]) {
+        let key: [u8; 32] = Sha256::new()
+            .chain_update(scope)
+            .chain_update(self.account)
+            .finalize()
+            .into();
+        let route = Sha256::new()
+            .chain_update(key)
+            .chain_update(self.model)
+            .finalize()
+            .into();
+        (key, route)
+    }
+}
+
 /// Exactly one callback settles each permit. Both run synchronously and
 /// `finish` may run from Drop if the caller abandons a request in flight.
 pub trait AttemptPermit: Send + Sync {
+    /// The request is built, authenticated and admitted by all gates.
+    /// Called separately for protocol retries and backup endpoints.
+    fn dispatched(&mut self, _route: &RouteIdentity) {}
     fn finish(&mut self, receipt: &AttemptReceipt);
     /// A rejected Responses protocol negotiation still used an HTTP slot.
     /// Only the transport can identify this case before a Chat retry.

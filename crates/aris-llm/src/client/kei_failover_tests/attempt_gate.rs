@@ -5,6 +5,7 @@ use std::sync::Arc;
 #[derive(Default)]
 struct Log {
     requests: Vec<(String, bool)>,
+    active: Vec<crate::RouteIdentity>,
     receipts: Vec<AttemptReceipt>,
     rejected_protocols: Vec<u32>,
     released: usize,
@@ -28,6 +29,9 @@ impl AttemptGate for Gate {
 }
 
 impl AttemptPermit for Gate {
+    fn dispatched(&mut self, route: &crate::RouteIdentity) {
+        self.log.lock().active.push(*route);
+    }
     fn protocol_rejected(&mut self, receipt: &AttemptReceipt) {
         self.log.lock().rejected_protocols.push(receipt.attempt);
         self.finish(receipt);
@@ -79,6 +83,12 @@ async fn protocol_retries_and_fallbacks_acquire_separately_but_cooling_routes_do
     server.await.unwrap();
 
     let log = gate.log.lock();
+    let config = client.config();
+    let primary = crate::RouteIdentity::for_config(&config).unwrap();
+    let backup =
+        crate::RouteIdentity::for_config(&config.fallbacks[0].resolved_kei().unwrap()).unwrap();
+    assert!(primary != backup);
+    assert!(log.active == [primary, primary, backup, backup, backup]);
     assert_eq!(
         log.requests,
         [
@@ -134,6 +144,7 @@ async fn rejection_stops_before_sending_and_keeps_the_declined_route_healthy() {
         server.await.unwrap();
         let log = gate.log.lock();
         assert_eq!(log.requests.len(), reject_at + 1);
+        assert_eq!(log.active.len(), reject_at);
         assert_eq!(log.receipts.len(), reject_at);
         assert_eq!(log.receipts.last().unwrap().usage, response.usage);
         assert_eq!(log.receipts.last().unwrap().status, AttemptStatus::Success);
@@ -158,6 +169,7 @@ async fn pre_cancel_skips_acquisition_and_invalid_scheme_releases_without_a_rece
     assert!(result.is_err() && rows.is_empty());
     let log = gate.log.lock();
     assert_eq!(log.requests.len(), 1);
+    assert!(log.active.is_empty());
     assert_eq!(log.released, 1);
     assert!(log.receipts.is_empty());
 }
@@ -194,6 +206,7 @@ async fn cancellation_or_dropping_the_future_settles_the_same_receipt_once() {
         }
         let log = gate.log.lock();
         assert_eq!(log.requests.len(), 1);
+        assert_eq!(log.active.len(), 1);
         assert_eq!(log.receipts, rows.into_inner());
         assert_eq!(log.receipts.len(), 1);
         assert_eq!(log.receipts[0].status, AttemptStatus::Cancelled);

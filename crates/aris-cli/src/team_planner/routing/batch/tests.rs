@@ -23,6 +23,106 @@ fn assignments(ids: &[&str]) -> Vec<AdminAssignment> {
         .collect()
 }
 
+fn route(
+    key_group: usize,
+    active_key: usize,
+    active_model: usize,
+) -> Option<aris_core::project_budget::RouteLoad> {
+    Some(aris_core::project_budget::RouteLoad {
+        key_group,
+        active_key,
+        active_model,
+    })
+}
+
+#[test]
+fn key_pressure_beats_an_idle_alias_and_receipts_count_other_roles_at_the_same_depth_only() {
+    let mut ps = candidates();
+    ps[0].signals.route = route(1, 0, 0);
+    ps[1].signals.route = route(1, 0, 0);
+    let mut independent = ps[0].clone();
+    independent.id = "separate".into();
+    independent.signals.route = route(2, 0, 0);
+    ps.push(independent);
+    let roles = [
+        role("automatic", AUTO, &[]),
+        role("fixed", "a", &[]),
+        role("reader", "b", &[]),
+        role("later", AUTO, &["automatic"]),
+    ];
+    let choices = Batch::new(&roles, &[], &[], &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[0].profile_id, "separate");
+    assert_eq!(choices[0].reason, Some(Reason::RouteLoad));
+    assert_eq!(choices[0].route_load.unwrap().parallel_key, 0);
+    for pinned in &choices[1..3] {
+        let fit = pinned.route_load.unwrap();
+        assert_eq!((fit.parallel_key, fit.parallel_model), (1, 0));
+        assert!(pinned.reason.is_none());
+    }
+    assert_eq!(choices[3].profile_id, "a");
+    assert_eq!(choices[3].route_load.unwrap().parallel_key, 0);
+    for snapshot in [
+        serde_json::to_string(&ps).unwrap(),
+        serde_json::to_string(&choices).unwrap(),
+    ] {
+        assert!(!snapshot.contains("key_group"));
+    }
+    assert!(!serde_json::to_string(&ps).unwrap().contains("active_model"));
+}
+
+#[test]
+fn same_account_balances_per_model_after_price_health_and_vision() {
+    let mut ps = candidates();
+    ps[0].signals.route = route(0, 4, 4);
+    ps[1].signals.route = route(0, 4, 0);
+    let mut job = assign(AUTO);
+    let pick = |profiles: &[CatalogProfile], agent: &PlannedAgent| {
+        Batch::new(std::slice::from_ref(agent), &[], &[], profiles, None)
+            .choose(agent, profiles, None)
+            .unwrap()
+    };
+    let choice = pick(&ps, &job);
+    assert_eq!(choice.profile_id, "b");
+    assert_eq!(choice.reason, Some(Reason::RouteLoad));
+    ps[1].signals.availability = Some(KeiHealthState::Cooldown);
+    assert_eq!(pick(&ps, &job).reason, Some(Reason::Health));
+    ps[1].signals.availability = None;
+    ps[0].signals.reference_usd = Some(0.01);
+    ps[1].signals.reference_usd = Some(0.02);
+    assert_eq!(pick(&ps, &job).reason, Some(Reason::Price));
+    ps[0].signals.vision = true;
+    job.requires_vision = true;
+    assert_eq!(pick(&ps, &job).reason, Some(Reason::Vision));
+}
+
+#[test]
+fn equivalent_keys_spread_identical_models_and_ignore_unselected_existing_workers() {
+    let mut ps = candidates();
+    ps[1].model = ps[0].model.clone();
+    ps[0].signals.route = route(0, 0, 0);
+    ps[1].signals.route = route(1, 0, 0);
+    let roles = ["one", "two", "three", "four"].map(|id| role(id, AUTO, &[]));
+    let inactive =
+        serde_json::from_value(json!({"id":"old","name":"old","profile_id":"a"})).unwrap();
+    let choices = Batch::new(&roles, &[inactive], &[], &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| c.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "a", "b"]
+    );
+    assert_eq!(choices[1].reason, Some(Reason::RouteLoad));
+    for c in choices {
+        let load = c.route_load.unwrap();
+        assert_eq!((load.parallel_key, load.parallel_model), (1, 1));
+    }
+}
+
 #[test]
 fn independent_roles_share_load_by_actual_model_even_across_profile_aliases() {
     let mut profiles = candidates();

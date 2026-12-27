@@ -17,6 +17,60 @@ pub(crate) fn text_requested(format: Option<Format>, terminal: bool) -> bool {
     format.map_or(terminal, |format| format == Format::Text)
 }
 
+/// Keep dispatch metadata in its own read-only view, out of public answers.
+pub(crate) fn render_choices(team: &Team) -> String {
+    use aris_core::harness::{admin_workers, SelectionMode, SelectionReason as Reason};
+    let mut lines = vec!["选模依据 · 创建角色时的记录".to_owned()];
+    for agent in admin_workers(team) {
+        let Some(choice) = agent
+            .model_choice
+            .as_ref()
+            .filter(|c| c.profile_id == agent.profile_id && !c.model.trim().is_empty())
+        else {
+            lines.push(format!("{} · 当前档案没有选模记录", agent.name));
+            continue;
+        };
+        let load = choice
+            .route_load
+            .as_ref()
+            .filter(|s| s.active_model <= s.active_key && s.parallel_model <= s.parallel_key);
+        let mode = match choice.mode {
+            SelectionMode::Admin => "Admin 指定",
+            SelectionMode::Fixed => "用户固定",
+            SelectionMode::Auto => match choice.reason {
+                Some(Reason::Only) => "唯一可用档案",
+                Some(Reason::Vision) => "支持视觉输入",
+                Some(Reason::Health) => "避开冷却或恢复中的线路",
+                Some(Reason::Outcome) => "同类任务完成与验证记录",
+                Some(Reason::Time) => "单次调用耗时较短",
+                Some(Reason::Price) => "参考价较低",
+                Some(Reason::Budget) => "预计占用预算比例较低",
+                Some(Reason::KeyQuota) if choice.key_fit.is_some() => "优先选择额度预计够用的 Key",
+                Some(Reason::Load) => "同批角色分散到不同模型",
+                Some(Reason::RouteLoad) if load.is_some() => "优先选择负载较低的线路",
+                Some(Reason::Default) => "沿用默认档案",
+                Some(Reason::Order) => "按档案顺序选择",
+                _ => "本地自动推荐",
+            },
+        };
+        lines.push(format!("{} · {} · {mode}", agent.name, choice.model));
+        if let Some(s) = load.filter(|s| {
+            s.active_key != 0
+                || s.parallel_key != 0
+                || choice.mode == SelectionMode::Auto && choice.reason == Some(Reason::RouteLoad)
+        }) {
+            lines.push(format!(
+                "  派工时本机当前项目 · 此 Key 有 {} 个进行中的请求（本模型 {} 个） · 同层另有 {} 个角色共用此 Key（本模型 {} 个）",
+                s.active_key, s.active_model, s.parallel_key, s.parallel_model
+            ));
+        }
+    }
+    if lines.len() == 1 {
+        lines.push("团队尚未创建工作角色。".into());
+    }
+    lines.join("\n")
+}
+
 /// Only turns finished since this invocation can contribute a public answer.
 pub(crate) fn render(
     team: &Team,
@@ -174,6 +228,81 @@ mod tests {
         assert!(!text_requested(None, false));
         assert!(text_requested(Some(Format::Text), false));
         assert!(!text_requested(Some(Format::Json), true));
+    }
+
+    #[test]
+    fn choice_history_distinguishes_idle_routes_and_shared_plans_from_key_limits() {
+        let chosen = |id: &str, mode: &str, counts: [usize; 4]| {
+            let mut data = role(id, None, &[]);
+            data["prompt"] = json!("private-prompt");
+            data["model_choice"] = json!({
+                "profile_id":"kei", "model":"sample", "category":"writing", "mode":mode,
+                "reason":"route_load", "route_load":{
+                    "active_key":counts[0],"active_model":counts[1],
+                    "parallel_key":counts[2],"parallel_model":counts[3],
+                    "key_group":"private-reference"
+                }
+            });
+            data
+        };
+        let mut rebound = chosen("modified", "fixed", [3, 2, 3, 1]);
+        rebound["profile_id"] = json!("other");
+        let t = team(
+            vec![
+                chosen("auto", "auto", [0; 4]),
+                chosen("fixed", "fixed", [4, 2, 1, 0]),
+                chosen("admin", "admin", [0; 4]),
+                chosen("invalid", "auto", [2, 3, 1, 1]),
+                rebound,
+                role("legacy", None, &[]),
+            ],
+            &["auto"],
+        );
+        let text = render_choices(&t);
+        assert_eq!(text.matches("负载较低").count(), 1);
+        assert_eq!(text.matches("派工时本机当前项目").count(), 2);
+        assert!(text.contains("0 个进行中的请求（本模型 0 个）"));
+        assert!(text.contains(
+            "4 个进行中的请求（本模型 2 个） · 同层另有 1 个角色共用此 Key（本模型 0 个）"
+        ));
+        assert!(text.contains("用户固定") && text.contains("Admin 指定"));
+        assert_eq!(text.matches("当前档案没有选模记录").count(), 2);
+        assert!(!text.contains("private-") && !text.contains("old stream"));
+        assert_eq!(render(&t, 0, None, answer).unwrap(), "已核对 auto");
+    }
+
+    #[tokio::test]
+    async fn choices_read_does_not_intervene_in_abandoned_runs_or_change_regular_get() {
+        use crate::{Cli, Commands, TeamCmd};
+        use aris_core::{AppConfig, Runtime};
+        use clap::Parser;
+        let root = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::builtin_default();
+        config.paths.outer_home = root.path().join("outer").display().to_string();
+        let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+        let mut record = team(vec![role("editor", None, &[])], &[]);
+        record.status = "running".into();
+        record.id = uuid::Uuid::new_v4().to_string();
+        let dir = rt.workspace_outer.join("teams").join(&record.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        std::fs::write(dir.join("team.json"), &bytes).unwrap();
+        let parse = |opt: &[&str]| {
+            let args = ["aris", "team", "get", &record.id]
+                .into_iter()
+                .chain(opt.iter().copied());
+            let Some(Commands::Team { action }) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected team command")
+            };
+            action
+        };
+        assert!(matches!(parse(&[]), TeamCmd::Get { choices: false, .. }));
+        assert!(!parse(&[]).inspection_only());
+        let cmd = parse(&["--choices"]);
+        assert!(cmd.inspection_only());
+        crate::run_team_command(rt, cmd).await.unwrap();
+        assert_eq!(std::fs::read(dir.join("team.json")).unwrap(), bytes);
+        assert!(!dir.join("run.lock").exists() && !dir.join("state.lock").exists());
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { routeReason, routeState } from "./keiHealthLabels";
 import { remainingText } from "./dispatchWave";
 import { upperPrice } from "./publicPrice";
 import { receiptDuration } from "./receiptSummary";
-import type { KeyFit, ModelChoice, ModelEvidence, ModelReference, TaskCategory, TeamAgent } from "./teamTypes";
+import type { KeyFit, ModelChoice, ModelEvidence, ModelReference, RouteLoadFit, TaskCategory, TeamAgent } from "./teamTypes";
 import "./model-choice-evidence.css";
 
 export const categories: Record<TaskCategory, string> = {
@@ -22,6 +22,7 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
   key_quota: "分配到此角色时，本地选模优先选择了 Key 额度预计够用的档案。",
   vision: "任务需要直接读取图片，已选择支持视觉输入的模型。",
   load: "同批角色可独立执行，分配到不同模型以分散负载。",
+  route_load: "候选条件相近，优先选择了负载较低的线路。",
   default: "候选条件相近，沿用当时的默认档案。",
   order: "候选条件相近，按档案顺序选出此档案。",
 };
@@ -64,6 +65,25 @@ function keySnapshot(fit?: KeyFit | null) {
   return fit;
 }
 
+function routeSnapshot({ mode, reason, route_load: load }: ModelChoice) {
+  if (!load || ![load.active_key, load.active_model, load.parallel_key, load.parallel_model]
+    .every(n => Number.isSafeInteger(n) && n >= 0) ||
+    load.active_model > load.active_key || load.parallel_model > load.parallel_key) return;
+  if (load.active_key || load.parallel_key || (mode === "auto" && reason === "route_load")) return load;
+}
+
+function RouteLoad({ load }: { load: RouteLoadFit }) {
+  return <section className="mc-key" aria-label="派工时的线路负载">
+    <strong>派工时的线路负载 · 本机当前项目</strong>
+    <div>{load.active_key
+      ? `此 Key 当时有 ${load.active_key.toLocaleString("zh-CN")} 个进行中的请求，其中 ${load.active_model.toLocaleString("zh-CN")} 个使用此模型。`
+      : "此 Key 当时没有进行中的请求。"}</div>
+    <div>{load.parallel_key
+      ? `同一依赖层另有 ${load.parallel_key} 个角色分到此 Key，其中 ${load.parallel_model} 个使用此模型。`
+      : "同一依赖层只有本角色分到此 Key。"}</div>
+  </section>;
+}
+
 function KeyEstimate({ fit, fixed }: { fit: KeyFit; fixed: boolean }) {
   const { roles, requests, status } = fit;
   const short = status === "shortfall";
@@ -90,9 +110,11 @@ function Choice({ choice }: { choice: ModelChoice }) {
   const budget = choice.budget_fit;
   const remaining = budget && remainingText(budget);
   const fit = keySnapshot(choice.key_fit);
+  const load = routeSnapshot(choice);
   const short = fit?.status === "shortfall";
   const reason = choice.mode === "auto" && typeof choice.reason === "string" &&
-    Object.hasOwn(reasons, choice.reason) && (choice.reason !== "key_quota" || fit) && reasons[choice.reason];
+    Object.hasOwn(reasons, choice.reason) && (choice.reason !== "key_quota" || fit) &&
+    (choice.reason !== "route_load" || load) && reasons[choice.reason];
   return <div className="mc-choice">
     <button type="button" aria-expanded={open} aria-label="选模依据" aria-controls={open ? id : undefined}
       aria-describedby={short && !open ? id + "-warning" : undefined} onClick={() => setOpen(!open)}>
@@ -108,6 +130,7 @@ function Choice({ choice }: { choice: ModelChoice }) {
         <RouteReference info={choice} />
       </div>
       {reason && <div>{reason}</div>}
+      {load && <RouteLoad load={load} />}
       {choice.requires_vision && !(choice.mode === "auto" && choice.reason === "vision") && <div>任务需要直接读取图片。</div>}
       {fit && <KeyEstimate fit={fit} fixed={choice.mode === "fixed"} />}
       <Evidence history={choice.history} />

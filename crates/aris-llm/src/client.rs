@@ -447,12 +447,13 @@ impl DeepSeekClient {
                 &endpoint,
                 request_options.and_then(|o| o.cache_scope.as_deref()),
             );
-            if should_send_api_key(
+            let send_key = should_send_api_key(
                 &endpoint,
                 &base_url,
                 self.sends_local_api_key(),
                 own_credential,
-            ) {
+            );
+            if send_key {
                 request = request.bearer_auth(&endpoint.api_key);
             }
             // Missing credentials, local request construction errors and
@@ -473,9 +474,14 @@ impl DeepSeekClient {
                 result = async {
                     let model = body["model"].as_str().unwrap_or(&endpoint.model);
                     let kei_gateway = crate::attempt::kei_target(&url, request.url());
-                    let budget = self.attempt_gate.as_ref()
+                    let mut budget = self.attempt_gate.as_ref()
                         .map(|gate| gate.acquire(model, kei_gateway))
                         .transpose()?;
+                    if let Some(permit) = budget.as_mut().filter(|_| send_key) {
+                        if let Some(route) = crate::RouteIdentity::for_model(&endpoint, model) {
+                            permit.dispatched(&route);
+                        }
+                    }
                     request_count = request_count.saturating_add(1);
                     let mut record = Attempt::start(
                         on_receipt,

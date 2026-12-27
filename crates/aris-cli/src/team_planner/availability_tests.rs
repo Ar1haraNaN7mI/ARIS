@@ -138,6 +138,55 @@ fn routes() -> Vec<(CatalogProfile, LlmConfig)> {
         .collect()
 }
 
+#[tokio::test]
+async fn final_load_snapshot_refreshes_the_default_and_cooldown_without_a_balance_query() {
+    use aris_core::harness::SelectionReason;
+    use aris_core::project_budget::RouteLoad;
+    let root = TestRoot::new();
+    let team = admin_context(&root);
+    let mut profiles = catalog();
+    profiles[0].signals.preferred = true;
+    let mut proposal = one_worker();
+    proposal["new_agents"][0]["profile_id"] = json!("@auto");
+    let parse = |c: &[CatalogProfile]| {
+        parse_admin(&proposal.to_string(), &team, c, true, &root.0)
+            .unwrap()
+            .1
+    };
+    let before = parse(&profiles);
+    assert_eq!(before[0].profile_id, "writer");
+    let mut routes = routes();
+    for (index, (profile, _)) in routes.iter_mut().enumerate() {
+        profile.signals.route = Some(RouteLoad {
+            key_group: index,
+            active_key: 0,
+            active_model: 0,
+        });
+    }
+    routes[1].0.signals.preferred = true;
+    let latest = |current: &[(CatalogProfile, LlmConfig)]| {
+        let revised = availability::revised_catalog(
+            current,
+            &Preflight::default(),
+            &profiles,
+            &before,
+            std::iter::empty(),
+        )
+        .unwrap()
+        .unwrap();
+        parse(&revised)[0].model_choice.clone().unwrap()
+    };
+    let fresh = latest(&routes);
+    assert_eq!(fresh.profile_id, "reviewer");
+    assert_eq!(fresh.reason, Some(SelectionReason::Default));
+    routes[1].0.signals.availability = Some(aris_llm::KeiHealthState::Cooldown);
+    routes[0].0.signals.route.as_mut().unwrap().active_key = 3;
+    let healthy = latest(&routes);
+    assert_eq!(healthy.profile_id, "writer");
+    assert_eq!(healthy.reason, Some(SelectionReason::Health));
+    assert_eq!(healthy.route_load.unwrap().active_key, 3);
+}
+
 #[test]
 fn automatic_selection_skips_exhausted_astra_but_explicit_or_resumed_admin_stays_pinned() {
     let mut profiles = routes();

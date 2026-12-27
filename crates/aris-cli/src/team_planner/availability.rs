@@ -43,7 +43,7 @@ pub(super) fn dispatchable(catalog: &[CatalogProfile], worker: &TeamAgent) -> bo
         .any(|p| p.id == crate::kei_failover::canonical(&worker.profile_id))
 }
 
-/// A long planning turn can outlive the balance snapshot. Re-rank only
+/// A long planning turn can outlive the balance, health and load snapshots. Re-rank only
 /// newly proposed @auto roles, never existing roles (even formerly automatic
 /// ones). Reuse the same decision without another model request.
 pub(super) async fn recheck<'a>(
@@ -54,16 +54,20 @@ pub(super) async fn recheck<'a>(
     existing: impl Iterator<Item = &'a TeamAgent>,
 ) -> Result<Option<Vec<CatalogProfile>>> {
     let checks = runtime.kei_preflight().await;
-    if checks.is_empty() {
+    if checks.is_empty() && additions.is_empty() {
         return Ok(None);
     }
-    let mut updated = revised_catalog(
-        &configured_catalog(runtime)?,
-        &checks,
-        catalog,
-        additions,
-        existing,
-    )?;
+    let mut routes = configured_catalog(runtime)?;
+    if !additions.is_empty() {
+        // Sample after the controller request settled. This local signal is
+        // independent of permission to query balances or use past outcomes.
+        let configs: Vec<_> = routes.iter().map(|(_, config)| config).collect();
+        let load = runtime.route_load(&configs);
+        for ((profile, _), row) in routes.iter_mut().zip(load) {
+            profile.signals.route = Some(row);
+        }
+    }
+    let mut updated = revised_catalog(&routes, &checks, catalog, additions, existing)?;
     if !additions.is_empty() && !aris_core::model_evidence::still_current(runtime, sampled_at) {
         // The opt-in check can outlast a change to learning preferences.
         if let Some(profiles) = &mut updated {
@@ -96,7 +100,7 @@ pub(super) fn revised_catalog<'a>(
     let mut excluded = std::collections::HashMap::new();
     for original in catalog {
         let current = routes.iter().find(|(p, _)| p.id == original.id);
-        let Some((_, config)) = current.filter(|(p, _)| {
+        let Some((live, config)) = current.filter(|(p, _)| {
             p.model == original.model
                 && p.family == original.family
                 && p.signals.vision == original.signals.vision
@@ -111,10 +115,16 @@ pub(super) fn revised_catalog<'a>(
         }
         let mut local = original.clone();
         local.signals.allowance = checks.allowance(config);
+        local.signals.route = live.signals.route;
+        local.signals.preferred = live.signals.preferred;
+        local.signals.availability = live.signals.availability;
+        local.signals.health = live.signals.health.clone();
         available.push(local);
     }
-    let mut rerank =
-        !additions.is_empty() && available.iter().any(|p| p.signals.allowance.is_some());
+    let mut rerank = !additions.is_empty()
+        && available
+            .iter()
+            .any(|p| p.signals.allowance.is_some() || p.signals.route.is_some());
     for (worker, new) in existing
         .map(|a| (a, false))
         .chain(additions.iter().map(|a| (a, true)))

@@ -1705,6 +1705,9 @@ mod tests {
     mod availability_tests {
         include!("team_planner/availability_tests.rs");
     }
+    mod load_tests {
+        include!("team_planner/load_tests.rs");
+    }
     mod continuation_tests {
         include!("team_planner/continuation_tests.rs");
     }

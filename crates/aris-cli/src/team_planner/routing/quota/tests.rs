@@ -205,7 +205,7 @@ fn estimates_never_escape_health_reliability_and_the_configured_budget() {
         None,
         Some(budget),
         &Default::default(),
-        |_| 0,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(p.reason, Some(Reason::Budget));

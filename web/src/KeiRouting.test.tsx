@@ -133,6 +133,56 @@ function choiceWith(key_fit: ModelChoice["key_fit"], mode: ModelChoice["mode"] =
   return <AgentModelChoice agent={agent} />;
 }
 
+const idle = { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 };
+function withLoad(route_load: ModelChoice["route_load"], mode: ModelChoice["mode"] = "auto") {
+  const agent: TeamAgent = {
+    id: "author", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed",
+    model_choice: { profile_id: "p", model: "writer", category: "writing", reason: "route_load", route_load, mode },
+  };
+  return <AgentModelChoice agent={agent} />;
+}
+
+it("distinguishes local request pressure from planned peers and never reveals the anonymous group", () => {
+  const counts = { active_key: 3, active_model: 1, parallel_key: 2, parallel_model: 0,
+    key_group: "private-alias", credential: "private-credential" };
+  const view = render(withLoad(counts));
+  expect(screen.queryByText(/线路负载/)).toBeNull();
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/优先选择了负载较低的线路/)).toBeTruthy();
+  const load = screen.getByRole("region", { name: "派工时的线路负载" });
+  expect(load.textContent).toContain("本机当前项目");
+  expect(load.textContent).toContain("3 个进行中的请求，其中 1 个使用此模型");
+  expect(load.textContent).toContain("另有 2 个角色分到此 Key，其中 0 个使用此模型");
+  for (const mode of ["admin", "fixed"] as const) {
+    view.rerender(withLoad(counts, mode));
+    expect(screen.queryByText(/负载较低/)).toBeNull();
+    expect(load.textContent).toContain("3 个进行中的请求");
+    expect(screen.getByText(mode === "fixed" ? /用户固定/ : /Admin 指定/)).toBeTruthy();
+    expect(view.container.innerHTML).not.toMatch(/private-|key_group|额度|\$/);
+  }
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it("shows an idle selection only when it explains automatic load balancing", () => {
+  const view = render(withLoad(idle));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/当时没有进行中的请求/)).toBeTruthy();
+  expect(screen.getByText(/只有本角色分到此 Key/)).toBeTruthy();
+  view.rerender(withLoad(idle, "fixed"));
+  expect(screen.queryByText(/线路负载/)).toBeNull();
+});
+
+it.each([null, undefined, {}, { ...idle, active_key: -1 }, { ...idle, active_model: 1 },
+  { ...idle, parallel_key: 1, parallel_model: 2 }, { ...idle, parallel_key: 1.5 },
+  { ...idle, active_key: "1" }, { ...idle, active_key: Number.MAX_SAFE_INTEGER + 1 }
+])("hides invalid or absent route snapshots and their reason %j", value => {
+  const view = render(withLoad(value as ModelChoice["route_load"]));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/指派 writer/)).toBeTruthy();
+  expect(view.container.textContent).not.toMatch(/负载|依赖层/);
+  expect(rpc).not.toHaveBeenCalled();
+});
+
 it("explains the complete Key group independently of concurrent roles without disclosing funding details", () => {
   const fit = { status: "fits" as const, roles: 3, requests: 1250,
     key_remaining_usd: 131.1489, key_group: "hidden-alias", api_key: "hidden-credential", wallet_usd: 15 };

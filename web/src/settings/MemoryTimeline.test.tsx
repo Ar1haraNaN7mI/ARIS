@@ -401,7 +401,9 @@ it("traces the writing turn of a restored version to the question and rechecks t
   const plan = { id: "original", roles: [sender, writer] };
   const team = { id: agent.team_id, agents: [
     { id: sender.agent_id, session_id: sender.session_id, name: "主笔" },
-    { id: writer.agent_id, session_id: writer.session_id, name: agent.agent_name },
+    { id: writer.agent_id, session_id: writer.session_id, name: agent.agent_name, profile_id: "first",
+      model_choice: { mode: "auto", category: "writing", model: agent.model, profile_id: "first", reason: "route_load",
+        route_load: { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 } } },
   ], followups: [plan], tunnels: [{ id: "room", topic: "品牌配色", participants: [sender.agent_id, writer.agent_id],
     messages: [{ id: "ask", kind: "question", from: sender.agent_id, to: writer.agent_id, session_id: sender.session_id,
       turn_id: "question", expects_reply: true }] }] };
@@ -413,6 +415,9 @@ it("traces the writing turn of a restored version to the question and rechecks t
   fireEvent.click(await screen.findByText(writeLabel));
   fireEvent.click(await screen.findByText("查看当轮分工"));
   const jump = await screen.findByText("查看与主笔的协作 · 品牌配色");
+  fireEvent.click(screen.getByRole("button", { name: "选模依据" }));
+  expect(screen.getByText("创建角色时指派 " + agent.model)).toBeTruthy();
+  expect(screen.getByText("此 Key 当时没有进行中的请求。")).toBeTruthy();
   expect(screen.getByText(/第 1 次续办 · 计划外开工 · 讨论答复/)).toBeTruthy();
   fireEvent.click(jump);
   await screen.findByText(/找不到对应的协作通道或消息/);
@@ -423,7 +428,7 @@ it("traces the writing turn of a restored version to the question and rechecks t
       message: "ask", dispatch: { id: plan.id, turn: save.actor.turn_id } },
   }, undefined, expect.any(AbortSignal)));
   expect(vi.mocked(rpc).mock.calls.slice(1).map(call => call[1])).toEqual([
-    "projects/history", "sessions/get", "teams/get", "projects/history", "teams/get", "projects/history", "teams/get",
+    "projects/history", "sessions/get", "teams/inspect", "projects/history", "teams/inspect", "projects/history", "teams/inspect",
   ]);
 });
 
@@ -590,7 +595,7 @@ it("finds a decision by participant and verifies the original proposal and accep
     kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id,
       tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id, evidence: "decision" },
   }, undefined, expect.any(AbortSignal)));
-  expect(rpc).toHaveBeenLastCalledWith("current", "teams/get", { id: agent.team_id }, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenLastCalledWith("current", "teams/inspect", { id: agent.team_id, workspace }, expect.any(AbortSignal));
 });
 
 it("drops a late collaboration lookup if the active project changes", async () => {

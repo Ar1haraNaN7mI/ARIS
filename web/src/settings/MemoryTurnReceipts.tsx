@@ -117,7 +117,7 @@ function TurnDetails(props: Props) {
   return <div className="rc-receipts">
     {!error && props.writing && <div>开工指派模型 <strong>{props.writing.model || "未记录"}</strong></div>}
     {!error && details && props.writing?.target.kind === "team" && props.writing.agentId &&
-      <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId} />}
+      <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId} model={props.writing.model} />}
     {!error && details && <ConsultedSources {...props} reads={details.reads} />}
     <div className="mi-turn-summary">
       {error ? <span className="rc-failure" role="alert">{error}</span> : events?.length

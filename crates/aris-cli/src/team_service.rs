@@ -95,6 +95,17 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
         }
         "teams/list" => json!({"teams":runtime.teams.list_with_archived(params["all"] == true)?}),
         "teams/get" => json!({"team":runtime.teams.get(string(params,"id")?)?}),
+        // Inspecting a past memory write must never reconcile a running
+        // team's state, including after the user switched workspaces.
+        "teams/inspect" => {
+            anyhow::ensure!(
+                params["workspace"].as_str()
+                    == Some(runtime.workspace_root.to_string_lossy().as_ref()),
+                "当前项目已切换，请在原项目查看分工"
+            );
+            let team = runtime.teams.inspection(&runtime, string(params, "id")?)?;
+            json!({"team": team})
+        }
         "teams/deliverable" => {
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})

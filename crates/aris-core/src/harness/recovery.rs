@@ -182,23 +182,13 @@ fn eligible(rt: &Runtime, team: &Team) -> Result<()> {
 }
 
 impl TeamStore {
-    fn recovery_snapshot(&self, rt: &Runtime, id: &str) -> Result<Team> {
-        ensure!(
-            std::ptr::eq(self, Arc::as_ref(&rt.teams)),
-            "当前项目已切换，请重新打开恢复面板"
-        );
-        let team = self.read(id)?;
-        self.ensure_workspace(rt, &team)?;
-        Ok(team)
-    }
-
     /// Inspection must never interrupt a controller or update a checkpoint.
     pub fn recovery_history(&self, rt: &Runtime, id: &str) -> Result<Vec<Run>> {
-        Ok(self.recovery_snapshot(rt, id)?.recoveries)
+        Ok(self.inspection(rt, id)?.recoveries)
     }
 
     pub fn recovery_preview(&self, rt: &Runtime, id: &str) -> Result<Preview> {
-        let team = self.recovery_snapshot(rt, id)?;
+        let team = self.inspection(rt, id)?;
         let mut view = Preview {
             workspace: rt.workspace_root.display().to_string(),
             id: team.id.clone(),

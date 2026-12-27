@@ -1,7 +1,10 @@
 //! Project first, then the caller's narrower team or memory-review permit.
 //! Never hold two store locks at once. If the second gate refuses dispatch,
 //! return the project slot before reporting that refusal.
-use super::store::{Charge, Lease, Reservation, Store};
+use super::{
+    activity,
+    store::{Charge, Lease, Reservation, Store},
+};
 use crate::{synthesis::impact::estimate::BudgetRate, Runtime};
 use anyhow::{ensure, Context, Result};
 use aris_llm::{AttemptGate, AttemptPermit, AttemptReceipt};
@@ -13,6 +16,7 @@ use std::{
 struct Gate {
     store: Store,
     home: PathBuf,
+    activity_dir: PathBuf,
     inner: Option<Arc<dyn AttemptGate>>,
     denied: Option<Arc<OnceLock<String>>>,
 }
@@ -37,6 +41,7 @@ impl Runtime {
         Some(Arc::new(Gate {
             store: Store::new(self),
             home: self.outer_home.clone(),
+            activity_dir: activity::directory(self),
             inner,
             denied,
         }))
@@ -48,6 +53,8 @@ struct Permit {
     lease: Option<Lease>,
     rate: Option<BudgetRate>,
     inner: Option<Box<dyn AttemptPermit>>,
+    activity_dir: PathBuf,
+    active: Option<activity::Request>,
 }
 
 impl Gate {
@@ -91,6 +98,8 @@ impl Gate {
             lease,
             rate,
             inner: None,
+            activity_dir: self.activity_dir.clone(),
+            active: None,
         })
     }
 }
@@ -128,7 +137,14 @@ impl Permit {
 }
 
 impl AttemptPermit for Permit {
+    fn dispatched(&mut self, route: &aris_llm::RouteIdentity) {
+        // Load is advisory. Marker storage failure must never veto an
+        // already authorised request or change either budget.
+        self.active = activity::Request::start(&self.activity_dir, route).ok();
+    }
+
     fn protocol_rejected(&mut self, receipt: &AttemptReceipt) {
+        self.active = None;
         if let Some(mut local) = self.inner.take() {
             local.protocol_rejected(receipt);
         }
@@ -141,6 +157,7 @@ impl AttemptPermit for Permit {
     }
 
     fn finish(&mut self, receipt: &AttemptReceipt) {
+        self.active = None;
         if let Some(mut local) = self.inner.take() {
             local.finish(receipt);
         }
@@ -159,6 +176,7 @@ impl AttemptPermit for Permit {
     }
 
     fn not_dispatched(&mut self) {
+        self.active = None;
         if let Some(mut local) = self.inner.take() {
             local.not_dispatched();
         }
