@@ -5,7 +5,8 @@ import DeliveryFeedbackHistory from "./DeliveryFeedbackHistory";
 import { categories, comparison, Evidence, qualitySnapshot, RouteReference } from "./ModelChoiceEvidence";
 import { PartnerComparison, partnerGroups } from "./PartnerComparison";
 import { CoworkComparison, coworkGroups } from "./CoworkComparison";
-import type { Collaboration, CoworkGroup, KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
+import { WorkflowExperience, type WorkflowSnapshot } from "./WorkflowExperience";
+import type { Collaboration, CoworkGroup, KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory, WorkflowGroup } from "./teamTypes";
 
 type RecordRow = ModelReference & {
   history: Partial<Record<TaskCategory, ModelEvidence>>;
@@ -13,7 +14,7 @@ type RecordRow = ModelReference & {
   collaborations?: Collaboration[];
   cowork?: CoworkGroup[];
 };
-type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string };
+type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string; workflows?: WorkflowGroup[] };
 type Props = { token: string; saved: KeiConfig; busy: boolean };
 type Operation = "records" | "prices" | "feedbackChanged";
 const topics = Object.keys(categories) as TaskCategory[];
@@ -30,6 +31,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<Report>();
   const [historyRevision, setHistoryRevision] = useState(0);
+  const [workflow, setWorkflow] = useState<WorkflowSnapshot>();
   const [selected, setSelected] = useState<TaskCategory>();
   const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState("");
@@ -41,6 +43,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
     request.current = null;
     setOpen(false);
     setReport(undefined);
+    setWorkflow(undefined);
     setPending(undefined);
     setError("");
   }
@@ -63,6 +66,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
       if (!value?.profiles || typeof value.learning_enabled !== "boolean" ||
         Object.entries(value.profiles).some(([id, row]) => !models.has(id) || (models.get(id) && models.get(id) !== row.model)))
         throw new Error("派工参考与已保存的档案不一致，请重新打开模型设置。");
+      if (!value.learning_enabled || value.workspace !== report?.workspace) setWorkflow(undefined);
       setReport(value);
       // Local reads can see CLI withdrawals or expired price snapshots.
       // An in-panel withdrawal already returned the updated records.
@@ -79,7 +83,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
     // including when refreshing the current counts fails.
     request.current?.abort();
     request.current = null;
-    setReport(data => data && { ...data, profiles: Object.fromEntries(
+    setReport(data => data && { ...data, workflows: undefined, profiles: Object.fromEntries(
       Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined, collaborations: undefined, cowork: undefined }])
     ) });
     void load("feedbackChanged");
@@ -121,7 +125,10 @@ function ReferencePanel({ token, saved, busy }: Props) {
         {learning ? <div className="mc-note">同一模型的不同档案共享本项目近期记录。验证通过指已完成的轮次有检查记录，且各项检查均通过。</div>
           : <div>项目学习已关闭，仅显示模型、参考价和线路状态。</div>}
         {learning && <div className="mc-note">自动派工先比较直接上游组合相同的交付，再比较同类交付总体表现。每次只比较满 3 份评价的模型，采纳率距最高值 10 个百分点以内的模型和评价不足的模型继续参与后续比较。</div>}
-        {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token}
+        {learning && report.workflows && <WorkflowExperience key={"workflow-" + report.workspace} values={report.workflows}
+          inspect={report.workspace ? path => setWorkflow({ ...path }) : undefined} />}
+        {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token} workflow={workflow}
+          onClearWorkflow={() => setWorkflow(undefined)}
           workspace={report.workspace} historyRevision={historyRevision} onChanged={feedbackChanged} />}
         {matches && <PartnerComparison key={category} category={category} groups={matches} />}
         {assistants && <CoworkComparison key={"cowork-" + category} category={category} groups={assistants} />}

@@ -441,6 +441,7 @@ pub(super) fn resolve(
         inputs: vec![],
         effort: helper.effort.filter(|_| origin.start_ms.is_some()),
         cowork: Some(origin),
+        workflow: None,
         revision: format!("{:x}", digest.finalize()),
     }))
 }

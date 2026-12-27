@@ -13,9 +13,11 @@ mod cowork;
 pub use category::category;
 mod delivery;
 pub mod feedback;
+mod workflow;
 use crate::synthesis::impact::estimate::ReceiptCounts;
 pub(crate) use delivery::requested_model;
 pub use feedback::{quality, Quality};
+pub use workflow::{Workflow, WorkflowGroup, WorkflowNode};
 #[cfg(test)]
 mod tests;
 

@@ -5,6 +5,11 @@ export type ModelEvidence = {
   median_tokens?: number | null; median_requests?: number | null;
 };
 export type ModelQuality = { adopted: number; revise: number };
+export type Workflow = {
+  intents: TaskCategory[];
+  nodes: { category: TaskCategory; depends_on: number[] }[];
+};
+export type WorkflowGroup = Workflow & ModelQuality;
 export type Partner = { model: string; category: TaskCategory };
 export type PartnerEfficiency = {
   samples: number; median_ms: number; median_requests: number;

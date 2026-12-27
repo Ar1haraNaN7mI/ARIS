@@ -273,7 +273,9 @@ pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
             }
             rows.insert(p.id, value);
         }
-        Ok(json!({"profiles":rows, "workspace":rt.workspace_root, "learning_enabled":model_evidence::enabled(&rt)}))
+        let workflows = model_evidence::feedback::workflows(&rt);
+        Ok(json!({"profiles":rows, "workspace":rt.workspace_root, "learning_enabled":model_evidence::enabled(&rt),
+            "workflows":workflows}))
     })
     .await?
 }

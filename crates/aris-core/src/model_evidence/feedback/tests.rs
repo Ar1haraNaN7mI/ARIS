@@ -1,5 +1,204 @@
 use super::*;
+use crate::model_evidence::WorkflowNode;
 use crate::{model_evidence::delivery::tests::publish, tests::RuntimeFixture};
+
+fn node(category: &str, depends_on: &[usize]) -> WorkflowNode {
+    WorkflowNode {
+        category: category.into(),
+        depends_on: depends_on.to_vec(),
+    }
+}
+
+#[test]
+fn role_structure_keeps_real_handoffs_and_merges_permuted_siblings() {
+    let graph = |nodes| Workflow::from_graph("RESEARCH, then write a draft", nodes).unwrap();
+    let a = graph(vec![
+        node("research", &[]),
+        node("research", &[]),
+        node("analysis", &[0]),
+        node("review", &[1]),
+        node("writing", &[2, 3]),
+    ]);
+    let b = graph(vec![
+        node("research", &[]),
+        node("review", &[0]),
+        node("research", &[]),
+        node("analysis", &[2]),
+        node("writing", &[3, 1]),
+    ]);
+    let c = graph(vec![
+        node("research", &[]),
+        node("research", &[]),
+        node("analysis", &[0]),
+        node("review", &[0, 1]),
+        node("writing", &[2, 3]),
+    ]);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_eq!(a.intents, ["research", "writing"]);
+    assert_eq!(
+        a,
+        Workflow::from_graph("调研竞品，写一版文案", b.nodes).unwrap()
+    );
+    let mut all = vec![node("research", &[]); 7];
+    all.push(node("writing", &[6, 5, 4, 3, 2, 1, 0]));
+    assert_eq!(graph(all).nodes[7].depends_on, (0..7).collect::<Vec<_>>());
+    for invalid in [
+        vec![],
+        vec![node("unknown", &[])],
+        vec![node("review", &[0])],
+        vec![node("research", &[]), node("review", &[0, 0])],
+        vec![node("review", &[]), node("analysis", &[])],
+        vec![node("review", &[1]), node("analysis", &[0])],
+        vec![node("review", &[]); 9],
+    ] {
+        assert!(Workflow::from_graph("Review", invalid).is_none());
+    }
+}
+
+fn example(rt: &Runtime) -> Record {
+    let team = publish(rt);
+    let preview = access(rt, &team.id, "author", None, None).unwrap();
+    vote(rt, &preview, Some(Rating::Adopted)).unwrap();
+    read(rt).unwrap().records.pop().unwrap()
+}
+
+fn sample(base: &Record, id: usize, team: usize, flow: &Workflow, rating: Rating) -> Record {
+    let sink = flow.nodes.last().unwrap();
+    Record {
+        token: format!("sample-{id}"),
+        team_id: format!("private-team-{team}"),
+        run_id: format!("run-{id}"),
+        category: sink.category.clone(),
+        inputs: sink
+            .depends_on
+            .iter()
+            .map(|&i| Partner {
+                model: "private-model".into(),
+                category: flow.nodes[i].category.clone(),
+            })
+            .collect(),
+        workflow: Some(flow.clone()),
+        rating,
+        ..base.clone()
+    }
+}
+
+#[test]
+fn hints_count_teams_not_rewrites_and_respect_revocation_isolation_and_clear() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let original = example(rt);
+    let flow = Workflow::from_graph(
+        "调研后撰写文案",
+        vec![node("research", &[]), node("writing", &[0])],
+    )
+    .unwrap();
+    let mut index = read(rt).unwrap();
+    for i in 0..3 {
+        index
+            .records
+            .push(sample(&original, i, i, &flow, Rating::Adopted));
+    }
+    index
+        .records
+        .push(sample(&original, 3, 0, &flow, Rating::Revise));
+    persist(rt, &index).unwrap();
+    let hints = || workflow_hints(rt, "research and write a new article", None);
+    let groups = hints();
+    assert_eq!(groups.len(), 1);
+    assert_eq!((groups[0].adopted, groups[0].revise), (2, 1));
+    let packet = serde_json::to_string(&groups).unwrap();
+    for hidden in [
+        "private",
+        "writer-model",
+        "sample-",
+        "run-",
+        "summary.md",
+        "团队",
+        "研究报告",
+    ] {
+        assert!(!packet.contains(hidden));
+    }
+    assert!(workflow_hints(rt, "调研后写文案", Some("private-team-1")).is_empty());
+    assert!(workflow_hints(rt, "write a new article", None).is_empty());
+    assert!(workflow_hints(rt, "write a code review", None).is_empty());
+    forget(rt, "sample-3").unwrap();
+    assert_eq!(hints()[0].adopted, 3);
+    let nested = rt.workspace_root.join("unrelated");
+    fs::create_dir_all(&nested).unwrap();
+    let other = Runtime::open_for_inspection(rt.config.clone(), nested).unwrap();
+    fs::create_dir_all(path(&other).parent().unwrap()).unwrap();
+    fs::copy(path(rt), path(&other)).unwrap();
+    assert!(workflows(&other).is_empty());
+    rt.settings.write().memory_inject = false;
+    assert!(hints().is_empty() && workflows(rt).is_empty());
+    assert_eq!(history(rt).unwrap()[0].workflow.as_ref(), Some(&flow));
+    rt.settings.write().memory_inject = true;
+    forget(rt, "sample-0").unwrap();
+    assert!(hints().is_empty());
+    assert_eq!(workflows(rt)[0].adopted, 2);
+    let prior = fs::read(path(rt)).unwrap();
+    crate::workflow_reviewer::clear_memory(rt).unwrap();
+    fs::write(path(rt), prior).unwrap();
+    assert!(workflows(rt).is_empty());
+}
+
+#[test]
+fn workflow_advice_orders_comparable_patterns_and_ignores_inconsistent_rows() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let original = example(rt);
+    let mut index = read(rt).unwrap();
+    for (j, kind) in ["analysis", "review", "media", "research", "coding"]
+        .iter()
+        .enumerate()
+    {
+        let flow = Workflow::from_graph("写一版文案", vec![node(kind, &[]), node("writing", &[0])])
+            .unwrap();
+        for i in 0..4 {
+            let id = j * 4 + i;
+            index.records.push(sample(
+                &original,
+                id,
+                id,
+                &flow,
+                if i < j {
+                    Rating::Adopted
+                } else {
+                    Rating::Revise
+                },
+            ));
+        }
+    }
+    let plain = Workflow::from_graph("hello", vec![node("writing", &[])]).unwrap();
+    for i in 20..23 {
+        index
+            .records
+            .push(sample(&original, i, i, &plain, Rating::Adopted));
+    }
+    let mut bad = sample(&original, 23, 23, &plain, Rating::Adopted);
+    bad.workflow.as_mut().unwrap().intents[0] = "untrusted".into();
+    index.records.push(bad);
+    let mut mismatch = sample(&original, 24, 24, &plain, Rating::Adopted);
+    mismatch.category = "research".into();
+    index.records.push(mismatch);
+    let mut missing = index.records[1].clone();
+    missing.token = "broken".into();
+    missing.run_id = "broken".into();
+    missing.inputs.clear();
+    index.records.push(missing);
+    persist(rt, &index).unwrap();
+    let retained = history(rt).unwrap();
+    assert!(retained[..3].iter().all(|r| r.workflow.is_none()));
+    assert_eq!(workflows(rt).len(), 6);
+    assert!(workflow_hints(rt, "hello again", None).is_empty());
+    let selected = workflow_hints(rt, "write another draft", None);
+    assert_eq!(
+        selected.iter().map(|g| g.adopted).collect::<Vec<_>>(),
+        [4, 3, 2]
+    );
+}
 
 #[test]
 fn cowork_results_do_not_vote_on_the_primary_delivery_or_on_each_other() {

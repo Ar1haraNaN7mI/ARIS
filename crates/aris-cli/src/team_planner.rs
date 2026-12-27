@@ -4,6 +4,7 @@ mod availability;
 mod prior;
 pub(crate) mod routing;
 mod spending;
+mod workflows;
 pub(crate) use spending::budget_prices;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -172,6 +173,11 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
         body["profiles"] = serde_json::to_value(&catalog)?;
         *current = ChatMessage::user(serde_json::to_string(&body)?);
     }
+    workflows::Hints::new(&request.goal, None, sampled_at).refresh(
+        runtime,
+        messages.last_mut().context("Missing planner request")?,
+        true,
+    )?;
     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, "team-plan");
     let timeout = planning_timeout("ARIS_PLAN_TIMEOUT_SECS", PLAN_TIMEOUT)?;
     let output = generate_scoped(
@@ -1057,6 +1063,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let team_period = reserved.usage_budget.as_ref().map(|b| b.started_at.clone());
             let gate = runtime.project_attempt_gate(runtime.team_attempt_gate(&reserved));
             let mut had_limits = false;
+            let mut hints = workflows::Hints::new(&request.message, Some(&id), sampled_at);
             let (response, additions, assignments, late, baseline) = loop {
                 let (snapshot,prices) = prior::load(&runtime,&reserved,true).await?;
                 let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
@@ -1090,6 +1097,12 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     spending::clear(&reserved, &mut messages[request_index], request.allow_new_roles)?;
                 }
                 had_limits = available.is_some();
+                let planning = new_roles && !tools.is_empty() && !rewriting_answer;
+                if hints.refresh(&runtime, &mut messages[request_index], planning)? && rewriting_answer {
+                    // This unpublished draft could quote a withdrawn graph or vote count.
+                    messages.truncate(request_index + 1);
+                    messages.push(ChatMessage::user("Keep mode=answer. Write a complete answer from the current request and its updated project context."));
+                }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 ensure!(!remaining.is_zero(), "Admin planning deadline expired; no roles were created");
                 let output = {
@@ -1719,6 +1732,9 @@ mod tests {
     }
     mod project_budget_tests {
         include!("team_planner/project_budget_tests.rs");
+    }
+    mod workflow_tests {
+        include!("team_planner/workflow_tests.rs");
     }
     use aris_core::{
         credentials::save_named_api_key,

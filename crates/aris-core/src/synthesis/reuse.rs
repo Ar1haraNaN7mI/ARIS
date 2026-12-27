@@ -224,17 +224,25 @@ pub(crate) fn reusable_with_memory(
     resolve(runtime, team, agent, Scope::Published, None)
 }
 
+/// The direct handoff can still be attributed when the publication is only
+/// one branch of a larger team. Only a whole dispatch gets the ordered graph.
+#[derive(Default)]
+pub(crate) struct RatingInputs {
+    pub direct: Vec<DeliverySource>,
+    pub upstream: Option<Vec<DeliverySource>>,
+}
+
 /// For local attribution only. Use the exact inputs checked in the same
 /// graph traversal, without reopening the mutable latest slots for each peer.
 pub(crate) fn rating_result(
     runtime: &Runtime,
     team: &Team,
     agent: &TeamAgent,
-) -> Result<Option<(DeliverySource, String, Vec<DeliverySource>)>> {
-    let mut direct = Vec::new();
+) -> Result<Option<(DeliverySource, String, RatingInputs)>> {
+    let mut inputs = RatingInputs::default();
     Ok(
-        resolve(runtime, team, agent, Scope::Published, Some(&mut direct))?
-            .map(|(owner, at, _)| (owner, at, direct)),
+        resolve(runtime, team, agent, Scope::Published, Some(&mut inputs))?
+            .map(|(owner, at, _)| (owner, at, inputs)),
     )
 }
 
@@ -253,7 +261,7 @@ fn resolve(
     team: &Team,
     agent: &TeamAgent,
     scope: Scope,
-    direct: Option<&mut Vec<DeliverySource>>,
+    rating: Option<&mut RatingInputs>,
 ) -> Result<Option<VerifiedPublication>> {
     if !scope.allows(team, agent) {
         return Ok(None);
@@ -281,10 +289,8 @@ fn resolve(
     let mut keys = vec![];
     let mut relations = HashMap::new();
     let mut snapshot = None;
-    for lane in ancestors(&current, member)?
-        .into_iter()
-        .chain(std::iter::once(member))
-    {
+    let upstream = ancestors(&current, member)?;
+    for lane in upstream.iter().copied().chain(std::iter::once(member)) {
         let Some((receipt, _)) = verified_receipt(runtime, &current, lane)? else {
             return Ok(None);
         };
@@ -307,7 +313,9 @@ fn resolve(
         {
             return Ok(None);
         }
-        let manual = scope == Scope::Peer && lane.delivery.is_none();
+        // A local rating, like a peer, can validate a manual chain one
+        // edge at a time. Keep cross-team publication reuse unchanged.
+        let manual = (scope == Scope::Peer || rating.is_some()) && lane.delivery.is_none();
         let mut count = 0;
         for dep in ancestors(&current, lane)? {
             if manual && !lane.depends_on.contains(&dep.id) {
@@ -381,13 +389,47 @@ fn resolve(
         })
         .collect();
     project_links(&mut snapshot, scope);
-    if let Some(direct) = direct.filter(|_| member.depends_on == agent.depends_on) {
-        direct.extend(
+    if let Some(rating) = rating.filter(|_| member.depends_on == agent.depends_on) {
+        rating.direct.extend(
             snapshot
                 .sources
                 .into_iter()
                 .filter(|s| member.depends_on.contains(&s.agent_id)),
         );
+        // Ignore idle custom roles outside the dispatch. Never vote for a
+        // partial team, e.g. one of several independent publications.
+        let whole = member.delivery != Some(DeliveryKind::Supporting)
+            && upstream.len() < crate::harness::ADMIN_WORKER_LIMIT
+            && admin_workers(&current).all(|a| {
+                !a.depends_on.contains(&member.id)
+                    && (a.id == member.id
+                        || inputs.contains_key(a.id.as_str())
+                        || !selected_for_run(&current, a)
+                        || a.status != "completed")
+            })
+            && upstream
+                .iter()
+                .copied()
+                .chain(std::iter::once(member))
+                .all(|lane| {
+                    selected_for_run(&current, lane)
+                        && admin_workers(&current).any(|a| a.session_id == lane.session_id)
+                        && admin_workers(team).any(|a| {
+                            a.id == lane.id
+                                && a.session_id == lane.session_id
+                                && a.task_id == lane.task_id
+                                && a.run_id == lane.run_id
+                                && a.delivery == lane.delivery
+                                && a.depends_on == lane.depends_on
+                                && selected_for_run(team, a)
+                        })
+                });
+        if whole {
+            rating.upstream = upstream
+                .into_iter()
+                .map(|lane| inputs.remove(lane.id.as_str()))
+                .collect();
+        }
     }
     Ok(Some((snapshot.owner, snapshot.at, memory)))
 }

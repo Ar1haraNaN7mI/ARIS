@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 pub(super) mod tests;
+mod workflow;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Resolved {
@@ -25,6 +26,7 @@ pub(super) struct Resolved {
     pub(super) model: String,
     pub(super) category: String,
     pub(super) inputs: Vec<Partner>,
+    pub(super) workflow: Option<super::Workflow>,
     pub(super) cowork: Option<super::CoworkOrigin>,
     pub(super) effort: Option<DeliveryEffort>,
     pub(super) revision: String,
@@ -39,23 +41,26 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
     };
     // Recheck the immutable publication, latest task/run, dependencies,
     // current files, tunnel decisions and project memory versions.
-    let Some((source, at, direct)) = synthesis::rating_result(rt, team, agent)? else {
+    let Some((source, at, evidence)) = synthesis::rating_result(rt, team, agent)? else {
         return Ok(None);
     };
     let Some(run) = source.run_id.as_ref() else {
         return Ok(None);
     };
-    let Some(Author {
-        partner: Partner { model, category },
-        brief,
-        effort,
-    }) = author(rt, agent, &source, !direct.is_empty())?
-    else {
+    let Some(origin) = author(rt, agent, &source, !evidence.direct.is_empty())? else {
         return Ok(None);
     };
     // An ambiguous peer must not invalidate the author's own rating. Keep
     // the original revision digest independent of this optional attribution.
-    let inputs = direct_inputs(rt, team, agent, &brief, &direct).unwrap_or_default();
+    let direct =
+        direct_inputs(rt, team, agent, &origin.brief, &evidence.direct).unwrap_or_default();
+    let workflow = evidence
+        .upstream
+        .as_deref()
+        .and_then(|sources| workflow::capture(rt, team, agent, &origin, &direct, sources));
+    let mut inputs: Vec<_> = direct.into_values().map(|a| a.partner).collect();
+    inputs.sort();
+    let Partner { model, category } = origin.partner;
     let mut digest = Sha256::new();
     digest.update(rt.workspace_root.as_os_str().as_encoded_bytes());
     serde_json::to_writer(&mut digest, &(&team.id, &source, at, &model, &category))?;
@@ -65,8 +70,9 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
         turn_id: source.turn_id,
         model,
         category,
-        effort: effort.filter(|_| !inputs.is_empty()),
+        effort: origin.effort.filter(|_| !inputs.is_empty()),
         inputs,
+        workflow,
         cowork: None,
         revision: format!("{:x}", digest.finalize()),
     }))
@@ -156,7 +162,7 @@ fn direct_inputs(
     agent: &TeamAgent,
     brief: &str,
     direct: &[DeliverySource],
-) -> Option<Vec<Partner>> {
+) -> Option<HashMap<String, Author>> {
     if direct.is_empty() || direct.len() != agent.depends_on.len() {
         return None;
     }
@@ -176,7 +182,7 @@ fn direct_inputs(
     if manual && rows.len() != direct.len() {
         return None;
     }
-    let mut partners = Vec::with_capacity(direct.len());
+    let mut partners = HashMap::with_capacity(direct.len());
     for source in direct {
         let peer = worker(team, &source.agent_id)?;
         let row = rows.remove(source.agent_id.as_str())?;
@@ -188,9 +194,8 @@ fn direct_inputs(
         } else if !matches_delivery(row, source)? {
             return None;
         }
-        partners.push(author(rt, peer, source, false).ok()??.partner);
+        partners.insert(peer.id.clone(), author(rt, peer, source, false).ok()??);
     }
-    partners.sort();
     Some(partners)
 }
 

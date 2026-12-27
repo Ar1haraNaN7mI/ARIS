@@ -519,7 +519,7 @@ enum TeamCmd {
     Recover(team_service::recovery::Args),
     /// 查看泳道恢复历史，按批次核对重试用量和 KEI 费用
     RecoveryHistory(team_service::recovery_history::Args),
-    /// 评价角色交付与临时协助，查看本项目搭档和协助者记录
+    /// 评价角色交付与临时协助，查看本项目分工经验、搭档和协助者记录
     Feedback(team_service::feedback::Args),
     /// 在创建任务前查看哪些 KEI 模型可用美元预算
     Prices {

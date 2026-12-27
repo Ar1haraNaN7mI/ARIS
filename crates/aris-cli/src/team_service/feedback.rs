@@ -6,7 +6,7 @@ use aris_core::{
     model_evidence::{
         self,
         feedback::{self, Change, CoworkTarget, Rating},
-        CoworkGroup, CoworkOrigin,
+        CoworkGroup, CoworkOrigin, Workflow,
     },
     Runtime,
 };
@@ -45,6 +45,12 @@ pub(crate) struct Args {
     /// 按邀请方模型和任务类型，对比协助者的采纳率、响应和交付用量
     #[arg(long, conflicts_with_all = ["id", "forget", "partners"])]
     helpers: bool,
+    /// 按任务类型对比整个团队交付时的分工和评价
+    #[arg(long, conflicts_with_all = ["id", "forget", "partners", "helpers", "cowork"])]
+    workflows: bool,
+    /// 预览新会话中 Admin 能参考的同类分工，仅读取本项目记录
+    #[arg(long, requires = "workflows", value_name = "任务描述")]
+    for_goal: Option<String>,
     /// 列出团队的协作成果与评价所需的消息、通道和角色编号
     #[arg(long, value_name="团队ID", conflicts_with_all = ["id", "forget", "partners", "helpers"])]
     cowork: Option<String>,
@@ -160,6 +166,9 @@ fn label(rating: Option<Rating>) -> &'static str {
 
 impl Args {
     pub(crate) fn run(self, rt: &Runtime) -> Result<()> {
+        if self.workflows {
+            return workflows(rt, self.for_goal.as_deref(), self.json);
+        }
         if let Some(team) = self.cowork {
             return results(rt, &team, self.json);
         }
@@ -204,6 +213,9 @@ impl Args {
                     }
                     if let Some(cowork) = &row.cowork {
                         print_cowork(cowork);
+                    }
+                    if let Some(graph) = &row.workflow {
+                        print_workflow(graph);
                     }
                     if let Some(stats) = row.efficiency {
                         println!("  {}", efficiency_label(stats));
@@ -353,6 +365,85 @@ fn results(rt: &Runtime, id: &str, json: bool) -> Result<()> {
         println!("评价协助用 aris team feedback {} <协助者ID> adopted --tunnel <通道ID> --message <成果ID>", team.id);
     } else {
         println!("团队完成并处于未归档状态时可以评价协助。");
+    }
+    Ok(())
+}
+
+fn print_workflow(graph: &Workflow) {
+    let intents = graph
+        .intents
+        .iter()
+        .map(|kind| category_label(kind))
+        .collect::<Vec<_>>();
+    println!("  {} · {} 个角色", intents.join(" + "), graph.nodes.len());
+    for (i, node) in graph.nodes.iter().enumerate() {
+        let sources = node
+            .depends_on
+            .iter()
+            .map(|index| format!("#{}", index + 1))
+            .collect::<Vec<_>>();
+        let inputs = if sources.is_empty() {
+            String::new()
+        } else {
+            format!(" · 接收 {}", sources.join("、"))
+        };
+        let end = if i + 1 == graph.nodes.len() {
+            " · 交付"
+        } else {
+            ""
+        };
+        println!(
+            "    #{} {}{inputs}{end}",
+            i + 1,
+            category_label(&node.category)
+        );
+    }
+}
+
+fn workflows(rt: &Runtime, goal: Option<&str>, json: bool) -> Result<()> {
+    let groups = if let Some(text) = goal {
+        ensure!(!text.trim().is_empty(), "请填写要预览的任务描述");
+        feedback::workflow_hints(rt, text, None)
+    } else {
+        feedback::workflows(rt)
+    };
+    let enabled = model_evidence::enabled(rt);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "workspace":rt.workspace_root, "enabled": enabled, "workflows":groups
+            }))?
+        );
+    } else if !enabled {
+        println!("项目学习已关闭，分工经验暂停使用。");
+    } else if groups.is_empty() {
+        println!(
+            "{}",
+            if goal.is_some() {
+                "新会话将按当前任务规划。尚无类别明确且至少有 3 个团队评价的相同任务组合。"
+            } else {
+                "还没有带完整分工记录的交付评价。在团队完成后评价最终稿即可积累经验。"
+            }
+        );
+    } else {
+        println!(
+            "{} · 每种分工按团队取最后一次有效评价",
+            if goal.is_some() {
+                "新会话分工参考"
+            } else {
+                "本项目分工经验"
+            }
+        );
+        for group in groups {
+            print_workflow(&group.workflow);
+            println!(
+                "    已采纳 {} · 需返工 {} · {}",
+                group.adopted,
+                group.revise,
+                acceptance(group.adopted, group.revise)
+            );
+        }
     }
     Ok(())
 }

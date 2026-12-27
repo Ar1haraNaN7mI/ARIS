@@ -1,9 +1,17 @@
 use super::*;
+use crate::model_evidence::{Workflow, WorkflowNode};
 use crate::tests::RuntimeFixture;
 use aris_llm::{AttemptReceipt, AttemptRoute};
 use aris_protocol::{GoalSpec, RunState, TaskRecord, TaskState, TeamTaskOwner};
 use chrono::TimeDelta;
 use serde_json::json;
+
+fn stage(category: &str, depends_on: &[usize]) -> WorkflowNode {
+    WorkflowNode {
+        category: category.into(),
+        depends_on: depends_on.to_vec(),
+    }
+}
 
 fn request(attempt: u32, status: AttemptStatus, model: &str) -> AttemptReceipt {
     AttemptReceipt {
@@ -159,6 +167,7 @@ fn supporting_file_credits_only_the_actual_request_and_frozen_brief() {
     assert_eq!(initial.model, "writer-model");
     assert_eq!(initial.category, "writing");
     assert!(initial.inputs.is_empty());
+    assert!(initial.workflow.is_none()); // supporting work is not the team's outcome
     assert!(initial.effort.is_none());
     assert_eq!(initial.revision.len(), 64);
     // The command-line inspector has only the cold session, team receipts
@@ -223,6 +232,20 @@ fn credits_exact_direct_publishers_from_the_same_verified_graph() {
         .unwrap();
     let initial = resolve(rt, &team, "review").unwrap().unwrap();
     assert_eq!(initial.model, "review-model");
+    let graph = initial.workflow.as_ref().unwrap();
+    assert_eq!(graph.intents, ["research", "review"]);
+    assert_eq!(
+        graph.nodes,
+        [
+            stage("analysis", &[]),
+            stage("research", &[]),
+            stage("writing", &[1]),
+            stage("writing", &[1]),
+            stage("review", &[0, 2, 3]),
+        ]
+    );
+    let raw = serde_json::to_string(graph).unwrap();
+    assert!(!raw.contains("原始资料") && !raw.contains("writer-model") && !raw.contains("draft"));
     assert_eq!(
         initial.inputs,
         [
@@ -241,7 +264,7 @@ fn credits_exact_direct_publishers_from_the_same_verified_graph() {
         ]
     );
     let reviewer = &team.agents[4];
-    let (_, _, direct) = synthesis::rating_result(rt, &team, reviewer)
+    let (_, _, evidence) = synthesis::rating_result(rt, &team, reviewer)
         .unwrap()
         .unwrap();
     let brief = rt
@@ -259,7 +282,17 @@ fn credits_exact_direct_publishers_from_the_same_verified_graph() {
         .unwrap();
     assert_eq!(draft["encoding"], "jsonl-utf8-parts");
     draft["sha256"] = json!("changed");
-    assert!(direct_inputs(rt, &team, reviewer, &packet.to_string(), &direct).is_none());
+    assert!(direct_inputs(rt, &team, reviewer, &packet.to_string(), &evidence.direct).is_none());
+
+    // An unverifiable indirect producer invalidates the graph, not the
+    // original rating or the credit of the three direct collaborators.
+    let source = rt.sessions.get(&team.agents[0].session_id).unwrap();
+    source.write().archived = true;
+    let partial = resolve(rt, &team, "review").unwrap().unwrap();
+    assert!(partial.workflow.is_none());
+    assert_eq!(partial.inputs, initial.inputs);
+    assert_eq!(partial.revision, initial.revision);
+    source.write().archived = false;
 
     // Reclassifying an existing ancestor leaves the transitive set unchanged.
     // Only the frozen brief proves that it was never a direct collaborator.
@@ -273,6 +306,110 @@ fn credits_exact_direct_publishers_from_the_same_verified_graph() {
     let uncredited = resolve(rt, &edited, "review").unwrap().unwrap();
     assert_eq!(uncredited.revision, initial.revision);
     assert!(uncredited.inputs.is_empty());
+    assert!(uncredited.workflow.is_none());
+}
+
+#[test]
+fn a_rewired_intermediate_step_invalidates_only_the_graph() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = rt.teams.create(rt, serde_json::from_value(json!({
+        "name":"研究报告", "goal":"完成调研后撰写文案",
+        "agents":[
+            {"id":"a","name":"A","role":"researcher","prompt":"调研","profile_id":"gpt","delivery":"supporting"},
+            {"id":"b","name":"B","role":"analyst","prompt":"分析","profile_id":"gpt","delivery":"supporting","depends_on":["a"]},
+            {"id":"c","name":"C","role":"reviewer","prompt":"审查","profile_id":"gpt","delivery":"supporting","depends_on":["b"]},
+            {"id":"d","name":"D","role":"writer","prompt":"撰写","profile_id":"gpt","delivery":"final","depends_on":["c"]}
+        ]
+    })).unwrap()).unwrap();
+    let team = ["a", "b", "c", "d"]
+        .into_iter()
+        .fold(team, |t, id| publish_step(rt, &t, id, "model", id));
+    let initial = resolve(rt, &team, "d").unwrap().unwrap();
+    assert_eq!(initial.workflow.as_ref().unwrap().nodes.len(), 4);
+    let edited = rt
+        .teams
+        .mutate(&team.id, |t| {
+            t.agents[2].depends_on.push("a".into());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        resolve(rt, &edited, "d").unwrap().unwrap(),
+        Resolved {
+            workflow: None,
+            ..initial
+        }
+    );
+}
+
+#[test]
+fn manual_steps_use_the_original_goal_and_only_complete_terminal_paths() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = rt.teams.create(rt, serde_json::from_value(json!({
+        "name":"整理记录", "goal":"调研后撰稿",
+        "agents":[
+            {"id":"a","name":"A","role":"researcher","prompt":"查资料","profile_id":"gpt"},
+            {"id":"b","name":"B","role":"analyst","prompt":"分析","profile_id":"gpt","depends_on":["a"]},
+            {"id":"c","name":"C","role":"writer","prompt":"写作","profile_id":"gpt","depends_on":["b"]},
+            {"id":"idle","name":"备用","role":"designer","prompt":"做图","profile_id":"gpt"}
+        ]
+    })).unwrap()).unwrap();
+    let team = publish_step(rt, &team, "a", "m1", "facts");
+    let team = publish_step(rt, &team, "b", "m2", "numbers");
+    assert!(resolve(rt, &team, "b").unwrap().unwrap().workflow.is_none());
+    let team = publish_step(rt, &team, "c", "m3", "text");
+    let initial = resolve(rt, &team, "c").unwrap().unwrap();
+    assert_eq!(
+        initial.workflow.as_ref().unwrap(),
+        &Workflow {
+            intents: vec!["research".into(), "writing".into()],
+            nodes: vec![
+                stage("research", &[]),
+                stage("analysis", &[0]),
+                stage("writing", &[1])
+            ]
+        }
+    );
+    let team = rt
+        .teams
+        .mutate(&team.id, |t| {
+            t.goal = "修复代码".into();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(resolve(rt, &team, "c").unwrap().unwrap(), initial);
+    let team = publish_step(rt, &team, "idle", "m4", "separate work");
+    assert_eq!(
+        resolve(rt, &team, "c").unwrap().unwrap(),
+        Resolved {
+            workflow: None,
+            ..initial
+        }
+    );
+}
+
+#[test]
+fn a_single_independent_worker_needs_a_nonempty_frozen_goal() {
+    for (goal, eligible) in [("编写代码", true), ("  ", false)] {
+        let fixture = RuntimeFixture::new(Default::default(), true);
+        let rt = &fixture.runtime;
+        let mut team = rt.teams.create(rt, serde_json::from_value(json!({
+            "name":"开发", "goal":"编写代码",
+            "agents":[{"id":"a","name":"A","role":"engineer","prompt":"修复代码","profile_id":"gpt","delivery":"independent"}]
+        })).unwrap()).unwrap();
+        team.goal = goal.into();
+        let team = publish_step(rt, &team, "a", "m1", "done");
+        let row = resolve(rt, &team, "a").unwrap().unwrap();
+        assert_eq!(
+            row.workflow,
+            eligible.then(|| Workflow {
+                intents: vec!["coding".into()],
+                nodes: vec![stage("coding", &[])],
+            })
+        );
+    }
 }
 
 fn handoff(rt: &Runtime) -> Team {
@@ -399,6 +536,7 @@ fn manual_reply_needs_an_unambiguous_successful_upstream_model() {
         read(),
         Resolved {
             inputs: vec![],
+            workflow: None,
             ..initial
         }
     );

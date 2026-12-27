@@ -1,10 +1,10 @@
 //! Explicit human judgements on one immutable worker delivery. Independent
 //! of automatic task feedback, runtime checks, and reviewer inferences.
-//! The planner only gets counts indexed by requested model and category.
+//! Planning advice contains model/category counts and anonymous role graphs.
 use super::{
     delivery::{resolve, Resolved},
     enabled, median, Collaboration, CoworkGroup, CoworkOrigin, DeliveryEffort, Partner,
-    PartnerEfficiency,
+    PartnerEfficiency, Workflow,
 };
 use crate::{
     synthesis::impact::estimate::ReceiptPrices,
@@ -24,6 +24,8 @@ use std::{
 use uuid::Uuid;
 
 mod effort;
+mod workflows;
+pub use workflows::{workflow_hints, workflows};
 #[cfg(test)]
 mod tests;
 use effort::Samples;
@@ -59,6 +61,9 @@ pub struct Record {
     pub inputs: Vec<Partner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cowork: Option<CoworkOrigin>,
+    /// Frozen at the original vote, never inferred from a later roster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<Workflow>,
     // Persist only the counters. Expose a compact summary, repriced when
     // the user opens this history. Never persist previously quoted prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,6 +199,7 @@ pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
     let mut index = read(rt)?;
     let rates = prices(rt, &index);
     for record in &mut index.records {
+        workflows::validate(record);
         if let Some(effort) = record
             .effort
             .take()
@@ -521,6 +527,14 @@ fn apply(
             ))?)
         )
     };
+    let preview = if let Some(graph) = &source.workflow {
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&("workflow", preview, graph))?)
+        )
+    } else {
+        preview
+    };
     let existing = index
         .records
         .iter()
@@ -554,6 +568,11 @@ fn apply(
             "请先开启项目记忆读取和自动生成"
         );
         if request.rating != record.map(|r| r.rating) {
+            // Editing a prior judgement preserves the evidence the user
+            // originally rated, including legacy records without a graph.
+            let workflow = record
+                .map(|r| r.workflow.clone())
+                .unwrap_or(source.workflow);
             if let Some(i) = existing {
                 index.records.remove(i);
             }
@@ -574,6 +593,7 @@ fn apply(
                     category: source.category.clone(),
                     inputs: source.inputs.clone(),
                     cowork: source.cowork.clone(),
+                    workflow,
                     effort: source.effort,
                     efficiency: None,
                     revision: revision.clone(),

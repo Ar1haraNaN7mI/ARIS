@@ -43,16 +43,39 @@ const RULES: &[(&str, &str, &str)] = &[
 ];
 
 fn classify(text: &str) -> Option<&'static str> {
+    matches(text).next()
+}
+
+/// Keep all signals from a compound request. No title, original text or
+/// model-generated role descriptions enter the cross-session grouping key.
+pub(super) fn intents(goal: &str) -> Vec<String> {
+    let mut kinds: Vec<_> = matches(goal).map(str::to_owned).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if kinds.is_empty() {
+        kinds.push("general".into());
+    }
+    kinds
+}
+
+pub(super) fn known(kind: &str) -> bool {
+    kind == "general" || RULES.iter().any(|row| row.0 == kind)
+}
+
+fn matches(text: &str) -> impl Iterator<Item = &'static str> {
     let text = text.to_ascii_lowercase();
-    RULES.iter().find_map(|&(category, chinese, english)| {
-        let found = chinese
-            .split_ascii_whitespace()
-            .any(|part| text.contains(part))
-            || text
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|token| {
-                    !token.is_empty() && english.split_ascii_whitespace().any(|part| token == part)
-                });
-        found.then_some(category)
-    })
+    RULES
+        .iter()
+        .filter_map(move |&(category, chinese, english)| {
+            let found = chinese
+                .split_ascii_whitespace()
+                .any(|part| text.contains(part))
+                || text
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|token| {
+                        !token.is_empty()
+                            && english.split_ascii_whitespace().any(|part| token == part)
+                    });
+            found.then_some(category)
+        })
 }
