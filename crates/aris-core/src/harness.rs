@@ -166,6 +166,8 @@ pub enum SelectionReason {
     KeyQuota,
     Quality,
     Collaboration,
+    PartnerTime,
+    PartnerCost,
     Load,
     RouteLoad,
     Health,

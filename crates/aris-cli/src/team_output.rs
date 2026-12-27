@@ -38,6 +38,34 @@ pub(crate) fn partner_labels(inputs: &[aris_core::model_evidence::Partner]) -> S
         .join(" + ")
 }
 
+pub(crate) fn efficiency_label(row: aris_core::model_evidence::PartnerEfficiency) -> String {
+    let time = match row.median_ms {
+        0..=999 => format!("{} 毫秒", row.median_ms),
+        1000..=59999 => format!("{:.2} 秒", row.median_ms as f64 / 1000.),
+        ms => format!("{} 分 {} 秒", ms / 60_000, ms / 1000 % 60),
+    };
+    let mut parts = vec![
+        if row.samples == 1 {
+            "下游整轮".into()
+        } else {
+            format!("下游 {} 轮中位数", row.samples)
+        },
+        time,
+        format!("{} 次请求", row.median_requests),
+    ];
+    if let Some(tokens) = row.median_tokens {
+        parts.push(format!("{tokens} Token"));
+    }
+    if let Some(micro) = row.median_cost_microusd {
+        parts.push(format!(
+            "KEI 公开价估算 ${}.{:06}",
+            micro / 1_000_000,
+            micro % 1_000_000
+        ));
+    }
+    parts.join(" · ")
+}
+
 pub(crate) fn choice_reason(
     mode: aris_core::harness::SelectionMode,
     reason: Option<aris_core::harness::SelectionReason>,
@@ -61,6 +89,8 @@ pub(crate) fn choice_reason(
                 "与计划上游搭配时，同类交付的采纳率较高"
             }
             Some(Reason::Quality) if has_quality => "同类交付的用户采纳率较高",
+            Some(Reason::PartnerTime) => "相同搭档下的整轮交付更快",
+            Some(Reason::PartnerCost) => "相同搭档下的整轮交付预估费用更低",
             Some(Reason::Time) => "单次调用耗时较短",
             Some(Reason::Price) => "参考价较低",
             Some(Reason::Budget) => "预计占用预算比例较低",
@@ -114,6 +144,9 @@ pub(crate) fn render_choices(team: &Team) -> String {
                 row.adopted,
                 row.revise
             ));
+            if let Some(stats) = row.efficiency {
+                lines.push(format!("  {}", efficiency_label(stats)));
+            }
         }
         if let Some(q) = choice.quality.filter(|q| q.adopted > 0 || q.revise > 0) {
             lines.push(format!(

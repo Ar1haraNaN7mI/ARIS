@@ -2,7 +2,7 @@ use super::*;
 use crate::tests::RuntimeFixture;
 use aris_llm::{AttemptReceipt, AttemptRoute};
 use aris_protocol::{GoalSpec, RunState, TaskRecord, TaskState, TeamTaskOwner};
-use chrono::Utc;
+use chrono::TimeDelta;
 use serde_json::json;
 
 fn request(attempt: u32, status: AttemptStatus, model: &str) -> AttemptReceipt {
@@ -159,6 +159,7 @@ fn supporting_file_credits_only_the_actual_request_and_frozen_brief() {
     assert_eq!(initial.model, "writer-model");
     assert_eq!(initial.category, "writing");
     assert!(initial.inputs.is_empty());
+    assert!(initial.effort.is_none());
     assert_eq!(initial.revision.len(), 64);
     // The command-line inspector has only the cold session, team receipts
     // and task journal. A lookup must not promote that session into a chat.
@@ -274,10 +275,7 @@ fn credits_exact_direct_publishers_from_the_same_verified_graph() {
     assert!(uncredited.inputs.is_empty());
 }
 
-#[test]
-fn manual_reply_needs_an_unambiguous_successful_upstream_model() {
-    let fixture = RuntimeFixture::new(Default::default(), true);
-    let rt = &fixture.runtime;
+fn handoff(rt: &Runtime) -> Team {
     let team = rt.teams.create(rt, serde_json::from_value(json!({
         "name":"问答", "goal":"整理调研发现",
         "agents":[
@@ -287,7 +285,101 @@ fn manual_reply_needs_an_unambiguous_successful_upstream_model() {
         ]
     })).unwrap()).unwrap();
     let team = publish_step(rt, &team, "source", "research-model", "研究发现");
-    let team = publish_step(rt, &team, "editor", "writer-model", "整理完成");
+    publish_step(rt, &team, "editor", "writer-model", "整理完成")
+}
+
+#[test]
+fn counts_only_the_downstream_turn_and_keeps_ambiguous_cost_out_of_ratings() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = handoff(rt);
+    let read = || resolve(rt, &team, "editor").unwrap().unwrap();
+    let chat = rt.sessions.get(&team.agents[1].session_id).unwrap();
+    let end = Utc::now();
+    let apply = |edit: fn(&mut ModelReceipt)| {
+        for event in &mut chat.write().events {
+            match event {
+                SessionEvent::TurnStart { at, .. } => *at = end - TimeDelta::seconds(12),
+                SessionEvent::TurnEnd { at, .. } => *at = end,
+                SessionEvent::ModelReceipt { at, receipt, .. } => {
+                    *at = end - TimeDelta::seconds(1);
+                    edit(receipt);
+                }
+                _ => {}
+            }
+        }
+    };
+    apply(|_| {});
+    let initial = read();
+    assert_eq!(initial.inputs.len(), 1);
+    assert!(initial.effort.is_none()); // failed primary used a different model
+    apply(|r| {
+        if r.transport.attempt == 1 {
+            r.usage.requested_model = None;
+        }
+    });
+    assert_eq!(read(), initial);
+    apply(|r| {
+        r.usage.requested_model = Some("writer-model".into());
+    });
+    let retry = read();
+    assert_eq!(retry.revision, initial.revision);
+    let effort = retry.effort.unwrap();
+    assert_eq!((effort.elapsed_ms, effort.requests), (12_000, 2));
+    assert_eq!(effort.tokens, None);
+    assert!(effort.kei.is_empty());
+    apply(|r| {
+        r.transport.call_id = format!("private-call-{}", r.transport.attempt);
+        r.transport.attempt = 1;
+        r.transport.status = AttemptStatus::Success;
+        r.transport.http_status = Some(200);
+        r.transport.metered = true;
+        r.usage.input_tokens = Some(22);
+        r.usage.cache_read_tokens = Some(6);
+        r.usage.output_tokens = Some(5);
+        r.usage.request_id = Some("private-request".into());
+    });
+    let good = chat.read().clone();
+    let row = read().effort.unwrap();
+    assert_eq!(row.requests, 2);
+    assert_eq!(row.tokens, Some(54));
+    assert_eq!(row.kei.len(), 2);
+    let raw = serde_json::to_string(&row).unwrap();
+    assert!(!raw.contains("private") && !raw.contains("writer-model"));
+    assert_eq!(row.kei[0].read, Some(6));
+    assert!(row.kei[0].write.is_none());
+    apply(|r| {
+        if r.transport.call_id.ends_with('2') {
+            r.transport.kei_gateway = false;
+        }
+    });
+    let mixed = read().effort.unwrap();
+    assert_eq!(mixed.tokens, Some(54));
+    assert!(mixed.kei.is_empty());
+    *chat.write() = good.clone();
+    apply(|r| r.usage.cache_read_tokens = Some(23));
+    let bad_usage = read().effort.unwrap();
+    assert!(bad_usage.tokens.is_none() && bad_usage.kei.is_empty());
+    *chat.write() = good.clone();
+    apply(|r| r.usage.output_tokens = Some(u64::MAX));
+    assert!(read().effort.unwrap().tokens.is_none());
+    *chat.write() = good.clone();
+    apply(|r| r.transport.elapsed_ms = 13_000);
+    assert_eq!(read(), initial);
+    *chat.write() = good;
+    for event in &mut chat.write().events {
+        if let SessionEvent::TurnEnd { at, .. } = event {
+            *at = end - TimeDelta::seconds(12);
+        }
+    }
+    assert_eq!(read(), initial);
+}
+
+#[test]
+fn manual_reply_needs_an_unambiguous_successful_upstream_model() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = handoff(rt);
     let read = || resolve(rt, &team, "editor").unwrap().unwrap();
     let initial = read();
     assert_eq!(

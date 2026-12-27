@@ -109,7 +109,10 @@ function writeAssignment(actor: Actor): ModelChoice | null | undefined {
       ![actor.team_id, actor.agent_id, profile_id, model].every(id => typeof id === "string" && id.trim()) ||
       model.includes("://") || profile_id.includes("://")) return null;
   // Keep the memory record separate from live pricing, account and route data.
-  return { profile_id, model, category, mode, reason, requires_vision, history, quality, collaboration, key_fit, route_load };
+  const partner = collaboration?.efficiency
+    ? { ...collaboration, efficiency: { ...collaboration.efficiency, median_cost_microusd: undefined } }
+    : collaboration;
+  return { profile_id, model, category, mode, reason, requires_vision, history, quality, collaboration: partner, key_fit, route_load };
 }
 
 export function writingTurn({ actor: owner, action, proposal }: Revision) {

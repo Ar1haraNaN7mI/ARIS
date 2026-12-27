@@ -1,13 +1,15 @@
 //! Resolve the publication being rated. Never infer an author's model from
 //! the current profile or from a later reply in the same conversation.
-use super::Partner;
+use super::{DeliveryEffort, Partner, ReceiptCounts};
 use crate::{
     harness::{admin_workers, Team, TeamAgent},
+    model_usage::ModelReceipt,
     synthesis::{self, DeliverySource},
     Runtime, Session, SessionEvent,
 };
 use anyhow::Result;
 use aris_llm::AttemptStatus;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +25,7 @@ pub(super) struct Resolved {
     pub(super) model: String,
     pub(super) category: String,
     pub(super) inputs: Vec<Partner>,
+    pub(super) effort: Option<DeliveryEffort>,
     pub(super) revision: String,
 }
 
@@ -41,7 +44,12 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
     let Some(run) = source.run_id.as_ref() else {
         return Ok(None);
     };
-    let Some((Partner { model, category }, brief)) = author(rt, agent, &source)? else {
+    let Some(Author {
+        partner: Partner { model, category },
+        brief,
+        effort,
+    }) = author(rt, agent, &source, !direct.is_empty())?
+    else {
         return Ok(None);
     };
     // An ambiguous peer must not invalidate the author's own rating. Keep
@@ -56,6 +64,7 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
         turn_id: source.turn_id,
         model,
         category,
+        effort: effort.filter(|_| !inputs.is_empty()),
         inputs,
         revision: format!("{:x}", digest.finalize()),
     }))
@@ -79,11 +88,18 @@ fn worker<'a>(team: &'a Team, agent_id: &str) -> Option<&'a TeamAgent> {
     Some(agent)
 }
 
+struct Author {
+    partner: Partner,
+    brief: String,
+    effort: Option<DeliveryEffort>,
+}
+
 fn author(
     rt: &Runtime,
     agent: &TeamAgent,
     source: &DeliverySource,
-) -> Result<Option<(Partner, String)>> {
+    measure: bool,
+) -> Result<Option<Author>> {
     let Some(task) = source.task_id.as_deref().and_then(|id| rt.tasks.task(id)) else {
         return Ok(None);
     };
@@ -109,7 +125,7 @@ fn author(
         if chat.id != source.session_id || chat.archived || !rt.session_in_project(chat) {
             return None;
         }
-        worker_model(chat, source)
+        worker_model(chat, source, measure)
     };
     let model = if let Some(chat) = rt.sessions.get(&source.session_id) {
         inspect(&chat.read())
@@ -119,16 +135,17 @@ fn author(
             .as_ref()
             .and_then(inspect)
     };
-    let Some(model) = model else {
+    let Some((model, effort)) = model else {
         return Ok(None);
     };
-    Ok(Some((
-        Partner {
+    Ok(Some(Author {
+        partner: Partner {
             model,
             category: category.into(),
         },
-        task.goal.outcome,
-    )))
+        brief: task.goal.outcome,
+        effort,
+    }))
 }
 
 fn direct_inputs(
@@ -169,8 +186,7 @@ fn direct_inputs(
         } else if !matches_delivery(row, source)? {
             return None;
         }
-        let (partner, _) = author(rt, peer, source).ok()??;
-        partners.push(partner);
+        partners.push(author(rt, peer, source, false).ok()??.partner);
     }
     partners.sort();
     Some(partners)
@@ -190,30 +206,46 @@ fn matches_delivery(row: &Value, source: &DeliverySource) -> Option<bool> {
     )
 }
 
-fn worker_model(chat: &Session, source: &DeliverySource) -> Option<String> {
+fn worker_model(
+    chat: &Session,
+    source: &DeliverySource,
+    measure: bool,
+) -> Option<(String, Option<DeliveryEffort>)> {
     let mut active = false;
     let mut ended = false;
     let mut answer = None;
     let mut writes = HashSet::new();
     let mut attempts = HashMap::<&str, u32>::new();
     let mut authored = None;
+    let mut start = None;
+    let mut end = None;
+    let mut receipts = Vec::new();
     for event in &chat.events {
         match event {
-            SessionEvent::TurnStart { id, .. } => {
+            SessionEvent::TurnStart { id, at, .. } => {
                 if active || (ended && id == &source.turn_id) {
                     return None;
                 }
                 active = id == &source.turn_id;
+                if active && measure {
+                    start = Some(*at);
+                }
             }
-            SessionEvent::TurnEnd { id, .. } => {
+            SessionEvent::TurnEnd { id, at } => {
                 if active != (id == &source.turn_id) {
                     return None;
                 }
                 ended |= active;
+                if active && measure {
+                    end = Some(*at);
+                }
                 active = false;
             }
             SessionEvent::ModelReceipt {
-                turn_id, receipt, ..
+                turn_id,
+                receipt,
+                at,
+                ..
             } if turn_id == &source.turn_id && receipt.stage == "worker" => {
                 let transport = &receipt.transport;
                 if !active || transport.call_id.is_empty() {
@@ -223,6 +255,9 @@ fn worker_model(chat: &Session, source: &DeliverySource) -> Option<String> {
                 *count = count.checked_add(1)?;
                 if transport.attempt != *count {
                     return None;
+                }
+                if measure {
+                    receipts.push((*at, receipt.as_ref()));
                 }
                 if transport.status == AttemptStatus::Success {
                     let model = receipt.usage.requested_model.as_deref()?;
@@ -259,5 +294,61 @@ fn worker_model(chat: &Session, source: &DeliverySource) -> Option<String> {
     {
         return None;
     }
-    authored.map(str::to_owned)
+    let model = authored?;
+    let effort = start
+        .zip(end)
+        .and_then(|(begin, finish)| measure_turn(begin, finish, &receipts, model));
+    Some((model.to_owned(), effort))
+}
+
+/// Count physical attempts for the exact publishing turn. The elapsed time
+/// includes tools and retries. A failed primary may still leave a perfectly
+/// attributable publication, but its work cannot be assigned to a fallback.
+fn measure_turn(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    receipts: &[(DateTime<Utc>, &ModelReceipt)],
+    model: &str,
+) -> Option<DeliveryEffort> {
+    let elapsed_ms = u64::try_from((end - start).num_milliseconds()).ok()?;
+    if receipts.is_empty() || elapsed_ms == 0 || end > Utc::now() {
+        return None;
+    }
+    let mut previous = start;
+    let mut tokens = Some(0_u64);
+    let mut kei = Some(Vec::new());
+    for &(at, receipt) in receipts {
+        let t = &receipt.transport;
+        let u = &receipt.usage;
+        if u.requested_model.as_deref() != Some(model)
+            || at < previous
+            || at > end
+            || t.elapsed_ms > u64::try_from((at - start).num_milliseconds()).ok()?
+        {
+            return None;
+        }
+        previous = at;
+        let valid = t.metered
+            && u.input_tokens.is_none_or(|input| {
+                u.cache_read_tokens
+                    .unwrap_or_default()
+                    .checked_add(u.cache_write_tokens.unwrap_or_default())
+                    .is_some_and(|cached| cached <= input)
+            });
+        tokens = tokens.filter(|_| valid).and_then(|n| {
+            n.checked_add(u.input_tokens?)?
+                .checked_add(u.output_tokens?)
+        });
+        if !valid || !t.kei_gateway || t.status != AttemptStatus::Success {
+            kei = None;
+        } else if let Some(rows) = &mut kei {
+            rows.push(ReceiptCounts::from(u));
+        }
+    }
+    Some(DeliveryEffort {
+        elapsed_ms,
+        requests: u64::try_from(receipts.len()).ok()?,
+        tokens,
+        kei: kei.unwrap_or_default(),
+    })
 }

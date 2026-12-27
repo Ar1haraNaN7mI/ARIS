@@ -298,6 +298,22 @@ const frozenChoice = {
 const savedWriter = { ...save.actor, assignment: frozenChoice };
 const recorded = { ...save, actor: savedWriter };
 
+it("keeps the historical whole-turn cost reason and measurements without disclosing amounts", async () => {
+  const assignment = { ...frozenChoice, reason: "partner_cost", reference_usd: 0.031,
+    collaboration: { ...frozenChoice.collaboration, efficiency: { samples: 3, median_ms: 2400,
+      median_requests: 4, median_tokens: 19490, median_cost_microusd: 23012 } } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [{ ...recorded, actor: { ...savedWriter, assignment } }] });
+  render(detail());
+  fireEvent.click(await screen.findByRole("button", { name: "选模依据" }));
+  expect(screen.getByText(/整轮估价较低/)).toBeTruthy();
+  expect(screen.getByText("下游整轮中位数 · 3/4 份交付有记录")).toBeTruthy();
+  expect(screen.getByText("耗时 2.4 秒")).toBeTruthy();
+  expect(screen.getByText("19,490 Token")).toBeTruthy();
+  expect(screen.getByText("项目记忆不保存金额")).toBeTruthy();
+  expect(screen.queryByText(/\$0\.0|整轮估价暂缺/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("opens the original assignment from a restored version offline and keeps it available after archival", async () => {
   const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user" } };
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restored, edited, recorded] })

@@ -56,6 +56,10 @@
 .mc-partners :is(th,td) { text-align: end; padding: 3px; border-top: 1px solid var(--mc-line); }
 .mc-partners th:first-child { text-align: start; font-weight: 500; }
 .mc-partners :is(th,td):not(:first-child) { white-space: nowrap; }
+.mc-partners .mc-details { text-align: start; border-top: 0; padding-block: 0 6px; }
+.mc-effort { font-variant-numeric: tabular-nums; }
+.mc-effort .mc-evidence { gap: 0 10px; }
+.mc-partners .mc-method { margin-block: 3px 6px; }
 .mc-record { border-top: 1px solid var(--mc-line); padding-block: 7px; }
 .mc-record code { white-space: normal; font-size: 11px; }
 .mc-price { color: var(--mc-accent); font-variant-numeric: tabular-nums; }

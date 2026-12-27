@@ -89,6 +89,10 @@ impl WriteAssignment {
         {
             return None;
         }
+        let mut collaboration = choice.collaboration.clone();
+        if let Some(efficiency) = collaboration.as_mut().and_then(|c| c.efficiency.as_mut()) {
+            efficiency.median_cost_microusd = None;
+        }
         Some(Box::new(Self {
             profile_id: choice.profile_id.clone(),
             model: choice.model.clone(),
@@ -97,7 +101,7 @@ impl WriteAssignment {
             reason: choice.reason,
             history: choice.history.clone(),
             quality: choice.quality,
-            collaboration: choice.collaboration.clone(),
+            collaboration,
             requires_vision: choice.requires_vision,
             key_fit: choice.key_fit,
             route_load: choice.route_load,
@@ -312,6 +316,7 @@ mod tests {
             "mode":"auto", "reason":"collaboration", "reference_usd":1.75,
             "suggested_model":"unrelated-model",
             "collaboration":{"category":"review","adopted":5,"revise":1,
+                "efficiency":{"samples":4,"median_ms":2750,"median_requests":3,"median_cost_microusd":4800},
                 "inputs":[{"category":"research","model":"source-model"}]}
         });
         rt.teams
@@ -371,7 +376,12 @@ mod tests {
         assert_eq!(actor.model.as_deref(), Some("frozen-model"));
         assert_eq!(actor.turn_id.as_ref(), Some(&turn));
         let kept = serde_json::to_value(actor.assignment.as_deref().unwrap()).unwrap();
-        assert_eq!(kept["collaboration"], choice["collaboration"]);
+        let mut expected = choice["collaboration"].clone();
+        expected["efficiency"]
+            .as_object_mut()
+            .unwrap()
+            .remove("median_cost_microusd");
+        assert_eq!(kept["collaboration"], expected);
         assert_eq!(kept["reason"], "collaboration");
         assert!(kept.get("reference_usd").is_none() && kept.get("suggested_model").is_none());
         let legacy: Actor =

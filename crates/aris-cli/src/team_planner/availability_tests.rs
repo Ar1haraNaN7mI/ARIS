@@ -94,7 +94,10 @@ async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdr
     use aris_core::{harness::SelectionReason, model_evidence::feedback};
     let root = TestRoot::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rt = test_runtime(&root, format!("http://{}/v1", listener.local_addr().unwrap()));
+    let rt = test_runtime(
+        &root,
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+    );
     let mut gateway = rt.config.kei.clone();
     let mut alternative = gateway.profile("writer").unwrap();
     alternative.id = "reviewer".into();
@@ -107,9 +110,16 @@ async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdr
     ]);
     let mut records = Vec::new();
     // The writer leads 5:3 overall but trails 0:3 with the two planned inputs.
-    for (m, model) in ["exact-writer-model","exact-reviewer-model"].iter().enumerate() {
+    for (m, model) in ["exact-writer-model", "exact-reviewer-model"]
+        .iter()
+        .enumerate()
+    {
         for i in 0..8 {
-            let rating = if (m == 1) == (i < 3) { "adopted" } else { "revise" };
+            let rating = if (m == 1) == (i < 3) {
+                "adopted"
+            } else {
+                "revise"
+            };
             records.push(json!({
                 "token":format!("private-{m}-{i}"), "rated_at":chrono::Utc::now(),
                 "rating":rating, "team_id":"some-team", "team_name":"private-team",
@@ -125,10 +135,15 @@ async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdr
     let home = rt.project_memory.home();
     let index = json!({"project":home.file_name().unwrap().to_str().unwrap(),
                         "cleared_at":null, "records":records});
-    std::fs::write(home.join("learn/delivery-feedback.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+    std::fs::write(
+        home.join("learn/delivery-feedback.json"),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
     for withdraw in [false, true] {
         let planner = rt.clone();
-        let job = tokio::spawn(async move { plan(&planner, &json!({"goal": GOAL})).await.unwrap() });
+        let job =
+            tokio::spawn(async move { plan(&planner, &json!({"goal": GOAL})).await.unwrap() });
         let (mut controller, request) = pending_admin_request(&listener).await;
         let input = request["messages"][1]["content"].as_str().unwrap();
         assert!(!input.contains("private-") && !input.contains("collaborations"));
@@ -139,7 +154,10 @@ async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdr
         proposal["agents"][2]["prompt"] = json!("撰写推广稿，给出完整中文定稿。");
         proposal["agents"][2]["profile_id"] = json!("@auto");
         reply_fixture(&mut controller, chat_body(&proposal.to_string(), "stop")).await;
-        let team = tokio::time::timeout(Duration::from_secs(10), job).await.unwrap().unwrap();
+        let team = tokio::time::timeout(Duration::from_secs(10), job)
+            .await
+            .unwrap()
+            .unwrap();
         let choice = team.agents[2].model_choice.as_ref().unwrap();
         if withdraw {
             assert_eq!(choice.profile_id, "writer");
@@ -152,6 +170,100 @@ async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdr
             assert_eq!((proof.adopted, proof.revise), (3, 0));
         }
     }
+}
+
+#[tokio::test]
+async fn cached_kei_prices_revalue_exact_handoffs_after_planning_without_exposing_counters() {
+    use aris_core::harness::SelectionReason;
+    use sha2::{Digest, Sha256};
+    let root = TestRoot::new();
+    let rt = test_runtime(&root, "http://127.0.0.1:1/v1".into());
+    let mut profiles = catalog();
+    let mut records = Vec::new();
+    for (i, profile) in profiles.iter_mut().enumerate() {
+        profile.signals.official = true;
+        let requests = [4, 1][i];
+        let elapsed = [1000, 1200][i];
+        for j in 0..3 {
+            records.push(json!({
+                "token":format!("private-{i}-{j}"), "rated_at":chrono::Utc::now(),
+                "rating":"adopted", "team_id":"prior", "team_name":"prior",
+                "agent_id":"writer", "agent_name":"writer", "session_id":"prior-session",
+                "run_id":format!("r-{i}-{j}"),"turn_id":format!("t-{i}-{j}"),
+                "model":profile.model,"category":"writing","revision":format!("rev-{i}-{j}"),
+                "inputs":[{"category":"review","model":"exact-reviewer-model"},
+                          {"category":"writing","model":"exact-writer-model"}],
+                "effort":{"elapsed_ms":elapsed,"requests":requests,"tokens":1200*requests,
+                    "kei":vec![json!({"input":1000,"output":200,"read":400,"write":0});requests]}
+            }));
+        }
+    }
+    let home = rt.project_memory.home();
+    std::fs::write(home.join("learn/delivery-feedback.json"), json!({
+        "project":home.file_name().unwrap().to_str().unwrap(),"cleared_at":null,"records":records
+    }).to_string()).unwrap();
+    let quote = |a: f64, b: f64| {
+        let mut usd = json!({});
+        let mut rates = json!({});
+        for (model, price) in [("exact-writer-model", a), ("exact-reviewer-model", b)] {
+            let key = format!("{:x}", Sha256::digest(model.as_bytes()));
+            usd[&key] = json!(price);
+            rates[&key] = json!({"groups":[1.0,1.0],"unit":{"request":price}});
+        }
+        std::fs::write(
+            rt.outer_home.join("kei-public-prices-v1.json"),
+            json!({"requested_at":chrono::Utc::now(),"usd":usd,"rates":rates}).to_string(),
+        )
+        .unwrap();
+    };
+    let mut proposal = draft();
+    proposal["agents"][2]["prompt"] = json!("撰写完整推广稿。");
+    proposal["agents"][2]["profile_id"] = json!("@auto");
+    let plan = |profiles: &[CatalogProfile]| {
+        parse_plan(&proposal.to_string(), GOAL, profiles, None, &root.0, None)
+            .unwrap()
+            .agents[2]
+            .model_choice
+            .clone()
+            .unwrap()
+    };
+    quote(0.03, 0.06);
+    let mut profiles = routing::enrich(&rt, profiles).await.unwrap();
+    let public = serde_json::to_string(&profiles).unwrap();
+    assert!(
+        !public.contains("efficiency")
+            && !public.contains("private-")
+            && !public.contains("elapsed_ms")
+    );
+    let first = plan(&profiles);
+    assert_eq!(first.reason, Some(SelectionReason::PartnerCost));
+    assert_eq!(first.profile_id, "reviewer");
+    // Four cheap calls now beat one expensive call. The earlier receipt keeps
+    // its original quote; only the next dispatch gets the refreshed rates.
+    quote(0.01, 0.06);
+    routing::refresh_history(&rt, chrono::Utc::now(), &mut profiles);
+    routing::apply_prices(&rt, &mut profiles);
+    let revised = plan(&profiles);
+    assert_eq!(revised.profile_id, "writer");
+    assert_eq!(revised.reason, Some(SelectionReason::PartnerCost));
+    assert_eq!(
+        revised
+            .collaboration
+            .unwrap()
+            .efficiency
+            .unwrap()
+            .median_cost_microusd,
+        Some(40000)
+    );
+    assert_eq!(
+        first
+            .collaboration
+            .unwrap()
+            .efficiency
+            .unwrap()
+            .median_cost_microusd,
+        Some(60000)
+    );
 }
 
 #[tokio::test]

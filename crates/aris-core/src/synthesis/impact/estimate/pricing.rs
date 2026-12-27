@@ -257,8 +257,65 @@ impl Catalog {
     }
 }
 
+/// Anonymous counters are sufficient to reprice one observed request.
+/// Deliberately exclude the gateway's request IDs and provider model aliases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReceiptCounts {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub read: Option<u64>,
+    pub write: Option<u64>,
+}
+
+impl From<&aris_llm::ModelUsage> for ReceiptCounts {
+    fn from(usage: &aris_llm::ModelUsage) -> Self {
+        Self {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            read: usage.cache_read_tokens,
+            write: usage.cache_write_tokens,
+        }
+    }
+}
+
+pub(crate) struct ReceiptPrices(Catalog);
+
+impl ReceiptPrices {
+    pub(crate) fn cached(home: &std::path::Path) -> Option<Self> {
+        super::reference::cached_catalog(home).map(|(_, catalog)| Self(catalog))
+    }
+
+    /// Price the whole turn before rounding. Keep per-request rates,
+    /// group ranges and cache semantics identical to the usage inspector.
+    pub(crate) fn high_microusd(&self, model: &str, rows: &[ReceiptCounts]) -> Option<u64> {
+        if rows.is_empty() {
+            return None;
+        }
+        let rate = self.0.rates.get(&model_id(model))?;
+        let mut usd = 0.;
+        for row in rows {
+            usd += rate.counts(row)?.1;
+        }
+        let amount = usd * 1e6;
+        if !amount.is_finite() || amount < 0. || amount >= u64::MAX as f64 {
+            return None;
+        }
+        let lower = amount.floor();
+        let rounded = if amount - lower <= amount * 8. * f64::EPSILON {
+            lower
+        } else {
+            amount.ceil()
+        };
+        Some(rounded as u64)
+    }
+}
+
 impl Rate {
     fn observed(&self, usage: &aris_llm::ModelUsage) -> Option<(f64, f64)> {
+        self.counts(&usage.into())
+    }
+
+    fn counts(&self, usage: &ReceiptCounts) -> Option<(f64, f64)> {
         let (low, high) = match self.unit {
             Unit::Request(price) => (price, price),
             Unit::Token {
@@ -268,13 +325,13 @@ impl Rate {
                 write_ratio,
             } => {
                 let (low, high) = input_bounds(
-                    usage.input_tokens?,
-                    usage.cache_read_tokens,
-                    usage.cache_write_tokens,
+                    usage.input?,
+                    usage.read,
+                    usage.write,
                     read_ratio,
                     write_ratio.unwrap_or(DEFAULT_WRITE),
                 )?;
-                let completion = usage.output_tokens? as f64 * output_ratio;
+                let completion = usage.output? as f64 * output_ratio;
                 ((low + completion) * input, (high + completion) * input)
             }
         };
@@ -445,6 +502,24 @@ mod tests {
         let (min, max) = actual.unwrap();
         assert!((min - low).abs() < 1e-12, "{actual:?}");
         assert!((max - high).abs() < 1e-12, "{actual:?}");
+    }
+
+    #[test]
+    fn whole_turn_estimates_keep_per_call_charges_and_cache_boundaries() {
+        let prices = ReceiptPrices(catalog());
+        let first = ReceiptCounts::from(&receipt(Some(600), Some(0)));
+        let second = ReceiptCounts::from(&receipt(None, None));
+        let rows = [first, second];
+        assert_eq!(prices.high_microusd("flat", &rows), Some(500_000));
+        assert_eq!(prices.high_microusd("free", &rows), Some(0));
+        assert_eq!(prices.high_microusd("unknown", &rows), None);
+        assert_eq!(prices.high_microusd("tier", &rows), None);
+        assert_eq!(prices.high_microusd("flat", &[]), None);
+        // Rate 2 micro-USD, read 0x, unknown write up to 1.5x, output 2x.
+        assert_eq!(prices.high_microusd("cache", &rows), Some(5400));
+        let mut broken = rows;
+        broken[1].read = Some(5000);
+        assert_eq!(prices.high_microusd("cache", &broken), None);
     }
 
     #[test]

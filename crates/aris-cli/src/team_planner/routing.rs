@@ -24,7 +24,7 @@ pub(super) const AUTO: &str = "@auto";
 pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
 Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget and Key capacity, then project delivery feedback, latency and price. ARIS balances equally suitable routes against project requests still running at dispatch and independent roles at the same dependency depth. Express real dependencies, and leave interchangeable choices on @auto.
 Profile quality counts explicit user ratings (adopted, revise) by category. Let @auto compare adoption rates among models with at least three ratings each. Leave new models eligible. A rating refers to a past delivery and never requests more work.
-For roles that consume other workers' results, declare exactly the direct dependencies. ARIS can locally match downstream @auto roles using project ratings on comparable handoffs. Do not add dependencies to obtain a model preference.
+For roles that consume other workers' results, declare exactly the direct dependencies. ARIS can locally match downstream @auto roles using project ratings, whole-turn duration and estimated cost on comparable handoffs. Do not add dependencies to obtain a model preference.
 Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time per request. median_tokens and median_requests measure whole completed turns, including retries. Use these to allow for follow-ups on multi-step tasks. These are operational signals, not content ratings. recommended_for gives local suggestions before applying the current budget or workload. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
 const KINDS: [&str; 7] = [
     "coding", "research", "writing", "review", "analysis", "media", "general",
@@ -113,6 +113,9 @@ pub(super) fn apply_prices(rt: &Runtime, profiles: &mut [CatalogProfile]) {
         if p.signals.official {
             p.signals.reference_usd = prices.get(&p.model).copied();
         }
+        if !official_price(&p.signals) {
+            p.signals.collaborations.iter_mut().for_each(clear_cost);
+        }
     }
 }
 
@@ -180,6 +183,9 @@ pub(super) fn refresh_history(
             .get(&p.model)
             .cloned()
             .unwrap_or_default();
+        if !p.signals.official {
+            p.signals.collaborations.iter_mut().for_each(clear_cost);
+        }
     }
     replace_quality(profiles, &ratings.individual)
 }
@@ -331,6 +337,67 @@ fn matching<'a>(signals: &'a Signals, kind: &str, inputs: &[Partner]) -> Option<
         .find(|row| row.category == kind && row.inputs == inputs)
 }
 
+// One requested model can have multiple profiles. Only a KEI route with
+// current public prices may display or compare a KEI whole-turn estimate.
+fn official_price(signals: &Signals) -> bool {
+    signals.official
+        && signals
+            .reference_usd
+            .is_some_and(|v| v.is_finite() && v >= 0.)
+}
+
+fn clear_cost(row: &mut Collaboration) {
+    if let Some(effort) = &mut row.efficiency {
+        effort.median_cost_microusd = None;
+    }
+}
+
+/// Return the last comparable whole-turn metric. A tie on that metric
+/// skips its single-request counterpart, even if the candidate set did
+/// not shrink. Only the caller may credit a unique winner with the reason.
+fn prefer_efficiency<'a>(
+    pool: &mut Vec<usize>,
+    profiles: &[CatalogProfile],
+    matching_row: impl Fn(usize) -> Option<&'a Collaboration>,
+) -> Option<Reason> {
+    let first = *pool.first()?;
+    if pool
+        .iter()
+        .all(|&i| profiles[i].model == profiles[first].model)
+    {
+        return None;
+    }
+    let mut samples = BTreeMap::new();
+    let mut fastest = u64::MAX;
+    for &i in pool.iter() {
+        let row = matching_row(i)?;
+        let sample = row.efficiency?;
+        if sample.samples < 3
+            || sample.samples > row.adopted.checked_add(row.revise)?
+            || sample.median_ms == 0
+            || sample.median_requests == 0
+        {
+            return None;
+        }
+        fastest = fastest.min(sample.median_ms);
+        samples.insert(i, sample);
+    }
+    pool.retain(|i| samples[i].median_ms <= fastest.saturating_add(fastest / 5));
+    if pool.len() == 1
+        || !pool.iter().all(|&i| {
+            official_price(&profiles[i].signals) && samples[&i].median_cost_microusd.is_some()
+        })
+    {
+        return Some(Reason::PartnerTime);
+    }
+    let cheapest = pool
+        .iter()
+        .filter_map(|i| samples[i].median_cost_microusd)
+        .min()?;
+    pool.retain(|i| samples[i].median_cost_microusd == Some(cheapest));
+    Some(Reason::PartnerCost)
+}
+
 pub(super) fn adoption(q: Quality) -> Option<f64> {
     let total = q.adopted.checked_add(q.revise)?;
     (total >= 3).then(|| q.adopted as f64 / total as f64)
@@ -388,28 +455,18 @@ fn rank(
     if pool.len() == 1 {
         return Some((pool[0], Reason::Quality));
     }
-    let evidence = |i: usize| profiles[i].signals.history.get(kind);
-    // Speed is comparable only if everyone in the remaining group has
-    // enough data. Within 20% of the fastest, prefer lower public cost.
-    let time = |i: usize| {
-        evidence(i)
-            .filter(|r| r.turns >= 3)
-            .and_then(|r| r.median_ms)
+    let whole = if usage.is_some() && !inputs.is_empty() {
+        prefer_efficiency(&mut pool, profiles, |i| {
+            matching(&profiles[i].signals, kind, inputs)
+        })
+    } else {
+        None
     };
-    if pool.iter().all(|&i| time(i).is_some()) {
-        let fastest = pool.iter().filter_map(|&i| time(i)).min()?;
-        pool.retain(|&i| time(i).is_some_and(|v| v <= fastest.saturating_add(fastest / 5)));
-        if pool.len() == 1 {
-            return Some((pool[0], Reason::Time));
-        }
+    if pool.len() == 1 {
+        return Some((pool[0], whole?));
     }
-    let price = |i: usize| profiles[i].signals.reference_usd;
-    if pool.iter().all(|&i| price(i).is_some()) {
-        let lowest = pool.iter().filter_map(|&i| price(i)).reduce(f64::min)?;
-        pool.retain(|&i| price(i) == Some(lowest));
-        if pool.len() == 1 {
-            return Some((pool[0], Reason::Price));
-        }
+    if let Some(reason) = prefer_requests(&mut pool, profiles, kind, whole) {
+        return Some((pool[0], reason));
     }
     let load_reason = load.prefer_light(&mut pool, profiles, usage.is_some());
     if pool.len() == 1 {
@@ -420,6 +477,45 @@ fn rank(
     } else {
         Some((*pool.first()?, Reason::Order))
     }
+}
+
+// A comparable whole-turn metric replaces, rather than supplements, the
+// corresponding request metric. Batch preselection uses the same tie rules.
+fn prefer_requests(
+    pool: &mut Vec<usize>,
+    profiles: &[CatalogProfile],
+    kind: &str,
+    whole: Option<Reason>,
+) -> Option<Reason> {
+    let evidence = |i: usize| profiles[i].signals.history.get(kind);
+    // Speed is comparable only if everyone in the remaining group has
+    // enough data. Within 20% of the fastest, prefer lower public cost.
+    let time = |i: usize| {
+        evidence(i)
+            .filter(|r| r.turns >= 3)
+            .and_then(|r| r.median_ms)
+    };
+    if whole.is_none() && pool.iter().all(|&i| time(i).is_some()) {
+        let fastest = pool.iter().filter_map(|&i| time(i)).min()?;
+        pool.retain(|&i| time(i).is_some_and(|v| v <= fastest.saturating_add(fastest / 5)));
+        if pool.len() == 1 {
+            return Some(Reason::Time);
+        }
+    }
+    let price = |i: usize| {
+        profiles[i]
+            .signals
+            .reference_usd
+            .filter(|v| v.is_finite() && *v >= 0.)
+    };
+    if whole != Some(Reason::PartnerCost) && pool.iter().all(|&i| price(i).is_some()) {
+        let lowest = pool.iter().filter_map(|&i| price(i)).reduce(f64::min)?;
+        pool.retain(|&i| price(i) == Some(lowest));
+        if pool.len() == 1 {
+            return Some(Reason::Price);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -490,6 +586,12 @@ fn select(
         )
     };
     let signals = &selected.signals;
+    let mut collaboration = matching(signals, kind, inputs).cloned();
+    if !official_price(signals) {
+        if let Some(row) = &mut collaboration {
+            clear_cost(row);
+        }
+    }
     Ok(ModelChoice {
         profile_id: selected.id.clone(),
         model: selected.model.clone(),
@@ -502,7 +604,7 @@ fn select(
         route_load: None,
         history: signals.history.get(kind).cloned(),
         quality: signals.quality.get(kind).copied(),
-        collaboration: matching(signals, kind, inputs).cloned(),
+        collaboration,
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),
         suggested_model: (informed

@@ -1,14 +1,14 @@
 //! Selection across one roster. Explicit assignments reserve their models
 //! first, regardless of the order in which the controller listed the roles.
 use super::{
-    adoption, contenders, quota::Ledger, select, tied, CatalogProfile, ModelChoice, PlannedAgent,
-    Reason, Result, AUTO,
+    contenders, prefer_efficiency, prefer_rated, prefer_requests, quota::Ledger, select,
+    CatalogProfile, ModelChoice, PlannedAgent, Reason, Result, AUTO,
 };
 use aris_core::harness::{
     budget::{BudgetFit, TeamBudget},
     AdminAssignment, RouteLoadFit, TeamAgent,
 };
-use aris_core::model_evidence::{category, Partner, Quality};
+use aris_core::model_evidence::{category, Collaboration, Partner, Quality};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -268,32 +268,58 @@ impl Batch {
         let kind = category(&agent.role, &agent.prompt);
         // Aliases share a model's votes. Compare rates only for the same
         // complete set of inputs and count each downstream model once.
-        let mut seen = HashSet::new();
-        let mut ranges = HashMap::<&[Partner], (f64, f64)>::new();
-        for i in pool(agent) {
+        let candidates = pool(agent);
+        let mut groups = HashMap::<&[Partner], HashMap<&str, &Collaboration>>::new();
+        for &i in &candidates {
             let profile = &catalog[i];
             for row in &profile.signals.collaborations {
                 let inputs = row.inputs.as_slice();
-                if row.category != kind
-                    || inputs.len() != options.len()
-                    || !seen.insert((profile.model.as_str(), inputs))
-                {
-                    continue;
+                if row.category == kind && inputs.len() == options.len() {
+                    groups
+                        .entry(inputs)
+                        .or_default()
+                        .entry(&profile.model)
+                        .or_insert(row);
                 }
-                let Some(rate) = adoption(Quality {
-                    adopted: row.adopted,
-                    revise: row.revise,
-                }) else {
-                    continue;
-                };
-                let (low, high) = ranges.entry(inputs).or_insert((rate, rate));
-                *low = low.min(rate);
-                *high = high.max(rate);
             }
         }
-        ranges
-            .into_iter()
-            .any(|(inputs, (low, high))| !tied(low, high) && possible(&options, inputs, 0))
+        groups.into_iter().any(|(inputs, rows)| {
+            if rows.len() < 2 {
+                return false;
+            }
+            let lookup = |i: usize| rows.get(catalog[i].model.as_str()).copied();
+            let mut remaining = candidates.clone();
+            prefer_rated(&mut remaining, |i| {
+                let row = lookup(i)?;
+                Some(Quality {
+                    adopted: row.adopted,
+                    revise: row.revise,
+                })
+            });
+            if remaining.len() != candidates.len() {
+                return possible(&options, inputs, 0);
+            }
+            // Quality across all handoffs is independent of these inputs.
+            prefer_rated(&mut remaining, |i| {
+                catalog[i].signals.quality.get(kind).copied()
+            });
+            let before = remaining.len();
+            let Some(metric) = prefer_efficiency(&mut remaining, catalog, lookup) else {
+                return false;
+            };
+            if remaining.len() == before {
+                // Even a whole-turn tie can change eligibility by suppressing
+                // a misleading single-request comparison. Defer only if the
+                // dispatcher's two fallback branches leave different pools.
+                let mut without = remaining.clone();
+                prefer_requests(&mut without, catalog, kind, None);
+                prefer_requests(&mut remaining, catalog, kind, Some(metric));
+                if without == remaining {
+                    return false;
+                }
+            }
+            possible(&options, inputs, 0)
+        })
     }
 
     /// Protect scarce choices (e.g. the only vision-capable Key) before

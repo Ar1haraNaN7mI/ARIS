@@ -2,15 +2,16 @@ import { ChevronRightIcon, ReloadIcon, StarIcon } from "@radix-ui/react-icons";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
 import { categories, upstream } from "./ModelChoiceEvidence";
-import type { Partner, TaskCategory } from "./teamTypes";
+import { efficiencySnapshot, PartnerMetrics } from "./PartnerEfficiency";
+import type { Partner, PartnerEfficiency, TaskCategory } from "./teamTypes";
 import "./delivery-feedback-history.css";
 
-type Props = { token: string; workspace: string; onChanged?: () => void };
+type Props = { token: string; workspace: string; historyRevision?: number; onChanged?: () => void };
 type Entry = {
   token: string; rated_at: string; rating: "adopted" | "revise";
   team_id: string; team_name: string; agent_id: string; agent_name: string;
   run_id: string; category: TaskCategory; model: string;
-  inputs?: Partner[];
+  inputs?: Partner[]; efficiency?: PartnerEfficiency | null;
 };
 type Report = { workspace: string; enabled: boolean; records: Entry[] };
 
@@ -25,7 +26,7 @@ export default function DeliveryFeedbackHistory(props: Props) {
   return <Panel key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function Panel({ token, workspace, onChanged }: Props) {
+function Panel({ token, workspace, historyRevision, onChanged }: Props) {
   const panel = useId();
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<Report>();
@@ -35,12 +36,14 @@ function Panel({ token, workspace, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const active = useRef<AbortController | null>(null);
+  const requestedRevision = useRef(historyRevision);
   useLayoutEffect(() => () => active.current?.abort(), []);
 
   async function inspect(forget?: string) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    requestedRevision.current = historyRevision;
     setBusy(true);
     setError(""); setNotice("");
     try {
@@ -68,8 +71,15 @@ function Panel({ token, workspace, onChanged }: Props) {
     }
   }
 
+  // A manual refresh can finish during an in-flight withdrawal. Wait for
+  // the mutation to settle before rereading history with the same filters.
+  useLayoutEffect(() => {
+    if (open && !busy && requestedRevision.current !== historyRevision) void inspect();
+  }, [open, busy, historyRevision]);
+
   const words = search.trim().toLowerCase().split(/\s+/);
-  const rows = report?.records.map(r => ({ ...r, partners: upstream(r.inputs)?.label })).filter(r => {
+  const rows = report?.records.map(r => ({ ...r, partners: upstream(r.inputs)?.label,
+    effort: efficiencySnapshot(r.efficiency, 1) })).filter(r => {
     if (filter && r.rating !== filter) return false;
     const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category], r.partners].join(" ").toLowerCase();
     return words.every(word => line.includes(word));
@@ -92,6 +102,8 @@ function Panel({ token, workspace, onChanged }: Props) {
       <div role="status" className="mc-note">{busy ? "正在核对交付评价…" : notice}
         {report && !busy && (report.records.length ? `显示 ${rows.length} / ${report.records.length} 条` : "本项目还没有交付评价。")}
       </div>
+      {rows.some(r => r.effort?.median_cost_microusd != null) &&
+        <div className="mc-note">整轮估价按历史用量和当前 KEI 公开价上界折算，实际费用以账单为准。</div>}
       {report && rows.length > 0 && <ul>
         {rows.map(r => <li key={r.token}>
           <div>
@@ -99,6 +111,7 @@ function Panel({ token, workspace, onChanged }: Props) {
             <div>{categories[r.category]} · {r.model} · <span className={r.rating === "adopted" ? "mc-price" : "mc-incident"}>
               {r.rating === "adopted" ? "已采纳" : "需返工"}</span></div>
             {r.partners && <div>直接上游 · {r.partners}</div>}
+            {r.effort && <PartnerMetrics data={r.effort} total={1} context="history" />}
             <time className="mc-note" dateTime={r.rated_at}>{new Date(r.rated_at).toLocaleString("zh-CN")}</time>
             <details><summary>交付编号</summary>团队 {r.team_id} · 角色 {r.agent_id} · 运行 {r.run_id}</details>
           </div>

@@ -6,7 +6,13 @@ export type ModelEvidence = {
 };
 export type ModelQuality = { adopted: number; revise: number };
 export type Partner = { model: string; category: TaskCategory };
-export type Collaboration = ModelQuality & { category: TaskCategory; inputs: Partner[] };
+export type PartnerEfficiency = {
+  samples: number; median_ms: number; median_requests: number;
+  median_tokens?: number | null; median_cost_microusd?: number | null;
+};
+export type Collaboration = ModelQuality & {
+  category: TaskCategory; inputs: Partner[]; efficiency?: PartnerEfficiency | null;
+};
 export type BudgetRemaining = { requests?: number | null; tokens?: number | null; usd?: number | null };
 export type ModelReference = {
   model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
@@ -20,7 +26,8 @@ export type RouteLoadFit = {
 };
 export type ModelChoice = ModelReference & {
   profile_id: string; category: TaskCategory; mode: "auto" | "admin" | "fixed";
-  reason?: "only" | "health" | "outcome" | "quality" | "collaboration" | "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | "route_load" | null;
+  reason?: "only" | "health" | "outcome" | "quality" | "collaboration" | "partner_time" | "partner_cost" |
+    "time" | "price" | "default" | "order" | "budget" | "vision" | "load" | "key_quota" | "route_load" | null;
   requires_vision?: boolean;
   budget_fit?: (BudgetRemaining & { assignments: number }) | null;
   key_fit?: KeyFit | null;

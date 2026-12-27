@@ -3,9 +3,10 @@
 //! The planner only gets counts indexed by requested model and category.
 use super::{
     delivery::{resolve, Resolved},
-    enabled, Collaboration, Partner,
+    enabled, median, Collaboration, DeliveryEffort, Partner, PartnerEfficiency,
 };
 use crate::{
+    synthesis::impact::estimate::ReceiptPrices,
     workflow_reviewer::{last_clear, learning_lease},
     Runtime,
 };
@@ -21,8 +22,10 @@ use std::{
 };
 use uuid::Uuid;
 
+mod effort;
 #[cfg(test)]
 mod tests;
+use effort::Samples;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Quality {
@@ -53,6 +56,12 @@ pub struct Record {
     pub category: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Partner>,
+    // Persist only the counters. Expose a compact summary, repriced when
+    // the user opens this history. Never persist previously quoted prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<DeliveryEffort>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<PartnerEfficiency>,
     revision: String,
 }
 
@@ -158,8 +167,27 @@ pub(crate) fn clear_locked(rt: &Runtime) -> Result<()> {
 /// The local user may inspect or revoke earlier ratings while learning is off.
 pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
     let mut index = read(rt)?;
+    let rates = prices(rt, &index);
+    for record in &mut index.records {
+        if let Some(effort) = record.effort.take().filter(|_| !record.inputs.is_empty()) {
+            let mut samples = Samples::default();
+            samples.observe(&record.model, effort, rates.as_ref());
+            record.efficiency = samples.finish();
+        }
+    }
     index.records.reverse();
     Ok(index.records)
+}
+
+fn prices(rt: &Runtime, index: &Index) -> Option<ReceiptPrices> {
+    if index
+        .records
+        .iter()
+        .any(|r| r.effort.as_ref().is_some_and(|e| !e.kei.is_empty()))
+    {
+        return ReceiptPrices::cached(&rt.outer_home);
+    }
+    None
 }
 
 pub fn forget(rt: &Runtime, token: &str) -> Result<()> {
@@ -199,7 +227,8 @@ pub fn summary(rt: &Runtime) -> Summary {
         return Summary::default();
     };
     let mut counts = Summary::default();
-    let mut grouped = BTreeMap::<_, Quality>::new();
+    let rates = prices(rt, &index);
+    let mut grouped = BTreeMap::<_, (Quality, Samples)>::new();
     for r in index.records {
         // Only a full, canonical set is attributable. Older records
         // never acquire partners from today's editable team roster.
@@ -209,10 +238,13 @@ pub fn summary(rt: &Runtime) -> Summary {
                 .iter()
                 .all(|input| !input.model.is_empty() && !input.category.is_empty())
         {
-            grouped
+            let (votes, samples) = grouped
                 .entry((r.model.clone(), r.category.clone(), r.inputs))
-                .or_default()
-                .count(r.rating);
+                .or_default();
+            votes.count(r.rating);
+            if let Some(effort) = r.effort {
+                samples.observe(&r.model, effort, rates.as_ref());
+            }
         }
         counts
             .individual
@@ -220,7 +252,7 @@ pub fn summary(rt: &Runtime) -> Summary {
             .or_default()
             .count(r.rating);
     }
-    for ((model, category, inputs), q) in grouped {
+    for ((model, category, inputs), (q, samples)) in grouped {
         counts
             .collaborations
             .entry(model)
@@ -230,6 +262,7 @@ pub fn summary(rt: &Runtime) -> Summary {
                 inputs,
                 adopted: q.adopted,
                 revise: q.revise,
+                efficiency: samples.finish(),
             });
     }
     if enabled(rt) && last_clear(rt).is_ok_and(|now| now == index.cleared_at) {
@@ -341,14 +374,18 @@ fn apply(
         ))?)
     );
     // Keep the original delivery fingerprint in the durable record.
-    // The short-lived edit token also pins the input attribution shown by
-    // the preview, so changing an upstream receipt cannot retarget a vote.
+    // The short-lived edit token pins the inputs and downstream counters.
+    // Updating a price snapshot alone must not invalidate a user's preview.
     let preview = if source.inputs.is_empty() {
         revision.clone()
     } else {
         format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(&(&revision, &source.inputs))?)
+            Sha256::digest(serde_json::to_vec(&(
+                &revision,
+                &source.inputs,
+                &source.effort
+            ))?)
         )
     };
     let existing = index
@@ -394,6 +431,8 @@ fn apply(
                     model: source.model.clone(),
                     category: source.category.clone(),
                     inputs: source.inputs.clone(),
+                    effort: source.effort,
+                    efficiency: None,
                     revision: revision.clone(),
                 });
                 record = index.records.last();

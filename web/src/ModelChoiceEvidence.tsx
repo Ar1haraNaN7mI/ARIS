@@ -2,6 +2,7 @@ import { ChevronRightIcon, MixerHorizontalIcon } from "@radix-ui/react-icons";
 import { useId, useState } from "react";
 import { routeReason, routeState } from "./keiHealthLabels";
 import { remainingText } from "./dispatchWave";
+import { efficiencySnapshot, PartnerMetrics } from "./PartnerEfficiency";
 import { upperPrice } from "./publicPrice";
 import { receiptDuration } from "./receiptSummary";
 import type { Collaboration, KeyFit, ModelChoice, ModelEvidence, ModelQuality, ModelReference, Partner, RouteLoadFit, TaskCategory, TeamAgent } from "./teamTypes";
@@ -18,6 +19,8 @@ const reasons: Record<NonNullable<ModelChoice["reason"]>, string> = {
   outcome: "根据同类任务的完成与验证记录选出此档案。",
   quality: "本项目的同类交付中，用户对这个模型的采纳率更高。",
   collaboration: "在直接上游组合相同的同类任务中，这个模型的交付采纳率更高。",
+  partner_time: "与相同上游搭档时，这个模型从开工到交付的整轮耗时较短。",
+  partner_cost: "与相同上游搭档时，这个模型的整轮估价较低。",
   time: "候选模型的完成表现相近，此模型单次调用耗时较短。",
   price: "剩余候选均有可比的公开价，此档案的参考价较低。",
   budget: "按全队当时的剩余额度比较，此模型预计占用的预算比例较低。",
@@ -61,7 +64,8 @@ export function collaborationSnapshot(value?: Collaboration | null) {
   if (!value || typeof value.category !== "string" || !Object.hasOwn(categories, value.category)) return;
   const group = upstream(value.inputs);
   const stats = qualitySnapshot(value);
-  if (group && stats) return { category: value.category, ...group, ...stats };
+  if (group && stats) return { category: value.category, ...group, ...stats,
+    efficiency: efficiencySnapshot(value.efficiency, stats.total) };
 }
 
 export function Evidence({ history, quality, hasCollaboration }: {
@@ -163,12 +167,15 @@ export function Choice({ choice, savedAtWrite }: { choice: ModelChoice; savedAtW
   const fit = keySnapshot(choice.key_fit);
   const load = routeSnapshot(choice);
   const quality = qualitySnapshot(choice.quality);
-  const group = choice.collaboration?.category === choice.category && collaborationSnapshot(choice.collaboration);
+  const group = choice.collaboration?.category === choice.category ? collaborationSnapshot(choice.collaboration) : undefined;
+  const effort = group?.efficiency;
   const short = fit?.status === "shortfall";
   const reason = choice.mode === "auto" && typeof choice.reason === "string" &&
     Object.hasOwn(reasons, choice.reason) && (choice.reason !== "key_quota" || fit) &&
     (choice.reason !== "route_load" || load) &&
     (choice.reason !== "collaboration" || (group && group.total >= 3 && group.adopted > 0)) &&
+    (choice.reason !== "partner_time" || (effort && effort.samples >= 3)) &&
+    (choice.reason !== "partner_cost" || (effort && effort.samples >= 3 && (savedAtWrite || effort.median_cost_microusd != null))) &&
     (choice.reason !== "quality" || (quality && quality.total >= 3 && quality.adopted > 0)) && reasons[choice.reason];
   return <div className="mc-choice">
     <button type="button" aria-expanded={open} aria-label="选模依据" aria-controls={open ? id : undefined}
@@ -191,7 +198,8 @@ export function Choice({ choice, savedAtWrite }: { choice: ModelChoice; savedAtW
       {group && <section aria-label="本次计划的搭档记录" className="mc-key">
         <strong>计划上游 · {group.label}</strong>
         <div>相同搭档的{categories[choice.category]}交付 · 采纳 {group.adopted} 份 · 需返工 {group.revise} 份</div>
-        {group.total < 3 && <span className="mc-note">这个组合的评价未满 3 份。</span>}
+        {effort ? <PartnerMetrics data={effort} total={group.total} context={savedAtWrite ? "memory" : "assignment"} /> :
+          group.total < 3 && <span className="mc-note">这个组合的评价未满 3 份。</span>}
       </section>}
       <Evidence history={choice.history} quality={quality} hasCollaboration={!!group} />
       {budget && remaining && <>

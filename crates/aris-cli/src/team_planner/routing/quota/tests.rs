@@ -1,5 +1,5 @@
 use super::super::{
-    tests::{assign, candidates, measure},
+    tests::{assign, candidates, measure, timed},
     withdraw_history, Batch, CatalogProfile, KeiHealthState, ModelChoice, PlannedAgent, Reason,
     SelectionMode, AUTO,
 };
@@ -71,6 +71,7 @@ fn partner_ratings_only_rank_routes_that_survive_key_checks() {
             inputs: inputs.clone(),
             adopted: [0, 3][i],
             revise: [3, 0][i],
+            efficiency: None,
         });
     }
     let mut roles = [role("source", "a"), role("editor", AUTO)];
@@ -80,6 +81,31 @@ fn partner_ratings_only_rank_routes_that_survive_key_checks() {
     let choices = allocate(&ps, &roles);
     assert_eq!(choices[1].reason, Some(Reason::KeyQuota));
     assert_eq!(choices[1].profile_id, "a");
+}
+
+#[test]
+fn handoff_efficiency_does_not_override_a_known_key_shortfall() {
+    let mut ps = timed(
+        vec![aris_core::model_evidence::Partner {
+            model: "model-a".into(),
+            category: "writing".into(),
+        }],
+        [200, 100],
+        [Some(50), Some(10)],
+    );
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.allowance = Some(Allowance {
+            bucket: i,
+            remaining_usd: Some(0.2),
+        });
+    }
+    let mut roles = [role("source", "a"), role("editor", AUTO)];
+    roles[1].depends_on = vec!["source".into()];
+    assert_eq!(allocate(&ps, &roles)[1].reason, Some(Reason::PartnerTime));
+    ps[1].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.);
+    let picks = allocate(&ps, &roles);
+    assert_eq!(picks[1].profile_id, "a");
+    assert_eq!(picks[1].reason, Some(Reason::KeyQuota));
 }
 
 #[test]

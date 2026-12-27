@@ -13,7 +13,7 @@ type RecordRow = ModelReference & {
 };
 type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string };
 type Props = { token: string; saved: KeiConfig; busy: boolean };
-type Operation = "records" | "prices";
+type Operation = "records" | "prices" | "feedbackChanged";
 const topics = Object.keys(categories) as TaskCategory[];
 
 export function KeiRouting(props: Props) {
@@ -27,6 +27,7 @@ export function KeiRouting(props: Props) {
 function ReferencePanel({ token, saved, busy }: Props) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<Report>();
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [selected, setSelected] = useState<TaskCategory>();
   const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState("");
@@ -61,6 +62,9 @@ function ReferencePanel({ token, saved, busy }: Props) {
         Object.entries(value.profiles).some(([id, row]) => !models.has(id) || (models.get(id) && models.get(id) !== row.model)))
         throw new Error("派工参考与已保存的档案不一致，请重新打开模型设置。");
       setReport(value);
+      // Local reads can see CLI withdrawals or expired price snapshots.
+      // An in-panel withdrawal already returned the updated records.
+      if (operation !== "feedbackChanged") setHistoryRevision(n => n + 1);
     } catch (reason) {
       if (!signal.aborted) setError(errorText(reason));
     } finally {
@@ -76,7 +80,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
     setReport(data => data && { ...data, profiles: Object.fromEntries(
       Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined, collaborations: undefined }])
     ) });
-    void load("records");
+    void load("feedbackChanged");
   }
 
   const rows = report ? saved.profiles.flatMap(p =>
@@ -113,7 +117,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
           : <div>项目学习已关闭，仅显示模型、参考价和线路状态。</div>}
         {learning && <div className="mc-note">自动派工先比较直接上游组合相同的交付，再比较同类交付总体表现。每次只比较满 3 份评价的模型，采纳率距最高值 10 个百分点以内的模型和评价不足的模型继续参与后续比较。</div>}
         {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token}
-          workspace={report.workspace} onChanged={feedbackChanged} />}
+          workspace={report.workspace} historyRevision={historyRevision} onChanged={feedbackChanged} />}
         {matches && <PartnerComparison key={category} category={category} groups={matches} />}
         <div className="mc-note">仅列出已保存的可用档案，线路状态取自读取时。</div>
         {!rows.length && <div>暂无可供派工的模型档案。</div>}

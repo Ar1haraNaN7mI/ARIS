@@ -1,6 +1,6 @@
 //! Local user actions only. No model tool or reviewer API may supply a
 //! category, candidate model or vote weight.
-use crate::team_output::{category_label, partner_labels};
+use crate::team_output::{category_label, efficiency_label, partner_labels};
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     model_evidence::{
@@ -32,7 +32,7 @@ pub(crate) struct Args {
     /// 撤销历史评价，使用列表中的评价编号
     #[arg(long, conflicts_with = "id")]
     forget: Option<String>,
-    /// 按完整的直接上游组合，对比同类下游交付的用户评价
+    /// 按直接上游组合，对比同类交付的评价、整轮耗时、请求数和 KEI 公开价估算
     #[arg(long, conflicts_with_all = ["id", "forget"])]
     partners: bool,
     #[arg(long)]
@@ -163,6 +163,9 @@ impl Args {
                     if !row.inputs.is_empty() {
                         println!("  直接上游 · {}", partner_labels(&row.inputs));
                     }
+                    if let Some(stats) = row.efficiency {
+                        println!("  {}", efficiency_label(stats));
+                    }
                 }
             }
             return Ok(());
@@ -228,6 +231,7 @@ fn partners(rt: &Runtime, json: bool) -> Result<()> {
                 model.clone(),
                 row.adopted,
                 row.revise,
+                row.efficiency,
             ));
         }
     }
@@ -238,10 +242,14 @@ fn partners(rt: &Runtime, json: bool) -> Result<()> {
             .map(|((inputs, category), rows)| {
                 let models = rows
                     .into_iter()
-                    .map(|(model, adopted, revise)| {
-                        json!({
+                    .map(|(model, adopted, revise, efficiency)| {
+                        let mut summary = json!({
                             "model": model, "adopted": adopted, "revise": revise
-                        })
+                        });
+                        if let Some(stats) = efficiency {
+                            summary["efficiency"] = json!(stats);
+                        }
+                        summary
                     })
                     .collect::<Vec<_>>();
                 json!({"inputs": inputs, "category": category, "models": models})
@@ -265,7 +273,7 @@ fn partners(rt: &Runtime, json: bool) -> Result<()> {
                 partner_labels(&inputs),
                 category_label(&category)
             );
-            for (model, adopted, revise) in rows {
+            for (model, adopted, revise, efficiency) in rows {
                 let total = adopted + revise;
                 let rate = if total >= 3 {
                     format!("采纳率 {:.1}%", adopted as f64 / total as f64 * 100.)
@@ -273,6 +281,9 @@ fn partners(rt: &Runtime, json: bool) -> Result<()> {
                     "未满 3 份".into()
                 };
                 println!("  {model} · 已采纳 {adopted} 份 · 需返工 {revise} 份 · {rate}");
+                if let Some(stats) = efficiency {
+                    println!("    {}", efficiency_label(stats));
+                }
             }
         }
     }

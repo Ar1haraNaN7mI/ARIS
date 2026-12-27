@@ -1,5 +1,5 @@
 use super::super::{
-    tests::{assign, candidates, measure},
+    tests::{assign, candidates, measure, timed},
     KeiHealthState, Reason, SelectionMode,
 };
 use super::*;
@@ -229,6 +229,7 @@ fn rated(inputs: &[(&str, &str)]) -> Vec<CatalogProfile> {
                 inputs: inputs.clone(),
                 adopted: [0, 4][i],
                 revise: [4, 0][i],
+                efficiency: None,
             });
     }
     profiles
@@ -401,6 +402,88 @@ fn adoption_rates_within_ten_percentage_points_keep_dispatch_order() {
         row.revise = 10 - adopted;
         assert_original_order(&ps);
     }
+}
+
+fn draft_input() -> Vec<Partner> {
+    vec![Partner {
+        model: "model-a".into(),
+        category: "writing".into(),
+    }]
+}
+
+#[test]
+fn reversed_roster_waits_for_a_decisive_comparable_duration_or_cost() {
+    for (times, costs, reason) in [
+        ([121, 100], [None, None], Reason::PartnerTime),
+        ([120, 100], [Some(300), Some(200)], Reason::PartnerCost),
+    ] {
+        let ps = timed(draft_input(), times, costs);
+        let roles = [role("edit", AUTO, &["draft"]), role("draft", AUTO, &[])];
+        let choices = Batch::new(&roles, &[], &[], &ps, None)
+            .allocate(&roles, &ps, None)
+            .unwrap();
+        assert_eq!(choices[0].profile_id, "b");
+        assert_eq!(choices[0].reason, Some(reason));
+        assert_eq!(choices[1].profile_id, "a");
+        assert_eq!(
+            choices[0].collaboration.as_ref().unwrap().inputs,
+            draft_input()
+        );
+    }
+}
+
+#[test]
+fn an_equal_turn_quote_suppresses_single_request_price_in_either_role_order() {
+    let mut ps = timed(draft_input(), [120, 100], [Some(3), Some(3)]);
+    ps[0].signals.preferred = false;
+    ps[1].signals.preferred = true;
+    ps[1].signals.reference_usd = Some(0.02);
+    let mut roles = [role("draft", AUTO, &[]), role("edit", AUTO, &["draft"])];
+    for editor in [1, 0] {
+        let choices = Batch::new(&roles, &[], &[], &ps, None)
+            .allocate(&roles, &ps, None)
+            .unwrap();
+        assert_eq!(choices[1 - editor].profile_id, "a");
+        assert_eq!(choices[editor].profile_id, "b");
+        assert_eq!(choices[editor].reason, Some(Reason::Default));
+        assert!(choices[editor].collaboration.is_some());
+        roles.reverse();
+    }
+}
+
+#[test]
+fn tied_incomplete_or_aliased_turns_must_not_reorder_the_planned_team() {
+    for costs in [[None, Some(0)], [Some(3), Some(3)]] {
+        assert_original_order(&timed(draft_input(), [120, 100], costs));
+    }
+    let mut ps = timed(draft_input(), [121, 100], [Some(3), Some(2)]);
+    ps[1].signals.collaborations[0]
+        .efficiency
+        .as_mut()
+        .unwrap()
+        .samples = 2;
+    assert_original_order(&ps);
+    ps[1].signals.collaborations[0]
+        .efficiency
+        .as_mut()
+        .unwrap()
+        .samples = 3;
+    ps[1].signals.collaborations[0].inputs[0].category = "research".into();
+    let mut alias = ps[1].clone();
+    alias.id = "alias".into();
+    alias.model = ps[0].model.clone();
+    alias.signals.collaborations[0].inputs = draft_input();
+    ps.push(alias);
+    assert_original_order(&ps);
+    let mut ps = timed(draft_input(), [121, 100], [Some(3), Some(2)]);
+    // A third cold model blocks an otherwise measurable time advantage.
+    let mut cold = ps[0].clone();
+    cold.id = "cold".into();
+    cold.model = "cold".into();
+    cold.signals.preferred = false;
+    cold.signals.collaborations.clear();
+    ps.push(cold);
+    assert_original_order(&ps);
 }
 
 #[test]

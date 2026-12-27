@@ -218,3 +218,114 @@ fn an_input_set_is_one_downstream_observation_and_legacy_votes_stay_unpaired() {
     crate::workflow_reviewer::clear_memory(rt).unwrap();
     assert!(summary(rt).collaborations.is_empty());
 }
+
+#[test]
+fn partner_efficiency_reprices_local_receipts_without_freezing_prices_or_inventing_usage() {
+    use crate::{model_evidence::ReceiptCounts, synthesis::impact::estimate::store_fixture_prices};
+    use serde_json::json;
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = publish(rt);
+    let view = access(rt, &team.id, "author", None, None).unwrap();
+    vote(rt, &view, Some(Rating::Adopted)).unwrap();
+    let mut index = read(rt).unwrap();
+    let old = index.records.pop().unwrap();
+    let inputs = vec![Partner {
+        model: "source".into(),
+        category: "research".into(),
+    }];
+    for (i, ms) in [900, 400, 500, 12_000].into_iter().enumerate() {
+        let n = i + 1;
+        let counter = ReceiptCounts {
+            input: Some(1000),
+            output: Some(100),
+            read: Some(400),
+            write: Some(0),
+        };
+        index.records.push(Record {
+            token: format!("vote-{i}"),
+            run_id: format!("run-{i}"),
+            turn_id: format!("turn-{i}"),
+            inputs: inputs.clone(),
+            rating: if i == 0 {
+                Rating::Revise
+            } else {
+                Rating::Adopted
+            },
+            effort: Some(DeliveryEffort {
+                elapsed_ms: ms,
+                requests: n as u64,
+                tokens: Some(1100 * n as u64),
+                kei: vec![counter; n],
+            }),
+            ..old.clone()
+        });
+    }
+    // Old ratings still count towards adoption but never acquire a duration.
+    index.records.push(Record { inputs, ..old });
+    persist(rt, &index).unwrap();
+    let before = fs::read(path(rt)).unwrap();
+    let observe = || summary(rt).collaborations["writer-model"][0].clone();
+    let no_prices = observe();
+    assert_eq!((no_prices.adopted, no_prices.revise), (4, 1));
+    let sample = no_prices.efficiency.unwrap();
+    assert_eq!(
+        sample,
+        PartnerEfficiency {
+            samples: 4,
+            median_ms: 700,
+            median_requests: 3,
+            median_tokens: Some(2750),
+            median_cost_microusd: None
+        }
+    );
+    let prices = |at, ratio| {
+        store_fixture_prices(
+            &rt.outer_home,
+            at,
+            json!({
+                "success":true,"group_ratio":{"base":ratio,"lower":0.5,"other":4.0},
+                "data":[{"model_name":"writer-model","quota_type":0,"enable_groups":["base","lower"],
+                        "model_ratio":1.0,"completion_ratio":2.0,"cache_ratio":0.25}]
+            }),
+        )
+    };
+    prices(Utc::now() - chrono::TimeDelta::hours(25), 1.);
+    assert_eq!(observe().efficiency, Some(sample));
+    prices(Utc::now() - chrono::TimeDelta::minutes(5), 1.);
+    // (600 cold + 100 cache equivalent + 200 output equivalent) * 2 micro-USD.
+    assert_eq!(
+        observe().efficiency.unwrap().median_cost_microusd,
+        Some(4500)
+    );
+    prices(Utc::now(), 2.);
+    assert_eq!(
+        observe().efficiency.unwrap().median_cost_microusd,
+        Some(9000)
+    );
+    let history = serde_json::to_value(history(rt).unwrap()).unwrap();
+    assert!(history[0].get("efficiency").is_none());
+    assert_eq!(history[1]["efficiency"]["median_cost_microusd"], 14400);
+    assert!(history[1].get("effort").is_none());
+    assert_eq!(fs::read(path(rt)).unwrap(), before);
+    let effort = index.records[3].effort.as_mut().unwrap();
+    effort.kei.pop();
+    effort.tokens = None;
+    persist(rt, &index).unwrap();
+    let partial = observe().efficiency.unwrap();
+    assert_eq!(partial.median_ms, 700);
+    assert_eq!(partial.median_cost_microusd, None);
+    assert_eq!(partial.median_tokens, None);
+    forget(rt, "vote-3").unwrap();
+    assert_eq!(
+        observe().efficiency,
+        Some(PartnerEfficiency {
+            samples: 3,
+            median_ms: 500,
+            median_requests: 2,
+            median_tokens: Some(2200),
+            median_cost_microusd: Some(7200)
+        })
+    );
+    assert_eq!(observe().revise, 1);
+}

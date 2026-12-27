@@ -11,7 +11,7 @@ mod usage;
 
 pub use gateway::official;
 pub use pricing::upper_usd;
-pub(crate) use pricing::BudgetRate;
+pub(crate) use pricing::{BudgetRate, ReceiptCounts, ReceiptPrices};
 pub use reference::{reference_prices, refresh_reference_prices};
 
 use super::{admin_workers, memory, preview, queue, Impact, Team};

@@ -31,6 +31,7 @@ const open = () => fireEvent.click(button("派工参考"));
 const panel = (token = "project", config = saved) => <KeiRouting token={token} saved={config} busy={false} />;
 const source = { category: "research" as const, model: "source" };
 const pairing = { category: "writing" as const, inputs: [source, source], adopted: 4, revise: 1 };
+const performance = { samples: 3, median_ms: 75300, median_requests: 5, median_tokens: 23045, median_cost_microusd: 4301 };
 
 it("compares saved profiles on demand without changing the draft or automatically asking KEI for prices", async () => {
   vi.mocked(rpc).mockImplementation(async (_token, method) => {
@@ -138,9 +139,48 @@ it("compares each downstream model once, locally filtering by both category and 
   expect(rpc).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])("compares whole turns and retains an official price in either alias order (%s)", async first => {
+  const alias = { ...saved.profiles[0], id: "alias" };
+  const other = { ...saved.profiles[0], id: "other", model: "m2" };
+  const third = { ...saved.profiles[0], id: "older", model: "m3" };
+  const aliasRow = { ...pairing, efficiency: { ...performance, median_cost_microusd: null } };
+  const data = (amount: number) => ({ learning_enabled: true, profiles: {
+    p: { ...report.profiles.p, collaborations: [{ ...pairing, efficiency: { ...performance, median_cost_microusd: amount } }] },
+    alias: { model: "m1", history: {}, collaborations: [aliasRow] },
+    other: { model: "m2", history: {}, collaborations: [
+      { ...pairing, efficiency: { samples: 2, median_ms: 48, median_requests: 1 } },
+    ] },
+    older: { model: "m3", history: {}, collaborations: [pairing] },
+  } });
+  vi.mocked(rpc).mockResolvedValueOnce(data(4301)).mockResolvedValueOnce(data(0));
+  render(panel("project", { ...saved, profiles: first
+    ? [saved.profiles[0], alias, other, third] : [alias, saved.profiles[0], other, third] }));
+  open();
+  fireEvent.click(await screen.findByText(/对比搭档/));
+  const table = within(screen.getByRole("table", { name: "写作交付的搭档记录" }));
+  expect(table.getAllByRole("rowheader")).toHaveLength(3);
+  expect(table.getByText("下游整轮中位数 · 3/5 份交付有记录")).toBeTruthy();
+  expect(table.getByText("耗时 1 分 15.3 秒")).toBeTruthy();
+  expect(table.getByText("5 次请求")).toBeTruthy();
+  expect(table.getByText("23,045 Token")).toBeTruthy();
+  expect(table.getByText("整轮估价 $0.004301")).toBeTruthy();
+  expect(screen.getByText("参考价 $0.0243")).toBeTruthy();
+  expect(table.getByText(/2\/5 份交付有记录.*样本未满 3 份/)).toBeTruthy();
+  expect(table.getByText("耗时 48 毫秒")).toBeTruthy();
+  expect(table.getByText("Token 记录不全")).toBeTruthy();
+  expect(table.getByText("整轮估价暂缺")).toBeTruthy();
+  expect(table.getByText("暂无可核对的整轮记录")).toBeTruthy();
+  expect(screen.getByText(/整轮记录.*120%.*整轮估价/)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(button("刷新 KEI 公开价"));
+  await table.findByText("整轮估价 $0.00");
+  expect(table.queryByText("整轮估价 $0.004301")).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.map(([, method]) => method)).toEqual(["kei/routing", "kei/routing/prices"]);
+});
+
 it("retires a pending lookup and stale counts when a rating is withdrawn even if refreshing fails", async () => {
   const snapshot = { ...report, workspace: "/notes", profiles: { p: {
-    ...report.profiles.p, quality: { writing: { adopted: 5, revise: 0 } }, collaborations: [pairing],
+    ...report.profiles.p, quality: { writing: { adopted: 5, revise: 0 } }, collaborations: [{ ...pairing, efficiency: performance }],
   } } };
   let finish!: (value: unknown) => void;
   vi.mocked(rpc).mockResolvedValueOnce(snapshot)
@@ -157,7 +197,7 @@ it("retires a pending lookup and stale counts when a rating is withdrawn even if
   await screen.findByRole("alert");
   await act(async () => finish(snapshot));
   expect(screen.queryByText(/同类交付评价/)).toBeNull();
-  expect(screen.queryByText(/对比搭档|调研 source/)).toBeNull();
+  expect(screen.queryByText(/对比搭档|调研 source|整轮估价|23,045 Token/)).toBeNull();
   expect(screen.getByText("同类任务完成 4/5 轮")).toBeTruthy();
   expect(vi.mocked(rpc).mock.calls.map(([, method]) => method)).toEqual(Array(3).fill("kei/routing"));
 });
@@ -220,13 +260,56 @@ function choiceWith(key_fit: ModelChoice["key_fit"], mode: ModelChoice["mode"] =
 
 const idle = { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 };
 
-function withPartners(collaboration: ModelChoice["collaboration"], mode: ModelChoice["mode"] = "auto") {
+function withPartners(collaboration: ModelChoice["collaboration"], mode: ModelChoice["mode"] = "auto",
+  reason: ModelChoice["reason"] = "collaboration") {
   const agent: TeamAgent = {
     id: "author", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed",
-    model_choice: { profile_id: "p", model: "writer", category: "writing", reason: "collaboration", collaboration, mode },
+    model_choice: { profile_id: "p", model: "writer", category: "writing", reason, collaboration, mode },
   };
   return <AgentModelChoice agent={agent} />;
 }
+
+it("uses the frozen downstream turn evidence for time and cost, distinct from single request comparisons", () => {
+  const group = { ...pairing, efficiency: performance };
+  const view = render(withPartners(group, "auto", "partner_cost"));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/整轮估价较低/)).toBeTruthy();
+  expect(screen.getByText("整轮估价 $0.004301")).toBeTruthy();
+  expect(screen.getByText(/工具执行时间.*派工时的 KEI 公开价/)).toBeTruthy();
+  view.rerender(withPartners(group, "auto", "partner_time"));
+  expect(screen.getByText(/整轮耗时较短/)).toBeTruthy();
+  expect(screen.queryByText(/单次调用耗时/)).toBeNull();
+  for (const mode of ["fixed", "admin"] as const) {
+    view.rerender(withPartners(group, mode, "partner_time"));
+    expect(screen.getByText("耗时 1 分 15.3 秒")).toBeTruthy();
+    expect(screen.queryByText(/整轮耗时较短/)).toBeNull();
+  }
+  view.rerender(withPartners({ ...group, efficiency: { ...performance, samples: 2 } }, "auto", "partner_time"));
+  expect(screen.getByText(/样本未满 3 份/)).toBeTruthy();
+  expect(screen.queryByText(/整轮耗时较短/)).toBeNull();
+  view.rerender(withPartners({ ...group, efficiency: { ...performance, median_cost_microusd: 0, median_tokens: 0 } },
+    "auto", "partner_cost"));
+  expect(screen.getByText("整轮估价 $0.00")).toBeTruthy();
+  expect(screen.getByText("0 Token")).toBeTruthy();
+  expect(screen.getByText(/整轮估价较低/)).toBeTruthy();
+  view.rerender(withPartners({ ...group, efficiency: { ...performance, median_cost_microusd: -1, median_tokens: 1.5 } },
+    "auto", "partner_cost"));
+  expect(screen.queryByText(/整轮估价较低/)).toBeNull();
+  expect(screen.getByText("整轮估价暂缺")).toBeTruthy();
+  expect(screen.getByText("Token 记录不全")).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it.each([null, undefined, {}, { samples: 0 }, { samples: 6 }, { samples: 2.5 }, { median_ms: -1 },
+  { median_requests: Number.MAX_SAFE_INTEGER + 1 }, { median_requests: 0 }, { median_ms: "2" },
+])("ignores missing or inconsistent partner metrics but preserves the votes %j", patch => {
+  const efficiency = patch && Object.keys(patch).length ? { ...performance, ...patch } : patch;
+  const group = { ...pairing, efficiency } as ModelChoice["collaboration"];
+  render(withPartners(group, "auto", "partner_time"));
+  fireEvent.click(button("选模依据"));
+  expect(screen.queryByText(/整轮|23,045 Token/)).toBeNull();
+  expect(screen.getByText(/采纳 4 份 · 需返工 1 份/)).toBeTruthy();
+});
 
 it("distinguishes planned inputs from attribution and explains only automatic choices with enough votes", () => {
   const view = render(withPartners(pairing));

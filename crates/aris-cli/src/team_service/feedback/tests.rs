@@ -63,7 +63,14 @@ fn the_feedback_endpoints_reject_mixed_projects_unpinned_edits_and_injected_scor
         let error = rpc(&rt, false, &update).unwrap_err();
         assert!(error.to_string().contains("重新打开交付评价"), "{error}");
     }
-    for field in ["model", "weight", "quality", "category"] {
+    for field in [
+        "model",
+        "weight",
+        "quality",
+        "category",
+        "efficiency",
+        "effort",
+    ] {
         let mut update = base.clone();
         update[field] = json!("untrusted");
         assert!(rpc(&rt, false, &update)

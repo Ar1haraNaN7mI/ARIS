@@ -329,6 +329,9 @@ fn actor_line(actor: &Actor) -> String {
                 row.adopted,
                 row.revise
             ));
+            if let Some(stats) = row.efficiency {
+                parts.push(crate::team_output::efficiency_label(stats));
+            }
         }
     }
     if let Some(e) = &actor.evidence {

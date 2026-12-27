@@ -140,6 +140,172 @@ fn ratings(a: (usize, usize), b: (usize, usize)) -> BTreeMap<(String, String), Q
         .collect()
 }
 
+pub(super) fn timed(
+    inputs: Vec<Partner>,
+    times: [u64; 2],
+    costs: [Option<u64>; 2],
+) -> Vec<CatalogProfile> {
+    let mut ps = candidates();
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.official = true;
+        p.signals.reference_usd = Some(0.01);
+        p.signals.collaborations.push(Collaboration {
+            category: "writing".into(),
+            inputs: inputs.clone(),
+            adopted: 4,
+            revise: 0,
+            efficiency: Some(model_evidence::PartnerEfficiency {
+                samples: 3,
+                median_ms: times[i],
+                median_requests: 2,
+                median_tokens: None,
+                median_cost_microusd: costs[i],
+            }),
+        });
+    }
+    ps
+}
+
+fn paired(ps: &[CatalogProfile], id: &str) -> ModelChoice {
+    select(
+        &assign(id),
+        ps,
+        None,
+        None,
+        &Default::default(),
+        &Default::default(),
+        &ps[0].signals.collaborations[0].inputs,
+    )
+    .unwrap()
+}
+
+fn research() -> Vec<Partner> {
+    vec![Partner {
+        model: "private-source".into(),
+        category: "research".into(),
+    }]
+}
+
+#[test]
+fn comparable_handoffs_use_elapsed_turns_then_whole_cost_without_reusing_per_call_signals() {
+    let mut ps = timed(research(), [121, 100], [Some(1), Some(2)]);
+    measure(&mut ps[0], 5, 5, 4, 10);
+    measure(&mut ps[1], 5, 5, 4, 900);
+    let decision = paired(&ps, AUTO);
+    assert_eq!(decision.profile_id, "b");
+    assert_eq!(decision.reason, Some(Reason::PartnerTime));
+    // Comparing unconditioned roles and manually bound roles stays unchanged.
+    assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Time)));
+    assert_eq!(paired(&ps, "a").profile_id, "a");
+    assert!(paired(&ps, "a").reason.is_none());
+    let wire = serde_json::to_string(&ps).unwrap();
+    assert!(!wire.contains("median_cost_microusd") && !wire.contains("private-source"));
+    // Exactly 120% still qualifies for a cost comparison. The more expensive
+    // single request may be cheaper for an entire delivery.
+    let effort = ps[0].signals.collaborations[0].efficiency.as_mut().unwrap();
+    effort.median_ms = 120;
+    effort.median_cost_microusd = Some(3);
+    ps[0].signals.reference_usd = Some(0.001);
+    let decision = paired(&ps, AUTO);
+    assert_eq!(decision.profile_id, "b");
+    assert_eq!(decision.reason, Some(Reason::PartnerCost));
+    assert_eq!(
+        decision
+            .collaboration
+            .unwrap()
+            .efficiency
+            .unwrap()
+            .median_cost_microusd,
+        Some(2)
+    );
+    // Lower single-request latency and price must not break a measured tie.
+    ps[0].signals.preferred = false;
+    ps[1].signals.preferred = true;
+    ps[0].signals.collaborations[0]
+        .efficiency
+        .as_mut()
+        .unwrap()
+        .median_cost_microusd = Some(2);
+    let decision = paired(&ps, AUTO);
+    assert_eq!(decision.profile_id, "b");
+    assert_eq!(decision.reason, Some(Reason::Default));
+}
+
+#[test]
+fn incomplete_costs_keep_whole_duration_and_revert_only_to_the_reference_price() {
+    let mut ps = timed(research(), [110, 100], [Some(1), Some(2)]);
+    measure(&mut ps[0], 5, 5, 4, 10);
+    measure(&mut ps[1], 5, 5, 4, 900);
+    ps[1].signals.reference_usd = Some(0.001);
+    let original = ps[0].signals.clone();
+    ps[0].signals.collaborations[0]
+        .efficiency
+        .as_mut()
+        .unwrap()
+        .median_cost_microusd = None;
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Price));
+    for (official, price) in [(false, None), (true, None), (true, Some(f64::NAN))] {
+        ps[0].signals = original.clone();
+        ps[0].signals.official = official;
+        ps[0].signals.reference_usd = price;
+        let decision = paired(&ps, AUTO);
+        assert_eq!(decision.profile_id, "a");
+        assert_eq!(decision.reason, Some(Reason::Default));
+        assert_eq!(
+            decision
+                .collaboration
+                .unwrap()
+                .efficiency
+                .unwrap()
+                .median_cost_microusd,
+            None
+        );
+    }
+    // Missing estimates on roles filtered by whole duration are irrelevant.
+    let mut ps = timed(research(), [110, 100], [Some(2), Some(1)]);
+    let mut slow = ps[0].clone();
+    slow.id = "slow".into();
+    slow.model = "model-slow".into();
+    slow.signals.official = false;
+    slow.signals.reference_usd = None;
+    slow.signals.collaborations[0]
+        .efficiency
+        .as_mut()
+        .unwrap()
+        .median_ms = 121;
+    ps.push(slow);
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::PartnerCost));
+}
+
+#[test]
+fn partial_or_impossible_samples_restore_the_per_request_strategy() {
+    let mut ps = timed(research(), [121, 100], [Some(2), Some(1)]);
+    measure(&mut ps[0], 5, 5, 4, 10);
+    measure(&mut ps[1], 5, 5, 4, 900);
+    for (count, ms, requests) in [(2, 100, 1), (5, 100, 1), (3, 0, 1), (3, 100, 0)] {
+        let effort = ps[1].signals.collaborations[0].efficiency.as_mut().unwrap();
+        effort.samples = count;
+        effort.median_ms = ms;
+        effort.median_requests = requests;
+        assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Time));
+    }
+    ps[1].signals.collaborations[0].efficiency = None;
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Time));
+    ps[1].signals.collaborations.clear();
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Time));
+}
+
+#[test]
+fn quality_and_route_availability_still_precede_whole_turn_efficiency() {
+    let mut ps = timed(research(), [300, 100], [Some(3), Some(1)]);
+    replace_quality(&mut ps, &ratings((5, 0), (4, 8)));
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Quality));
+    ps[1].signals.collaborations[0].revise = 8;
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Collaboration));
+    ps[1].signals.availability = Some(KeiHealthState::Cooldown);
+    assert_eq!(paired(&ps, AUTO).reason, Some(Reason::Health));
+}
+
 #[test]
 fn only_the_matching_direct_inputs_can_override_global_adoption_rates() {
     let mut profiles = candidates();
@@ -155,6 +321,7 @@ fn only_the_matching_direct_inputs_can_override_global_adoption_rates() {
             inputs: inputs.to_vec(),
             adopted: [0, 4][idx],
             revise: [4, 0][idx],
+            efficiency: None,
         }];
     }
     let evaluate = |profiles: &[CatalogProfile], via: &[Partner], id: &str| {

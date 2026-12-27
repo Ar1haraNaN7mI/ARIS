@@ -12,6 +12,7 @@ mod category;
 pub use category::category;
 mod delivery;
 pub mod feedback;
+use crate::synthesis::impact::estimate::ReceiptCounts;
 pub use feedback::{quality, Quality};
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,32 @@ pub struct Collaboration {
     pub inputs: Vec<Partner>,
     pub adopted: usize,
     pub revise: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<PartnerEfficiency>,
+}
+
+/// Completion of one downstream turn, not the duration or spend of the
+/// whole graph. The cost is an upper public quote, never an account charge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PartnerEfficiency {
+    pub samples: usize,
+    pub median_ms: u64,
+    pub median_requests: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_cost_microusd: Option<u64>,
+}
+
+/// Project-local, stripped of identifiers. Re-price the receipt mix with
+/// one current catalog for all candidates, even after a provider change.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct DeliveryEffort {
+    pub elapsed_ms: u64,
+    pub requests: u64,
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kei: Vec<ReceiptCounts>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,6 +424,13 @@ struct Samples {
 // mostly incomplete history. Round half units up for budget planning.
 fn typical(values: &mut [u64], completed: usize) -> Option<u64> {
     if values.len() < 3 || values.len() <= completed / 2 {
+        return None;
+    }
+    median(values)
+}
+
+fn median(values: &mut [u64]) -> Option<u64> {
+    if values.is_empty() {
         return None;
     }
     values.sort_unstable();
