@@ -1550,6 +1550,19 @@ impl TeamStore {
         assignments: Vec<AdminAssignment>,
         prior: Option<(&continuation::Continuation, &str)>,
     ) -> Result<Team> {
+        // A direct answer may have spent the last request. Check only
+        // decisions that would create or wake workers, outside the team lock.
+        if !assignments.is_empty() {
+            let project = runtime.project_budget()?;
+            project.ensure_available()?;
+            ensure!(
+                project
+                    .effective(None)
+                    .and_then(|b| b.remaining_requests())
+                    .is_none_or(|left| assignments.len() as u64 <= left),
+                "项目剩余请求数不足以启动全部指派角色，请调整项目预算"
+            );
+        }
         self.mutate(id, |team| {
             ensure!(
                 team.status == "planning",
@@ -1831,6 +1844,7 @@ impl TeamStore {
     }
     pub fn start_all(self: &Arc<Self>, runtime: Arc<Runtime>, id: &str) -> Result<Team> {
         self.get(id)?;
+        runtime.project_budget()?.ensure_available()?;
         let lease = self.run_lock(id)?;
         self.mutate(id, |team| {
             budget::before_run(team)?;
@@ -1980,6 +1994,7 @@ impl TeamStore {
         };
         ensure!(!team.archived, "请先恢复已归档的会话");
         budget::before_run(&team)?;
+        runtime.project_budget()?.ensure_available()?;
         let file_leases = self.artifact_leases(&team)?;
         if let Some((expected, ticket)) = revision {
             Self::stage_refresh(&runtime, &mut team, expected, ticket)?;
@@ -2152,7 +2167,8 @@ impl TeamStore {
     ) -> Result<Team> {
         let started = Instant::now();
         let initial = self.read(id)?;
-        let mut forecast = dispatch::Forecast::load(&runtime, &initial).await;
+        let mut forecast = dispatch::Forecast::default();
+        let mut forecast_mode = None;
         let mut admin_window = initial
             .execution_budget
             .as_ref()
@@ -2172,7 +2188,7 @@ impl TeamStore {
                 .is_some_and(|run| run.followup.is_some()),
         );
         loop {
-            let team = self.mutate(id, |t| {
+            let mut team = self.mutate(id, |t| {
                 if t.status != "cancelling" {
                     if running.is_empty() {
                         causes.supersede(&apply_queued_messages(t));
@@ -2206,6 +2222,21 @@ impl TeamStore {
             }
             // User follow-ups can change several roles' assignments. Drain
             // existing work before applying them, as for ordinary reruns.
+            // Use a detached balance per wave. Only the physical request
+            // gates update either ledger. Never cancel a running worker or
+            // reject a completed delivery because a later read failed.
+            let project = runtime.project_budget();
+            if let Ok(view) = &project {
+                team.usage_budget = view.effective(team.usage_budget.as_ref());
+            }
+            let mode = team
+                .usage_budget
+                .as_ref()
+                .map(|b| b.limits.max_usd.is_some());
+            if mode != forecast_mode {
+                forecast = dispatch::Forecast::load(&runtime, &team).await;
+                forecast_mode = mode;
+            }
             forecast.refresh_access(&runtime);
             let mut wave = if team.messages.iter().any(|message| message.queued) {
                 dispatch::Wave::default()
@@ -2216,13 +2247,14 @@ impl TeamStore {
             // A final response may have consumed the last slot. Let running
             // workers finish and accept a fully delivered team in that case.
             if !ready.is_empty() {
-                if let Some(limit) = &team.usage_budget {
-                    if limit.blocked.is_some() {
-                        if running.is_empty() {
-                            budget::before_request(&team)?;
-                        }
-                        ready.clear();
+                let admission = project
+                    .and_then(|view| view.ensure_available())
+                    .and_then(|_| budget::before_request(&team));
+                if let Err(error) = admission {
+                    if running.is_empty() {
+                        return Err(error);
                     }
+                    ready.clear();
                 }
             }
             if ready.is_empty() && running.is_empty() {

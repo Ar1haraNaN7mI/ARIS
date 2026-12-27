@@ -15,6 +15,7 @@ use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod budget;
 mod combine;
 mod inbox;
 mod proposals;
@@ -49,6 +50,8 @@ pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ProjectCmd {
+    /// 查看或调整本项目所有会话和智能体共用的模型预算
+    Budget(budget::Options),
     /// List chats and team conversations together, pinned first
     History {
         #[arg(long)]
@@ -79,6 +82,15 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
     let config = load_app_config(workspace, cli.config.as_ref())?;
     let home = config.resolve_outer_home()?;
     match action {
+        ProjectCmd::Budget(options) => {
+            let path = workspace.to_owned();
+            let budget = tokio::task::spawn_blocking(move || {
+                let runtime = aris_core::Runtime::open_for_inspection(config, path)?;
+                options.apply(&runtime)
+            })
+            .await??;
+            options.write(&budget, std::io::stdout().lock())?;
+        }
         ProjectCmd::History { all, json } => {
             let store = aris_core::SessionStore::with_dir(home.join("sessions"));
             let rows = projects::history_with_archived(

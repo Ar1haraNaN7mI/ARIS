@@ -198,6 +198,13 @@ pub(super) fn parse(data: &[u8]) -> Option<Catalog> {
 pub(crate) struct BudgetRate(Rate);
 
 impl BudgetRate {
+    /// Use the exact same 10k input + 2k output comparison as the planner.
+    /// Fixed per-call prices are known before dispatch and need no token estimate.
+    pub(crate) fn reservation(&self) -> Option<(f64, bool)> {
+        let high = self.0.quote(&super::reference::sample()).2?;
+        Some((high, matches!(self.0.unit, Unit::Request(_))))
+    }
+
     pub(crate) fn get(home: &std::path::Path, model: &str) -> Option<Self> {
         let (_, mut catalog) = super::reference::cached_catalog(home)?;
         catalog.rates.remove(&model_id(model)).map(Self)

@@ -57,6 +57,11 @@ pub trait AttemptGate: Send + Sync {
 /// `finish` may run from Drop if the caller abandons a request in flight.
 pub trait AttemptPermit: Send + Sync {
     fn finish(&mut self, receipt: &AttemptReceipt);
+    /// A rejected Responses protocol negotiation still used an HTTP slot.
+    /// Only the transport can identify this case before a Chat retry.
+    fn protocol_rejected(&mut self, receipt: &AttemptReceipt) {
+        self.finish(receipt);
+    }
     /// Release the reservation if the HTTP client rejected the local request
     /// before dispatch. No receipt is emitted in this case.
     fn not_dispatched(&mut self);
@@ -130,7 +135,11 @@ impl<'a> Attempt<'a> {
     }
 
     pub fn finish(mut self, status: AttemptStatus) {
-        self.emit(status, None);
+        self.emit(status, None, false);
+    }
+
+    pub fn protocol_rejected(mut self) {
+        self.emit(AttemptStatus::Failed, None, true);
     }
 
     pub fn complete(mut self, result: &Result<AssembledResponse, LlmError>) {
@@ -165,10 +174,15 @@ impl<'a> Attempt<'a> {
             Ok(response) => Some(&response.usage),
             Err(error) => error.usage(),
         };
-        self.emit(status, returned);
+        self.emit(status, returned, false);
     }
 
-    fn emit(&mut self, status: AttemptStatus, returned: Option<&ModelUsage>) {
+    fn emit(
+        &mut self,
+        status: AttemptStatus,
+        returned: Option<&ModelUsage>,
+        protocol_rejected: bool,
+    ) {
         let report = self.report.take();
         let permit = self.permit.take();
         if report.is_none() && permit.is_none() {
@@ -229,7 +243,11 @@ impl<'a> Attempt<'a> {
             kei_gateway: self.kei_gateway,
         };
         if let Some(mut permit) = permit {
-            permit.finish(&receipt);
+            if protocol_rejected {
+                permit.protocol_rejected(&receipt);
+            } else {
+                permit.finish(&receipt);
+            }
         }
         if let Some(report) = report {
             report(receipt);
@@ -241,7 +259,7 @@ impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         // select!, shutdown or an enclosing timeout may drop this future
         // before the transport itself observes cancellation.
-        self.emit(AttemptStatus::Cancelled, None);
+        self.emit(AttemptStatus::Cancelled, None, false);
     }
 }
 

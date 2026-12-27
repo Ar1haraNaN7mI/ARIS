@@ -6,6 +6,7 @@ use std::sync::Arc;
 struct Log {
     requests: Vec<(String, bool)>,
     receipts: Vec<AttemptReceipt>,
+    rejected_protocols: Vec<u32>,
     released: usize,
 }
 
@@ -27,6 +28,10 @@ impl AttemptGate for Gate {
 }
 
 impl AttemptPermit for Gate {
+    fn protocol_rejected(&mut self, receipt: &AttemptReceipt) {
+        self.log.lock().rejected_protocols.push(receipt.attempt);
+        self.finish(receipt);
+    }
     fn finish(&mut self, receipt: &AttemptReceipt) {
         self.log.lock().receipts.push(receipt.clone());
     }
@@ -86,6 +91,7 @@ async fn protocol_retries_and_fallbacks_acquire_separately_but_cooling_routes_do
         .map(|model| (model.to_owned(), false))
     );
     assert_eq!(log.receipts, rows);
+    assert_eq!(log.rejected_protocols, [1, 3]);
     assert_eq!(log.released, 0);
 }
 

@@ -19,10 +19,13 @@ pub(super) async fn load(
     let rt = runtime.clone();
     let id = team.id.clone();
     tokio::task::spawn_blocking(move || {
-        let team = rt.teams.get(&id)?;
+        let mut team = rt.teams.get(&id)?;
         ensure!(team.status == "planning", "Admin request cancelled");
         let prior = inspect(&rt, &team)?;
         let prices = if planning {
+            // This detached copy is used only to decide whether to include
+            // reference prices for completed work in the planning prompt.
+            team.usage_budget = rt.project_budget()?.effective(team.usage_budget.as_ref());
             aris_core::synthesis::impact::estimate::conversation::planning_estimates(
                 &rt, &team, &prior,
             )

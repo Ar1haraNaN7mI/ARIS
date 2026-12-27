@@ -222,6 +222,7 @@ pub(super) async fn review(
     authorize: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Outcome {
     let not_dispatched = Arc::new(AtomicBool::new(false));
+    let denied = Arc::new(std::sync::OnceLock::new());
     let connect = || -> Result<_> {
         let (config, rate, cost) = prepared.quote(runtime)?;
         ensure!(
@@ -236,12 +237,18 @@ pub(super) async fn review(
         };
         let client = OpenAiCompatibleClient::new(config)
             .map_err(|_| anyhow!("无法初始化 KEI 客户端，请检查本地设置"))?
-            .with_attempt_gate(Some(Arc::new(gate)));
+            .with_attempt_gate(
+                runtime
+                    .project_attempt_gate_with_notice(Some(Arc::new(gate)), Some(denied.clone())),
+            );
         Ok((client, rate))
     };
     match connect() {
         Ok((client, rate)) => {
             let mut result = execute(runtime, &prepared, client, rate).await;
+            if let Some(reason) = denied.get() {
+                result.error = Some(reason.clone());
+            }
             result.not_dispatched = not_dispatched.load(Ordering::Acquire);
             result
         }

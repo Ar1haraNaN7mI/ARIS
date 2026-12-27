@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText } from "../api";
 import { MemoryNavigation } from "./MemoryNavigation";
+import { ProjectBudget } from "./ProjectBudget";
 import { readProjectUsage, usageDestination, type Period, type ProjectReport } from "./projectUsageApi";
 import {
   charge, coverage, duration, estimate, MetricDetail, number, percent, ProjectUsageDetails, sample, TaskLine, tokens,
@@ -142,15 +143,17 @@ function Panel({ token, workspace, days, change }: Props & { days: Period; chang
       await navigation.open(token, workspace, target, undefined, signal);
     });
   };
-  return <section className="pu-panel" aria-label="项目用量">
-    <div className="pu-tools">
-      <div className="pu-project"><h3>项目用量</h3><span title={workspace}>{workspace}</span></div>
-      <select className="sc-select" aria-label="用量时间范围" value={days} disabled={pending === "open" || navigation?.busy}
-        onChange={event => change(Number(event.currentTarget.value) as Period)}>
-        {[...periods].map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-      </select>
-      <button className="sc-button" type="button" aria-label="刷新项目用量" disabled={disabled}
-        onClick={() => void load()}><ReloadIcon aria-hidden="true" />刷新</button>
+  return <>
+    <div className="pu-line">
+      <b>请求统计</b>
+      <div className="pu-tools">
+        <select className="sc-select" aria-label="用量时间范围" value={days} disabled={pending === "open" || navigation?.busy}
+          onChange={event => change(Number(event.currentTarget.value) as Period)}>
+          {[...periods].map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select>
+        <button className="sc-button" type="button" aria-label="刷新项目用量" disabled={disabled}
+          onClick={() => void load()}><ReloadIcon aria-hidden="true" />刷新</button>
+      </div>
     </div>
     {pending && <p className="pu-caption" role="status">{pending === "local" ? "正在读取本地用量…"
       : pending === "billing" ? "正在核对 KEI 用量日志…" : "正在核对来源会话…"}</p>}
@@ -159,12 +162,18 @@ function Panel({ token, workspace, days, change }: Props & { days: Period; chang
       <Overview report={report} disabled={disabled} bill={() => void load(report)} />
       <ProjectUsageDetails report={report} disabled={disabled} openSource={navigation && openSource} />
     </>}
-  </section>;
+  </>;
 }
 
 function Project(props: Props) {
   const [days, setDays] = useState<Period>(7);
-  return <Panel key={days} {...props} days={days} change={setDays} />;
+  return <section className="pu-panel" aria-label="项目用量">
+    <div className="pu-tools pu-heading">
+      <div className="pu-project"><h3>项目用量</h3><span title={props.workspace}>{props.workspace}</span></div>
+      <ProjectBudget {...props} />
+    </div>
+    <Panel key={days} {...props} days={days} change={setDays} />
+  </section>;
 }
 
 export default function ProjectUsage(props: Props) {

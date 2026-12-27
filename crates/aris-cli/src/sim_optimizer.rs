@@ -74,6 +74,7 @@ pub(crate) async fn propose(runtime: &Runtime, params: &Value) -> Result<Value> 
     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, "sim-optimizer");
     let record = runtime.background_model_call("optimizer", &config, Some(&profile_id), None);
     let output = crate::team_planner::generate_scoped(
+        runtime,
         config,
         &messages,
         &[],

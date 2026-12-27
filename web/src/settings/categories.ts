@@ -110,7 +110,7 @@ export const categories: Category[] = [
     label: "用量",
     english: "Usage",
     icon: BarChartIcon,
-    keywords: "项目用量 统计 token 会话 工具 智能体 成本 费用 KEI 账单 缓存 请求 重试",
+    keywords: "项目用量 项目预算 上限 额度 周期 统计 token 会话 工具 智能体 成本 费用 KEI 账单 缓存 请求 重试",
   },
   {
     id: "data",

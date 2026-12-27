@@ -163,15 +163,20 @@ impl TeamBudget {
         Ok(())
     }
 
+    fn close_slot(&mut self) -> Result<()> {
+        self.in_flight = self
+            .in_flight
+            .checked_sub(1)
+            .context("没有对应的预留请求")?;
+        Ok(())
+    }
+
     fn settle(
         &mut self,
         receipt: Option<&AttemptReceipt>,
         rate: Option<&BudgetRate>,
     ) -> Result<()> {
-        self.in_flight = self
-            .in_flight
-            .checked_sub(1)
-            .context("没有对应的预留请求")?;
+        self.close_slot()?;
         if let Some(receipt) = receipt {
             let usage = &receipt.usage;
             let tokens = usage
@@ -328,11 +333,11 @@ impl AttemptGate for Gate {
 }
 
 impl Permit {
-    fn record(&self, receipt: Option<&AttemptReceipt>) {
+    fn record(&self, sent: bool, settle: impl FnOnce(&mut TeamBudget) -> Result<()>) {
         let recorded = self.store.mutate(&self.team, |team| {
             let budget = current(team, &self.period)?;
-            budget.settle(receipt, self.rate.as_ref())?;
-            if receipt.is_some() && budget.in_flight == 0 {
+            settle(budget)?;
+            if sent && budget.in_flight == 0 {
                 if let Some(reason) = budget.blocked.clone() {
                     TeamStore::event(team, None, "budget_reached", &reason);
                 }
@@ -347,9 +352,16 @@ impl Permit {
 
 impl AttemptPermit for Permit {
     fn finish(&mut self, receipt: &AttemptReceipt) {
-        self.record(Some(receipt));
+        self.record(true, |b| b.settle(Some(receipt), self.rate.as_ref()));
+    }
+    fn protocol_rejected(&mut self, _: &AttemptReceipt) {
+        self.record(true, |b| {
+            b.close_slot()?;
+            b.updated();
+            Ok(())
+        });
     }
     fn not_dispatched(&mut self) {
-        self.record(None);
+        self.record(false, |b| b.settle(None, self.rate.as_ref()));
     }
 }

@@ -163,8 +163,10 @@ async fn probe(runtime: &Runtime) -> RpcResult {
     config.max_tokens = 16;
     config.extra_body = None;
     let record = runtime.model_call("connection-test", Some(&config.model), None, None);
-    let client =
-        DeepSeekClient::new(config).map_err(|_| RpcFailure::internal("无法创建模型连接"))?;
+    let denied = Arc::new(OnceLock::new());
+    let client = DeepSeekClient::new(config)
+        .map_err(|_| RpcFailure::internal("无法创建模型连接"))?
+        .with_attempt_gate(runtime.project_attempt_gate_with_notice(None, Some(denied.clone())));
     client.set_send_local_api_key(runtime.llm.sends_local_api_key());
     let (tx, mut rx) = tokio::sync::mpsc::channel::<LlmEvent>(32);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -184,6 +186,9 @@ async fn probe(runtime: &Runtime) -> RpcResult {
     )
     .await;
     drain.abort();
+    if let Some(reason) = denied.get() {
+        return Err(RpcFailure::invalid_params(reason.clone()));
+    }
     match result {
         Ok(Ok(response)) if !response.text.trim().is_empty() => Ok(
             json!({"ok":true,"latency_ms":started.elapsed().as_millis(),"message":"已收到当前模型的真实回复；未发送聊天记录。"}),

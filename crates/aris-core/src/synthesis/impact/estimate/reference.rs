@@ -68,7 +68,7 @@ pub fn reference_prices(home: &Path, models: &[String]) -> BTreeMap<String, f64>
         .collect()
 }
 
-fn sample() -> Usage {
+pub(super) fn sample() -> Usage {
     Usage {
         calls: 1,
         attempts: 1,

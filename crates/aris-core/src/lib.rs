@@ -29,6 +29,7 @@ pub mod model_profile;
 pub mod model_usage;
 pub mod permissions;
 pub mod policy;
+pub mod project_budget;
 mod project_checks;
 pub mod project_memory;
 pub mod project_results;

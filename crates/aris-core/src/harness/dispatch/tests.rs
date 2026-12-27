@@ -163,6 +163,90 @@ fn respond(req: Request, input: u64) {
 }
 
 #[tokio::test]
+async fn independent_teams_share_the_last_project_slot_and_resume_only_pending_lanes() {
+    use crate::project_budget::Cycle;
+    let (fixture, mut rx, server) = fixture_with_learning(false).await;
+    let rt = &fixture.runtime;
+    let limit = |n| Limits {
+        max_requests: Some(n),
+        ..Default::default()
+    };
+    let configured = rt
+        .set_project_budget(None, Some(limit(2)), Cycle::Manual)
+        .unwrap();
+    let make = |ids: &[&str]| {
+        rt.teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: "Shared capacity".into(),
+                    goal: "Collect independent observations.".into(),
+                    agents: ids.iter().map(|id| worker(id, &[])).collect(),
+                    files: vec![],
+                },
+            )
+            .unwrap()
+    };
+    let first = make(&["east"]);
+    let second = make(&["west", "south"]);
+    rt.teams.start_all(rt.clone(), &first.id).unwrap();
+    let east = request(&mut rx).await;
+    rt.teams.start_all(rt.clone(), &second.id).unwrap();
+    let remaining = request(&mut rx).await;
+    let selected = worker_packet(&remaining)["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let live = rt.teams.get(&second.id).unwrap();
+    let record = live
+        .events
+        .iter()
+        .find(|e| e.kind == "dispatch_wave")
+        .unwrap();
+    let wave: Value = serde_json::from_str(&record.message).unwrap();
+    assert_eq!(wave["remaining_requests"], 1);
+    assert_eq!(wave["starting"], json!([selected]));
+    assert_eq!(wave["queued"][0]["reason"], "requests");
+    assert!(live.usage_budget.is_none());
+    respond(remaining, 15);
+    let paused = settled(rt, &second.id).await;
+    assert_ne!(paused.status, "completed");
+    assert_eq!(
+        paused
+            .agents
+            .iter()
+            .filter(|w| w.status == "completed")
+            .count(),
+        1
+    );
+    let waiting = paused.agents.iter().find(|w| w.id != selected).unwrap();
+    assert_eq!(waiting.status, "pending");
+    assert!(waiting.task_id.is_none());
+    assert!(rt.teams.start_all(rt.clone(), &second.id).is_err());
+    assert!(rx.is_empty());
+    respond(east, 10);
+    assert_eq!(settled(rt, &first.id).await.status, "completed");
+    let raised = rt
+        .set_project_budget(
+            configured.revision.as_deref(),
+            Some(limit(3)),
+            Cycle::Manual,
+        )
+        .unwrap();
+    assert_eq!(raised.requests, 2);
+    rt.teams.start_all(rt.clone(), &second.id).unwrap();
+    let last = request(&mut rx).await;
+    assert_eq!(worker_packet(&last)["agent_id"], waiting.id);
+    respond(last, 15);
+    let done = settled(rt, &second.id).await;
+    assert_eq!(done.status, "completed", "{:?}", done.events);
+    assert!(done.usage_budget.is_none() && rx.is_empty());
+    let spent = rt.project_budget().unwrap();
+    assert_eq!((spent.requests, spent.in_flight, spent.tokens), (3, 0, 55));
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_receipts_change_live_concurrency_and_clearing_them_removes_the_estimate() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;
     let rt = &fixture.runtime;

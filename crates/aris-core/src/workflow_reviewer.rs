@@ -925,7 +925,9 @@ async fn model_assessment(
         route.profile_id.as_deref(),
         Some(session),
     );
-    let client = aris_llm::OpenAiCompatibleClient::new(route.config)?;
+    let denied = std::sync::Arc::new(std::sync::OnceLock::new());
+    let client = aris_llm::OpenAiCompatibleClient::new(route.config)?
+        .with_attempt_gate(runtime.project_attempt_gate_with_notice(None, Some(denied.clone())));
     let skill = scientific_review(facts).then(|| {
         let context = crate::AgentEventContext {
             session_id: (!session.is_empty()).then(|| session.into()),
@@ -976,7 +978,12 @@ async fn model_assessment(
     })
     .await
     .context("review timed out")?
-    .context("review model request failed")?;
+    .with_context(|| {
+        denied
+            .get()
+            .cloned()
+            .unwrap_or_else(|| "review model request failed".into())
+    })?;
     ensure!(
         response.tool_calls.is_empty() && response.finish_reason != aris_llm::FinishReason::Length,
         "review response incomplete"

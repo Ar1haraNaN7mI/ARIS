@@ -63,7 +63,7 @@ pub(crate) async fn budget_prices(runtime: Arc<Runtime>, refresh: bool, json: bo
     Ok(())
 }
 
-pub(super) const GUIDE: &str = "\n\nRespect the current team_budget on every decision. The remaining request count includes this planning call. Each assignment needs at least one later request. Keep room for tools, follow-ups and final delivery. Use existing evidence and the listed priced profiles. Choose only necessary owners within max_assignments. If max_assignments is zero, return mode=answer with the useful work possible from current evidence and identify outstanding actions. Never report unperformed work as complete.";
+pub(super) const GUIDE: &str = "\n\nRespect the current team_budget on every decision. It reflects the tighter remaining allowance for each metric across this task and its project. Other conversations may use project capacity concurrently. The remaining request count includes this planning call. Each assignment needs at least one later request. Keep room for tools, follow-ups and final delivery. Use existing evidence and the listed priced profiles. Choose only necessary owners within max_assignments. If max_assignments is zero, return mode=answer with the useful work possible from current evidence and identify outstanding actions. Never report unperformed work as complete.";
 
 pub(super) fn filter_priced(
     runtime: &Runtime,
@@ -90,16 +90,48 @@ pub(super) fn filter_priced(
     Ok(())
 }
 
-pub(super) fn snapshot(runtime: &Runtime, team: &Team) -> Result<Option<TeamBudget>> {
-    let Some(initial) = &team.usage_budget else {
-        return Ok(None);
-    };
-    let current = runtime
-        .teams
-        .budget(&team.id)?
-        .filter(|b| b.started_at == initial.started_at)
-        .context("任务预算已切换，请重新开始本轮")?;
-    Ok(Some(current))
+// Always identify the real team period by the lease's original stamp.
+// The effective balance is transient and must never become a team ledger.
+pub(super) fn snapshot(
+    runtime: &Runtime,
+    id: &str,
+    period: Option<&str>,
+) -> Result<Option<TeamBudget>> {
+    let current = period
+        .map(|stamp| {
+            runtime
+                .teams
+                .budget(id)?
+                .filter(|b| b.started_at == stamp)
+                .context("任务预算已切换，请重新开始本轮")
+        })
+        .transpose()?;
+    Ok(runtime.project_budget()?.effective(current.as_ref()))
+}
+
+pub(super) fn balance(budget: &TeamBudget) -> Value {
+    let remaining = budget.remaining(1);
+    serde_json::json!({
+        "remaining_requests_including_this":remaining.requests,
+        "remaining_tokens":remaining.tokens,
+        "remaining_reference_usd":remaining.usd,
+    })
+}
+
+pub(super) fn clear(team: &Team, current: &mut ChatMessage, allow_new: bool) -> Result<()> {
+    let mut body: Value = serde_json::from_str(&current.text())?;
+    if let Some(object) = body.as_object_mut() {
+        object.remove("team_budget");
+    }
+    body["worker_limit"] = Value::from(ADMIN_WORKER_LIMIT);
+    body["new_worker_slots"] = Value::from(if allow_new {
+        admin_worker_capacity(team)
+    } else {
+        0
+    });
+    body["allow_new_roles"] = Value::from(allow_new);
+    *current = ChatMessage::user(serde_json::to_string(&body)?);
+    Ok(())
 }
 
 pub(super) fn apply(
@@ -123,12 +155,8 @@ pub(super) fn apply(
         0
     };
     let mut body: Value = serde_json::from_str(&current.text())?;
-    body["team_budget"] = serde_json::json!({
-        "remaining_requests_including_this":count,
-        "remaining_tokens":budget.limits.max_tokens.map(|cap| cap.saturating_sub(budget.tokens)),
-        "remaining_reference_usd":budget.limits.max_usd.map(|cap| (cap - budget.usd_high).max(0.)),
-        "max_assignments":capacity,
-    });
+    body["team_budget"] = balance(budget);
+    body["team_budget"]["max_assignments"] = Value::from(capacity);
     if replanned {
         body["team_budget"]["correction"] = Value::from("The previous proposal exceeded the remaining requests. No work was assigned. Fit the updated budget.");
     }

@@ -56,7 +56,15 @@ impl Batch {
         let mut batch = Self {
             depth,
             load: HashMap::new(),
-            budget: budget.map(|b| b.remaining(assignments.len())),
+            // A standalone plan has no Admin assignments. Every new role
+            // still takes a share of the prospective project balance.
+            budget: budget.map(|b| {
+                b.remaining(if assignments.is_empty() {
+                    new.len()
+                } else {
+                    assignments.len()
+                })
+            }),
         };
         for (id, _, profile) in roles {
             if let Some(p) = catalog

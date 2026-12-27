@@ -431,7 +431,7 @@ impl AgentLoop {
         };
         let turn_llm = Arc::new(
             aris_llm::OpenAiCompatibleClient::new(llm_config)?
-                .with_attempt_gate(self.attempt_gate.clone()),
+                .with_attempt_gate(self.runtime.project_attempt_gate(self.attempt_gate.clone())),
         );
         turn_llm.set_send_local_api_key(self.runtime.llm.sends_local_api_key());
         let mut turn_prompt = self.runtime.prompt.read().clone();

@@ -561,7 +561,7 @@ impl DeepSeekClient {
                         (true, format!("{status}: {text}"))
                     };
                     if retry && probe {
-                        record.finish(AttemptStatus::Failed);
+                        record.protocol_rejected();
                         tracing::info!(%status, model = %endpoint.model, "KEI Responses unavailable; using Chat Completions");
                         endpoint.protocol = LlmProtocol::ChatCompletions;
                         endpoint.auto_protocol = false;

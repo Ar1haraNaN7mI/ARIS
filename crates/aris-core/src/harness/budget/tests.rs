@@ -94,6 +94,70 @@ fn token_threshold_blocks_new_calls_but_still_counts_the_other_inflight_result()
 }
 
 #[tokio::test]
+async fn protocol_negotiation_uses_a_request_slot_but_keeps_project_and_team_eligible_for_chat() {
+    let limits = Limits {
+        max_requests: Some(2),
+        max_tokens: Some(2_000),
+        max_usd: Some(0.2),
+    };
+    let (fixture, team, _lease) = planning(limits.clone()).await;
+    let rt = &fixture.runtime;
+    prices(rt, 0, 1.25);
+    rt.set_project_budget(None, Some(limits), crate::project_budget::Cycle::Month)
+        .unwrap();
+    let gate = rt
+        .project_attempt_gate(rt.team_attempt_gate(&team))
+        .unwrap();
+    let mut rejected = receipt();
+    rejected.status = aris_llm::AttemptStatus::Failed;
+    rejected.http_status = Some(404);
+    rejected.metered = false;
+    rejected.usage.input_tokens = None;
+    rejected.usage.output_tokens = None;
+    gate.acquire("text", true)
+        .unwrap()
+        .protocol_rejected(&rejected);
+    let project = rt.project_budget().unwrap();
+    assert_eq!(
+        (
+            project.requests,
+            project.in_flight,
+            project.unknown_tokens,
+            project.unpriced
+        ),
+        (1, 0, 0, 0)
+    );
+    assert!(project.blocked.is_none());
+    let mut retry = receipt();
+    retry.attempt = 2;
+    retry.route = aris_llm::AttemptRoute::ProtocolRetry;
+    gate.acquire("text", true).unwrap().finish(&retry);
+    let actual = rt.teams.budget(&team.id).unwrap().unwrap();
+    let project = rt.project_budget().unwrap();
+    assert_eq!(
+        (
+            actual.requests,
+            actual.in_flight,
+            actual.tokens,
+            actual.unpriced
+        ),
+        (2, 0, 1200, 0)
+    );
+    assert_eq!(
+        (
+            project.requests,
+            project.in_flight,
+            project.tokens,
+            project.unpriced
+        ),
+        (2, 0, 1200, 0)
+    );
+    assert_eq!(project.usd_high, actual.usd_high);
+    assert!((actual.usd_high - 0.00525).abs() < 1e-12);
+    assert!(gate.acquire("text", true).is_err());
+}
+
+#[tokio::test]
 async fn usd_gate_requires_a_live_official_price_and_freezes_it_until_settlement() {
     let (fixture, team, _lease) = planning(Limits {
         max_usd: Some(0.00525),
