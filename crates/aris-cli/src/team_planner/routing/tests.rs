@@ -376,6 +376,37 @@ fn only_the_matching_direct_inputs_can_override_global_adoption_rates() {
 }
 
 #[test]
+fn helper_reviews_stay_out_of_the_role_planner_and_can_be_withdrawn_alone() {
+    let mut ps = candidates();
+    let before = serde_json::to_value(&ps).unwrap();
+    for (idx, profile) in ps.iter_mut().enumerate() {
+        profile.signals.cowork = vec![CoworkGroup {
+            requester_model: "local-only-requester".into(),
+            category: "writing".into(),
+            adopted: [0, 9][idx],
+            revise: [9, 0][idx],
+            efficiency: Some(model_evidence::PartnerEfficiency {
+                samples: 7,
+                median_ms: 210,
+                median_requests: 3,
+                median_tokens: Some(1500),
+                median_cost_microusd: Some(52),
+            }),
+            ..Default::default()
+        }];
+    }
+    assert_eq!(recommend(&ps, "writing"), Some((0, Reason::Default)));
+    assert_eq!(serde_json::to_value(&ps).unwrap(), before);
+    clear_assistance_cost(&mut ps[1].signals.cowork);
+    let effort = ps[1].signals.cowork[0].efficiency.unwrap();
+    assert_eq!(effort.median_cost_microusd, None);
+    assert_eq!(effort.median_tokens, Some(1500));
+    assert!(withdraw_history(&mut ps));
+    assert!(ps.iter().all(|p| p.signals.cowork.is_empty()));
+    assert!(!withdraw_history(&mut ps));
+}
+
+#[test]
 fn quality_needs_two_rated_models_and_keeps_cold_or_close_contenders() {
     let mut ps = candidates();
     for a in [(0, 0), (0, 2), (9, 1), (21, 2)] {

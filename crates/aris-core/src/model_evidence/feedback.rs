@@ -3,7 +3,8 @@
 //! The planner only gets counts indexed by requested model and category.
 use super::{
     delivery::{resolve, Resolved},
-    enabled, median, Collaboration, DeliveryEffort, Partner, PartnerEfficiency,
+    enabled, median, Collaboration, CoworkGroup, CoworkOrigin, DeliveryEffort, Partner,
+    PartnerEfficiency,
 };
 use crate::{
     synthesis::impact::estimate::ReceiptPrices,
@@ -56,6 +57,8 @@ pub struct Record {
     pub category: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Partner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cowork: Option<CoworkOrigin>,
     // Persist only the counters. Expose a compact summary, repriced when
     // the user opens this history. Never persist previously quoted prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +91,8 @@ pub struct View {
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Partner>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cowork: Option<CoworkOrigin>,
     pub revision: Option<String>,
     pub token: Option<String>,
     pub rating: Option<Rating>,
@@ -137,16 +142,36 @@ fn read(rt: &Runtime) -> Result<Index> {
     }
     let mut tokens = HashSet::new();
     let mut runs = HashSet::new();
+    let mut invitations = HashSet::new();
+    let mut results = HashSet::new();
     for r in &index.records {
         ensure!(
             !r.token.is_empty()
                 && tokens.insert(&r.token)
                 && !r.run_id.is_empty()
                 && !r.session_id.is_empty()
-                && !r.turn_id.is_empty()
-                && runs.insert((&r.session_id, &r.run_id)),
+                && !r.turn_id.is_empty(),
             "交付评价存在重复或缺失的轮次"
         );
+        if let Some(c) = &r.cowork {
+            ensure!(
+                r.inputs.is_empty()
+                    && !c.tunnel_id.is_empty()
+                    && !c.invite_id.is_empty()
+                    && !c.message_id.is_empty()
+                    && !c.requester_id.is_empty()
+                    && !c.requester_model.is_empty()
+                    && c.requester_id != r.agent_id
+                    && invitations.insert((&r.team_id, &c.tunnel_id, &c.invite_id))
+                    && results.insert((&r.team_id, &c.tunnel_id, &c.message_id)),
+                "协助评价存在重复或缺失的邀请、回执或模型"
+            );
+        } else {
+            ensure!(
+                runs.insert((&r.session_id, &r.run_id)),
+                "交付评价存在重复或缺失的轮次"
+            );
+        }
     }
     Ok(index)
 }
@@ -169,7 +194,11 @@ pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
     let mut index = read(rt)?;
     let rates = prices(rt, &index);
     for record in &mut index.records {
-        if let Some(effort) = record.effort.take().filter(|_| !record.inputs.is_empty()) {
+        if let Some(effort) = record
+            .effort
+            .take()
+            .filter(|_| !record.inputs.is_empty() || record.cowork.is_some())
+        {
             let mut samples = Samples::default();
             samples.observe(&record.model, effort, rates.as_ref());
             record.efficiency = samples.finish();
@@ -206,6 +235,15 @@ pub fn forget(rt: &Runtime, token: &str) -> Result<()> {
 pub struct Summary {
     pub individual: BTreeMap<(String, String), Quality>,
     pub collaborations: BTreeMap<String, Vec<Collaboration>>,
+    pub cowork: BTreeMap<String, Vec<CoworkGroup>>,
+}
+
+#[derive(Default)]
+struct Assistance {
+    votes: Quality,
+    starts: Vec<u64>,
+    results: Vec<u64>,
+    dedicated: Samples,
 }
 
 impl Quality {
@@ -217,7 +255,7 @@ impl Quality {
     }
 }
 
-/// Both projections must see the same set of votes, including when a
+/// All projections must see the same set of votes, including when a
 /// desktop and CLI update the project at the same time.
 pub fn summary(rt: &Runtime) -> Summary {
     if !enabled(rt) {
@@ -229,7 +267,26 @@ pub fn summary(rt: &Runtime) -> Summary {
     let mut counts = Summary::default();
     let rates = prices(rt, &index);
     let mut grouped = BTreeMap::<_, (Quality, Samples)>::new();
+    let mut helpers = BTreeMap::<_, Assistance>::new();
     for r in index.records {
+        if let Some(origin) = r.cowork {
+            let item = helpers
+                .entry((r.model.clone(), origin.requester_model, r.category))
+                .or_default();
+            item.votes.count(r.rating);
+            item.results.extend(origin.result_ms);
+            item.starts.extend(
+                origin
+                    .start_ms
+                    .filter(|&ms| origin.result_ms.is_none_or(|total| ms <= total)),
+            );
+            if let Some(effort) = r.effort {
+                item.dedicated.observe(&r.model, effort, rates.as_ref());
+            }
+            // Never let an assistance vote change ordinary model or
+            // publication recommendations, even when it used the same run.
+            continue;
+        }
         // Only a full, canonical set is attributable. Older records
         // never acquire partners from today's editable team roster.
         if !r.inputs.is_empty()
@@ -251,6 +308,19 @@ pub fn summary(rt: &Runtime) -> Summary {
             .entry((r.model, r.category))
             .or_default()
             .count(r.rating);
+    }
+    for ((model, requester_model, category), mut group) in helpers {
+        counts.cowork.entry(model).or_default().push(CoworkGroup {
+            requester_model,
+            category,
+            adopted: group.votes.adopted,
+            revise: group.votes.revise,
+            started: group.starts.len(),
+            timed: group.results.len(),
+            median_start_ms: median(&mut group.starts),
+            median_result_ms: median(&mut group.results),
+            efficiency: group.dedicated.finish(),
+        });
     }
     for ((model, category, inputs), (q, samples)) in grouped {
         counts
@@ -285,12 +355,57 @@ pub fn access(
     binding: Option<(&str, &str)>,
     change: Option<Change<'_>>,
 ) -> Result<View> {
+    access_at(rt, id, agent_id, binding, None, change)
+}
+
+#[derive(Clone, Copy)]
+pub struct CoworkTarget<'a> {
+    pub tunnel_id: &'a str,
+    pub message_id: &'a str,
+    pub turn_id: Option<&'a str>,
+}
+
+/// A co-work result identifies its own worker turn, independently of the
+/// latest role binding. Re-check the same historical target under the lease.
+pub fn access_at(
+    rt: &Runtime,
+    id: &str,
+    agent_id: &str,
+    binding: Option<(&str, &str)>,
+    target: Option<CoworkTarget<'_>>,
+    change: Option<Change<'_>>,
+) -> Result<View> {
     let team = rt.teams.inspection(rt, id)?;
     let mut matches = crate::harness::admin_workers(&team).filter(|a| a.id == agent_id);
     let agent = matches.next().context("当前团队找不到这个角色")?;
     ensure!(matches.next().is_none(), "角色标识重复，请核对团队");
     let session = agent.session_id.as_str();
-    let run = agent.run_id.as_deref().unwrap_or_default();
+    let run = if let Some(target) = target {
+        ensure!(
+            !target.message_id.trim().is_empty() && !target.tunnel_id.trim().is_empty(),
+            "请指定协作通道和成果消息"
+        );
+        let mut results = team
+            .tunnels
+            .iter()
+            .filter(|t| t.id == target.tunnel_id)
+            .flat_map(|t| &t.messages)
+            .filter(|m| m.id == target.message_id);
+        let message = results.next().context("找不到这份协作成果")?;
+        ensure!(
+            results.next().is_none()
+                && message.kind == "cowork_result"
+                && message.from == agent_id
+                && message.session_id == session
+                && !message.run_id.is_empty()
+                && !message.turn_id.is_empty()
+                && target.turn_id.is_none_or(|turn| turn == message.turn_id),
+            "协作成果与所选角色或轮次不一致"
+        );
+        message.run_id.as_str()
+    } else {
+        agent.run_id.as_deref().unwrap_or_default()
+    };
     ensure!(
         team.id == id && binding.is_none_or(|b| b == (session, run)),
         "这份交付已变化，请重新打开当前版本"
@@ -308,18 +423,26 @@ pub fn access(
         model: None,
         category: None,
         inputs: Vec::new(),
+        cowork: None,
         revision: None,
         token: None,
         rating: None,
     };
-    let resolved = resolve(rt, &team, agent_id)?;
+    let inspect = |team: &crate::harness::Team| match target {
+        Some(t) => super::cowork::resolve(rt, team, agent_id, t.tunnel_id, t.message_id),
+        None => resolve(rt, team, agent_id),
+    };
+    let resolved = inspect(&team)?;
     let Some(source) = resolved else {
         ensure!(
             change.is_none(),
             "交付已变化或无法核实，原评价可在派工参考中撤销"
         );
-        view.reason =
-            Some("需要可核对的当前交付和单一成功请求模型。请检查文件、任务状态和模型回执。");
+        view.reason = Some(if target.is_some() {
+            "团队完成后，需能核对邀请、接单、交付和双方模型回执才能评价协助。"
+        } else {
+            "需要可核对的当前交付和单一成功请求模型。请检查文件、任务状态和模型回执。"
+        });
         return Ok(view);
     };
     ensure!(
@@ -332,7 +455,7 @@ pub fn access(
     if change.is_some() {
         let current = rt.teams.inspection(rt, id)?;
         ensure!(
-            resolve(rt, &current, agent_id)?.is_some_and(|row| row == source),
+            inspect(&current)?.is_some_and(|row| row == source),
             "交付已变化，请重新打开最新版本"
         );
     }
@@ -376,7 +499,17 @@ fn apply(
     // Keep the original delivery fingerprint in the durable record.
     // The short-lived edit token pins the inputs and downstream counters.
     // Updating a price snapshot alone must not invalidate a user's preview.
-    let preview = if source.inputs.is_empty() {
+    let preview = if let Some(origin) = &source.cowork {
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(
+                "cowork",
+                &revision,
+                origin,
+                &source.effort
+            ))?)
+        )
+    } else if source.inputs.is_empty() {
         revision.clone()
     } else {
         format!(
@@ -391,10 +524,19 @@ fn apply(
     let existing = index
         .records
         .iter()
-        .position(|r| r.session_id == source.session_id && r.run_id == source.run_id);
+        .position(|r| match (&r.cowork, &source.cowork) {
+            (None, None) => r.session_id == source.session_id && r.run_id == source.run_id,
+            (Some(saved), Some(current)) => {
+                r.team_id == view.id
+                    && saved.tunnel_id == current.tunnel_id
+                    && (saved.message_id == current.message_id
+                        || saved.invite_id == current.invite_id)
+            }
+            _ => false,
+        });
     let mut record = existing.map(|i| &index.records[i]);
     ensure!(
-        record.is_none_or(|r| r.revision == revision),
+        record.is_none_or(|r| r.revision == revision && r.cowork == source.cowork),
         "已有评价对应另一份交付，请在派工参考中核对"
     );
     view.enabled = enabled(rt);
@@ -431,6 +573,7 @@ fn apply(
                     model: source.model.clone(),
                     category: source.category.clone(),
                     inputs: source.inputs.clone(),
+                    cowork: source.cowork.clone(),
                     effort: source.effort,
                     efficiency: None,
                     revision: revision.clone(),
@@ -445,6 +588,7 @@ fn apply(
     view.model = Some(source.model);
     view.category = Some(source.category);
     view.inputs = record.map(|r| r.inputs.clone()).unwrap_or(source.inputs);
+    view.cowork = source.cowork;
     view.revision = Some(preview);
     view.token = record.map(|r| r.token.clone());
     view.rating = record.map(|r| r.rating);

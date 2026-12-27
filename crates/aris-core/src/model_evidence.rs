@@ -9,10 +9,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 mod category;
+mod cowork;
 pub use category::category;
 mod delivery;
 pub mod feedback;
 use crate::synthesis::impact::estimate::ReceiptCounts;
+pub(crate) use delivery::requested_model;
 pub use feedback::{quality, Quality};
 #[cfg(test)]
 mod tests;
@@ -36,6 +38,39 @@ pub struct Collaboration {
     pub inputs: Vec<Partner>,
     pub adopted: usize,
     pub revise: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<PartnerEfficiency>,
+}
+
+/// One explicit judgement on one accepted co-work result. Keep its
+/// attribution distinct from a publication made in the same worker turn.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoworkOrigin {
+    pub tunnel_id: String,
+    pub invite_id: String,
+    pub message_id: String,
+    pub requester_id: String,
+    pub requester_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ms: Option<u64>,
+}
+
+/// Aggregated project-local observations. The helper's requested model
+/// is the key. A busy worker can respond without starting another turn.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoworkGroup {
+    pub requester_model: String,
+    pub category: String,
+    pub adopted: usize,
+    pub revise: usize,
+    pub started: usize,
+    pub timed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_start_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_result_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efficiency: Option<PartnerEfficiency>,
 }

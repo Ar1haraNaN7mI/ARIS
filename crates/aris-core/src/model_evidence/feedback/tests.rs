@@ -1,6 +1,88 @@
 use super::*;
 use crate::{model_evidence::delivery::tests::publish, tests::RuntimeFixture};
 
+#[test]
+fn cowork_results_do_not_vote_on_the_primary_delivery_or_on_each_other() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = publish(rt);
+    let view = access(rt, &team.id, "author", None, None).unwrap();
+    let delivery = vote(rt, &view, Some(Rating::Revise)).unwrap();
+    let mut index = read(rt).unwrap();
+    let base = index.records[0].clone();
+    let observation = |i: usize| Record {
+        token: format!("help-{i}"),
+        rating: if i == 1 {
+            Rating::Revise
+        } else {
+            Rating::Adopted
+        },
+        cowork: Some(CoworkOrigin {
+            tunnel_id: "audit".into(),
+            invite_id: format!("ask-{i}"),
+            message_id: format!("result-{i}"),
+            requester_id: "lead".into(),
+            requester_model: if i == 3 { "another" } else { "lead-model" }.into(),
+            start_ms: [Some(0), None, Some(6), None][i],
+            result_ms: [Some(100), Some(400), Some(200), None][i],
+        }),
+        ..base.clone()
+    };
+    index.records.extend((0..4).map(observation));
+    persist(rt, &index).unwrap();
+    let original = access(rt, &team.id, "author", None, None).unwrap();
+    assert_eq!(original.token, delivery.token);
+    assert_eq!(original.rating, Some(Rating::Revise));
+    assert!(original.cowork.is_none());
+    let counts = summary(rt);
+    assert_eq!(
+        counts.individual.values().copied().collect::<Vec<_>>(),
+        vec![Quality {
+            adopted: 0,
+            revise: 1
+        }]
+    );
+    assert!(counts.collaborations.is_empty());
+    let groups = &counts.cowork["writer-model"];
+    assert_eq!(groups.len(), 2);
+    let group = groups
+        .iter()
+        .find(|g| g.requester_model == "lead-model")
+        .unwrap();
+    assert_eq!((group.adopted, group.revise), (2, 1));
+    assert_eq!((group.started, group.median_start_ms), (2, Some(3)));
+    assert_eq!((group.timed, group.median_result_ms), (3, Some(200)));
+    assert_eq!(group.efficiency, None);
+    let mut duplicate = observation(2);
+    duplicate.token = "different-token".into();
+    duplicate.cowork.as_mut().unwrap().message_id = "another-msg".into();
+    index.records.push(duplicate);
+    persist(rt, &index).unwrap();
+    assert!(history(rt).is_err());
+    index.records.pop();
+    persist(rt, &index).unwrap();
+    forget(rt, "help-1").unwrap();
+    assert_eq!(history(rt).unwrap().len(), 4);
+    assert_eq!(
+        summary(rt).cowork["writer-model"]
+            .iter()
+            .find(|g| g.requester_model == "lead-model")
+            .unwrap()
+            .median_result_ms,
+        Some(150)
+    );
+    vote(rt, &original, None).unwrap();
+    assert!(summary(rt).individual.is_empty());
+    assert_eq!(history(rt).unwrap().len(), 3);
+    rt.settings.write().memory_inject = false;
+    assert!(summary(rt).cowork.is_empty());
+    assert_eq!(history(rt).unwrap().len(), 3);
+    rt.settings.write().memory_inject = true;
+    crate::workflow_reviewer::clear_memory(rt).unwrap();
+    assert!(summary(rt).cowork.is_empty());
+    assert!(history(rt).unwrap().is_empty());
+}
+
 fn vote(rt: &Runtime, row: &View, rating: Option<Rating>) -> Result<View> {
     access(
         rt,

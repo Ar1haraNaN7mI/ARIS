@@ -5,6 +5,8 @@ import { tunnelMessageLabel, tunnelRequestState } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { messageAction } from "./collaborationActions";
 import { CollaborationMemory } from "./CollaborationMemory";
+import { CoworkDecision } from "./CoworkEvidence";
+import { CoworkFeedback } from "./DeliveryFeedback";
 import { missingReview, reviewSource, sourceTitle, taggedReview, type PeerActivity, type PeerMeta } from "./peerSources";
 
 const tunnelStatus = { open: "通道开放", closed: "已结束", cancelled: "已取消", interrupted: "已中断" };
@@ -61,6 +63,7 @@ export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpe
       <time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div>
     {parent && <blockquote className="lp-peer-reference" title={parent.text}>{tunnelMessageLabel(parent, tunnel)} · {parent.text}</blockquote>}
     {review && <SourceReference source={review.source} names={names} />}
+    {message.cowork_choice && <CoworkDecision message={message} names={names} />}
     <div className="message-body"><Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{message.text}</Markdown></div>
     {taggedReview(message) ? !review && <small>审阅来源记录不完整。</small>
       : message.data !== undefined && <PeerData value={message.data} exact={message.data_json} />}
@@ -70,9 +73,9 @@ export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpe
   </article>;
 }
 
-export function TeamTunnelThread({ team, tunnel, onSelectActor, onSelectTunnel, token, focusMessageId, fromDispatch }: {
+export function TeamTunnelThread({ team, tunnel, onSelectActor, onSelectTunnel, token, workspace, feedbackDisabled, focusMessageId, fromDispatch }: {
   team: Team; tunnel: TeamTunnel; onSelectActor: (id: string) => void; onSelectTunnel: (id: string) => void;
-  token?: string; focusMessageId?: string; fromDispatch?: boolean;
+  token?: string; workspace?: string; feedbackDisabled?: boolean; focusMessageId?: string; fromDispatch?: boolean;
 }) {
   const names = new Map(team.agents.map((agent) => [agent.id, agent.name]));
   const list = useRef<HTMLDivElement>(null);
@@ -106,7 +109,11 @@ export function TeamTunnelThread({ team, tunnel, onSelectActor, onSelectTunnel, 
     }}>
       {tunnel.messages.map((message) => <TunnelMessageCard key={message.id} tunnel={tunnel} message={message} names={names}
         onSelectActor={onSelectActor} highlighted={message.id === source} fromDispatch={fromDispatch}>
-        {message.kind === "cowork_result" && message.reply_to && save(message)}
+        {message.kind === "cowork_result" && message.reply_to && token && !team.archived && <div className="df-cowork-actions">
+          {save(message)}
+          <CoworkFeedback team={team} tunnel={tunnel} message={message} token={token}
+            workspace={workspace} disabled={feedbackDisabled} />
+        </div>}
       </TunnelMessageCard>)}
       {tunnel.decision && <section className="lp-tunnel-decision" aria-label="双方确认的结论">
         <strong><CollaborationIcon action="accept" />双方已确认</strong><p>{tunnel.decision.text}</p>

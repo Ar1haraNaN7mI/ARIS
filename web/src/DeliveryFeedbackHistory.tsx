@@ -3,7 +3,8 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
 import { categories, upstream } from "./ModelChoiceEvidence";
 import { efficiencySnapshot, PartnerMetrics } from "./PartnerEfficiency";
-import type { Partner, PartnerEfficiency, TaskCategory } from "./teamTypes";
+import { CoworkReceipt, validOrigin } from "./CoworkEvidence";
+import type { CoworkOrigin, Partner, PartnerEfficiency, TaskCategory } from "./teamTypes";
 import "./delivery-feedback-history.css";
 
 type Props = { token: string; workspace: string; historyRevision?: number; onChanged?: () => void };
@@ -12,6 +13,7 @@ type Entry = {
   team_id: string; team_name: string; agent_id: string; agent_name: string;
   run_id: string; category: TaskCategory; model: string;
   inputs?: Partner[]; efficiency?: PartnerEfficiency | null;
+  cowork?: CoworkOrigin | null;
 };
 type Report = { workspace: string; enabled: boolean; records: Entry[] };
 
@@ -19,7 +21,8 @@ function valid(row: Entry) {
   return row && (row.rating === "adopted" || row.rating === "revise") &&
     [row.token, row.agent_id, row.team_id, row.run_id, row.model].every(id => typeof id === "string" && id.trim()) &&
     typeof row.team_name === "string" && typeof row.agent_name === "string" &&
-    Object.hasOwn(categories, row.category) && Number.isFinite(Date.parse(row.rated_at));
+    Object.hasOwn(categories, row.category) && Number.isFinite(Date.parse(row.rated_at)) &&
+    (row.cowork == null || validOrigin(row.cowork));
 }
 
 export default function DeliveryFeedbackHistory(props: Props) {
@@ -78,10 +81,12 @@ function Panel({ token, workspace, historyRevision, onChanged }: Props) {
   }, [open, busy, historyRevision]);
 
   const words = search.trim().toLowerCase().split(/\s+/);
-  const rows = report?.records.map(r => ({ ...r, partners: upstream(r.inputs)?.label,
+  const rows = report?.records.map(r => ({ ...r, partners: r.cowork ? undefined : upstream(r.inputs)?.label,
     effort: efficiencySnapshot(r.efficiency, 1) })).filter(r => {
     if (filter && r.rating !== filter) return false;
-    const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category], r.partners].join(" ").toLowerCase();
+    const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category], r.partners,
+      r.cowork ? "协助" : "交付", r.cowork?.requester_id, r.cowork?.requester_model, r.cowork?.tunnel_id,
+      r.cowork?.invite_id, r.cowork?.message_id].join(" ").toLowerCase();
     return words.every(word => line.includes(word));
   }) ?? [];
   return <section className="df-history">
@@ -91,7 +96,7 @@ function Panel({ token, workspace, historyRevision, onChanged }: Props) {
     </button>
     {open && <div id={panel}>
       <div className="df-query">
-        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型、搭档或任务类型"
+        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型、搭档、协助或任务类型"
           value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="筛选交付评价" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="">全部评价</option><option value="adopted">已采纳</option><option value="revise">需返工</option>
@@ -108,14 +113,17 @@ function Panel({ token, workspace, historyRevision, onChanged }: Props) {
         {rows.map(r => <li key={r.token}>
           <div>
             <strong>{r.team_name || r.team_id} · {r.agent_name || r.agent_id}</strong>
-            <div>{categories[r.category]} · {r.model} · <span className={r.rating === "adopted" ? "mc-price" : "mc-incident"}>
+            <div>{r.cowork && "协助 · "}{categories[r.category]} · {r.model} · <span className={r.rating === "adopted" ? "mc-price" : "mc-incident"}>
               {r.rating === "adopted" ? "已采纳" : "需返工"}</span></div>
             {r.partners && <div>直接上游 · {r.partners}</div>}
+            {r.cowork && <CoworkReceipt source={r.cowork} />}
             {r.effort && <PartnerMetrics data={r.effort} total={1} context="history" />}
             <time className="mc-note" dateTime={r.rated_at}>{new Date(r.rated_at).toLocaleString("zh-CN")}</time>
-            <details><summary>交付编号</summary>团队 {r.team_id} · 角色 {r.agent_id} · 运行 {r.run_id}</details>
+            <details><summary>{r.cowork ? "协助编号" : "交付编号"}</summary>团队 {r.team_id} · 角色 {r.agent_id} · 运行 {r.run_id}
+              {r.cowork && <div>通道 {r.cowork.tunnel_id} · 邀请 {r.cowork.invite_id} · 成果 {r.cowork.message_id}</div>}
+            </details>
           </div>
-          <button type="button" disabled={busy} aria-label={`撤销评价 · ${r.team_name} · ${r.agent_name} · ${r.model}`}
+          <button type="button" disabled={busy} aria-label={`撤销评价 · ${r.team_name} · ${r.agent_name} · ${r.model}${r.cowork ? " · 协助 " + r.cowork.message_id : ""}`}
             onClick={() => void inspect(r.token)}>撤销评价</button>
         </li>)}
       </ul>}

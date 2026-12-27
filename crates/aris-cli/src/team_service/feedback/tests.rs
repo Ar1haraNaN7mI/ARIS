@@ -20,6 +20,19 @@ fn team_feedback_always_inspects_without_booting_agents_and_rejects_partial_targ
         &["t", "writer", "clear"],
         &["--forget", "exact-token"],
         &["--partners", "--json"],
+        &["--helpers", "--json"],
+        &["--cowork", "team-id"],
+        &[
+            "t",
+            "writer",
+            "adopted",
+            "--tunnel",
+            "c",
+            "--message",
+            "m",
+            "--run",
+            "r",
+        ],
     ] {
         let Some(Commands::Team { action }) = parse(options).unwrap().command else {
             panic!()
@@ -33,6 +46,12 @@ fn team_feedback_always_inspects_without_booting_agents_and_rejects_partial_targ
         &["--run", "r"],
         &["--partners", "--forget", "other"],
         &["t", "writer", "revise", "--partners"],
+        &["--helpers", "--partners"],
+        &["--helpers", "--cowork", "t"],
+        &["t", "writer", "--helpers"],
+        &["t", "writer", "--tunnel", "c"],
+        &["t", "writer", "--message", "m"],
+        &["--tunnel", "c", "--message", "m"],
     ] {
         assert!(parse(options).is_err());
     }
@@ -57,6 +76,16 @@ fn the_feedback_endpoints_reject_mixed_projects_unpinned_edits_and_injected_scor
     )
     .is_err());
     let base = json!({"workspace":workspace,"id":"t","session_id":"s","agent_id":"a","run_id":"r"});
+    for field in ["tunnel_id", "message_id", "turn_id"] {
+        for value in [Value::Null, json!("id")] {
+            let mut partial = base.clone();
+            partial[field] = value;
+            assert!(rpc(&rt, false, &partial)
+                .unwrap_err()
+                .to_string()
+                .contains("同时指定"));
+        }
+    }
     for field in ["expected", "revision", "rating"] {
         let mut update = base.clone();
         update[field] = Value::Null;
@@ -70,6 +99,10 @@ fn the_feedback_endpoints_reject_mixed_projects_unpinned_edits_and_injected_scor
         "category",
         "efficiency",
         "effort",
+        "cowork",
+        "requester_model",
+        "start_ms",
+        "result_ms",
     ] {
         let mut update = base.clone();
         update[field] = json!("untrusted");

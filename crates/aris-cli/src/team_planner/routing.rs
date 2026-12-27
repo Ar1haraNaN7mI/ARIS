@@ -4,7 +4,7 @@ use super::{CatalogProfile, PlannedAgent};
 use anyhow::{Context, Result};
 use aris_core::{
     harness::{ModelChoice, SelectionMode, SelectionReason as Reason},
-    model_evidence::{self, Collaboration, Evidence, Partner, Quality},
+    model_evidence::{self, Collaboration, CoworkGroup, Evidence, Partner, Quality},
     synthesis::impact::estimate,
     KeiConfig, Runtime,
 };
@@ -52,6 +52,10 @@ pub(super) struct Signals {
     // combinations stays local, including on planning retries.
     #[serde(skip)]
     collaborations: Vec<Collaboration>,
+    // Co-work is an independent choice made at invitation time. These
+    // figures are for the local settings panel, never for the controller.
+    #[serde(skip)]
+    cowork: Vec<CoworkGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_usd: Option<f64>,
     #[serde(skip)]
@@ -115,6 +119,7 @@ pub(super) fn apply_prices(rt: &Runtime, profiles: &mut [CatalogProfile]) {
         }
         if !official_price(&p.signals) {
             p.signals.collaborations.iter_mut().for_each(clear_cost);
+            clear_assistance_cost(&mut p.signals.cowork);
         }
     }
 }
@@ -183,8 +188,10 @@ pub(super) fn refresh_history(
             .get(&p.model)
             .cloned()
             .unwrap_or_default();
+        p.signals.cowork = ratings.cowork.get(&p.model).cloned().unwrap_or_default();
         if !p.signals.official {
             p.signals.collaborations.iter_mut().for_each(clear_cost);
+            clear_assistance_cost(&mut p.signals.cowork);
         }
     }
     replace_quality(profiles, &ratings.individual)
@@ -195,6 +202,7 @@ pub(super) fn withdraw_history(profiles: &mut [CatalogProfile]) -> bool {
         p.signals.history.is_empty()
             && p.signals.quality.is_empty()
             && p.signals.collaborations.is_empty()
+            && p.signals.cowork.is_empty()
     }) {
         return false;
     }
@@ -202,6 +210,7 @@ pub(super) fn withdraw_history(profiles: &mut [CatalogProfile]) -> bool {
         p.signals.history.clear();
         p.signals.quality.clear();
         p.signals.collaborations.clear();
+        p.signals.cowork.clear();
     }
     suggest(profiles);
     true
@@ -252,6 +261,9 @@ pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
             }
             if !p.signals.collaborations.is_empty() {
                 value["collaborations"] = json!(p.signals.collaborations);
+            }
+            if !p.signals.cowork.is_empty() {
+                value["cowork"] = json!(p.signals.cowork);
             }
             if let Some(price) = p.signals.reference_usd {
                 value["reference_usd"] = json!(price);
@@ -344,6 +356,14 @@ fn official_price(signals: &Signals) -> bool {
         && signals
             .reference_usd
             .is_some_and(|v| v.is_finite() && v >= 0.)
+}
+
+fn clear_assistance_cost(groups: &mut [CoworkGroup]) {
+    for group in groups {
+        if let Some(effort) = &mut group.efficiency {
+            effort.median_cost_microusd = None;
+        }
+    }
 }
 
 fn clear_cost(row: &mut Collaboration) {

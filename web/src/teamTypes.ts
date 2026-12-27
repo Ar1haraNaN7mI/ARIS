@@ -13,6 +13,19 @@ export type PartnerEfficiency = {
 export type Collaboration = ModelQuality & {
   category: TaskCategory; inputs: Partner[]; efficiency?: PartnerEfficiency | null;
 };
+export type CoworkOrigin = {
+  tunnel_id: string; invite_id: string; message_id: string;
+  requester_id: string; requester_model: string;
+  start_ms?: number | null; result_ms?: number | null;
+};
+export type CoworkGroup = ModelQuality & {
+  requester_model: string; category: TaskCategory;
+  started: number; timed: number; median_start_ms?: number | null; median_result_ms?: number | null;
+  efficiency?: PartnerEfficiency | null;
+};
+export type CoworkChoice = {
+  requested: string; reason: "quality" | "idle" | "time" | "cost" | "health"; evidence: CoworkGroup;
+};
 export type BudgetRemaining = { requests?: number | null; tokens?: number | null; usd?: number | null };
 export type ModelReference = {
   model: string; reference_usd?: number | null; health?: import("./types").KeiHealth | null;
@@ -57,7 +70,8 @@ export type KeiConfig = {
 };
 export type TunnelMessage = {
   id: string; seq: number; from: string; to: string; text: string; at: string;
-  turn_id?: string; session_id?: string;
+  turn_id?: string; session_id?: string; run_id?: string;
+  cowork_choice?: CoworkChoice | null;
   data?: unknown;
   data_json?: string;
   kind: "message" | "notice" | "question" | "answer" | "proposal" | "accept" | "cowork_invite" | "cowork_accept" | "cowork_decline" | "cowork_result";

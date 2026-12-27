@@ -15,7 +15,7 @@ export function efficiencySnapshot(value: PartnerEfficiency | null | undefined, 
     median_cost_microusd: counter(value.median_cost_microusd) };
 }
 
-function duration(ms: number) {
+export function duration(ms: number) {
   if (ms < 1000) return ms + " 毫秒";
   const minutes = Math.floor(ms / 60000);
   const seconds = (ms % 60000) / 1000;
@@ -23,13 +23,13 @@ function duration(ms: number) {
 }
 
 export function PartnerMetrics({ data, total, context }: {
-  data: PartnerEfficiency; total: number; context: "routing" | "assignment" | "memory" | "history";
+  data: PartnerEfficiency; total: number; context: "routing" | "assignment" | "memory" | "history" | "cowork";
 }) {
   const { samples, median_ms, median_requests, median_tokens, median_cost_microusd } = data;
   const quoted = context !== "memory" && median_cost_microusd != null;
   return <div className="mc-effort">
     <span className="mc-note">{context === "history" ? "本轮交付 · 含工具耗时" :
-      <>下游整轮中位数 · {samples}/{total} 份交付有记录{samples < 3 && " · 样本未满 3 份"}</>}</span>
+      <>{context === "cowork" ? "独立协助轮次" : "下游整轮"}中位数 · {samples}/{total} 份交付有记录{samples < 3 && " · 样本未满 3 份"}</>}</span>
     <div className="mc-evidence">
       <span>耗时 {duration(median_ms)}</span>
       <span>{median_requests.toLocaleString("zh-CN")} 次请求</span>

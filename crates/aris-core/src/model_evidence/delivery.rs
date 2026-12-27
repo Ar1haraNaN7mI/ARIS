@@ -25,6 +25,7 @@ pub(super) struct Resolved {
     pub(super) model: String,
     pub(super) category: String,
     pub(super) inputs: Vec<Partner>,
+    pub(super) cowork: Option<super::CoworkOrigin>,
     pub(super) effort: Option<DeliveryEffort>,
     pub(super) revision: String,
 }
@@ -66,11 +67,12 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
         category,
         effort: effort.filter(|_| !inputs.is_empty()),
         inputs,
+        cowork: None,
         revision: format!("{:x}", digest.finalize()),
     }))
 }
 
-fn worker<'a>(team: &'a Team, agent_id: &str) -> Option<&'a TeamAgent> {
+pub(super) fn worker<'a>(team: &'a Team, agent_id: &str) -> Option<&'a TeamAgent> {
     let agent = admin_workers(team).find(|a| a.id == agent_id)?;
     if agent_id.is_empty()
         || agent.session_id.is_empty()
@@ -206,6 +208,15 @@ fn matches_delivery(row: &Value, source: &DeliverySource) -> Option<bool> {
     )
 }
 
+pub(crate) fn requested_model(receipt: &ModelReceipt) -> Option<&str> {
+    let model = receipt.usage.requested_model.as_deref()?;
+    (!model.is_empty()
+        && !model.contains("://")
+        && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !crate::project_memory::sensitive(model))
+    .then_some(model)
+}
+
 fn worker_model(
     chat: &Session,
     source: &DeliverySource,
@@ -260,13 +271,8 @@ fn worker_model(
                     receipts.push((*at, receipt.as_ref()));
                 }
                 if transport.status == AttemptStatus::Success {
-                    let model = receipt.usage.requested_model.as_deref()?;
-                    if model.is_empty()
-                        || model.contains("://")
-                        || model.chars().any(|c| c.is_control() || c.is_whitespace())
-                        || crate::project_memory::sensitive(model)
-                        || authored.is_some_and(|name| name != model)
-                    {
+                    let model = requested_model(receipt)?;
+                    if authored.is_some_and(|name| name != model) {
                         return None;
                     }
                     authored = Some(model);
@@ -304,7 +310,7 @@ fn worker_model(
 /// Count physical attempts for the exact publishing turn. The elapsed time
 /// includes tools and retries. A failed primary may still leave a perfectly
 /// attributable publication, but its work cannot be assigned to a fallback.
-fn measure_turn(
+pub(super) fn measure_turn(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     receipts: &[(DateTime<Utc>, &ModelReceipt)],

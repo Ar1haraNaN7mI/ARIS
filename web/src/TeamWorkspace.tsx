@@ -331,6 +331,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           <Suspense fallback={<div className="lp-content-scroll" role="status">正在加载对话…</div>}>
           {view === "tunnel" && focusedTunnel
             ? <TeamTunnelThread key={focusedTunnel.id} team={activeTeam} tunnel={focusedTunnel}
+                workspace={data?.workspace} feedbackDisabled={state.busy || navigation?.busy}
                 token={data?.token} focusMessageId={channel?.focusMessageId} fromDispatch={channel?.fromDispatch}
                 onSelectActor={selectAgent} onSelectTunnel={id => openTunnel(activeTeam.id, id)} />
             : view === "delivery" && data

@@ -5,7 +5,8 @@ use anyhow::{ensure, Context, Result};
 use aris_core::{
     model_evidence::{
         self,
-        feedback::{self, Change, Rating},
+        feedback::{self, Change, CoworkTarget, Rating},
+        CoworkGroup, CoworkOrigin,
     },
     Runtime,
 };
@@ -29,12 +30,24 @@ pub(crate) struct Args {
     /// 只接受指定的交付运行编号
     #[arg(long = "run", requires = "agent")]
     run_id: Option<String>,
+    /// 评价一份协作成果时，指定协作通道 ID，并同时指定 --message
+    #[arg(long, requires_all = ["agent", "message"])]
+    tunnel: Option<String>,
+    /// 协作通道里已交付的成果消息 ID
+    #[arg(long, requires_all = ["agent", "tunnel"])]
+    message: Option<String>,
     /// 撤销历史评价，使用列表中的评价编号
     #[arg(long, conflicts_with = "id")]
     forget: Option<String>,
     /// 按直接上游组合，对比同类交付的评价、整轮耗时、请求数和 KEI 公开价估算
     #[arg(long, conflicts_with_all = ["id", "forget"])]
     partners: bool,
+    /// 按邀请方模型和任务类型，对比协助者的采纳率、响应和交付用量
+    #[arg(long, conflicts_with_all = ["id", "forget", "partners"])]
+    helpers: bool,
+    /// 列出团队的协作成果与评价所需的消息、通道和角色编号
+    #[arg(long, value_name="团队ID", conflicts_with_all = ["id", "forget", "partners", "helpers"])]
+    cowork: Option<String>,
     #[arg(long)]
     json: bool,
 }
@@ -54,6 +67,9 @@ struct Query {
     agent_id: String,
     session_id: String,
     run_id: String,
+    tunnel_id: Option<String>,
+    message_id: Option<String>,
+    turn_id: Option<String>,
     revision: Option<String>,
     expected: Option<String>,
     rating: Option<Rating>,
@@ -92,6 +108,22 @@ pub(super) fn rpc(rt: &Runtime, history: bool, params: &Value) -> Result<Value> 
     }
     let query = Query::deserialize(params).context("请核对交付评价参数")?;
     scope(rt, &query.workspace)?;
+    let target = match ["tunnel_id", "message_id", "turn_id"].map(|name| params.get(name).is_some())
+    {
+        [false, false, false] => None,
+        [true, true, true] => Some(CoworkTarget {
+            tunnel_id: query.tunnel_id.as_deref().context("缺少协作通道编号")?,
+            message_id: query.message_id.as_deref().context("缺少协作成果编号")?,
+            turn_id: Some(
+                query
+                    .turn_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .context("缺少协作轮次")?,
+            ),
+        }),
+        _ => anyhow::bail!("请同时指定协作通道、成果消息和协作轮次"),
+    };
     // Null explicitly retracts a vote. Missing fields must never be
     // interpreted as a withdrawal or as permission to overwrite a vote.
     let fields = ["rating", "revision", "expected"].map(|name| params.get(name).is_some());
@@ -108,11 +140,12 @@ pub(super) fn rpc(rt: &Runtime, history: bool, params: &Value) -> Result<Value> 
         !query.run_id.is_empty() && !query.session_id.is_empty(),
         "请选择有运行记录的交付"
     );
-    Ok(serde_json::to_value(feedback::access(
+    Ok(serde_json::to_value(feedback::access_at(
         rt,
         &query.id,
         &query.agent_id,
         Some((&query.session_id, &query.run_id)),
+        target,
         change,
     )?)?)
 }
@@ -127,6 +160,12 @@ fn label(rating: Option<Rating>) -> &'static str {
 
 impl Args {
     pub(crate) fn run(self, rt: &Runtime) -> Result<()> {
+        if let Some(team) = self.cowork {
+            return results(rt, &team, self.json);
+        }
+        if self.helpers {
+            return helpers(rt, self.json);
+        }
         if self.partners {
             return partners(rt, self.json);
         }
@@ -163,6 +202,9 @@ impl Args {
                     if !row.inputs.is_empty() {
                         println!("  直接上游 · {}", partner_labels(&row.inputs));
                     }
+                    if let Some(cowork) = &row.cowork {
+                        print_cowork(cowork);
+                    }
                     if let Some(stats) = row.efficiency {
                         println!("  {}", efficiency_label(stats));
                     }
@@ -174,7 +216,16 @@ impl Args {
             !rt.tasks.inspection_incomplete(),
             "无法核对交付，请检查项目任务记录"
         );
-        let mut row = feedback::access(rt, &id, &agent, None, None)?;
+        let target =
+            self.tunnel
+                .as_deref()
+                .zip(self.message.as_deref())
+                .map(|(tunnel_id, message_id)| CoworkTarget {
+                    tunnel_id,
+                    message_id,
+                    turn_id: None,
+                });
+        let mut row = feedback::access_at(rt, &id, &agent, None, target, None)?;
         ensure!(
             self.run_id.is_none_or(|run| row.run_id == run),
             "本轮交付已更新，请重新核对运行编号"
@@ -183,12 +234,16 @@ impl Args {
             let revision = row
                 .revision
                 .as_deref()
-                .context("需要可核对的当前交付和单一成功请求模型")?;
-            row = feedback::access(
+                .context(row.reason.unwrap_or("需要可核对的交付和模型回执"))?;
+            row = feedback::access_at(
                 rt,
                 &id,
                 &agent,
                 Some((&row.session_id, &row.run_id)),
+                target.map(|t| CoworkTarget {
+                    turn_id: row.turn_id.as_deref(),
+                    ..t
+                }),
                 Some(Change {
                     revision,
                     expected: row.token.as_deref(),
@@ -218,8 +273,145 @@ impl Args {
             if !row.inputs.is_empty() {
                 println!("直接上游 · {}", partner_labels(&row.inputs));
             }
+            if let Some(cowork) = &row.cowork {
+                print_cowork(cowork);
+            }
         }
         Ok(())
+    }
+}
+
+fn print_cowork(row: &CoworkOrigin) {
+    println!(
+        "  临时协助 · 邀请方 {} ({}) · 通道 {} · 邀请 {} · 成果 {}",
+        row.requester_id, row.requester_model, row.tunnel_id, row.invite_id, row.message_id
+    );
+    if let Some(start) = row.start_ms {
+        println!("  邀请到开工 {start} 毫秒");
+    }
+    if let Some(total) = row.result_ms {
+        println!("  邀请到交付 {total} 毫秒");
+    }
+}
+
+fn results(rt: &Runtime, id: &str, json: bool) -> Result<()> {
+    let team = rt.teams.inspection(rt, id)?;
+    let rows = feedback::history(rt)?;
+    let mut items = Vec::new();
+    for tunnel in &team.tunnels {
+        for m in tunnel
+            .messages
+            .iter()
+            .filter(|m| m.kind == "cowork_result" && m.reply_to.is_some())
+        {
+            let record = rows.iter().find(|r| {
+                r.team_id == team.id
+                    && r.agent_id == m.from
+                    && r.session_id == m.session_id
+                    && r.run_id == m.run_id
+                    && r.turn_id == m.turn_id
+                    && r.cowork.as_ref().is_some_and(|c| {
+                        c.tunnel_id == tunnel.id
+                            && c.message_id == m.id
+                            && Some(&c.invite_id) == m.reply_to.as_ref()
+                    })
+            });
+            let rating = record.map(|r| r.rating);
+            if !json {
+                println!(
+                    "{} · {} → {} · {} · {}\n  通道 {} · 成果 {} · 运行 {}\n  {}",
+                    tunnel.topic,
+                    m.from,
+                    m.to,
+                    label(rating),
+                    m.at,
+                    tunnel.id,
+                    m.id,
+                    m.run_id,
+                    m.text
+                );
+                if let Some(data) = &m.data {
+                    println!("  {}", serde_json::to_string(data)?);
+                }
+            }
+            items.push(
+                json!({"agent_id":m.from,"requester_id":m.to,"tunnel_id":tunnel.id,
+                "message_id":m.id,"invite_id":m.reply_to,"run_id":m.run_id,"turn_id":m.turn_id,
+                "topic":tunnel.topic,"text":m.text,"data":m.data,"at":m.at,"rating":rating}),
+            );
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"workspace":rt.workspace_root,
+            "team_id":team.id,"status":team.status,"archived":team.archived,"results":items}))?
+        );
+    } else if items.is_empty() {
+        println!("这个团队尚未交回协作成果。");
+    } else if team.status == "completed" && !team.archived {
+        println!("评价协助用 aris team feedback {} <协助者ID> adopted --tunnel <通道ID> --message <成果ID>", team.id);
+    } else {
+        println!("团队完成并处于未归档状态时可以评价协助。");
+    }
+    Ok(())
+}
+
+fn helpers(rt: &Runtime, json: bool) -> Result<()> {
+    let grouped = feedback::summary(rt).cowork;
+    let enabled = model_evidence::enabled(rt);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"workspace":rt.workspace_root,
+            "enabled":enabled,"helpers":grouped}))?
+        );
+    } else if !enabled {
+        println!("项目学习已关闭，协助评价暂停用于邀请。");
+    } else if grouped.is_empty() {
+        println!("这个项目还没有可核对的协助评价。");
+    } else {
+        let mut groups = std::collections::BTreeMap::<_, Vec<(&str, &CoworkGroup)>>::new();
+        for (model, rows) in &grouped {
+            for row in rows {
+                groups
+                    .entry((&row.requester_model, &row.category))
+                    .or_default()
+                    .push((model, row));
+            }
+        }
+        for ((requester, kind), rows) in groups {
+            println!("邀请方 {requester} · {}协助", category_label(kind));
+            for (model, row) in rows {
+                println!(
+                    "  {model} · 采纳 {} 份 · 需返工 {} 份 · {}",
+                    row.adopted,
+                    row.revise,
+                    acceptance(row.adopted, row.revise)
+                );
+                for (event, value, n) in [
+                    ("开工", row.median_start_ms, row.started),
+                    ("交付", row.median_result_ms, row.timed),
+                ] {
+                    if let Some(ms) = value {
+                        println!("    邀请到{event}中位数 {ms} 毫秒 · {n} 份");
+                    }
+                }
+                if let Some(effort) = row.efficiency {
+                    println!("    专用协作轮 · {}", efficiency_label(effort));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn acceptance(adopted: usize, revise: usize) -> String {
+    let total = adopted + revise;
+    if total >= 3 {
+        format!("采纳率 {:.1}%", adopted as f64 / total as f64 * 100.)
+    } else {
+        "未满 3 份".into()
     }
 }
 
@@ -274,12 +466,7 @@ fn partners(rt: &Runtime, json: bool) -> Result<()> {
                 category_label(&category)
             );
             for (model, adopted, revise, efficiency) in rows {
-                let total = adopted + revise;
-                let rate = if total >= 3 {
-                    format!("采纳率 {:.1}%", adopted as f64 / total as f64 * 100.)
-                } else {
-                    "未满 3 份".into()
-                };
+                let rate = acceptance(adopted, revise);
                 println!("  {model} · 已采纳 {adopted} 份 · 需返工 {revise} 份 · {rate}");
                 if let Some(stats) = efficiency {
                     println!("    {}", efficiency_label(stats));

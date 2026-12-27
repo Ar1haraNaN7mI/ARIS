@@ -36,7 +36,7 @@ pub(crate) async fn fixture() -> (
     fixture_with_learning(false).await
 }
 
-pub(super) async fn fixture_with_learning(
+pub(crate) async fn fixture_with_learning(
     learn: bool,
 ) -> (
     crate::tests::RuntimeFixture,

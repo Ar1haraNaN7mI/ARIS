@@ -1,8 +1,10 @@
 //! Bounded, nonblocking peer coordination between registered native workers.
 //! Team.tunnels is the durable source of truth; tools never wait for another
 //! agent or start a second competing runner for a live conversation.
+mod cowork;
 pub(crate) mod sources;
 mod wire;
+pub use cowork::CoworkChoice;
 pub(crate) use wire::model_transcript;
 
 use crate::harness::{selected_for_run, Team, TeamAgent, TeamStore};
@@ -61,6 +63,10 @@ pub struct TunnelMessage {
     /// received in flight, and admission to a follow-up from its actual start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_status_at_send: Option<String>,
+    /// Local dispatch evidence only. The model-facing transcript exposes
+    /// the two actual participants, never the candidates or their history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cowork_choice: Option<CoworkChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,12 +232,19 @@ fn append(
         delivered_at: None,
         resumed_at: None,
         recipient_status_at_send: None,
+        cowork_choice: None,
         started_at: None,
         started_as: None,
         followup_closed_reason: None,
     });
     tunnel.updated_at = at;
     Ok(())
+}
+
+pub(crate) fn matches_body(args: &Value, msg: &TunnelMessage) -> bool {
+    let default = (msg.kind == "cowork_accept").then_some("I will work on this task.");
+    wire::body(args, &msg.kind, default)
+        .is_ok_and(|body| body.text == msg.text && body.data == msg.data)
 }
 
 fn respond_to_invite(
@@ -334,6 +347,7 @@ fn send(
     let mut selected_id = None;
     let mut wake = false;
     let mut appended = None;
+    let shortlist = cowork::prepare(runtime, actor, action, args)?;
     let team = runtime.teams.mutate(&actor.team_id, |team| {
         ensure!(
             team.status == "running",
@@ -348,9 +362,23 @@ fn send(
         let address_peer = action == "open"
             || (matches!(action, "send" | "ask" | "invite")
                 && optional_text(args, "tunnel_id").is_none());
+        let mut cowork_choice = None;
         let index = if address_peer {
-            let to = text(args, "to")?;
+            let requested = text(args, "to")?;
             let topic = text(args, "topic")?;
+            let target = if let Some(plan) = shortlist {
+                let target = plan.resolve(team, actor, args, requested, topic)?;
+                if let Some((id, index)) = target.replay {
+                    selected_id = Some(id);
+                    appended = Some(index);
+                    return Ok(());
+                }
+                cowork_choice = target.choice;
+                Some(target.to)
+            } else {
+                None
+            };
+            let to = target.as_deref().unwrap_or(requested);
             ensure!(to != actor.agent_id, "A tunnel needs two different workers");
             let peer = team
                 .agents
@@ -518,6 +546,7 @@ fn send(
                     .iter()
                     .find(|agent| agent.id == message.to)
                     .map(|agent| agent.status.clone());
+                tunnel.messages[before].cowork_choice = cowork_choice;
             }
         }
         if !was_active && has_pending_work(tunnel) {
@@ -578,6 +607,7 @@ impl ToolHandler for TunnelTool {
                 "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source"]},
                 "source_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"sources lists team evidence. Use read_source with the exact ID to open one page or finished delivery. After reading, review_source with that ID and a concrete discrepancy in text asks its owner once per turn. Set resume_on_reply only when you need their reply."},
                 "to":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Exact peer worker id. Pair with topic to open a tunnel or send directly."},
+                "alternatives":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"description":"For a new invite via to+topic only: optionally list other available peer IDs equally qualified for this work. Omit for a specific owner or named recipient. ARIS may choose ONE listed substitute based on project evidence. Use the returned recipient and tunnel ID; do not send a second invitation."},
                 "topic":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Topic for the peer route. Reusing the same open topic reuses its transcript."},
                 "tunnel_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"For send/ask/invite use an existing tunnel id or address via to and topic."},
                 "text":{"anyOf":[{"type":"string"},{"type":"null"}]},
@@ -1133,7 +1163,9 @@ mod tests {
         setup_with_memory(false)
     }
 
-    fn setup_with_memory(enabled: bool) -> (crate::tests::RuntimeFixture, Team, std::fs::File) {
+    pub(super) fn setup_with_memory(
+        enabled: bool,
+    ) -> (crate::tests::RuntimeFixture, Team, std::fs::File) {
         let fixture = crate::tests::RuntimeFixture::new(crate::SessionSettings::default(), enabled);
         let agents = ["a","b","final","c"].iter().map(|id|serde_json::from_value(json!({
             "id":id,"name":id,"role":"analyst","profile_id":"gpt","delivery":if *id == "final" { Some("final") } else { None }
@@ -1163,7 +1195,7 @@ mod tests {
         (fixture, team, lease)
     }
 
-    fn participant(team: &Team, id: &str) -> Actor {
+    pub(super) fn participant(team: &Team, id: &str) -> Actor {
         Actor {
             team_id: team.id.clone(),
             agent_id: id.into(),
@@ -1181,7 +1213,7 @@ mod tests {
         }
     }
 
-    fn read_channel(runtime: &Runtime, actor: &Actor, receipt: &Value) -> Value {
+    pub(super) fn read_channel(runtime: &Runtime, actor: &Actor, receipt: &Value) -> Value {
         perform(
             runtime,
             actor,

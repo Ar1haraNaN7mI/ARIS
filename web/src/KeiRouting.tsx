@@ -4,12 +4,14 @@ import { errorText, rpc } from "./api";
 import DeliveryFeedbackHistory from "./DeliveryFeedbackHistory";
 import { categories, comparison, Evidence, qualitySnapshot, RouteReference } from "./ModelChoiceEvidence";
 import { PartnerComparison, partnerGroups } from "./PartnerComparison";
-import type { Collaboration, KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
+import { CoworkComparison, coworkGroups } from "./CoworkComparison";
+import type { Collaboration, CoworkGroup, KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
 
 type RecordRow = ModelReference & {
   history: Partial<Record<TaskCategory, ModelEvidence>>;
   quality?: Partial<Record<TaskCategory, ModelQuality>>;
   collaborations?: Collaboration[];
+  cowork?: CoworkGroup[];
 };
 type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string };
 type Props = { token: string; saved: KeiConfig; busy: boolean };
@@ -78,7 +80,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
     request.current?.abort();
     request.current = null;
     setReport(data => data && { ...data, profiles: Object.fromEntries(
-      Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined, collaborations: undefined }])
+      Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined, collaborations: undefined, cowork: undefined }])
     ) });
     void load("feedbackChanged");
   }
@@ -86,10 +88,13 @@ function ReferencePanel({ token, saved, busy }: Props) {
   const rows = report ? saved.profiles.flatMap(p =>
     Object.hasOwn(report.profiles, p.id) ? [{ profile: p, info: report.profiles[p.id] }] : []) : [];
   const learning = report?.learning_enabled;
-  const groups = learning ? partnerGroups(rows.map(({ info }) => info)) : undefined;
+  const profiles = rows.map(({ info }) => info);
+  const groups = learning ? partnerGroups(profiles) : undefined;
+  const helpers = learning ? coworkGroups(profiles) : undefined;
   const category = selected ?? (learning ? topics.find(key =>
-    groups?.has(key) || rows.some(({ info }) => info.history?.[key]?.turns || qualitySnapshot(info.quality?.[key]))) : undefined) ?? "general";
+    groups?.has(key) || helpers?.has(key) || profiles.some(info => info.history?.[key]?.turns || qualitySnapshot(info.quality?.[key]))) : undefined) ?? "general";
   const matches = groups?.get(category);
+  const assistants = helpers?.get(category);
   return <div className="mc-routing">
     <button type="button" disabled={busy} aria-expanded={open} onClick={() => open ? close() : void load("records")}>
       <MixerHorizontalIcon />派工参考<ChevronRightIcon />
@@ -119,6 +124,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
         {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token}
           workspace={report.workspace} historyRevision={historyRevision} onChanged={feedbackChanged} />}
         {matches && <PartnerComparison key={category} category={category} groups={matches} />}
+        {assistants && <CoworkComparison key={"cowork-" + category} category={category} groups={assistants} />}
         <div className="mc-note">仅列出已保存的可用档案，线路状态取自读取时。</div>
         {!rows.length && <div>暂无可供派工的模型档案。</div>}
         <div className="mc-list">

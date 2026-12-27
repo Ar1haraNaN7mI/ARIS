@@ -58,3 +58,5 @@
   opacity: 1;
 }
 .df-actions [role="status"] { color: var(--df-accent); }
+.df-cowork-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; }
+.df-cowork-actions > .lp-memory-editor, .df-cowork-actions > .df-feedback[data-open=true] { flex: 1 1 100%; }

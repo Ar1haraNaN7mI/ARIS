@@ -145,7 +145,11 @@ pub(super) fn receipt(tunnel: &AgentTunnel, appended: Option<usize>) -> Value {
         .into_iter()
         .map(|i| {
             let m = &tunnel.messages[i];
-            json!({"id":m.id,"kind":m.kind})
+            let mut item = json!({"id":m.id,"kind":m.kind});
+            if m.kind == "cowork_invite" {
+                item["to"] = json!(m.to);
+            }
+            item
         })
         .collect();
     let mut compact = json!({"id":tunnel.id, "status":tunnel.status, "messages":messages});
