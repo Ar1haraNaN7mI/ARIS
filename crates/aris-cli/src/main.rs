@@ -69,6 +69,7 @@ ARIS is a general-purpose multi-agent harness with KEI model profiles and shared
   aris project open <dir>      open its latest chat in the TUI
   aris chat [message]          continue this project's chat (--new to start another)
   aris usage --session <ID>    inspect local session usage (or --team <ID>)
+  aris usage --project         project usage by conversation, agent and model
   aris resume --last   continue last session
   aris doctor          local diagnostics
   aris login           save API key

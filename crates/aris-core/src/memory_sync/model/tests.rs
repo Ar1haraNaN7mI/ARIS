@@ -232,6 +232,15 @@ async fn loopback_receives_only_the_packet_and_no_tools_and_never_retries() {
                 .unwrap();
         assert!(requests.try_recv().is_err());
         assert!(out.estimated_usd.is_none());
+        let events =
+            crate::model_usage::attempts(&rt.outer_home, &rt.workspace_root, None, None).unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.payload.stage.as_deref(), Some("memory_sync"));
+        assert_eq!(last.payload.profile_id.as_deref(), Some(ID));
+        assert!(last.payload.session_id.is_none() && last.turn_id.is_none());
+        assert!(serde_json::to_value(last).unwrap()["payload"]
+            .get("profile_id")
+            .is_none());
         if success {
             assert!(out.error.is_none());
             assert!(out.report.unwrap().text.contains("简报.md"));

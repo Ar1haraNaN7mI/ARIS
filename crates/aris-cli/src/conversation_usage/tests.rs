@@ -16,6 +16,91 @@ fn parse(args: &[&str]) -> Result<Args> {
 }
 
 #[test]
+fn project_usage_has_its_own_scope_and_explicit_network_switches() {
+    let local = parse(&["--project"]).unwrap();
+    assert!(
+        local.project
+            && local.days.is_none()
+            && !local.query.with_billing
+            && !local.query.refresh_prices
+    );
+    for n in ["0", "1", "7", "30"] {
+        let args = parse(&["--project", "--days", n, "--with-billing", "--json"]).unwrap();
+        assert_eq!(args.days, n.parse().ok());
+        assert!(args.json && args.query.with_billing);
+    }
+    for bad in [
+        &["--project", "--days", "31"][..],
+        &["--project", "--team", "s"],
+        &["--project", "--session", "s"],
+        &["--days", "7"],
+        &["--session", "s", "--days", "7"],
+        &["--days", "1", "--team", "t"],
+        &["--team", "t", "--followups", "--days", "30"],
+        &["--session", "s", "--turn", "t", "--days", "0"],
+        &["--project", "--followups"],
+        &["--project", "--turn", "t"],
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn dashboard_only_resolves_the_confirmed_workspace_and_local_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::builtin_default();
+    config.paths.outer_home = root.path().join("outer").display().to_string();
+    let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+    let path = rt.outer_home.join("events/events.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let event = json!({"event_type":"model.usage","occurred_at":Utc::now(),
+        "payload":{"workspace":rt.workspace_root.canonicalize().unwrap(),"stage":"planner",
+        "usage":{"model":"response-id","reported_model":"reported","requested_model":"assigned",
+            "protocol":"responses","input_tokens":23,"output_tokens":7,"request_id":"private-request"},
+        "transport":{"call_id":"private-call","attempt":1,"route":"primary","status":"success",
+            "elapsed_ms":500,"metered":true}}});
+    let content = format!("{event}\n");
+    std::fs::write(&path, &content).unwrap();
+    let local = json!({"workspace":rt.workspace_root,"days":7,"with_billing":false});
+    let scope = "usage/project";
+    let response = crate::app_server::dispatch_http(rt.clone(), scope, local.clone()).await;
+    let data = &response["result"];
+    assert_eq!(data["totals"]["attempts"], 1, "{response}");
+    assert_eq!(data["conversations"][0]["kind"], "background");
+    assert_eq!(data["models"][0]["reported"], json!(["reported"]));
+    assert!(!data.to_string().contains("private-"));
+    let mut billing = local.clone();
+    billing["with_billing"] = json!(true);
+    for invalid in [
+        billing.clone(),
+        json!([rt.workspace_root, 7, true]),
+        json!({"workspace":rt.workspace_root,"days":7}),
+        json!({"workspace":rt.workspace_root,"days":7,"with_billing":"true"}),
+        json!({"workspace":rt.outer_home,"days":7,"with_billing":false}),
+        json!({"workspace":rt.workspace_root,"days":7,"with_billing":false,"refresh_prices":true}),
+        json!({"workspace":rt.workspace_root,"days":7,"with_billing":true,"snapshot":"0".repeat(64)}),
+        json!({"workspace":rt.workspace_root,"days":7,"with_billing":false,"snapshot":null}),
+    ] {
+        let bad = crate::app_server::dispatch_http(rt.clone(), scope, invalid).await;
+        assert_eq!(bad["error"]["code"], -32602, "{bad}");
+    }
+    billing["snapshot"] = data["snapshot"].clone();
+    let checked = crate::app_server::dispatch_http(rt.clone(), scope, billing).await;
+    assert_eq!(checked["result"]["with_billing"], true, "{checked}");
+    assert!(checked["result"]["totals"]["billed_usd"].is_null());
+    let report = aris_core::synthesis::impact::estimate::project::usage(rt, 7, false, None)
+        .await
+        .unwrap();
+    let printed = project::render(&report);
+    assert!(
+        printed.contains("1 次请求")
+            && printed.contains("输入 23 · 输出 7")
+            && printed.contains("回执 reported")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+}
+
+#[test]
 fn requires_one_scope_and_keeps_both_network_options_independent() {
     for bad in [
         &[][..],

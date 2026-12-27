@@ -51,20 +51,7 @@ pub(super) struct Request {
 fn requested_model(usage: &ModelUsage) -> Option<String> {
     // Apply the live transport's identifier rules to historical records too.
     // Neither the assigned profile nor a provider response names this route.
-    usage
-        .requested_model
-        .as_deref()
-        .filter(|name| {
-            !name.is_empty()
-                && !name.contains("://")
-                && !name.starts_with("//")
-                && !name.to_ascii_lowercase().starts_with("sk-")
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "-_./:@+~=[]".contains(c))
-                && !crate::project_memory::sensitive(name)
-        })
-        .map(str::to_owned)
+    super::super::accounts::model_label(usage.requested_model.as_deref())
 }
 
 #[derive(Default)]

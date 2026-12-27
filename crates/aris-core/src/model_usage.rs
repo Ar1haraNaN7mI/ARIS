@@ -63,7 +63,48 @@ impl Runtime {
         session_id: Option<&str>,
         turn_id: Option<&str>,
     ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
+        self.record_call(stage, assigned_model, session_id, turn_id, None)
+    }
+
+    /// Background jobs have no TurnStart. Pin the selected primary profile
+    /// before dispatch, even if the job shares an open chat's session ID.
+    /// Neither the resolved config nor any credential is held by the callback.
+    pub fn background_model_call<'a>(
+        &'a self,
+        stage: &str,
+        config: &aris_llm::LlmConfig,
+        profile_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
+        let profile = profile_id.filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                && !id.to_ascii_lowercase().starts_with("sk-")
+                && !crate::project_memory::sensitive(id)
+                && !std::iter::once(config.api_key.as_str())
+                    .chain(
+                        config
+                            .fallbacks
+                            .iter()
+                            .filter_map(|ep| ep.api_key.as_deref()),
+                    )
+                    .any(|key| !key.is_empty() && id.contains(key))
+        });
+        self.record_call(stage, Some(&config.model), session_id, None, profile)
+    }
+
+    fn record_call<'a>(
+        &'a self,
+        stage: &str,
+        assigned_model: Option<&str>,
+        session_id: Option<&str>,
+        turn_id: Option<&str>,
+        background_profile: Option<&str>,
+    ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
         let call_id = uuid::Uuid::new_v4().to_string();
+        let background_profile = background_profile.map(str::to_owned);
         let target = turn_id.and_then(|_| self.sessions.get(session_id?));
         let session_id = session_id.map(str::to_owned);
         let turn_id = turn_id.map(str::to_owned);
@@ -107,6 +148,9 @@ impl Runtime {
             )
             .with_source(EventSource::Model);
             event.turn_id = turn_id.clone();
+            if let Some(profile) = &background_profile {
+                event.payload["profile_id"] = json!(profile);
+            }
             if let (Some(session), Some(turn)) = (&target, &turn_id) {
                 let mut chat = session.write();
                 let current = chat.events.iter().rev().find(|e| {
@@ -191,7 +235,41 @@ pub(crate) fn visit_receipts(
     workspace: &Path,
     session: Option<&str>,
     include_unmetered: bool,
+    visit: impl FnMut(TimedReceipt),
+) -> Result<()> {
+    visit_journal(
+        outer_home,
+        workspace,
+        session,
+        include_unmetered,
+        visit,
+        None,
+    )
+}
+
+pub(crate) fn project_receipts(
+    rt: &Runtime,
+    visit: impl FnMut(TimedReceipt),
+) -> Result<Vec<crate::TaskRecord>> {
+    crate::TaskStore::usage_tasks(&rt.events, |task| {
+        visit_journal(
+            &rt.outer_home,
+            &rt.workspace_root,
+            None,
+            true,
+            visit,
+            Some(task),
+        )
+    })
+}
+
+fn visit_journal(
+    outer_home: &Path,
+    workspace: &Path,
+    session: Option<&str>,
+    include_unmetered: bool,
     mut visit: impl FnMut(TimedReceipt),
+    mut task: Option<&mut dyn FnMut(EventEnvelope) -> Result<()>>,
 ) -> Result<()> {
     #[derive(Deserialize)]
     struct Header<'a> {
@@ -227,6 +305,12 @@ pub(crate) fn visit_receipts(
                     .with_context(|| format!("invalid event at {}:{number}", log.display()))
             }
         };
+        if let Some(consume) = &mut task {
+            if header.event_type.starts_with("task.") || header.event_type == "run.finished" {
+                consume(serde_json::from_slice(&line).context("无法读取任务记录")?)?;
+                continue;
+            }
+        }
         if header.event_type != EVENT_TYPE
             && !(include_unmetered && header.event_type == ATTEMPT_EVENT)
         {
@@ -377,6 +461,74 @@ mod tests {
             kei_request_id: Some(id),
             skipped_routes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn background_receipts_pin_the_explicit_route_without_inheriting_a_live_turn() {
+        let fixture = crate::tests::RuntimeFixture::new(Default::default(), false);
+        let rt = &fixture.runtime;
+        let session = rt.sessions.create();
+        let sid = session.read().id.clone();
+        session.write().append(SessionEvent::TurnStart {
+            id: "in-progress".into(),
+            at: chrono::Utc::now(),
+            model_id: Some("target".into()),
+            profile_id: Some("chat-route".into()),
+            family: None,
+        });
+        let before = session.read().events.len();
+        let mut config = aris_llm::LlmConfig {
+            model: "target".into(),
+            api_key: "fixture-main-secret".into(),
+            ..Default::default()
+        };
+        let mut fallback = aris_llm::LlmEndpoint::new("https://kei-code.com/v1");
+        fallback.api_key = Some("fixture-alt-secret".into());
+        config.fallbacks.push(fallback);
+        let mut selected = "review-route".to_owned();
+        let emit = rt.background_model_call("reviewer", &config, Some(&selected), Some(&sid));
+        selected.clear();
+        emit(attempt(1, AttemptStatus::Failed));
+        let mut retry = attempt(2, AttemptStatus::Success);
+        retry.usage.requested_model = Some("alternative".into());
+        emit(retry);
+        rt.background_model_call("reviewer", &config, None, Some(&sid))(attempt(
+            1,
+            AttemptStatus::Success,
+        ));
+        assert_eq!(session.read().events.len(), before);
+        let rows = attempts(&rt.outer_home, &rt.workspace_root, Some(&sid), None).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.turn_id.is_none()));
+        for row in &rows[..2] {
+            assert_eq!(row.payload.profile_id.as_deref(), Some("review-route"));
+        }
+        assert_eq!(
+            rows[1].payload.usage.requested_model.as_deref(),
+            Some("alternative")
+        );
+        assert!(rows[2].payload.profile_id.is_none());
+        let public = serde_json::to_string(&rows).unwrap();
+        assert!(!public.contains("review-route") && !public.contains("profile_id"));
+        for id in [
+            "",
+            "sk-test",
+            "fixture-main-secret",
+            "p-fixture-alt-secret",
+            "x/y",
+        ] {
+            rt.background_model_call("optimizer", &config, Some(id), None)(attempt(
+                1,
+                AttemptStatus::Success,
+            ));
+        }
+        let rows = attempts(&rt.outer_home, &rt.workspace_root, None, None).unwrap();
+        assert_eq!(rows.len(), 8);
+        assert!(rows[3..].iter().all(|r| r.payload.profile_id.is_none()));
+        let journal = std::fs::read_to_string(rt.outer_home.join("events/events.jsonl")).unwrap();
+        assert!(
+            !journal.contains("fixture-main-secret") && !journal.contains("fixture-alt-secret")
+        );
     }
 
     #[test]

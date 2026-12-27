@@ -148,7 +148,7 @@ pub async fn plan(runtime: &Arc<Runtime>, params: &Value) -> Result<Team> {
         &[],
         timeout,
         Some(scope),
-        runtime.model_call("planner", Some(&selected.1.model), None, None),
+        runtime.background_model_call("planner", &selected.1, Some(&selected.0.id), None),
     )
     .await?;
     if !aris_core::model_evidence::still_current(runtime, sampled_at) {
@@ -771,11 +771,15 @@ fn admin_selection<'a>(
         .context("Import a KEI model and key before asking the admin")
 }
 
-pub(crate) fn optimizer_config(runtime: &Runtime) -> Result<LlmConfig> {
+pub(crate) fn optimizer_route(runtime: &Runtime) -> Result<(String, LlmConfig)> {
     let catalog = configured_catalog(runtime)?;
-    Ok(admin_selection(&catalog, None, &runtime.llm.config())?
-        .1
-        .clone())
+    let (profile, config) = admin_selection(&catalog, None, &runtime.llm.config())?;
+    Ok((profile.id.clone(), config.clone()))
+}
+
+#[cfg(test)]
+pub(crate) fn optimizer_config(runtime: &Runtime) -> Result<LlmConfig> {
+    Ok(optimizer_route(runtime)?.1)
 }
 
 /// Only an operator's explicit, protocol-shaped effort setting is sent.
@@ -2042,6 +2046,19 @@ mod tests {
         assert_eq!(request["fixed_profile_id"], "writer");
         assert!(request["profiles"][0].get("api_key").is_none());
         assert!(request["profiles"][0].get("api_key_env").is_none());
+        let (profile, config) = optimizer_route(&runtime).unwrap();
+        assert_eq!(profile, "writer");
+        assert_eq!(config.model, "exact-writer-model");
+        let journal =
+            std::fs::read_to_string(runtime.outer_home.join("events/events.jsonl")).unwrap();
+        let attempt = journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|e| e["payload"]["stage"] == "planner" && e["payload"]["transport"].is_object())
+            .unwrap();
+        assert_eq!(attempt["payload"]["profile_id"], "writer");
+        assert!(attempt["turn_id"].is_null());
+        assert!(!attempt.to_string().contains("local-test-key"));
         assert!(request["profiles"][0].get("base_url").is_none());
     }
 

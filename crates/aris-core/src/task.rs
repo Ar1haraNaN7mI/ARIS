@@ -695,6 +695,24 @@ impl TaskStore {
         tasks
     }
 
+    /// Replay only task changes from the same bounded read as the model
+    /// receipts. A live host may not yet know about work in another CLI.
+    /// Never refresh the scheduler, start tasks or repair the journal here.
+    pub(crate) fn usage_tasks(
+        events: &std::sync::Arc<JsonlEventStore>,
+        read: impl FnOnce(&mut dyn FnMut(EventEnvelope) -> Result<()>) -> Result<()>,
+    ) -> Result<Vec<TaskRecord>> {
+        let view = Self::empty(events.clone(), None);
+        let mut sequence = 0;
+        read(&mut |event| {
+            event.validate().map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(sequence < event.sequence, "任务记录顺序异常");
+            sequence = event.sequence;
+            view.apply_event(event)
+        })?;
+        Ok(view.tasks.into_inner().into_values().collect())
+    }
+
     pub fn is_team_session(&self, session_id: &str) -> bool {
         self.tasks
             .read()

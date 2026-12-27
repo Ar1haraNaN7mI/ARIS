@@ -39,6 +39,7 @@ import "./settings-center.css";
 const ExtensionSettings = lazy(() => import("./ExtensionSettings").then(({ ExtensionSettings }) => ({ default: ExtensionSettings })));
 const WorkspaceSettings = lazy(() => import("./WorkspaceSettings").then(({ WorkspaceSettings }) => ({ default: WorkspaceSettings })));
 const ProjectMemory = lazy(() => import("./settings/ProjectMemory").then(({ ProjectMemory }) => ({ default: ProjectMemory })));
+const ProjectUsage = lazy(() => import("./settings/ProjectUsage"));
 
 type Characteristic = "default" | "more" | "less";
 type EditableSettings = {
@@ -256,6 +257,15 @@ export function SettingsCenter({
   useEffect(() => {
     if (open && requestedSection) navigate(requestedSection, true);
   }, [open, requestedSection]);
+
+  useEffect(() => {
+    function openProjectUsage() {
+      navigate("usage", true);
+      onOpenChange(true);
+    }
+    window.addEventListener("aris-open-project-usage", openProjectUsage);
+    return () => window.removeEventListener("aris-open-project-usage", openProjectUsage);
+  }, [onOpenChange, reviewEditing]);
 
   // ChatWorkspace toggles settings directly on Ctrl/Cmd + comma.
   useEffect(() => {
@@ -1202,54 +1212,57 @@ export function SettingsCenter({
       case "usage":
         return (
           <>
-            <div className="sc-stats">
-              <div>
-                <strong>{remote?.usage.session_count ?? "—"}</strong>
-                <span>本机会话</span>
+            {open && data && <ProjectUsage token={data.token} workspace={data.workspace} />}
+            <details className="pu-storage">
+              <summary>会话与本机数据</summary>
+              <div className="sc-stats">
+                <div>
+                  <strong>{remote?.usage?.session_count ?? "—"}</strong>
+                  <span>本机会话</span>
+                </div>
+                <div>
+                  <strong>{remote?.usage?.message_count ?? "—"}</strong>
+                  <span>聊天消息</span>
+                </div>
+                <div>
+                  <strong>{remote?.usage?.tool_call_count ?? "—"}</strong>
+                  <span>工具调用</span>
+                </div>
               </div>
-              <div>
-                <strong>{remote?.usage.message_count ?? "—"}</strong>
-                <span>聊天消息</span>
-              </div>
-              <div>
-                <strong>{remote?.usage.tool_call_count ?? "—"}</strong>
-                <span>工具调用</span>
-              </div>
-            </div>
-            <Section>
-              <Row title="用户消息">
-                <span className="sc-value">
-                  {remote?.usage.user_message_count ?? "—"}
-                </span>
-              </Row>
-              <Row title="助手消息">
-                <span className="sc-value">
-                  {remote?.usage.assistant_message_count ?? "—"}
-                </span>
-              </Row>
-              <Row title="审计事件">
-                <span className="sc-value">
-                  {remote?.usage.event_count ?? "—"}
-                </span>
-              </Row>
-              <Row title="当前模型">
-                <span className="sc-value">
-                  {remote?.effective.model || data?.model.name || "—"}
-                </span>
-              </Row>
-              <Row title="已挂载 Skills">
-                <span className="sc-value">{data?.skills.length ?? "—"}</span>
-              </Row>
-              <Row title="数据占用">
-                <span className="sc-value">
-                  {bytes(remote?.storage.total_bytes)}
-                </span>
-              </Row>
-            </Section>
-            <p className="sc-info">
-              以上统计来自本机记录。角色待更新时，可在「交付依赖」或「项目记忆」的「受影响的交付」里预估用量与费用，
-              也可用 KEI Key 核对上次交付的用量日志。钱包扣款与剩余额度请在模型服务方查看。
-            </p>
+              <Section>
+                <Row title="用户消息">
+                  <span className="sc-value">
+                    {remote?.usage?.user_message_count ?? "—"}
+                  </span>
+                </Row>
+                <Row title="助手消息">
+                  <span className="sc-value">
+                    {remote?.usage?.assistant_message_count ?? "—"}
+                  </span>
+                </Row>
+                <Row title="审计事件">
+                  <span className="sc-value">
+                    {remote?.usage?.event_count ?? "—"}
+                  </span>
+                </Row>
+                <Row title="当前模型">
+                  <span className="sc-value">
+                    {remote?.effective.model || data?.model.name || "—"}
+                  </span>
+                </Row>
+                <Row title="已挂载 Skills">
+                  <span className="sc-value">{data?.skills?.length ?? "—"}</span>
+                </Row>
+                <Row title="数据占用">
+                  <span className="sc-value">
+                    {bytes(remote?.storage?.total_bytes)}
+                  </span>
+                </Row>
+              </Section>
+              <p className="sc-info">
+                这里汇总项目下的原始会话，包含已归档会话及智能体会话。审计事件和数据占用包含本机共享记录。
+              </p>
+            </details>
           </>
         );
       case "data":

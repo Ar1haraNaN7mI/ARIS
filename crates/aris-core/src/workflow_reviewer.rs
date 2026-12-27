@@ -749,15 +749,26 @@ pub(crate) fn enqueue_chat_outcome(
     )
 }
 
-fn model_config(runtime: &Runtime) -> Result<Option<aris_llm::LlmConfig>> {
+struct ReviewRoute {
+    profile_id: Option<String>,
+    config: aris_llm::LlmConfig,
+}
+
+fn model_config(runtime: &Runtime) -> Result<Option<ReviewRoute>> {
     let defaults = runtime.llm.config();
     let gateway = crate::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
     let mut profiles: Vec<_> = gateway
         .profiles
         .iter()
-        .filter_map(|p| p.resolve(&gateway, &defaults, &runtime.outer_home).ok())
+        .filter_map(|p| {
+            Some(ReviewRoute {
+                profile_id: Some(p.id.clone()),
+                config: p.resolve(&gateway, &defaults, &runtime.outer_home).ok()?,
+            })
+        })
         .collect();
-    profiles.sort_by_key(|c| {
+    profiles.sort_by_key(|route| {
+        let c = &route.config;
         if c.model == "gpt-6.2-astra" {
             0
         } else if c.model == defaults.model && c.base_url == defaults.base_url {
@@ -766,14 +777,17 @@ fn model_config(runtime: &Runtime) -> Result<Option<aris_llm::LlmConfig>> {
             2
         }
     });
-    if let Some(config) = profiles.into_iter().next() {
-        return Ok(Some(config));
+    if let Some(route) = profiles.into_iter().next() {
+        return Ok(Some(route));
     }
     // Generic endpoints from the global client are not approved alternatives
     // for the private workflow evidence passed to the reviewer.
     let mut direct = defaults;
     direct.fallbacks.clear();
-    Ok((!direct.api_key.trim().is_empty()).then_some(direct))
+    Ok((!direct.api_key.trim().is_empty()).then_some(ReviewRoute {
+        profile_id: None,
+        config: direct,
+    }))
 }
 
 fn compact_trace(value: &Value) -> Value {
@@ -901,12 +915,17 @@ fn scientific_review(facts: &BTreeMap<String, Value>) -> bool {
 async fn model_assessment(
     runtime: &Runtime,
     session: &str,
-    config: aris_llm::LlmConfig,
+    route: ReviewRoute,
     facts: &BTreeMap<String, Value>,
     history: Vec<Value>,
 ) -> Result<(Assessment, Vec<Issue>)> {
-    let record = runtime.model_call("reviewer", Some(&config.model), Some(session), None);
-    let client = aris_llm::OpenAiCompatibleClient::new(config)?;
+    let record = runtime.background_model_call(
+        "reviewer",
+        &route.config,
+        route.profile_id.as_deref(),
+        Some(session),
+    );
+    let client = aris_llm::OpenAiCompatibleClient::new(route.config)?;
     let skill = scientific_review(facts).then(|| {
         let context = crate::AgentEventContext {
             session_id: (!session.is_empty()).then(|| session.into()),
@@ -1105,12 +1124,12 @@ fn execution_models(input: &Evidence) -> std::collections::BTreeSet<&str> {
 async fn analyse(runtime: &Runtime, sub: &Subject, input: &Evidence) -> Analysis {
     let mut model = "ARIS 本地复盘".to_string();
     let note = match model_config(runtime) {
-        Ok(Some(config)) => {
-            model = config.model.clone();
+        Ok(Some(route)) => {
+            model = route.config.model.clone();
             match model_assessment(
                 runtime,
                 &sub.session_id,
-                config,
+                route,
                 &input.facts,
                 history(runtime, &sub.subject_kind),
             )
@@ -1562,6 +1581,35 @@ mod tests {
     use super::*;
     use crate::learn::LearnStore;
     use crate::tests::RuntimeFixture;
+
+    #[test]
+    fn reviewer_retains_its_selected_profile_and_leaves_direct_calls_unbound() {
+        let fixture = RuntimeFixture::new(Default::default(), true);
+        let rt = &fixture.runtime;
+        let key_ref = format!("ARIS_KEY_REVIEW_{}", uuid::Uuid::new_v4().simple());
+        crate::credentials::save_named_api_key(&rt.outer_home, &key_ref, "fixture-only-key")
+            .unwrap();
+        let mut first = crate::ModelProfileConfig::new(crate::ModelFamily::Gpt, "other");
+        first.id = "standard".into();
+        first.api_key_env = Some(key_ref);
+        first.base_url = Some("https://kei-code.com/v1".into());
+        let mut second = first.clone();
+        second.id = "selected".into();
+        second.model = "gpt-6.2-astra".into();
+        let mut gateway = crate::KeiConfig {
+            profiles: vec![first, second],
+            ..Default::default()
+        };
+        crate::save_kei_config(&rt.outer_home, &gateway).unwrap();
+        let route = model_config(rt).unwrap().unwrap();
+        assert_eq!(route.profile_id.as_deref(), Some("selected"));
+        assert_eq!(route.config.model, "gpt-6.2-astra");
+        gateway.profiles.clear();
+        crate::save_kei_config(&rt.outer_home, &gateway).unwrap();
+        rt.llm.set_api_key("direct-test-key");
+        let direct = model_config(rt).unwrap().unwrap();
+        assert!(direct.profile_id.is_none() && direct.config.fallbacks.is_empty());
+    }
 
     #[test]
     fn findings_must_have_evidence_and_bad_candidate_does_not_drop_review() {

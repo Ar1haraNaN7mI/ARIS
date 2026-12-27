@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
-import { ArchiveIcon, ChatBubbleIcon, ChevronLeftIcon, ChevronRightIcon, DotsHorizontalIcon, DrawingPinFilledIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReloadIcon, ResetIcon, StackIcon } from "@radix-ui/react-icons";
+import { ArchiveIcon, BarChartIcon, ChatBubbleIcon, ChevronLeftIcon, ChevronRightIcon, DotsHorizontalIcon, DrawingPinFilledIcon, MagnifyingGlassIcon, Pencil2Icon, PlusIcon, ReloadIcon, ResetIcon, StackIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import { isRunningState } from "./events";
 import type { Bootstrap, SessionSummary, ConversationChange } from "./types";
@@ -178,6 +178,8 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
         </svg>
         <span>{name}{duplicate && <small>{parent}</small>}</span>
       </button>
+      {active && <button className="pr-compose" title="项目用量" aria-label="项目用量" disabled={locked}
+        onClick={() => window.dispatchEvent(new Event("aris-open-project-usage"))}><BarChartIcon /></button>}
       {active && <button className="pr-compose" title="项目记忆" aria-label="项目记忆"
         disabled={locked} onClick={() => window.dispatchEvent(new Event("aris-open-project-memory"))}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" aria-hidden>

@@ -470,6 +470,11 @@ async fn handle_scoped_request(
             .await
             .map_err(|error| RpcFailure::invalid_params(error.to_string()));
     }
+    if method == "usage/project" {
+        return crate::conversation_usage::project::rpc(runtime, params)
+            .await
+            .map_err(|error| RpcFailure::invalid_params(error.to_string()));
+    }
     if let Some(result) = crate::harness_extensions::dispatch(&runtime, method, &params) {
         return result;
     }
@@ -545,6 +550,7 @@ async fn handle_scoped_request(
                 "projectMemoryReviewUsage": true,
                 "projectMemoryQueueHistory": true,
                 "conversationUsage": true,
+                "projectUsage": true,
                 "sessionManagement": true
             },
             "serverInfo": {

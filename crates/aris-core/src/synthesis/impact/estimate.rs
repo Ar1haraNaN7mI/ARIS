@@ -4,6 +4,7 @@ mod accounts;
 pub mod conversation;
 mod gateway;
 mod pricing;
+pub mod project;
 mod reference;
 pub(super) mod settlement;
 mod usage;

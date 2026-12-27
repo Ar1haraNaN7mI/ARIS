@@ -155,6 +155,10 @@ it("prevents archiving a live session and opens memory only from the active proj
   window.addEventListener("aris-open-project-memory", memory, { once: true });
   fireEvent.click(screen.getByLabelText("项目记忆"));
   expect(memory).toHaveBeenCalledOnce();
+  const usage = vi.fn();
+  window.addEventListener("aris-open-project-usage", usage, { once: true });
+  fireEvent.click(screen.getByLabelText("项目用量"));
+  expect(usage).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByLabelText("管理会话 正在执行"));
   expect((screen.getByText("归档") as HTMLButtonElement).disabled).toBe(true);
 });

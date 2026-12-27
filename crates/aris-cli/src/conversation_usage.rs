@@ -10,14 +10,21 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod activity;
+pub(crate) mod project;
 #[cfg(test)]
 mod tests;
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(
-    after_help = "会话用量  aris usage --session <会话ID>\n单轮用量  aris usage --session <会话ID> --turn <轮次ID>\n团队用量  aris usage --team <团队ID>\n两个联网选项可单独使用，默认不联网。"
+    after_help = "项目用量  aris usage --project --days 7\n会话用量  aris usage --session <会话ID>\n单轮用量  aris usage --session <会话ID> --turn <轮次ID>\n团队用量  aris usage --team <团队ID>\n两个联网选项可单独使用，默认不联网。"
 )]
 pub(crate) struct Args {
+    /// 查看当前项目的会话、智能体、模型、每日用量和任务完成情况
+    #[arg(long, conflicts_with_all = ["team_id","session_id","turn_id","followups"])]
+    project: bool,
+    /// 项目用量按 UTC 自然日统计，默认近 7 天。0 表示全部
+    #[arg(long, requires = "project", conflicts_with_all = ["team_id", "session_id", "turn_id", "followups"], value_parser = project::days)]
+    days: Option<u8>,
     #[command(flatten)]
     query: Query,
     /// 输出结构化报告，含各会话和角色的覆盖情况
@@ -39,7 +46,7 @@ fn identifier(raw: &str) -> Result<String, String> {
 #[serde(deny_unknown_fields)]
 struct Query {
     /// 统计该团队的 Admin 和所有工作角色
-    #[arg(long = "team", required_unless_present = "session_id", conflicts_with = "session_id", value_parser = identifier)]
+    #[arg(long = "team", required_unless_present_any = ["session_id", "project"], conflicts_with = "session_id", value_parser = identifier)]
     team_id: Option<String>,
     /// 统计指定会话，用完整会话 ID
     #[arg(long = "session", value_parser = identifier)]
@@ -115,6 +122,16 @@ pub(crate) async fn rpc(runtime: Arc<Runtime>, mut params: Value) -> Result<Valu
 
 impl Args {
     pub(crate) async fn run(self, runtime: Arc<Runtime>) -> Result<()> {
+        if self.project {
+            return project::show(
+                runtime,
+                self.days.unwrap_or(7),
+                self.query.refresh_prices,
+                self.query.with_billing,
+                self.json,
+            )
+            .await;
+        }
         let report = self.query.report(runtime).await?;
         if self.json {
             println!("{}", serde_json::to_string_pretty(&report)?);

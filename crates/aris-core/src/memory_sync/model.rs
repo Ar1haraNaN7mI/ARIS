@@ -279,7 +279,12 @@ async fn execute(
     if prepared.packet["scientific"] == true {
         crate::load_scientific_workflow(runtime, &crate::AgentEventContext::default());
     }
-    let record = runtime.model_call("memory_sync", Some(&prepared.model), None, None);
+    let record = runtime.background_model_call(
+        "memory_sync",
+        &client.config(),
+        Some(&prepared.profile_id),
+        None,
+    );
     let seen = parking_lot::Mutex::new(Outcome::default());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     let result = tokio::time::timeout_at(deadline, async {
