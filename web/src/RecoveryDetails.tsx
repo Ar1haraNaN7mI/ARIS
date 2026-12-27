@@ -84,7 +84,7 @@ function Meter({ token, workspace, run, lane, team }: Props & {token: string; wo
               <span>{cost(item.totals,cached)}</span>
             </div>)}
         </details>)}
-      <div className="rh-note">重试小计仅含上轮失败角色的新增请求。等待上游后首次执行、受邀协作的用量计入合计。</div>
+      <div className="rh-note">合计含下游首次执行和受邀协作。重试只计上轮失败角色的新增请求。独立复盘和后台请求请看「项目用量」。</div>
       {report.with_billing && <div className="rh-note">{matched(report.totals)
         ? "KEI 额度折算可能含订阅额度。"
         : "本次已匹配 " + report.totals.matched_attempts + "/" + report.totals.attempts + " 次请求，费用未完整核对。"}</div>}

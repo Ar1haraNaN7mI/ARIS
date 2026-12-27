@@ -36,6 +36,7 @@ it("opens on local evidence and confirms one KEI request for the whole recovery 
   expect(screen.getByText(/等待 2 s/)).toBeTruthy();
   expect(screen.getByText(/历时 3 s/)).toBeTruthy();
   const check = await screen.findByRole("button",{name:"用 KEI Key 核对本次续办"});
+  expect(screen.getByText(/独立复盘和后台请求请看「项目用量」/)).toBeTruthy();
   const params = {workspace:"/docs",id:"report",run_id:"r"};
   expect(lookup).toHaveBeenCalledExactlyOnceWith("token","teams/recoveryUsage",params,expect.any(AbortSignal));
   expect(screen.getByText(/本泳道请求模型 · data-model/)).toBeTruthy();
