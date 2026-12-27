@@ -1,4 +1,5 @@
 import { format } from "./publicPrice";
+import { objectValue } from "./peerSources";
 import type { BudgetRemaining, Team } from "./teamTypes";
 
 export function remainingText({ requests, tokens, usd }: BudgetRemaining) {
@@ -16,6 +17,7 @@ const reasons = {
 type Waiting = { agent_id: string; reason: keyof typeof reasons; blocked_by?: string[] | null };
 type Wave = {
   parallel_limit: number; active: string[]; starting: string[]; queued: Waiting[];
+  settled?: unknown;
   remaining_requests?: number | null; remaining_tokens?: number | null; remaining_usd?: number | null;
 };
 const ids = (value: unknown): value is string[] => Array.isArray(value) && value.every(id => typeof id === "string" && id.trim());
@@ -33,6 +35,24 @@ function parseWave(message: string): Wave | undefined {
   } catch { /* Older or incomplete records still have a time and a position in the team history. */ }
 }
 
+// Progress belongs to this batch, so replay must not infer it from today's
+// session totals. A damaged optional row should never hide the queue.
+function settledLines({ active, settled }: Wave, name: (id: string) => string) {
+  if (!Array.isArray(settled)) return [];
+  const byActor = new Map<string, string | undefined>();
+  for (const value of settled) {
+    const row = objectValue(value);
+    if (!row || typeof row.agent_id !== "string" || !active.includes(row.agent_id) ||
+      typeof row.requests !== "number" || !Number.isSafeInteger(row.requests) || row.requests <= 0) continue;
+    const tokens = typeof row.tokens === "number" && Number.isSafeInteger(row.tokens) && row.tokens >= 0
+      ? `${row.tokens.toLocaleString("zh-CN")} Token` : "Token 用量不完整，沿用原估算";
+    const line = `本轮已结算 · ${name(row.agent_id)} · ${row.requests.toLocaleString("zh-CN")} 次请求 · ${tokens}`;
+    // The payload is one cumulative reading per role, never a list of deltas.
+    byActor.set(row.agent_id, byActor.has(row.agent_id) ? undefined : line);
+  }
+  return active.map(id => byActor.get(id)).filter(line => line !== undefined);
+}
+
 // Both the team timeline and the lane drawer use the same historical snapshot.
 export function dispatchWave(team: Team, message: string, index: number) {
   const wave = parseWave(message);
@@ -46,6 +66,8 @@ export function dispatchWave(team: Team, message: string, index: number) {
   const lines = [`并发上限 ${wave.parallel_limit} 个角色`];
   if (remaining) lines.push(`当时全队剩余 ${remaining}`);
   if (wave.active.length) lines.push(`已在执行 · ${wave.active.map(name).join("、")}`);
+  const progress = settledLines(wave, name);
+  if (progress.length) lines.push(...progress, "从预计用量中扣除本轮已结算的部分后，每个运行中的角色至少按 1 次后续请求估算，再安排新角色并行执行。");
   if (wave.starting.length) lines.push(`本批启动 · ${wave.starting.map(name).join("、")}`);
   for (const row of wave.queued) {
     const reason = Object.hasOwn(reasons, row.reason) ? reasons[row.reason] : "等待调度";

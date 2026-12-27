@@ -36,7 +36,7 @@ fn worker(team: &Team, a: &TeamAgent) -> bool {
         })
 }
 
-fn unfinished(team: &Team) -> impl Iterator<Item = &TeamAgent> {
+pub(super) fn unfinished(team: &Team) -> impl Iterator<Item = &TeamAgent> {
     selected(team).filter(|a| matches!(a.status.as_str(), "running" | "pending"))
 }
 

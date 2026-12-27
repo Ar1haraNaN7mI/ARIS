@@ -1,7 +1,7 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
-import type { CapacityOffer } from "./capacityOffer";
+import type { CapacityOffer, CapacityReservation } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import type { RecoveryBinding } from "./recoveryTrace";
 import { peerActivities, peerTools } from "./peerTools";
@@ -15,7 +15,7 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached" | "dispatch_wave" | "capacity_offer" | "peer_source" | "delivery_reused" | "recovery";
+  | "budget_changed" | "budget_reached" | "dispatch_wave" | "capacity_offer" | "capacity_reserved" | "peer_source" | "delivery_reused" | "recovery";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source" | "reuse" | "recovery";
 export type TraceNode = {
@@ -28,6 +28,7 @@ export type TraceNode = {
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
   recovery?: RecoveryBinding;
   offer?: CapacityOffer;
+  reservation?: CapacityReservation;
   update?: MemoryUpdateEvent;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
@@ -51,6 +52,7 @@ export const traceLabels: Record<TraceKind, string> = {
   peer_source: "跨角色来源",
   dispatch_wave: "派工批次",
   capacity_offer: "分担建议",
+  capacity_reserved: actionLabels.capacity_reserved,
   budget_changed: "预算变更", budget_reached: "预算受限",
   tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
@@ -388,15 +390,17 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     let batch = 0;
     let waiting: Map<string, string> | undefined;
     const starts = new Map<string, TraceNode>();
-    for (const { index, event, reuse, recovery, offer } of teamEventRows(team)) {
-      if (event.kind === "capacity_offer") {
-        const lane = offer && roles.get(offer.actor);
-        const id = nodeId(team.id, "capacity", offer?.actor || "", offer?.turn || String(index));
+    for (const { index, event, reuse, recovery, offer, reservation } of teamEventRows(team)) {
+      if (event.kind === "capacity_offer" || event.kind === "capacity_reserved") {
+        const capacity = offer ?? reservation;
+        const lane = capacity?.actor ? roles.get(capacity.actor) : undefined;
+        const id = nodeId(team.id, event.kind === "capacity_offer" ? "capacity" : "reservation",
+          capacity?.actor || "", offer?.turn || String(index));
         // The same opportunity can later gain an invitation, an acceptance
         // and an outcome. Only the original offer starts a lane animation.
-        const node: TraceNode = { id, revision: id, teamId: team.id, at: event.at, offer,
+        const node: TraceNode = { id, revision: id, teamId: team.id, at: event.at, offer, reservation,
           agentId: lane?.agent.id, laneId: lane?.id, source: "team", kind: event.kind, action: event.kind,
-          teamEventKind: event.kind, label: event.message, detail: offer?.detail ?? event.message,
+          teamEventKind: event.kind, label: event.message, detail: capacity?.detail ?? event.message,
           parentIds: [], parentKinds: {}, y: 0 };
         if (lane) lane.nodes.push(node);
         else records.push(node);

@@ -9,6 +9,16 @@ use std::{
     sync::Arc,
 };
 
+mod progress;
+use super::budget::{BudgetFit, TeamBudget};
+use crate::project_budget::DispatchBalance;
+pub(crate) use progress::Meter;
+use progress::{Reading, Snapshot};
+
+#[cfg(test)]
+mod progress_tests;
+#[cfg(test)]
+mod project_tests;
 #[cfg(test)]
 mod tests;
 
@@ -121,13 +131,19 @@ impl Forecast {
         }
     }
 
-    fn add(&self, mut demand: Demand, id: &str) -> Demand {
+    fn add(&self, mut demand: Demand, id: &str, reading: Reading) -> Demand {
         let sample = self.lanes.get(id);
-        let requests = sample.and_then(|s| s.calls).unwrap_or(1).max(1);
+        let full = sample.and_then(|s| s.calls).unwrap_or(1).max(1);
+        // A long-running role can outlive its median. Keep at least one
+        // expected call until join. Missing measurements never free tokens.
+        let requests = full.saturating_sub(reading.requests).max(1);
+        let tokens = sample.and_then(|s| s.tokens).map_or(12_000, |expected| {
+            expected
+                .saturating_sub(reading.tokens.unwrap_or(0))
+                .max(expected.div_ceil(full))
+        });
         demand.requests = demand.requests.saturating_add(requests);
-        demand.tokens = demand
-            .tokens
-            .saturating_add(sample.and_then(|s| s.tokens).unwrap_or(12_000));
+        demand.tokens = demand.tokens.saturating_add(tokens);
         demand.usd += sample.and_then(|s| s.price).unwrap_or(f64::INFINITY) * requests as f64;
         demand
     }
@@ -154,6 +170,8 @@ pub(super) struct Wave {
     pub ready: Vec<LaneTurn>,
     parallel_limit: usize,
     active: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    settled: Vec<Settled>,
     pub starting: Vec<String>,
     queued: Vec<QueueEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +182,23 @@ pub(super) struct Wave {
     remaining_usd: Option<f64>,
 }
 
+#[derive(Serialize)]
+struct Settled {
+    agent_id: String,
+    requests: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<u64>,
+}
+
 impl Wave {
+    pub(super) fn waits_for_budget(&self) -> bool {
+        self.active.len() + self.ready.len() < self.parallel_limit
+            && self
+                .queued
+                .iter()
+                .any(|row| matches!(row.reason, "requests" | "tokens" | "usd"))
+    }
+
     fn wait(&mut self, agent: &TeamAgent, reason: &'static str, blocked_by: Vec<String>) {
         self.queued.push(QueueEntry {
             agent_id: agent.id.clone(),
@@ -173,7 +207,7 @@ impl Wave {
         });
     }
 
-    fn constrained(&self, demand: Demand, reserved: u64, invited: bool) -> Option<&'static str> {
+    fn constrained(&self, demand: Demand, fit: BudgetFit, invited: bool) -> Option<&'static str> {
         // Never strand the first lane on a forecast. A live peer may be
         // waiting for the invitee, so only hard request slots constrain it.
         if self.active.is_empty() && self.ready.is_empty() {
@@ -188,17 +222,14 @@ impl Wave {
         if invited {
             return None;
         }
-        if self
-            .remaining_requests
-            .is_some_and(|n| demand.requests.saturating_sub(reserved) > n)
-        {
+        if fit.requests.is_some_and(|n| demand.requests > n) {
             return Some("requests");
         }
-        if self.remaining_tokens.is_some_and(|n| demand.tokens > n) {
+        if fit.tokens.is_some_and(|n| demand.tokens > n) {
             return Some("tokens");
         }
-        if self
-            .remaining_usd
+        if fit
+            .usd
             .is_some_and(|n| demand.usd > n * (1. + f64::EPSILON * 8.))
         {
             return Some("usd");
@@ -207,11 +238,70 @@ impl Wave {
     }
 }
 
+pub(super) fn competing(balance: &DispatchBalance, receipts: &HashMap<String, Snapshot>) -> bool {
+    balance
+        .holds
+        .keys()
+        .any(|id| !receipts.values().any(|r| r.leases.contains(id)))
+}
+
+/// Fit a forecast against both limits separately. Restore only reservations
+/// represented in that forecast, then take the tighter balance. The displayed
+/// and enforced limits still use the original, unadjusted balances.
+fn forecast_fit(
+    active: &[String],
+    forecast: &Forecast,
+    receipts: &HashMap<String, Snapshot>,
+    team: Option<&TeamBudget>,
+    project: Option<&DispatchBalance>,
+) -> BudgetFit {
+    let mut local = team.cloned();
+    if let Some(b) = &mut local {
+        b.requests = b
+            .requests
+            .saturating_sub(b.in_flight.min(active.len() as u64));
+    }
+    let adjusted = project.map(|project| {
+        let mut view = project.view.clone();
+        for id in active {
+            let Some(snapshot) = receipts.get(id) else {
+                continue;
+            };
+            let mut lane = forecast.add(Demand::default(), id, snapshot.reading);
+            for lease in &snapshot.leases {
+                let Some(&(tokens, price)) = project.holds.get(lease) else {
+                    continue;
+                };
+                if lane.requests == 0 {
+                    break;
+                }
+                lane.requests -= 1;
+                view.requests = view.requests.saturating_sub(1);
+                let tokens = tokens.min(lane.tokens);
+                lane.tokens -= tokens;
+                view.reserved_tokens = view.reserved_tokens.saturating_sub(tokens);
+                let price = price.min(lane.usd);
+                lane.usd -= price;
+                view.reserved_usd = (view.reserved_usd - price).max(0.);
+            }
+        }
+        view
+    });
+    match adjusted {
+        Some(view) => view.effective(local.as_ref()),
+        None => local,
+    }
+    .map(|b| b.remaining(1))
+    .unwrap_or_default()
+}
+
 pub(super) fn schedule(
     team: &Team,
     in_flight: &HashSet<String>,
     policy: reviewer_policy::SchedulingPolicy,
     forecast: &Forecast,
+    receipts: &HashMap<String, Snapshot>,
+    projection: Option<(&DispatchBalance, Option<&TeamBudget>)>,
 ) -> Wave {
     let budget = team.usage_budget.as_ref();
     let balance = budget.map(|b| b.remaining(1));
@@ -242,11 +332,26 @@ pub(super) fn schedule(
     let mut claims: HashMap<String, String> = HashMap::new();
     let mut demand = Demand::default();
     for a in team.agents.iter().filter(|a| in_flight.contains(&a.id)) {
-        demand = forecast.add(demand, &a.id);
+        let reading = receipts.get(&a.id).map(|s| s.reading).unwrap_or_default();
+        if budget.is_some() && reading.requests > 0 {
+            wave.settled.push(Settled {
+                agent_id: a.id.clone(),
+                requests: reading.requests,
+                tokens: reading.tokens,
+            });
+        }
+        demand = forecast.add(demand, &a.id, reading);
         for file in &a.files {
             claims.insert(file.to_lowercase(), a.id.clone());
         }
     }
+    let fit = forecast_fit(
+        &wave.active,
+        forecast,
+        receipts,
+        projection.map_or(budget, |(_, local)| local),
+        projection.map(|(p, _)| p),
+    );
     let mut candidates = team
         .agents
         .iter()
@@ -311,10 +416,8 @@ pub(super) fn schedule(
             wave.wait(agent, "parallel", vec![]);
             continue;
         }
-        let next = forecast.add(demand, &agent.id);
-        if let Some(reason) =
-            wave.constrained(next, budget.map_or(0, |b| b.in_flight), invite.is_some())
-        {
+        let next = forecast.add(demand, &agent.id, Reading::default());
+        if let Some(reason) = wave.constrained(next, fit, invite.is_some()) {
             wave.wait(agent, reason, vec![]);
             continue;
         }

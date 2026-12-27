@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { capacityOffer, missingOffer } from "./capacityOffer";
+import { capacityOffer, missingOffer, missingReservation } from "./capacityOffer";
 import { messageAction, toolAction } from "./collaborationActions";
 import { conversationEntries, ProcessChat } from "./ProcessChat";
-import { TeamTimeline } from "./TeamConversation";
+import { flowEventLabel, TeamTimeline } from "./TeamConversation";
 import { TeamTunnelThread } from "./TeamTunnel";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { newTraceNodes, projectWorkspaceTrace } from "./workspaceTrace";
@@ -52,6 +52,60 @@ it("keeps an opportunity in its source lane and never treats availability as an 
   const nodes = projectWorkspaceTrace([team]).lanes.flatMap(l => l.nodes);
   expect(nodes.filter(n => n.offer)).toMatchObject([{ agentId: "lead", action: "capacity_offer" }]);
   expect(nodes.some(n => n.tunnelId)).toBe(false);
+});
+
+it.each([["team", "团队预算"], ["project", "项目预算"]])("shows a %s reservation only on the helper and in shared history", (budget, title) => {
+  const team = teamWith();
+  const event = { at: at(4), kind: "capacity_reserved", agent_id: "backup", message: JSON.stringify({ budget, requests: 2 }) };
+  team.events.push(event);
+  const label = title + " · 主任务需预留 2 次请求";
+  const props = { team, sessions: {}, onSelectAgent: vi.fn() };
+  const view = render(<ProcessChat {...props} profiles={[]} agentId="backup" />);
+  const icon = '[data-action-icon="capacity_reserved"]';
+  const note = view.container.querySelector(icon)!.closest("details")!;
+  expect(note.querySelector("summary")?.textContent).toContain("复核 · " + label);
+  expect(note.textContent).toContain("临时协助已结束");
+  expect(note.textContent).toContain("各预留 1 次请求");
+  expect(conversationEntries(team, {}).filter(e => e.action === event.kind)).toHaveLength(1);
+  expect(conversationEntries(team, {}, "lead").some(e => e.action === event.kind)).toBe(false);
+  expect(flowEventLabel(event)).toBe("主任务额度预留");
+  view.rerender(<TeamTimeline {...props} />);
+  const record = view.container.querySelector(icon)!.closest("li")!;
+  expect(record.textContent).toContain(label);
+  fireEvent.click(screen.getByText("查看预留原因"));
+  expect(record.textContent).toContain("各预留 1 次请求");
+  fireEvent.click(record.querySelector("button")!);
+  expect(props.onSelectAgent).toHaveBeenCalledWith("backup");
+  view.rerender(<WorkspaceTrajectory activeTeamId="T" selectedAgentId="backup" teams={[team]} onSelectAgent={vi.fn()} />);
+  const marker = view.container.querySelector('.wt-node[data-trace-kind="capacity_reserved"]')!;
+  expect(marker.querySelector(icon)).toBeTruthy();
+  fireEvent.click(marker);
+  const panel = screen.getByRole("region", { name: "节点详情" });
+  expect(panel.textContent).toContain(label);
+  expect(panel.textContent).toContain("临时协助已结束");
+  fireEvent.click(screen.getByRole("button", { name: /团队记录/ }));
+  const log = screen.getByRole("region", { name: "团队记录" });
+  expect(log.querySelectorAll(icon)).toHaveLength(1);
+  expect(log.textContent).toContain("复核 · " + label);
+  expect(view.container.textContent).not.toMatch(/budget|requests/);
+});
+
+it("omits broken reservations from worker lanes and keeps historical counts for removed helpers", () => {
+  const team = teamWith();
+  const event = { at: at(4), kind: "capacity_reserved", agent_id: "backup" };
+  team.events = ["{secret", ...[{ budget: "secret", requests: 2 }, { budget: "team", requests: 2.5 },
+    { budget: "team", requests: 0 }, { budget: "project", requests: "2" }].map(row => JSON.stringify(row))]
+    .map(message => ({ ...event, message }));
+  team.events.push({ ...event, agent_id: "removed", message: JSON.stringify({ budget: "team", requests: 1 }) });
+  const trace = projectWorkspaceTrace([team]);
+  const records = trace.teamEvents.get("T")!;
+  expect(records.slice(0, -1).map(n => n.detail)).toEqual(Array(5).fill(missingReservation));
+  expect(records.at(-1)?.label).toBe("团队预算 · 主任务需预留 1 次请求");
+  expect(trace.lanes.flatMap(lane => lane.nodes).some(n => n.action === event.kind)).toBe(false);
+  expect(conversationEntries(team, {}, "backup").some(e => e.action === event.kind)).toBe(false);
+  const view = render(<TeamTimeline team={team} sessions={{}} onSelectAgent={vi.fn()} />);
+  expect(view.container.textContent).not.toMatch(/secret|budget|requests|removed/);
+  expect(view.container.querySelector(".aw-text-link")).toBeNull();
 });
 
 it("requires one matching dynamic invitation from this worker and turn", () => {

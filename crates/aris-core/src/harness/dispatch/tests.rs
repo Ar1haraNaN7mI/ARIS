@@ -39,6 +39,8 @@ fn planned(t: &Team, running: &[&str], forecast: &Forecast) -> Wave {
         &running.iter().map(|s| s.to_string()).collect(),
         Default::default(),
         forecast,
+        &HashMap::new(),
+        None,
     )
 }
 
@@ -113,6 +115,230 @@ fn an_active_request_is_reserved_exactly_once_and_no_price_is_not_free() {
 }
 
 #[test]
+fn spent_work_reduces_only_the_active_launch_and_never_exhausts_its_forecast() {
+    let f = forecast();
+    let reading = Reading {
+        requests: 1,
+        tokens: Some(350),
+        active: 1,
+    };
+    let spent = f.add(Demand::default(), "a", reading);
+    assert_eq!((spent.requests, spent.tokens, spent.usd), (1, 250, 0.01));
+    let missing = f.add(
+        Demand::default(),
+        "a",
+        Reading {
+            tokens: None,
+            ..reading
+        },
+    );
+    assert_eq!((missing.requests, missing.tokens), (1, 500));
+    let unknown = f.add(Demand::default(), "no-sample", reading);
+    assert_eq!((unknown.requests, unknown.tokens), (1, 12_000));
+    assert!(unknown.usd.is_infinite());
+
+    let mut t = subject(Limits {
+        max_requests: Some(5),
+        ..Default::default()
+    });
+    let active = HashSet::from(["a".to_string()]);
+    let meter = Meter::default();
+    meter.settle(None, true, reading.tokens);
+    let lease = uuid::Uuid::new_v4();
+    meter.admit(Some(lease));
+    let readings = HashMap::from([
+        ("a".to_string(), meter.snapshot()),
+        ("b".to_string(), meter.snapshot()),
+    ]);
+    // A project-only projection has no team in-flight counter. The reading
+    // of the pending role is from another launch and must be ignored.
+    t.usage_budget.as_mut().unwrap().requests = 2;
+    let p = DispatchBalance {
+        view: crate::project_budget::ProjectBudget {
+            limits: Some(t.usage_budget.as_ref().unwrap().limits.clone()),
+            requests: 2,
+            in_flight: 1,
+            ..Default::default()
+        },
+        holds: [(lease, (12000, 0.))].into(),
+    };
+    let mut w = schedule(
+        &t,
+        &active,
+        Default::default(),
+        &f,
+        &readings,
+        Some((&p, None)),
+    );
+    assert_eq!(ids(&w), ["b"]);
+    assert!(w.waits_for_budget());
+    w.starting.push("b".into());
+    let mut record = serde_json::to_value(&w).unwrap();
+    assert_eq!(
+        record["settled"],
+        json!([{"agent_id":"a","requests":1,"tokens":350}])
+    );
+    assert_eq!(
+        reviewer_policy::dispatch_summary(&record.to_string()).0,
+        "review_budget_limited"
+    );
+    for invalid in [
+        json!([{"agent_id":"b","requests":1}]),
+        json!([{"agent_id":"a","requests":1},{"agent_id":"a","requests":2}]),
+        json!([{"agent_id":"a","requests":0}]),
+        json!([{"agent_id":"a","requests":1,"tokens":-1}]),
+        json!([{"agent_id":"a","requests":1,"prompt":"data"}]),
+    ] {
+        record["settled"] = invalid;
+        assert_eq!(
+            reviewer_policy::dispatch_summary(&record.to_string()).0,
+            "review_dispatch_unknown"
+        );
+    }
+    t.usage_budget = None;
+    let w = schedule(&t, &active, Default::default(), &f, &readings, None);
+    assert!(w.settled.is_empty() && !w.waits_for_budget());
+}
+
+#[tokio::test]
+async fn a_meter_passes_through_protocol_retry_and_refund_and_wakes_only_a_waiter() {
+    use crate::project_budget::Cycle;
+    use tokio::sync::Notify;
+    let fixture = crate::tests::RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    rt.set_project_budget(
+        None,
+        Some(Limits {
+            max_requests: Some(3),
+            ..Default::default()
+        }),
+        Cycle::Manual,
+    )
+    .unwrap();
+    let meter = Meter::default();
+    let gate = rt
+        .project_attempt_gate_with_reserve(None, None, Some(meter.clone()))
+        .unwrap();
+    let wake = Arc::new(Notify::new());
+    let receipt: aris_llm::AttemptReceipt = serde_json::from_value(json!({
+        "usage":{"protocol":"responses","model":"local","input_tokens":10,"output_tokens":4},
+        "elapsed_ms":12,"status":"success","route":"primary","attempt":1,"metered":true
+    }))
+    .unwrap();
+    let start = meter.snapshot();
+    let mut unsent = gate.acquire("local", false).unwrap();
+    assert_eq!(meter.snapshot().reading.active, 1);
+    unsent.not_dispatched();
+    meter.listen(&start, Some(&wake));
+    tokio::time::timeout(std::time::Duration::from_secs(1), wake.notified())
+        .await
+        .unwrap();
+    let snapshot = meter.snapshot();
+    assert_eq!(snapshot.reading, Reading::default());
+    gate.acquire("local", false)
+        .unwrap()
+        .protocol_rejected(&receipt);
+    meter.listen(&snapshot, Some(&wake)); // receipt arrived before subscribe
+    tokio::time::timeout(std::time::Duration::from_secs(1), wake.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        meter.snapshot().reading,
+        Reading {
+            requests: 1,
+            tokens: Some(0),
+            active: 0
+        }
+    );
+    meter.listen(&meter.snapshot(), Some(&wake));
+    let mut live = gate.acquire("local", false).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), wake.notified())
+        .await
+        .unwrap();
+    meter.listen(&meter.snapshot(), Some(&wake));
+    live.finish(&receipt);
+    tokio::time::timeout(std::time::Duration::from_secs(1), wake.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        meter.snapshot().reading,
+        Reading {
+            requests: 2,
+            tokens: Some(14),
+            active: 0
+        }
+    );
+    let mut partial = receipt;
+    partial.usage.output_tokens = None;
+    gate.acquire("local", false).unwrap().finish(&partial);
+    assert!(gate.acquire("local", false).is_err());
+    assert_eq!(
+        meter.snapshot().reading,
+        Reading {
+            requests: 3,
+            tokens: None,
+            active: 0
+        }
+    );
+    let project = rt.project_budget().unwrap();
+    assert_eq!(
+        (project.requests, project.in_flight, project.tokens),
+        (3, 0, 14)
+    );
+    assert_eq!(Meter::default().snapshot().reading, Reading::default());
+}
+
+#[test]
+fn projection_credits_exact_active_leases_and_respects_the_tighter_limit_for_each_measure() {
+    let f = forecast();
+    let active = ["a".to_owned()];
+    let lease = uuid::Uuid::new_v4();
+    let external = uuid::Uuid::new_v4();
+    let meter = Meter::default();
+    meter.admit(Some(lease));
+    let readings = HashMap::from([("a".into(), meter.snapshot())]);
+    let mut project = DispatchBalance {
+        view: crate::project_budget::ProjectBudget {
+            limits: Some(Limits {
+                max_requests: Some(7),
+                max_tokens: Some(25_000),
+                max_usd: Some(0.20),
+            }),
+            requests: 3,
+            in_flight: 2,
+            reserved_tokens: 24_000,
+            reserved_usd: 0.17,
+            ..Default::default()
+        },
+        holds: [(lease, (12_000, 0.10)), (external, (12_000, 0.07))].into(),
+    };
+    assert!(competing(&project, &readings));
+    // A is forecast at 500 tokens and $0.02. An expensive request or a
+    // large hold cannot donate excess headroom to unrelated work.
+    let mut fit = forecast_fit(&active, &f, &readings, None, Some(&project));
+    assert_eq!((fit.requests, fit.tokens), (Some(5), Some(1_500)));
+    assert!((fit.usd.unwrap() - 0.05).abs() < 1e-12);
+    let mut local = TeamBudget::new(Limits {
+        max_requests: Some(4),
+        max_tokens: Some(1_200),
+        max_usd: Some(1.0),
+    })
+    .unwrap();
+    local.requests = 1;
+    local.in_flight = 1;
+    fit = forecast_fit(&active, &f, &readings, Some(&local), Some(&project));
+    assert_eq!((fit.requests, fit.tokens), (Some(4), Some(1_200)));
+    assert!((fit.usd.unwrap() - 0.05).abs() < 1e-12);
+    // A period change or a settlement raced the snapshot. Both holds in
+    // the new view now belong to other sessions, even at the same cost.
+    let hold = project.holds.remove(&lease).unwrap();
+    project.holds.insert(uuid::Uuid::new_v4(), hold);
+    fit = forecast_fit(&active, &f, &readings, None, Some(&project));
+    assert_eq!((fit.requests, fit.tokens), (Some(4), Some(1_000)));
+    assert!((fit.usd.unwrap() - 0.03).abs() < 1e-12);
+}
+
+#[test]
 fn wave_explains_dependencies_files_and_parallel_slots_without_paths_or_prompts() {
     let mut t = team(vec![
         agent("a", &[], &["source-secret.csv"]),
@@ -152,7 +378,7 @@ fn wave_explains_dependencies_files_and_parallel_slots_without_paths_or_prompts(
     assert!(w.queued.is_empty());
 }
 
-fn respond(req: Request, input: u64) {
+pub(super) fn respond(req: Request, input: u64) {
     let response = json!({
         "choices":[{"message":{"role":"assistant","content":"Observations summarized."},"finish_reason":"stop"}],
         "usage":{"prompt_tokens":input,"completion_tokens":5}

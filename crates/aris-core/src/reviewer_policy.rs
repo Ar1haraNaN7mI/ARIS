@@ -239,6 +239,8 @@ fn queued_reasons(message: &str) -> Option<BTreeSet<&'static str>> {
         active: Vec<String>,
         starting: Vec<String>,
         queued: Vec<serde_json::Value>,
+        #[serde(default)]
+        settled: Vec<serde_json::Value>,
         #[serde(default, rename = "remaining_requests")]
         _requests: u64,
         #[serde(default, rename = "remaining_tokens")]
@@ -263,6 +265,21 @@ fn queued_reasons(message: &str) -> Option<BTreeSet<&'static str>> {
     let mut ids = HashSet::new();
     for id in wave.active.iter().chain(&wave.starting) {
         if id.trim().is_empty() || !ids.insert(id.as_str()) {
+            return None;
+        }
+    }
+    let mut seen = HashSet::new();
+    for entry in &wave.settled {
+        let row = entry.as_object()?;
+        let id = row.get("agent_id")?.as_str()?;
+        if !wave.active.iter().any(|active| active == id)
+            || !seen.insert(id)
+            || row.get("requests")?.as_u64()? == 0
+            || row.get("tokens").is_some_and(|n| !n.is_u64())
+            || row
+                .keys()
+                .any(|k| !matches!(k.as_str(), "agent_id" | "requests" | "tokens"))
+        {
             return None;
         }
     }

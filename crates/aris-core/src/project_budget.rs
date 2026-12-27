@@ -156,7 +156,37 @@ impl ProjectBudget {
     }
 }
 
+pub(crate) struct DispatchBalance {
+    pub view: ProjectBudget,
+    pub holds: std::collections::BTreeMap<uuid::Uuid, (u64, f64)>,
+}
+
+impl DispatchBalance {
+    /// Another process can return a project reservation without any event
+    /// in this team. Watch only the competing holds, without mutating the
+    /// team, polling a provider or starting another model turn.
+    pub(crate) async fn wait_for_return(&self, runtime: &Runtime) {
+        let store = Store::new(runtime);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let reader = store.clone();
+            let Ok(Ok(next)) = tokio::task::spawn_blocking(move || reader.dispatch()).await else {
+                continue;
+            };
+            if next.view.revision != self.view.revision
+                || self.holds.keys().any(|id| !next.holds.contains_key(id))
+            {
+                return;
+            }
+        }
+    }
+}
+
 impl Runtime {
+    pub(crate) fn dispatch_balance(&self) -> Result<DispatchBalance> {
+        Store::new(self).dispatch()
+    }
+
     pub fn project_budget(&self) -> Result<ProjectBudget> {
         Store::new(self).read()
     }

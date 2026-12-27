@@ -20,6 +20,133 @@ fn receipt() -> AttemptReceipt {
     })).unwrap()
 }
 
+fn idle_fixture(team_cap: Option<u64>, project_cap: Option<u64>) -> (RuntimeFixture, Team) {
+    use crate::harness::tests::agent;
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let mut agents = vec![
+        agent("admin", &[], &[]),
+        agent("source", &[], &[]),
+        agent("editor", &["source"], &[]),
+        agent("unselected", &[], &[]),
+    ];
+    for lane in &mut agents {
+        lane.profile_id = "gpt".into();
+    }
+    agents[2].delivery = Some(crate::synthesis::DeliveryKind::Final);
+    let spec = TeamSpec {
+        name: "Reserve".into(),
+        goal: "Review totals".into(),
+        agents,
+        files: vec![],
+    };
+    let limit = |n| Limits {
+        max_requests: Some(n),
+        ..Default::default()
+    };
+    let team = rt
+        .teams
+        .create_with_budget(rt, spec, team_cap.map(limit))
+        .unwrap();
+    let team = rt
+        .teams
+        .mutate(&team.id, |t| {
+            t.status = "running".into();
+            t.admin = Some(admin(&t.agents[0].session_id));
+            t.agents[1].status = "running".into();
+            t.agents[2].status = "running".into(); // Idle helper still owes its final delivery.
+            t.dispatch_agent_ids = Some(vec!["admin".into(), "source".into(), "editor".into()]);
+            Ok(())
+        })
+        .unwrap();
+    if let Some(n) = project_cap {
+        rt.set_project_budget(None, Some(limit(n)), crate::project_budget::Cycle::Manual)
+            .unwrap();
+    }
+    (fixture, team)
+}
+
+fn helper(rt: &Runtime, t: &Team) -> (CapacityReserve, Arc<dyn AttemptGate>) {
+    let reserve = CapacityReserve::new(rt, &t.id);
+    let team = rt.team_attempt_gate_with_reserve(t, Some(reserve.clone()));
+    let gate = rt
+        .project_attempt_gate_with_reserve(team, Some(reserve.clone()), None)
+        .unwrap();
+    (reserve, gate)
+}
+
+#[test]
+fn idle_protocol_retry_leaves_primary_slots_and_refunds_outer_reservation() {
+    let (fixture, team) = idle_fixture(Some(3), Some(8));
+    let rt = &fixture.runtime;
+    let (reserve, gate) = helper(rt, &team);
+    gate.acquire("text", false)
+        .unwrap()
+        .protocol_rejected(&receipt());
+    assert!(gate.acquire("chat", false).is_err());
+    assert_eq!(reserve.denied(), Some(("team", 2)));
+    let team_balance = rt.teams.budget(&team.id).unwrap().unwrap();
+    let project = rt.project_budget().unwrap();
+    assert_eq!((team_balance.requests, team_balance.in_flight), (1, 0));
+    assert_eq!((project.requests, project.in_flight), (1, 0));
+    assert!(team_balance.blocked.is_none());
+    assert!(project.blocked.is_none());
+
+    // Explicit co-work and primary turns retain the ordinary gate.
+    let ordinary = rt
+        .project_attempt_gate(rt.team_attempt_gate(&team))
+        .unwrap();
+    for _ in 0..2 {
+        ordinary.acquire("text", false).unwrap().finish(&receipt());
+    }
+    assert_eq!(rt.project_budget().unwrap().requests, 3);
+    let (fresh, gate) = helper(rt, &team);
+    assert!(gate.acquire("text", false).is_err());
+    assert_eq!(fresh.denied(), None, "ordinary exhaustion is not a reserve");
+    assert_eq!(rt.project_budget().unwrap().requests, 3);
+}
+
+#[test]
+fn project_only_idle_guard_tracks_other_sessions_and_live_primary_completions() {
+    let (fixture, team) = idle_fixture(None, Some(4));
+    let rt = &fixture.runtime;
+    let (reserve, gate) = helper(rt, &team);
+    let mut other = rt
+        .project_attempt_gate(None)
+        .unwrap()
+        .acquire("text", false)
+        .unwrap();
+    let mut first = gate.acquire("text", false).unwrap();
+    assert!(gate.acquire("fallback", false).is_err());
+    assert_eq!(reserve.denied(), Some(("project", 2)));
+    let status = rt.project_budget().unwrap();
+    assert_eq!((status.requests, status.in_flight), (2, 2));
+    first.finish(&receipt());
+    other.finish(&receipt());
+
+    // The next gate was created while both primaries were still unfinished.
+    let (next, gate) = helper(rt, &team);
+    rt.teams
+        .mutate(&team.id, |t| {
+            t.agents[1].status = "completed".into();
+            t.agents[2].status = "pending".into();
+            Ok(())
+        })
+        .unwrap();
+    gate.acquire("text", false).unwrap().finish(&receipt());
+    assert!(gate.acquire("fallback", false).is_err());
+    assert_eq!(next.denied(), Some(("project", 1)));
+    assert_eq!(rt.project_budget().unwrap().requests, 3);
+    rt.project_attempt_gate(None)
+        .unwrap()
+        .acquire("editor", false)
+        .unwrap()
+        .finish(&receipt());
+    let (fresh, gate) = helper(rt, &team);
+    assert!(gate.acquire("text", false).is_err());
+    assert_eq!(fresh.denied(), None);
+}
+
 fn prices(rt: &Runtime, age_hours: i64, ratio: f64) {
     store_fixture_prices(
         &rt.outer_home,
@@ -80,11 +207,11 @@ fn token_threshold_blocks_new_calls_but_still_counts_the_other_inflight_result()
         ..Default::default()
     })
     .unwrap();
-    budget.admit(false, false).unwrap();
-    budget.admit(false, false).unwrap();
+    budget.admit(false, false, None).unwrap();
+    budget.admit(false, false, None).unwrap();
     budget.settle(Some(&receipt()), None).unwrap();
     assert_eq!((budget.tokens, budget.in_flight), (1200, 1));
-    assert!(budget.admit(false, false).is_err());
+    assert!(budget.admit(false, false, None).is_err());
     budget.settle(Some(&receipt()), None).unwrap();
     assert_eq!(
         (budget.tokens, budget.requests, budget.in_flight),
@@ -226,10 +353,10 @@ async fn only_an_unsent_attempt_returns_its_slot_and_missing_usage_blocks_metere
         },
     ] {
         let mut budget = TeamBudget::new(limits).unwrap();
-        budget.admit(true, true).unwrap();
+        budget.admit(true, true, None).unwrap();
         budget.settle(Some(&partial), Some(&rate)).unwrap();
         assert_eq!((budget.unknown_tokens, budget.unpriced), (1, 1));
-        assert!(budget.admit(true, true).is_err());
+        assert!(budget.admit(true, true, None).is_err());
     }
 }
 

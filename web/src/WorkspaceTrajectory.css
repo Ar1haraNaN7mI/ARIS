@@ -25,7 +25,7 @@
 .wt-lane-model > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .wt-lane-state { color:var(--wt-muted); font:9.5px/1.3 ui-monospace,monospace; white-space:nowrap; }
 .wt-lane-state[data-queued=true] { color:#97571b; overflow:hidden; text-overflow:ellipsis; }
-.wt-records summary :is([data-action-icon=dispatch],[data-action-icon=capacity_offer]) { color:#127792; margin-right:4px; vertical-align:-3px; }
+.wt-records summary :is([data-action-icon=dispatch],[data-action-icon=capacity_offer],[data-action-icon=capacity_reserved]) { color:#127792; margin-right:4px; vertical-align:-3px; }
 .wt-panel .wt-open-session.wt-invitation { display:block; font-weight:600; color:#127792; }
 .wt-panel .wt-open-session.wt-invitation:hover { text-decoration:underline; }
 .wt-lane-usage { font:9.5px/1.3 ui-monospace,monospace; color:var(--lc); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

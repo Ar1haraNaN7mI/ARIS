@@ -218,6 +218,25 @@ impl Store {
         self.access(false, |state, _| state.view(&self.workspace))
     }
 
+    /// Only the scheduler needs the IDs. Keep them out of public budget
+    /// snapshots and match them to the exact same period as the balance.
+    pub(super) fn dispatch(&self) -> Result<super::DispatchBalance> {
+        let snapshot = |state: &State| -> Result<_> {
+            let view = state.view(&self.workspace)?;
+            let holds = state
+                .current
+                .iter()
+                .flat_map(|p| &p.active)
+                .map(|(id, hold)| (*id, (hold.tokens, hold.usd)))
+                .collect();
+            Ok(super::DispatchBalance { view, holds })
+        };
+        if !self.exists()? {
+            return snapshot(&State::default());
+        }
+        self.access(false, |state, _| snapshot(state))
+    }
+
     pub(super) fn configure(
         &self,
         expected: Option<&str>,
@@ -293,7 +312,7 @@ impl Store {
 }
 
 pub(super) struct Lease {
-    id: Uuid,
+    pub(super) id: Uuid,
     path: PathBuf,
     file: Option<File>,
 }

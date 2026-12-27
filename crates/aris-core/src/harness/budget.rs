@@ -6,7 +6,10 @@ use crate::synthesis::impact::estimate::BudgetRate;
 use anyhow::{ensure, Context, Result};
 use aris_llm::{AttemptGate, AttemptPermit, AttemptReceipt};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 #[cfg(test)]
 mod integration;
@@ -52,7 +55,7 @@ pub struct TeamBudget {
 }
 
 /// The balance at a decision, never a promise of capacity or an allocation.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct BudgetFit {
     pub assignments: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,7 +148,12 @@ impl TeamBudget {
         }
     }
 
-    fn admit(&mut self, official: bool, known: bool) -> Result<()> {
+    fn admit(
+        &mut self,
+        official: bool,
+        known: bool,
+        reserve: Option<(&CapacityReserve, u64)>,
+    ) -> Result<()> {
         self.check()?;
         if self.limits.max_usd.is_some() {
             ensure!(
@@ -156,6 +164,9 @@ impl TeamBudget {
                 known,
                 "当前模型缺少有效的 KEI 公开价，请刷新公开价或调整任务预算"
             );
+        }
+        if let Some((guard, requests)) = reserve {
+            guard.check("team", self.remaining_requests(), requests)?;
         }
         self.requests = self.requests.checked_add(1).context("团队请求数无效")?;
         self.in_flight = self.in_flight.checked_add(1).context("团队并发数无效")?;
@@ -272,23 +283,80 @@ impl TeamStore {
     }
 }
 
+/// A voluntary helper may spend only surplus requests. This is a floor on
+/// admission, never a second ledger entry or a charge to a primary role.
+/// The notice is scoped to this one idle-only turn and is set locally only.
+#[derive(Clone)]
+pub(crate) struct CapacityReserve {
+    store: Arc<TeamStore>,
+    team: String,
+    denied: Arc<OnceLock<(&'static str, u64)>>,
+}
+
+impl CapacityReserve {
+    pub(super) fn new(runtime: &Runtime, id: &str) -> Self {
+        Self {
+            store: runtime.teams.clone(),
+            team: id.to_owned(),
+            denied: Arc::new(OnceLock::new()),
+        }
+    }
+
+    pub(super) fn denied(&self) -> Option<(&'static str, u64)> {
+        self.denied.get().copied()
+    }
+
+    fn count(team: &Team) -> u64 {
+        super::capacity::unfinished(team).count() as u64
+    }
+
+    /// Read before entering the project transaction. The local gate also
+    /// recounts under its own transaction, after the project lock is released.
+    pub(crate) fn snapshot(&self) -> Result<u64> {
+        Ok(Self::count(&self.store.read(&self.team)?))
+    }
+
+    pub(crate) fn check(
+        &self,
+        budget: &'static str,
+        remaining: Option<u64>,
+        requests: u64,
+    ) -> Result<()> {
+        if requests > 0 && remaining.is_some_and(|n| n <= requests) {
+            let _ = self.denied.set((budget, requests));
+            anyhow::bail!("临时协助已停止，为未完成的主任务预留 {requests} 次请求");
+        }
+        Ok(())
+    }
+}
+
 struct Gate {
     store: Arc<TeamStore>,
     team: String,
     period: String,
     home: PathBuf,
+    reserve: Option<CapacityReserve>,
 }
 
 impl Runtime {
     /// Never install on the shared model client. Each frozen Admin or worker
     /// client belongs to exactly one team and spending period.
     pub fn team_attempt_gate(&self, team: &Team) -> Option<Arc<dyn AttemptGate>> {
+        self.team_attempt_gate_with_reserve(team, None)
+    }
+
+    pub(crate) fn team_attempt_gate_with_reserve(
+        &self,
+        team: &Team,
+        reserve: Option<CapacityReserve>,
+    ) -> Option<Arc<dyn AttemptGate>> {
         let budget = team.usage_budget.as_ref()?;
         Some(Arc::new(Gate {
             store: self.teams.clone(),
             team: team.id.clone(),
             period: budget.started_at.clone(),
             home: self.outer_home.clone(),
+            reserve,
         }))
     }
 }
@@ -320,7 +388,11 @@ impl AttemptGate for Gate {
                     matches!(team.status.as_str(), "running" | "planning"),
                     "团队已停止执行"
                 );
-                current(team, &self.period)?.admit(kei_gateway, rate.is_some())
+                let reserve = self
+                    .reserve
+                    .as_ref()
+                    .map(|guard| (guard, CapacityReserve::count(team)));
+                current(team, &self.period)?.admit(kei_gateway, rate.is_some(), reserve)
             })
             .map_err(|e| e.to_string())?;
         Ok(Box::new(Permit {

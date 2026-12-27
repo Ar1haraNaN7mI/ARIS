@@ -5,6 +5,7 @@ import type { CollaborationAction } from "./collaborationActions";
 const person = "M10 9a3 3 0 1 0-6 0 3 3 0 0 0 6 0ZM2 18v-1a5 5 0 0 1 10 0v1";
 const outlines: Record<CollaborationAction, string> = {
   capacity_offer: "M2.5 11a7.5 7.5 0 0 1 15 0 M5 9l1.5 1 M10 5.8V8 M15 9l-1.5 1 M10 15l-2.5-4 M8 17h4",
+  capacity_reserved: "M2 5a6 2.5 0 1 0 12 0 6 2.5 0 1 0-12 0 M2 5v8q0 2.5 5 2.5 M2 9q0 2.5 5 2.5 M10 12h8v6h-8z M12 12v-2a2 2 0 0 1 4 0v2",
   idle_invite: "M2 10h3c5 0 4-5 9-5h3 M14 2l3 3-3 3 M5 10c5 0 4 5 9 5h3 M14 12l3 3-3 3",
   delivery_reused: "M10 17H3V3h8l3 3v3 M10 3v4h4 M6 8h1 M6 11h3 M9 14h9 M15 11l3 3-3 3",
   admin_replanned: "M3 17v-4q0-3 3-3h8 M11 7l3 3-3 3 M3 12V6a2 2 0 0 1 2-2h5 M14 2l4 4m0-4-4 4",

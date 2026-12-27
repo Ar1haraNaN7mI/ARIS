@@ -359,6 +359,7 @@ describe("role-owned workspace trajectory", () => {
     current.agents[0].status = current.agents[1].status = "running";
     current.agents[2].status = "pending";
     const first = { parallel_limit: 2, active: ["cost"], starting: ["score"],
+      settled: [{ agent_id: "cost", requests: 2, tokens: 5010 }],
       queued: [{ agent_id: "writer", reason: "dependency", blocked_by: ["score", "cost"] }],
       remaining_requests: 0, remaining_tokens: 12000, remaining_usd: 0.03 };
     current.events = [{ at: at(3), kind: "dispatch_wave", message: JSON.stringify(first) }];
@@ -381,6 +382,7 @@ describe("role-owned workspace trajectory", () => {
     expect(details.textContent).toContain("并发上限 2 个角色");
     expect(details.textContent).toContain("当时全队剩余 0 次请求 · 12,000 Token · $0.03");
     expect(details.textContent).toContain("已在执行 · 成本核算员");
+    expect(details.textContent).toContain("本轮已结算 · 成本核算员 · 2 次请求 · 5,010 Token");
     expect(details.textContent).toContain("本批启动 · 机会评分员");
     expect(details.textContent).toContain("排队 · 决策主笔 · 等待前置任务 · 机会评分员、成本核算员");
     expect(records.textContent).not.toContain("历史核验员");
@@ -392,6 +394,7 @@ describe("role-owned workspace trajectory", () => {
     view.rerender(draw(next));
     expect(waiting()).toBe("Token 余量有限");
     expect(records.textContent).toContain("第 2 批派工");
+    expect(records.querySelector("details[data-trace-kind=dispatch_wave]")?.textContent).not.toContain("本轮已结算");
     expect(records.textContent).toContain("等待前置任务");
     view.rerender(draw({ ...next, status: "completed" }));
     expect(waiting()).toBe("待执行");

@@ -1,14 +1,15 @@
 import { hasText, objectValue, parseObject } from "./peerSources";
 import type { Team } from "./teamTypes";
 import { workerAgents } from "./teamConversationModel";
-import { capacityOffer, missingOffer, type CapacityOffer } from "./capacityOffer";
+import { capacityOffer, capacityReservation, missingOffer, missingReservation, type CapacityOffer, type CapacityReservation } from "./capacityOffer";
 import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
 
 type TeamEvent = Team["events"][number];
 type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
-type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer };
+type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer;
+  reservation?: CapacityReservation };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -56,6 +57,9 @@ export function teamEventRows(team: Team): Row[] {
       replanned = true;
       const message = hasText(event.message) && !/^\s*[[{]/.test(event.message) ? event.message : "前序交付发生变化，已重新规划。";
       rows.push({ index, event: { ...event, agent_id: null, message } });
+    } else if (event.kind === "capacity_reserved") {
+      const reservation = capacityReservation(team, event);
+      rows.push({ index, reservation, event: { ...event, agent_id: reservation?.actor, message: reservation?.label ?? missingReservation } });
     } else if (event.kind === "capacity_offer") {
       const offer = capacityOffer(team, event);
       if (offer) {

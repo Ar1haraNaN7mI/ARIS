@@ -190,7 +190,7 @@ impl AgentHandle {
 }
 
 type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
-use crate::harness::capacity_offer::SideTurn;
+use crate::harness::{budget::CapacityReserve, capacity_offer::SideTurn, LaneMeter};
 
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
@@ -249,11 +249,18 @@ impl AgentLoop {
         })
     }
 
-    pub(crate) fn with_attempt_gate(
+    pub(crate) fn with_team_budget(
         mut self,
-        gate: Option<Arc<dyn aris_llm::AttemptGate>>,
+        team: &crate::harness::Team,
+        reserve: Option<CapacityReserve>,
+        meter: LaneMeter,
     ) -> Self {
-        self.attempt_gate = gate;
+        let local = self
+            .runtime
+            .team_attempt_gate_with_reserve(team, reserve.clone());
+        self.attempt_gate =
+            self.runtime
+                .project_attempt_gate_with_reserve(local, reserve, Some(meter));
         self
     }
 
@@ -431,8 +438,11 @@ impl AgentLoop {
             }),
         };
         let turn_llm = Arc::new(
-            aris_llm::OpenAiCompatibleClient::new(llm_config)?
-                .with_attempt_gate(self.runtime.project_attempt_gate(self.attempt_gate.clone())),
+            aris_llm::OpenAiCompatibleClient::new(llm_config)?.with_attempt_gate(
+                self.attempt_gate
+                    .clone()
+                    .or_else(|| self.runtime.project_attempt_gate(None)),
+            ),
         );
         turn_llm.set_send_local_api_key(self.runtime.llm.sends_local_api_key());
         let mut turn_prompt = self.runtime.prompt.read().clone();

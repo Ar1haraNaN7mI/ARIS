@@ -9,6 +9,25 @@ export type CapacityOffer = {
   invitation?: { tunnel: string; message: string };
 };
 
+export const missingReservation = "预留记录不完整，无法核对当时的请求额度。";
+export type CapacityReservation = { actor?: string; sender?: string; label: string; detail: string };
+export function capacityReservation(team: Team, event: Team["events"][number]): CapacityReservation | undefined {
+  const row = parseObject(event.message);
+  if (!row || (row.budget !== "team" && row.budget !== "project") ||
+    typeof row.requests !== "number" || !Number.isSafeInteger(row.requests) || row.requests < 1) return;
+  const workers = workerAgents(team);
+  const matches = workers.filter(agent => hasText(event.agent_id) && agent.id === event.agent_id);
+  const actor = matches.length === 1 ? matches[0] : undefined;
+  const sender = actor && workers.some(other => other.id !== actor.id && other.name === actor.name)
+    ? `${actor.name}（${actor.id}）` : actor?.name || actor?.id;
+  const budget = row.budget === "team" ? "团队预算" : "项目预算";
+  const count = `${row.requests.toLocaleString("zh-CN")} 次请求`;
+  return {
+    actor: actor?.id, sender, label: `${budget} · 主任务需预留 ${count}`,
+    detail: `临时协助已结束。仍有正式任务的角色各预留 1 次请求，共需 ${count}。${budget}剩余请求数已降至预留量或更低。`,
+  };
+}
+
 // Availability is a historical snapshot, not the current roster status.
 // Only a persisted invite from this exact turn can establish a transfer.
 export function capacityOffer(team: Team, event: Team["events"][number]): CapacityOffer | undefined {

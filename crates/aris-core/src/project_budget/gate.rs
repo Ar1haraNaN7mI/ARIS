@@ -5,7 +5,11 @@ use super::{
     activity,
     store::{Charge, Lease, Reservation, Store},
 };
-use crate::{synthesis::impact::estimate::BudgetRate, Runtime};
+use crate::{
+    harness::{budget::CapacityReserve, LaneMeter},
+    synthesis::impact::estimate::BudgetRate,
+    Runtime,
+};
 use anyhow::{ensure, Context, Result};
 use aris_llm::{AttemptGate, AttemptPermit, AttemptReceipt};
 use std::{
@@ -19,6 +23,8 @@ struct Gate {
     activity_dir: PathBuf,
     inner: Option<Arc<dyn AttemptGate>>,
     denied: Option<Arc<OnceLock<String>>>,
+    capacity: Option<CapacityReserve>,
+    meter: Option<LaneMeter>,
 }
 
 impl Runtime {
@@ -38,12 +44,33 @@ impl Runtime {
         inner: Option<Arc<dyn AttemptGate>>,
         denied: Option<Arc<OnceLock<String>>>,
     ) -> Option<Arc<dyn AttemptGate>> {
+        self.project_gate(inner, denied, None, None)
+    }
+
+    pub(crate) fn project_attempt_gate_with_reserve(
+        &self,
+        inner: Option<Arc<dyn AttemptGate>>,
+        capacity: Option<CapacityReserve>,
+        meter: Option<LaneMeter>,
+    ) -> Option<Arc<dyn AttemptGate>> {
+        self.project_gate(inner, None, capacity, meter)
+    }
+
+    fn project_gate(
+        &self,
+        inner: Option<Arc<dyn AttemptGate>>,
+        denied: Option<Arc<OnceLock<String>>>,
+        capacity: Option<CapacityReserve>,
+        meter: Option<LaneMeter>,
+    ) -> Option<Arc<dyn AttemptGate>> {
         Some(Arc::new(Gate {
             store: Store::new(self),
             home: self.outer_home.clone(),
             activity_dir: activity::directory(self),
             inner,
             denied,
+            capacity,
+            meter,
         }))
     }
 }
@@ -55,11 +82,19 @@ struct Permit {
     inner: Option<Box<dyn AttemptPermit>>,
     activity_dir: PathBuf,
     active: Option<activity::Request>,
+    meter: Option<LaneMeter>,
 }
 
 impl Gate {
     fn reserve(&self, model: &str, official: bool) -> Result<Permit> {
         let mut rate = None;
+        // Never acquire a team lock from inside the project transaction.
+        // Both ledgers already include active requests in the request count.
+        let requests = self
+            .capacity
+            .as_ref()
+            .map(CapacityReserve::snapshot)
+            .transpose()?;
         let lease = self.store.reserve(|status| {
             let limits = status.limits.as_ref().context("项目预算已关闭")?;
             let selected = official
@@ -82,6 +117,11 @@ impl Gate {
             } else {
                 sample.map_or(0., |(price, _)| price)
             };
+            if let (Some(guard), Some(count), Some(cap)) =
+                (&self.capacity, requests, limits.max_requests)
+            {
+                guard.check("project", Some(cap.saturating_sub(status.requests)), count)?;
+            }
             rate = selected;
             // Standard request estimate used by Admin scheduling. A short
             // final turn can use the remainder; actual usage replaces this
@@ -100,6 +140,7 @@ impl Gate {
             inner: None,
             activity_dir: self.activity_dir.clone(),
             active: None,
+            meter: None,
         })
     }
 }
@@ -122,16 +163,26 @@ impl AttemptGate for Gate {
                 }
             }
         }
+        if let Some(meter) = &self.meter {
+            meter.admit(permit.lease.as_ref().map(|l| l.id));
+            permit.meter = Some(meter.clone());
+        }
         Ok(Box::new(permit))
     }
 }
 
 impl Permit {
     fn settle(&mut self, charge: Option<Charge>) {
+        let id = self.lease.as_ref().map(|l| l.id);
+        let sent = charge.is_some();
+        let tokens = charge.as_ref().and_then(|c| c.tokens);
         if let Some(lease) = self.lease.take() {
             if let Err(error) = self.store.settle(&lease, charge) {
                 tracing::warn!(%error, "Project spending receipt unavailable, reservation retained");
             }
+        }
+        if let Some(meter) = self.meter.take() {
+            meter.settle(id, sent, tokens);
         }
     }
 }

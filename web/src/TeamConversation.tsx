@@ -85,6 +85,10 @@ export function ReusedSources({ reuse, onSelectAgent }: { reuse: ReusedDelivery;
     </li>)}</ul>;
 }
 
+function isCollaborationEvent(kind: string) {
+  return kind === "delivery_reused" || kind === "admin_replanned" || kind === "capacity_offer" || kind === "capacity_reserved";
+}
+
 function RecoveryEntry({ team, run, lane, token, workspace }: RecoveryBinding & { team: Team; token?: string; workspace?: string }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={event => setOpen(event.currentTarget.open)}>
@@ -99,7 +103,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
   const sources = peerActivities(team);
   let batch = 0;
   const entries = [
-    ...teamEventRows(team).map(({ event, index: i, reuse, recovery, offer }) => {
+    ...teamEventRows(team).map(({ event, index: i, reuse, recovery, offer, reservation }) => {
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
       const activity = sources.get(event);
       const key = recovery ? JSON.stringify(["recovery", workspace, team.id, recovery.run.id, recovery.lane.agent_id, recovery.lane.session_id]) : `team-${i}`;
@@ -107,7 +111,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
         references: undefined, update: undefined, receipts: undefined, project: undefined,
         activity, reuse, offer, action: activity?.action, title: event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
           : isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
-        body: activity ? sourceDetail(activity) : offer?.detail ?? wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
+        body: activity ? sourceDetail(activity) : offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
     }),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
@@ -156,7 +160,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
     <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
       <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
     <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
-      <span className="aw-timeline-icon">{entry.kind === "recovery_started" ? <RecoveryIcon /> : entry.kind === "capacity_offer" || entry.kind === "delivery_reused" || entry.kind === "admin_replanned" ? <CollaborationIcon action={entry.kind} />
+      <span className="aw-timeline-icon">{entry.kind === "recovery_started" ? <RecoveryIcon /> : isCollaborationEvent(entry.kind) ? <CollaborationIcon action={entry.kind} />
         : entry.action ? <CollaborationIcon action={entry.action} /> : entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
         state={entry.project.result && toolState(entry.project.result.ok, true, false)} /> : entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
         entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
@@ -175,7 +179,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           : entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
-          <summary>查看{entry.offer ? "当时的分工" : entry.action ? "来源详情" : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
+          <summary>查看{entry.offer ? "当时的分工" : entry.kind === "capacity_reserved" ? "预留原因" : entry.action ? "来源详情" : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} token={token} workspace={workspace} turnId={entry.project.turnId}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : <pre>{entry.body}</pre>}
@@ -189,7 +193,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
   if (event.kind === "recovery_started") return "泳道续办";
-  if (event.kind === "delivery_reused" || event.kind === "admin_replanned" || event.kind === "capacity_offer") return actionLabels[event.kind];
+  if (isCollaborationEvent(event.kind)) return actionLabels[event.kind];
   if (isSourceEvent(event)) return event.kind === "peer_source_read" ? "查阅来源" : "交叉审阅";
   if (event.kind === "dispatch_wave") return "团队派工";
   if (event.kind === "created") return "建立共享工作区";

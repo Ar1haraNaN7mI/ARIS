@@ -24,7 +24,7 @@ import "./WorkspaceTrajectory.css";
 const clock = (at?: string) => { const date = at ? new Date(at) : undefined; return date && Number.isFinite(date.getTime()) ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"; };
 
 function eventTitle(node: TraceNode) {
-  if (node.source === "peer") return node.label;
+  if (node.source === "peer" || node.reservation) return node.label;
   if (node.tool) {
     const name = node.action ? `${actionLabels[node.action]} (${node.tool.name})` : node.tool.title;
     const state = node.source === "team" && !node.toolReturned ? "已调用" : toolStateLabels[toolState(node.ok, !!node.toolReturned, !!node.running)];
@@ -101,10 +101,10 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const flights = useRef(new Map<string, { teamId: string; cancel: () => void; cleanup: ReturnType<typeof setTimeout> }>());
   const { lanes, teamEvents } = useMemo(() => {
     const trace = projectWorkspaceTrace(teams, profiles, activeTeamId, sessions);
-    // Include offers beside dispatch batches in the expandable team log.
-    // They have a single real marker on the requesting worker's lane.
+    // Show capacity decisions beside dispatch batches in the team log.
+    // Their only animated marker belongs to the corresponding worker.
     const dirty = new Set<string>();
-    for (const lane of trace.lanes) for (const node of lane.nodes) if (node.offer) {
+    for (const lane of trace.lanes) for (const node of lane.nodes) if (node.offer || node.reservation) {
       trace.teamEvents.get(node.teamId)?.push(node);
       dirty.add(node.teamId);
     }
@@ -343,7 +343,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
             data-agent-current={activeTeamId === node.teamId && selectedAgentId === lane.agent.id} data-trace-kind={node.kind} data-receipt-state={node.receiptState} data-update-stage={node.update?.stage}
             data-recovery-state={node.recovery?.lane.status}
             style={{ left: rail - 9, top: node.y - 10, width: left + columnWidth - rail + 2, "--lc": lane.color } as CSSProperties}
-            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts || node.update || node.recovery ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
+            aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts || node.update || node.recovery || node.reservation ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
             <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} late={node.update?.stage === "late"} />}</span>
             <span className="wt-node-label">
               {node.recovery ? <>
@@ -367,7 +367,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
           {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
             <summary>{(isBudgetRecord(node) || node.kind === "recovery" || node.kind === "dispatch_wave" || node.kind === "peer_source" ||
-              node.kind === "capacity_offer" || node.kind === "delivery_reused" || node.action === "admin_replanned") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.offer && node.offer.sender + " · "}{node.label}</summary>
+              node.kind === "capacity_offer" || node.kind === "capacity_reserved" || node.kind === "delivery_reused" || node.action === "admin_replanned") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {[node.offer?.sender ?? node.reservation?.sender, node.label].filter(Boolean).join(" · ")}</summary>
             <pre>{node.detail}</pre>
             {offerLink(node)}
             {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}

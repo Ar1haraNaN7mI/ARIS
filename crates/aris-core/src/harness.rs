@@ -5,6 +5,7 @@ pub(crate) mod capacity;
 pub(crate) mod capacity_offer;
 pub mod continuation;
 mod dispatch;
+pub(crate) use dispatch::Meter as LaneMeter;
 pub(crate) mod followup;
 pub mod recovery;
 mod research;
@@ -45,6 +46,17 @@ fn new_id() -> String {
 }
 fn pending() -> String {
     "pending".into()
+}
+
+fn record_reserve(team: &mut Team, peer: &str, reserve: Option<&budget::CapacityReserve>) {
+    if let Some((budget, requests)) = reserve.and_then(budget::CapacityReserve::denied) {
+        TeamStore::event(
+            team,
+            Some(peer),
+            "capacity_reserved",
+            &serde_json::json!({"budget":budget,"requests":requests}).to_string(),
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -2287,7 +2299,7 @@ impl TeamStore {
         self: &Arc<Self>,
         runtime: Arc<Runtime>,
         id: &str,
-        wakeup: &Notify,
+        wakeup: &Arc<Notify>,
         running: &mut JoinSet<(String, Result<()>)>,
         scheduling: crate::reviewer_policy::SchedulingPolicy,
     ) -> Result<Team> {
@@ -2305,6 +2317,7 @@ impl TeamStore {
         let mut deferred_primaries = HashSet::new();
         let mut runs = 0usize;
         let mut in_flight = HashSet::new();
+        let mut meters = HashMap::<String, LaneMeter>::new();
         let mut publication_ran = false;
         let mut final_review = false;
         let mut causes = followup::Scheduled::new(
@@ -2314,6 +2327,12 @@ impl TeamStore {
                 .is_some_and(|run| run.followup.is_some()),
         );
         loop {
+            // Read progress before either balance. A concurrent settlement
+            // can then only defer credit, never spend a stale higher balance.
+            let receipts: HashMap<_, _> = meters
+                .iter()
+                .map(|(id, m)| (id.clone(), m.snapshot()))
+                .collect();
             let mut team = self.mutate(id, |t| {
                 if t.status != "cancelling" {
                     if running.is_empty() {
@@ -2352,9 +2371,10 @@ impl TeamStore {
             // Use a detached balance per wave. Only the physical request
             // gates update either ledger. Never cancel a running worker or
             // reject a completed delivery because a later read failed.
-            let project = runtime.project_budget();
-            if let Ok(view) = &project {
-                team.usage_budget = view.effective(team.usage_budget.as_ref());
+            let project = runtime.dispatch_balance();
+            let local = team.usage_budget.clone();
+            if let Ok(balance) = &project {
+                team.usage_budget = balance.view.effective(local.as_ref());
             }
             let mode = team
                 .usage_budget
@@ -2368,22 +2388,41 @@ impl TeamStore {
             let mut wave = if team.messages.iter().any(|message| message.queued) {
                 dispatch::Wave::default()
             } else {
-                dispatch::schedule(&team, &in_flight, scheduling, &forecast)
+                dispatch::schedule(
+                    &team,
+                    &in_flight,
+                    scheduling,
+                    &forecast,
+                    &receipts,
+                    project.as_ref().ok().map(|p| (p, local.as_ref())),
+                )
             };
+            let mut waiting_for_budget = wave.waits_for_budget();
             let mut ready = std::mem::take(&mut wave.ready);
             // A final response may have consumed the last slot. Let running
             // workers finish and accept a fully delivered team in that case.
             if !ready.is_empty() {
                 let admission = project
-                    .and_then(|view| view.ensure_available())
+                    .as_ref()
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .and_then(|balance| balance.view.ensure_available())
                     .and_then(|_| budget::before_request(&team));
                 if let Err(error) = admission {
                     if running.is_empty() {
                         return Err(error);
                     }
                     ready.clear();
+                    waiting_for_budget = true;
                 }
             }
+            let watch = waiting_for_budget.then_some(wakeup);
+            for (id, meter) in &meters {
+                meter.listen(&receipts[id], watch);
+            }
+            let competing = project
+                .as_ref()
+                .ok()
+                .filter(|p| waiting_for_budget && dispatch::competing(p, &receipts));
             if ready.is_empty() && running.is_empty() {
                 let terminal = self.mutate(id, |t| {
                     // A message may arrive after ready_wave was computed. Keep
@@ -2630,11 +2669,14 @@ impl TeamStore {
                 let runtime = runtime.clone();
                 let id = id.to_owned();
                 let progress = admin_window.as_ref().map(|window| window.progress.clone());
+                let meter = LaneMeter::default();
+                meter.listen(&Default::default(), watch);
+                meters.insert(worker_id.clone(), meter.clone());
                 running.spawn(async move {
                     (
                         worker_id,
                         store
-                            .run_agent(runtime, &id, turn, deadline, launch, progress)
+                            .run_agent(runtime, &id, turn, deadline, launch, progress, meter)
                             .await,
                     )
                 });
@@ -2645,6 +2687,7 @@ impl TeamStore {
                     Some(joined) = running.join_next() => {
                         let (worker_id, result) = joined?;
                         in_flight.remove(&worker_id);
+                        meters.remove(&worker_id);
                         if let Some(run) = self.active_runs.lock().get_mut(id) {
                             run.handles.remove(&worker_id);
                         }
@@ -2655,6 +2698,11 @@ impl TeamStore {
                     }
                     _ = wakeup.notified() => {}
                     _ = async {
+                        if let Some(balance) = competing {
+                            balance.wait_for_return(&runtime).await;
+                        }
+                    }, if competing.is_some() => {}
+                    _ = async {
                         if let Some(end) = window_end {
                             tokio::time::sleep_until(end.into()).await;
                         }
@@ -2663,6 +2711,7 @@ impl TeamStore {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     async fn run_agent(
         self: &Arc<Self>,
         runtime: Arc<Runtime>,
@@ -2671,6 +2720,7 @@ impl TeamStore {
         deadline: Option<std::time::Instant>,
         launch: followup::Launch,
         progress: Option<Arc<Mutex<Instant>>>,
+        meter: LaneMeter,
     ) -> Result<()> {
         let LaneTurn { agent, cowork_only } = turn;
         let lane_started = Instant::now();
@@ -2710,13 +2760,15 @@ impl TeamStore {
                 .learn
                 .observe_cowork_start(&message_id, &agent.profile_id, elapsed_ms);
         }
+        let mut reserve = None;
         let outcome: Result<()> = async {
             let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             let profile = kei.profile(&agent.profile_id)?;
             let side = cowork_only.then(|| capacity_offer::SideTurn::scope(&team, &agent.id, &invitations));
             let idle_only = side.as_ref().is_some_and(|s| s.idle_only());
+            reserve = idle_only.then(|| budget::CapacityReserve::new(&runtime, id));
             let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?
-                .with_attempt_gate(runtime.team_attempt_gate(&team))
+                .with_team_budget(&team, reserve.clone(), meter)
                 .with_side_turn(side)
                 .with_dispatch_progress(progress.clone());
             if let Some(budget) = &team.execution_budget {
@@ -2939,6 +2991,7 @@ impl TeamStore {
                 let cancelling = t.status == "cancelling";
                 if cowork_only {
                     crate::tunnel::finish_side_turn(t, &agent.id, &invitations, error.as_deref());
+                    record_reserve(t, &agent.id, reserve.as_ref());
                 }
                 let current = t
                     .agents
@@ -2994,6 +3047,7 @@ impl TeamStore {
                         &invitations,
                         Some(&error.to_string()),
                     );
+                    record_reserve(t, &agent.id, reserve.as_ref());
                 }
                 let a = t
                     .agents
@@ -3196,7 +3250,15 @@ fn ready_wave_with_policy(
     in_flight: &HashSet<String>,
     scheduling: crate::reviewer_policy::SchedulingPolicy,
 ) -> Vec<LaneTurn> {
-    dispatch::schedule(team, in_flight, scheduling, &dispatch::Forecast::default()).ready
+    dispatch::schedule(
+        team,
+        in_flight,
+        scheduling,
+        &dispatch::Forecast::default(),
+        &HashMap::new(),
+        None,
+    )
+    .ready
 }
 
 pub(crate) fn selected_for_run(team: &Team, agent: &TeamAgent) -> bool {

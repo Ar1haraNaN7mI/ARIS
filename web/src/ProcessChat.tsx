@@ -32,11 +32,12 @@ type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" 
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
-  for (const { index, event, reuse, offer } of teamEventRows(team)) {
-    if (event.kind === "capacity_offer") {
-      if (offer && (!agentId || agentId === offer.actor)) {
-        entries.push({ id: `offer:${team.id}:${index}`, at: event.at, offer,
-          agent: team.agents.find(a => a.id === offer.actor), action: event.kind, note: offer.detail,
+  for (const { index, event, reuse, offer, reservation } of teamEventRows(team)) {
+    if (event.kind === "capacity_offer" || event.kind === "capacity_reserved") {
+      const capacity = offer ?? reservation;
+      if (capacity?.actor && (!agentId || agentId === capacity.actor)) {
+        entries.push({ id: `${offer ? "offer" : "reservation"}:${team.id}:${index}`, at: event.at, offer,
+          agent: team.agents.find(a => a.id === capacity.actor), action: event.kind, note: capacity.detail,
           noteLabel: event.message });
       }
       continue;
