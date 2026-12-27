@@ -2,10 +2,12 @@ import type { TeamTunnel, TunnelMessage } from "./teamTypes";
 import { reviewSource } from "./peerSources";
 
 export type CollaborationAction = TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
+  "delivery_reused" | "admin_replanned" |
   "sources" | "read_source" | "review_source" | "source_answer" |
   "end_followup" | "handoff" | "dispatch" | "create" | "cowork_turn_started" | "cowork_turn_finished" | "final_review" | "dependency_refresh";
 
 export const actionLabels: Record<CollaborationAction, string> = {
+  delivery_reused: "沿用交付", admin_replanned: "重新规划",
   message: "发言", notice: "通知", question: "请求答复", answer: "答复",
   proposal: "提议", accept: "同意提议", cowork_invite: "协作邀请",
   cowork_accept: "接受协作", cowork_decline: "婉拒协作", cowork_result: "交付协作成果",

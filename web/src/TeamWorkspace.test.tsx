@@ -37,6 +37,46 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it("continues an exact final document in the team draft without submitting or copying its body", async () => {
+  await import("./TeamDelivery");
+  const writer: TeamAgent = { ...worker, id: "author", name: "主笔", delivery: "final", session_id: "author-session",
+    run_id: "published", depends_on: [worker.id], files: ["发布/简讯.md"] };
+  const current: Team = { ...base, agents: [worker, writer] };
+  mocks.state = { ...mocks.state, team: current, teams: [current] };
+  vi.mocked(rpc).mockImplementation(async (_token, method) => {
+    if (method === "teams/impact") return { impact: {
+      workspace: "/workspace", team_id: current.id, revision: "verified", waves: [],
+      lanes: current.agents.map(a => ({agent_id:a.id,session_id:a.session_id,run_id:a.run_id,
+        status:"current",files:a.files,depends_on:a.depends_on,reasons:[]})),
+    } };
+    if (method === "teams/deliverable") return { delivery: {
+      agent_id:writer.id, session_id:writer.session_id, run_id:writer.run_id, status:"completed", stale:false, text:"",
+      artifacts:[{path:writer.files[0], text:"终稿正文",sha256:"final",size_bytes:12}],
+      sources:[{agent_id:worker.id,artifacts:[{path:"资料.md",text:"研究原文",sha256:"notes",size_bytes:12}]}], tunnel_ids:[],
+    } };
+    return { templates: [] };
+  });
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={current.id} />);
+  const composer = () => screen.findByLabelText("发送给整个团队") as Promise<HTMLTextAreaElement>;
+  fireEvent.change(await composer(), { target: { value:"把第一段缩短。" } });
+  fireEvent.click(screen.getByRole("button",{name:/查看最终交付/}));
+  await screen.findByRole("button",{name:"继续改稿"});
+  fireEvent.click(screen.getByRole("button",{name:"资料.md"}));
+  expect(screen.queryByRole("button",{name:"继续改稿"})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"简讯.md"}));
+  fireEvent.click(screen.getByRole("button",{name:"继续改稿"}));
+  const draft = await composer();
+  expect(draft.value).toContain("把第一段缩短。");
+  expect(draft.value).toContain("发布/简讯.md");
+  expect(draft.value).not.toMatch(/终稿正文|研究原文/);
+  expect(document.activeElement).toBe(draft);
+  expect(mocks.admin).not.toHaveBeenCalled();
+  expect(mocks.message).not.toHaveBeenCalled();
+  const expected = draft.value.trim();
+  fireEvent.click(screen.getByRole("button",{name:"发送并继续执行"}));
+  await waitFor(() => expect(mocks.admin).toHaveBeenCalledWith(expected,current.id,undefined));
+  expect(mocks.message).not.toHaveBeenCalled();
+});
 it("shows the creation-time model choice in its role conversation until that role is rebound", async () => {
   const agent: TeamAgent = { ...worker, model_choice: {
     profile_id: worker.profile_id, model: "assigned-model", mode: "admin", category: "research",

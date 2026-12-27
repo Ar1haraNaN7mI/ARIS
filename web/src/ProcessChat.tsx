@@ -9,7 +9,8 @@ import { presentTool, toolState, toolStateLabels } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
-import { formatTime } from "./TeamConversation";
+import { formatTime, ReusedSources } from "./TeamConversation";
+import { teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import { RunningBorder } from "./RunningBorder";
 import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
@@ -23,14 +24,25 @@ import { MemoryReferences, MemoryUpdate } from "./MemoryReferences";
 import type { MemoryUpdateEvent } from "./memoryTrace";
 import { pendingMcpInput } from "./types";
 import { ModelReceipts } from "./ModelReceipts";
-import { conversationAgents, messageSource } from "./teamConversationModel";
+import { adminAgent, conversationAgents, messageSource } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  activity?: PeerActivity; peerTool?: PeerTool };
+  activity?: PeerActivity; peerTool?: PeerTool; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
-  for (const [index, event] of team.events.entries()) {
+  for (const { index, event, reuse } of teamEventRows(team)) {
+    if (event.kind === "delivery_reused" || event.kind === "admin_replanned") {
+      const relevant = event.kind === "admin_replanned" ? adminAgent(team)?.id === agentId
+        : reuse?.recipient.id === agentId || reuse?.sources.some(source => source.author?.id === agentId);
+      if (!agentId || relevant) {
+        const scoped = reuse && agentId && agentId !== reuse.recipient.id
+          ? { ...reuse, sources: reuse.sources.filter(source => source.author?.id === agentId) } : reuse;
+        entries.push({ id: `continuation:${team.id}:${index}`, at: event.at,
+          continuation: { action: event.kind, reuse: scoped, message: event.message } });
+      }
+      continue;
+    }
     const activity = sources.get(event);
     if (activity && !activity.review && (!agentId || activity.reader === agentId || activity.source.owner_id === agentId)) {
       entries.push({ id: `peer-source:${team.id}:${index}`, at: event.at, activity });
@@ -146,6 +158,17 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
     if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
     if (entry.activity) return <PeerSourceCard key={entry.id} activity={entry.activity} names={actorNames} onSelectActor={onSelectAgent} />;
+    if (entry.continuation) {
+      const { action, reuse, message } = entry.continuation;
+      return <article key={entry.id} className="lp-source-card" data-continuation={action}>
+        <div className="lp-tunnel-byline">
+          <strong><CollaborationIcon action={action} />{actionLabels[action]}</strong>
+          {reuse ? "来自上轮" : message}
+          <time dateTime={entry.at}>{formatTime(entry.at)}</time>
+        </div>
+        {reuse && <ReusedSources reuse={reuse} onSelectAgent={onSelectAgent} />}
+      </article>;
+    }
     if (entry.update) return <div key={entry.id} {...attrs}>
       <MemoryUpdate event={entry.update} owner={agent?.name} token={token} workspace={workspace}
         onPrepareReview={onPrepareReview && agent?.session_id && sessions[agent.id]?.session.id === agent.session_id

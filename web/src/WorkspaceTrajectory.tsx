@@ -188,6 +188,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     const layer = light.current;
     if (!layer || document.hidden) return;
     for (const node of added.slice(-20)) {
+      // Reuse moves an existing delivery between lanes. The author did not run.
+      if (node.kind === "delivery_reused" && !node.sentNodeId) continue;
       // Do not replay older records when a user opens a different task after
       // its sessions load. Fresh delayed polls still get their real emission.
       if (Date.now() - Date.parse(node.at) > 10_000) continue;
@@ -297,7 +299,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
                 ? `M${rail} ${parent.node.y} V${node.y}`
                 : `M${parent.x} ${parent.node.y} C${parent.x} ${mid},${rail} ${mid},${rail} ${node.y}`;
               const kind = node.parentKinds[parentId];
-              if (kind === "tunnel" || kind === "source") {
+              if (kind === "tunnel" || kind === "source" || kind === "reuse") {
                 const midX = (parent.x + rail) / 2;
                 return <path key={node.id} d={`M${parent.x} ${parent.node.y} Q${parent.x} ${mid},${midX} ${mid} T${rail} ${node.y}`}
                   className="wt-tunnel-edge" data-live={Date.now() - Date.parse(node.at) < 6500} markerMid={`url(#${arrowId})`}
@@ -322,7 +324,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
                 <small>{receiptStates[node.receiptState]} · {receiptDuration(node.durationMs!)}</small>
               </> : <>
                 <span>{node.tool && !node.action && node.kind === "tool" && node.source === "session" ? node.tool.label : node.label}</span>
-                <small>{node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small>
+                <small>{node.reusedLabel || node.identity?.modelId || node.identity?.profileId || lane.agent.name} · {clock(node.at)}</small>
               </>}
             </span>
           </button>))}
@@ -334,7 +336,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         if (!records?.length) return null;
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
           {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
-            <summary>{(isBudgetRecord(node) || node.kind === "dispatch_wave" || node.kind === "peer_source") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
+            <summary>{(isBudgetRecord(node) || node.kind === "dispatch_wave" || node.kind === "peer_source" ||
+              node.kind === "delivery_reused" || node.action === "admin_replanned") && <TraceGlyph kind={node.kind} action={node.action} />}{clock(node.at)} · {node.label}</summary>
             <pre>{node.detail}</pre>
             {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}
           </details>)}
@@ -354,7 +357,9 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         {currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}
         {currentDetail.result !== undefined && currentDetail.tool?.name !== "project_results" && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}
       </>}
-      {currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}
+      {currentDetail.reusedFrom
+        ? <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.reusedFrom!)}>查看原作者会话 ↗</button>
+        : currentDetail.agentId && <button type="button" className="wt-open-session" onClick={() => onSelectAgent(currentDetail.teamId, currentDetail.agentId!)}>打开这位智能体的会话 ↗</button>}
     </section>}
     <footer className="wt-legend"><strong>图例 · 真实事件</strong>
       {legend.map((kind) => <span key={kind}><span className="wt-legend-mark"><TraceGlyph kind={kind} /></span>{traceLabels[kind]}</span>)}

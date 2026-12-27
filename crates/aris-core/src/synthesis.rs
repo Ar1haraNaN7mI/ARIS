@@ -92,7 +92,7 @@ struct Snapshot {
 
 pub struct PreparedDelivery {
     pub prompt: String,
-    sources: Vec<DeliverySource>,
+    pub(crate) sources: Vec<DeliverySource>,
     tunnels: Vec<Value>,
     before_files: HashMap<String, Option<String>>,
     exclusive_files: HashSet<String>,

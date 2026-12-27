@@ -1,5 +1,6 @@
 //! Model-generated plans and bounded admin control calls. Only the admin can
 //! create/dispatch roles; worker tools and arbitrary execution stay separate.
+mod prior;
 pub(crate) mod routing;
 mod spending;
 pub(crate) use spending::budget_prices;
@@ -976,9 +977,11 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let mut rewriting_answer = false;
             let mut reconsidered = false;
             let mut budget_replanned = false;
+            let mut delivery_correction:Option<String> = None;
             let gate = runtime.team_attempt_gate(&reserved);
-            let (response, additions, assignments, late) = loop {
-                let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned {
+            let (response, additions, assignments, late, baseline) = loop {
+                let snapshot = prior::load(&runtime,&reserved).await?;
+                let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
                     memory.refresh(&runtime)
                 } else {
@@ -999,6 +1002,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     refresh_admin_request(&mut messages, request_index,
                         update.as_ref().map(|change| &change.context), can_read, rewriting_answer)?;
                 }
+                prior::attach(&mut messages[request_index],snapshot.as_ref(),delivery_correction.as_deref())?;
                 if let Some(budget) = spending::snapshot(&runtime, &reserved)? {
                     spending::apply(&budget, &reserved, &mut messages[request_index], &mut tools,
                         request.allow_new_roles, budget_replanned)?;
@@ -1066,6 +1070,22 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 let ready = decision.as_ref().is_ok_and(|(text, _, assignments)| {
                     !assignments.is_empty() || !aris_core::is_standalone_json_reply(text)
                 });
+                // Only a complete proposal can be checked. No part of a
+                // superseded tool call should appear as executed in history.
+                if decision.as_ref().is_ok_and(|(_,_,assignments)|!assignments.is_empty()) {
+                    if let (Some(before), Ok((_,additions,assignments)))=(&snapshot,&decision) {
+                        let latest=prior::load(&runtime,&reserved).await?.context("找不到本轮交付依据")?;
+                        if let Some(reason)=prior::correction(&reserved,before,&latest,additions,assignments) {
+                            ensure!(delivery_correction.is_none() && attempt==1 && !rewriting_answer
+                                && settled.as_ref().is_none_or(|b|b.blocked.is_none() && b.remaining_requests()!=Some(0))
+                                && tokio::time::Instant::now()<deadline,
+                                "分工未执行。{reason}");
+                            runtime.teams.record_admin_replan(&id,&request_id,&reason)?;
+                            delivery_correction=Some(reason);
+                            continue;
+                        }
+                    }
+                }
                 let late = ready.then(|| memory.late_update(&runtime)).flatten();
                 if late.is_some() && attempt == 1 && !rewriting_answer && !reconsidered
                     && settled.as_ref().is_none_or(|b| b.blocked.is_none())
@@ -1111,7 +1131,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                         if aris_core::is_standalone_json_reply(&response) {
                             if !assignments.is_empty() {
                                 let count = assignments.len();
-                                break (format!("已为 {count} 位智能体分配任务。"), additions, assignments, late);
+                                break (format!("已为 {count} 位智能体分配任务。"), additions, assignments, late,snapshot);
                             }
                             ensure!(!rewriting_answer, "管理员尚未生成面向读者的最终答复。");
                             rewriting_answer = true;
@@ -1119,7 +1139,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                             messages.push(ChatMessage::user("Keep mode=answer. Write response as a complete natural-language answer in the user's language using the facts in your draft."));
                             continue;
                         }
-                        break (response, additions, assignments, late);
+                        break (response, additions, assignments, late,snapshot);
                     }
                     Err(error) => {
                         if creating {
@@ -1140,7 +1160,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
-            let team = runtime.teams.finish_admin(&runtime, &id, &request_id, &response, additions, assignments)?;
+            let team = runtime.teams.finish_admin_checked(&runtime, &id, &request_id, &response, additions, assignments,baseline.as_ref())?;
             if matches!(calls.as_slice(), [c] if c.name == "create_sub_agents") {
                 runtime.learn.observe_dispatch(&trial, &turn_id, attempt, DispatchOutcome::Created);
             }
@@ -1180,7 +1200,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             drop(memory);
             runtime.sessions.persist_now_result(&admin_session)?;
             if delegated {
-                runtime.teams.start_reserved(runtime.clone(), &id, lease.clone())?;
+                runtime.teams.start_admin_reserved(runtime.clone(), &id, lease.clone(),baseline.as_ref())?;
             } else {
                 runtime.review_team_completion(&team);
                 debug_assert_eq!(team.admin.as_ref().unwrap().phase, "answered");
@@ -1580,6 +1600,9 @@ fn validate_deliveries(agents: &[TeamAgent]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod continuation_tests {
+        include!("team_planner/continuation_tests.rs");
+    }
     use aris_core::{
         credentials::save_named_api_key,
         kei::{ModelFamily, ModelProfileConfig},
@@ -2113,25 +2136,7 @@ mod tests {
             let mut observed = vec![];
             let mut scripted = responses.into_iter().peekable();
             while scripted.peek().is_some() {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(10), listener.accept())
-                        .await
-                        .unwrap()
-                        .unwrap();
-                let request = read_fixture_request(&mut socket).await;
-                if request["messages"][0]["content"]
-                    .as_str()
-                    .is_some_and(|system| {
-                        system.starts_with("You are the ARIS post-task workflow reviewer")
-                    })
-                {
-                    reply_fixture(
-                        &mut socket,
-                        chat_body(r#"{"summary":"Checked the terminal workflow"}"#, "stop"),
-                    )
-                    .await;
-                    continue;
-                }
+                let (mut socket, request) = pending_admin_request(&listener).await;
                 observed.push(request);
                 reply_fixture(&mut socket, scripted.next().unwrap()).await;
             }
@@ -2421,12 +2426,29 @@ mod tests {
     }
 
     async fn pending_admin_request(listener: &TcpListener) -> (tokio::net::TcpStream, Value) {
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let request = read_fixture_request(&mut socket).await;
-        (socket, request)
+        // The reviewer can arrive between any two turns, including while
+        // the test is waiting to modify a file during an Admin request.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (mut socket, _) = tokio::time::timeout_at(deadline, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = read_fixture_request(&mut socket).await;
+            if !request["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|system| {
+                    system.starts_with("You are the ARIS post-task workflow reviewer")
+                })
+            {
+                return (socket, request);
+            }
+            reply_fixture(
+                &mut socket,
+                chat_body(r#"{"summary":"Checked the terminal workflow"}"#, "stop"),
+            )
+            .await;
+        }
     }
 
     #[test]

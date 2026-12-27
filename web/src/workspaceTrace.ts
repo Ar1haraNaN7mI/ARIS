@@ -1,6 +1,7 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
+import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import { peerActivities, peerTools } from "./peerTools";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage, tunnelMessageLabel } from "./tunnelMessages";
@@ -12,9 +13,9 @@ import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSumma
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
 export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
-  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source";
+  | "budget_changed" | "budget_reached" | "dispatch_wave" | "peer_source" | "delivery_reused";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
-export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source";
+export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel" | "source" | "reuse";
 export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
   kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel" | "peer";
@@ -26,6 +27,7 @@ export type TraceNode = {
   update?: MemoryUpdateEvent;
   parentIds: string[]; parentKinds: Record<string, TraceEdgeKind>; y: number; durationMs?: number;
   teamEventKind?: string; handoffFrom?: string;
+  reusedFrom?: string; reusedInputs?: Set<string>; reusedLabel?: string;
   checkpointId?: string; files?: Team["checkpoints"][number]["files"];
   summaryEvent?: Team["events"][number];
 };
@@ -40,6 +42,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
+  delivery_reused: "沿用交付",
   peer_source: "跨角色来源",
   dispatch_wave: "派工批次",
   budget_changed: "预算变更", budget_reached: "预算受限",
@@ -184,6 +187,8 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
     case "created": kind = "start"; label = "工作区已创建"; break;
     case "started": kind = "start"; label = "开始执行"; break;
     case "admin_started": kind = "start"; label = "ARIS · 正在处理"; break;
+    case "admin_replanned": action = event.kind; label = `重新规划 · ${event.message}`; break;
+    case "delivery_reused": kind = event.kind; action = event.kind; break;
     case "admin_answered": kind = "complete"; label = "ARIS · 已回复"; break;
     case "admin_delegated": kind = "merge"; action = "dispatch"; label = "ARIS · 已安排协作"; break;
     case "admin_continued": kind = "note"; label = "ARIS · 原会话自动续办"; break;
@@ -258,7 +263,7 @@ function arrangeRoleLanes(lanes: TraceLane[]) {
     const previous = latest.get(lane.agent.id);
     node.y = 24;
     link(node, previous, "sequence");
-    if (node.sentNodeId) link(node, sent.get(node.sentNodeId), node.source === "peer" ? "source" : "tunnel");
+    if (node.sentNodeId) link(node, sent.get(node.sentNodeId), node.kind === "delivery_reused" ? "reuse" : node.source === "peer" ? "source" : "tunnel");
     else if (node.source === "tunnel" || node.source === "peer") sent.set(node.id, node);
     const starting = node.teamEventKind === "agent_started" || (!previous && node.source !== "tunnel" && node.source !== "peer" && !node.handoffFrom && node.teamEventKind !== "subagent_created");
     if (starting && lane.kind !== "admin") {
@@ -267,7 +272,9 @@ function arrangeRoleLanes(lanes: TraceLane[]) {
       for (const dependency of lane.agent.depends_on) {
         const delivery = deliveries.get(dependency);
         if (delivery && priorInputs.get(dependency) !== delivery.id) {
-          link(node, delivery, "dependency"); priorInputs.set(dependency, delivery.id); newInputs++;
+          priorInputs.set(dependency, delivery.id);
+          if (node.reusedInputs?.has(dependency)) continue; // The receipt below supplies the precise historical edge.
+          link(node, delivery, "dependency"); newInputs++;
         }
       }
       consumed.set(lane.agent.id, priorInputs);
@@ -312,6 +319,24 @@ function sourceNodes(team: Team, activity: PeerActivity, roles: Map<string, Trac
     tunnelOrder: 2 * index + 1, label: read ? `查阅 ${from.label} 的来源` : `交叉审阅 ← ${from.label}`, parentIds: [], parentKinds: {} });
 }
 
+function reuseNodes(team: Team, reuse: ReusedDelivery, at: string, index: number, roles: Map<string, TraceLane>) {
+  const target = roles.get(reuse.recipient.id);
+  if (!target) return;
+  for (const source of reuse.sources) {
+    const owner = source.author && roles.get(source.author.id);
+    const id = nodeId(team.id, "reuse", reuse.recipient.id, reuse.turn, source.id, source.turn);
+    const author = source.author?.name || missingAuthor;
+    const reusedLabel = reusedFiles(source);
+    const base = { kind: "delivery_reused" as const, action: "delivery_reused" as const, source: "peer" as const,
+      at, teamId: team.id, y: 0, reusedLabel, detail: `${author} → ${reuse.recipient.name}\n${reusedLabel}\n上轮交付 · ${source.turn}\n本轮接收 · ${reuse.turn}` };
+    if (owner) owner.nodes.push({ ...base, id, revision: id, laneId: owner.id, agentId: owner.agent.id, tunnelOrder: 2 * index,
+      label: `沿用交付 → ${reuse.recipient.name}`, parentIds: [], parentKinds: {} });
+    target.nodes.push({ ...base, id: id + "/to", revision: id + "/to", laneId: target.id, agentId: target.agent.id,
+      sentNodeId: owner && id, reusedFrom: owner?.agent.id, tunnelOrder: 2 * index + 1,
+      label: owner ? `沿用交付 ← ${author}` : `沿用交付 · ${missingAuthor}`, parentIds: [], parentKinds: {} });
+  }
+}
+
 export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = [], activeTeamId?: string, sessions: Record<string, SessionResult> = {}): WorkspaceTrace {
   const lanes: TraceLane[] = [];
   const teamEvents = new Map<string, TraceNode[]>();
@@ -346,7 +371,14 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     const occurrences = new Map<string, number>();
     let batch = 0;
     let waiting: Map<string, string> | undefined;
-    for (const [index, event] of team.events.entries()) {
+    const starts = new Map<string, TraceNode>();
+    for (const { index, event, reuse } of teamEventRows(team)) {
+      if (reuse) {
+        const start = starts.get(reuse.recipient.id);
+        if (start) start.reusedInputs = new Set(reuse.sources.map(row => row.id));
+        reuseNodes(team, reuse, event.at, index, roles);
+        continue;
+      }
       if (isSourceEvent(event)) {
         const activity = sources.get(event);
         if (activity) sourceNodes(team, activity, roles, index);
@@ -372,6 +404,9 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
       if (["started", "admin_started", "finished", "cancelled", "interrupted", "budget_reached"].includes(event.kind)) waiting = undefined;
       if (event.agent_id && event.kind === "agent_started") waiting?.delete(event.agent_id);
       const node = teamNode(team, event, occurrence, roles.get(event.agent_id || "")?.agent);
+      if (event.kind === "started" || event.kind === "admin_started") starts.clear();
+      if (event.kind === "agent_started" && event.agent_id) starts.set(event.agent_id, node);
+      if (event.kind === "agent_finished" && event.agent_id) starts.delete(event.agent_id);
       // Only an explicit role ID or an explicit admin event has a role owner.
       const owner = event.agent_id || (event.kind.startsWith("admin_") ? admin?.id : undefined);
       const lane = owner ? roles.get(owner) : undefined;

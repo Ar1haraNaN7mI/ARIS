@@ -33,7 +33,7 @@ pub struct Lane {
     pub session_id: String,
     pub run_id: Option<String>,
     #[serde(skip)]
-    published_turn: Option<String>,
+    pub(crate) published_turn: Option<String>,
     pub status: String,
     pub depends_on: Vec<String>,
     pub files: Vec<String>,
@@ -318,7 +318,7 @@ fn inspect(
 
 /// Visit each edge after its source. A writer can have the latest A in its
 /// brief while still depending on a summary B that was written from old A.
-fn propagate(lanes: &mut [Lane]) -> Result<Vec<Vec<String>>> {
+fn propagate(lanes: &mut [Lane], mode: PreviewMode) -> Result<Vec<Vec<String>>> {
     let mut seen: HashMap<String, (String, usize)> = HashMap::new();
     while seen.len() < lanes.len() {
         let before = seen.len();
@@ -329,7 +329,9 @@ fn propagate(lanes: &mut [Lane]) -> Result<Vec<Vec<String>>> {
                 continue;
             }
             let mut previous = 0;
-            if matches!(lane.status.as_str(), "current" | "affected") {
+            if matches!(lane.status.as_str(), "current" | "affected")
+                || (mode == PreviewMode::Continuation && lane.status == "unverified")
+            {
                 for id in lane.depends_on.clone() {
                     let (status, depth) = &seen[&id];
                     match status.as_str() {
@@ -346,6 +348,31 @@ fn propagate(lanes: &mut [Lane]) -> Result<Vec<Vec<String>>> {
                             }
                         }
                     }
+                }
+                // Automatic refresh never overwrites an unverified output.
+                // In an admin plan, an unknown sibling must not hide a proven
+                // change to another input of the same worker.
+                if mode == PreviewMode::Continuation
+                    && lane.status == "unverified"
+                    && lane.reasons.iter().any(|r| {
+                        matches!(
+                            r.kind.as_str(),
+                            "file_changed"
+                                | "file_missing"
+                                | "file_unavailable"
+                                | "graph_changed"
+                                | "discussion_changed"
+                                | "source_updated"
+                                | "upstream_affected"
+                                | "memory_updated"
+                                | "memory_merged"
+                                | "memory_deleted"
+                                | "memory_conflict"
+                                | "memory_expired"
+                        )
+                    })
+                {
+                    lane.status = "affected".into();
                 }
             }
             let depth = if lane.status == "affected" {
@@ -436,6 +463,27 @@ fn preview_for(
     team: &Team,
     focus: Option<&str>,
 ) -> Result<(Option<Impact>, bool)> {
+    build(runtime, team, focus, PreviewMode::Refresh)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewMode {
+    Refresh,
+    Continuation,
+}
+
+pub(crate) fn continuation(runtime: &Runtime, team: &Team) -> Result<Impact> {
+    build(runtime, team, None, PreviewMode::Continuation)?
+        .0
+        .context("无法核对历史交付")
+}
+
+fn build(
+    runtime: &Runtime,
+    team: &Team,
+    focus: Option<&str>,
+    mode: PreviewMode,
+) -> Result<(Option<Impact>, bool)> {
     validate_graph(&team.agents)?;
     let mut incomplete = false;
     let mut snapshots = HashMap::new();
@@ -458,16 +506,36 @@ fn preview_for(
     let mut lanes = admin_workers(team)
         .map(|a| inspect(runtime, team, a, &snapshots))
         .collect::<Result<Vec<_>>>()?;
-    let memory_versions = memory::annotate(runtime, &snapshots, &mut lanes);
-    let waves = propagate(&mut lanes)?;
+    let memory_versions = if mode == PreviewMode::Refresh || runtime.memory_access().0 {
+        memory::annotate(runtime, &snapshots, &mut lanes)
+    } else {
+        String::new()
+    };
+    let waves = propagate(&mut lanes, mode)?;
     let mut impact = Impact {
         workspace: runtime.workspace_root.to_string_lossy().into_owned(),
         team_id: team.id.clone(),
         revision: String::new(),
-        blocked: blocked(runtime, team, &lanes)?,
+        blocked: None,
         waves,
         lanes,
     };
+    if mode == PreviewMode::Continuation {
+        // Lock only the delivery inputs. Planning can append events, messages
+        // and billing receipts while the model is deciding who should work.
+        let workers = admin_workers(team).collect::<Vec<_>>();
+        let ids = workers.iter().map(|a| a.id.clone()).collect();
+        let discussion = tunnel_semantics(&relevant_tunnels(team, &ids)?);
+        impact.revision = hash(&serde_json::to_vec(&(
+            &impact,
+            memory_versions,
+            receipts,
+            workers,
+            discussion,
+        ))?);
+        return Ok((Some(impact), incomplete));
+    }
+    impact.blocked = blocked(runtime, team, &impact.lanes)?;
     // A saved KEI profile can be reassigned without changing the role ID.
     // Bind the selected profiles, without resolving or reading any API keys.
     let profiles = if impact.waves.is_empty() {

@@ -1,8 +1,10 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
 pub mod budget;
+pub mod continuation;
 mod dispatch;
 mod research;
+mod retained;
 mod time_window;
 pub(crate) mod work_budget;
 
@@ -1492,6 +1494,24 @@ impl TeamStore {
         Ok((team, lease))
     }
 
+    /// Record one discarded plan, without saving its instructions or giving
+    /// its proposed workers any identity. The caller holds the planning lease.
+    pub fn record_admin_replan(&self, id: &str, request_id: &str, reason: &str) -> Result<()> {
+        self.mutate(id, |team| {
+            ensure!(
+                team.status == "planning"
+                    && team
+                        .admin
+                        .as_ref()
+                        .is_some_and(|a| a.request_id == request_id && a.phase == "planning"),
+                "Admin request cancelled"
+            );
+            Self::event(team, None, "admin_replanned", reason);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Called only by the controller that owns the run lease. Existing roles,
     /// profiles, dependencies and sessions are never rewritten by a model plan.
     pub fn finish_admin(
@@ -1500,8 +1520,30 @@ impl TeamStore {
         id: &str,
         request_id: &str,
         response: &str,
+        additions: Vec<TeamAgent>,
+        assignments: Vec<AdminAssignment>,
+    ) -> Result<Team> {
+        self.finish_admin_checked(
+            runtime,
+            id,
+            request_id,
+            response,
+            additions,
+            assignments,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_admin_checked(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+        request_id: &str,
+        response: &str,
         mut additions: Vec<TeamAgent>,
         assignments: Vec<AdminAssignment>,
+        prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
         self.mutate(id, |team| {
             ensure!(
@@ -1571,6 +1613,18 @@ impl TeamStore {
                         );
                     }
                 }
+            }
+            // Only verify a saved proposal against the same receipt versions
+            // used to make it. Admin billing and control events are unrelated.
+            if !assignments.is_empty()
+                && (prior.is_some() || admin_workers(team).any(|a| a.status == "completed"))
+            {
+                let latest = continuation::inspect(runtime, team)?;
+                ensure!(
+                    prior.is_none_or(|expected| expected.unchanged(&latest)),
+                    "保存分工前，原交付又发生了变化，请在本会话继续。"
+                );
+                latest.check(team, &additions, &assignments)?;
             }
             let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             let mut files = team.files.clone();
@@ -1824,7 +1878,14 @@ impl TeamStore {
         );
         self.ensure_workspace(&runtime, &self.read(id)?)?;
         let lease = self.run_lock(id)?;
-        self.start_with_preview(runtime, id, lease.into(), Some((revision, ticket)), done)
+        self.start_with_preview(
+            runtime,
+            id,
+            lease.into(),
+            Some((revision, ticket)),
+            done,
+            None,
+        )
     }
 
     fn stage_refresh(
@@ -1884,7 +1945,16 @@ impl TeamStore {
         id: &str,
         lease: impl Into<Arc<File>>,
     ) -> Result<Team> {
-        self.start_with_preview(runtime, id, lease.into(), None, None)
+        self.start_with_preview(runtime, id, lease.into(), None, None, None)
+    }
+    pub fn start_admin_reserved(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        id: &str,
+        lease: Arc<File>,
+        prior: Option<&continuation::Continuation>,
+    ) -> Result<Team> {
+        self.start_with_preview(runtime, id, lease, None, None, prior)
     }
     fn start_with_preview(
         self: &Arc<Self>,
@@ -1893,6 +1963,7 @@ impl TeamStore {
         lease: Arc<File>,
         revision: Option<(&str, Option<checkpoint::Ticket<'_>>)>,
         done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
+        prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
         let mut team = if revision.is_some() {
             self.read(id)?
@@ -1935,6 +2006,9 @@ impl TeamStore {
             let refresh = revision
                 .map(|(expected, ticket)| Self::stage_refresh(&runtime, team, expected, ticket))
                 .transpose()?;
+            if let Some(prior) = prior {
+                active.refresh_notes = prior.notes(team);
+            }
             if refresh.is_none() {
                 team.refresh_checkpoint = None;
             }
@@ -2481,13 +2555,18 @@ impl TeamStore {
                 Some(delivery) => delivery.prompt.clone(),
                 None => brief::cowork_prompt(&agent, &invitations),
             };
-            if let Some(checkpoint)=&session.read().pending_mcp {
+            let mut reused=vec![];
+            let checkpoint=session.read().pending_mcp.clone();
+            if let Some(checkpoint)=checkpoint {
                 // A generated team brief also includes old model text. Only the human's
                 // supplemental message can supply identifiers on a checkpointed turn.
                 prompt=team.messages.iter().filter(|m|m.source.as_deref()==Some("user") &&
                     m.agent_id.as_deref().is_none_or(|id|id==agent.id) &&
                     chrono::DateTime::parse_from_rfc3339(&m.at).is_ok_and(|at|at>=checkpoint.created_at))
                     .map(|m|m.text.as_str()).collect::<Vec<_>>().join("\n");
+            } else if let Some(input)=&prepared {
+                reused=retained::inputs(&runtime,&team,&agent,input)?;
+                retained::guide(&mut prompt,&reused);
             }
             if final_review {
                 prompt.insert_str(0, "Final publication review: compare updated sources with the prior draft, apply material changes and confirm the publication. Close this check without new peer requests.\n");
@@ -2551,7 +2630,7 @@ impl TeamStore {
                             turns.lock().push(RefreshTurn {
                                 agent_id: agent.id.clone(),
                                 session_id: agent.session_id.clone(),
-                                turn_id,
+                                turn_id:turn_id.clone(),
                                 name: agent.name.clone(),
                                 profile_id: agent.profile_id.clone(),
                             });
@@ -2567,6 +2646,11 @@ impl TeamStore {
                                 .find(|candidate| candidate.id == agent.id)
                                 .context("subagent missing")?;
                             current.run_id = run_id;
+                            if !reused.is_empty() {
+                                let event=serde_json::json!({"turn":turn_id,"session_id":agent.session_id,"sources":reused});
+                                Self::event(team,Some(&agent.id),"delivery_reused",&event.to_string());
+                                reused.clear();
+                            }
                             Ok(())
                         }) {
                             error = Some(failure.to_string());

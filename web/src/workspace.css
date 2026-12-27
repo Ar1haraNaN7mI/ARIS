@@ -118,6 +118,10 @@
 .lp-peer-data summary { cursor:pointer; color:var(--text-muted, #4b6773); }
 .lp-peer-data pre { overflow:auto; padding:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .lp-source-card { padding:7px 12px; margin:0 0 12px; border-left:2px solid #50a7b5; background:#eef8fb; }
+.lp-reused-sources { list-style:none; margin:5px 0 0; padding:0; display:grid; gap:4px; }
+.lp-reused-sources li { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 6px; color:#516e7a; font-size:11px; overflow-wrap:anywhere; }
+.lp-reused-sources button { border:0; padding:0; background:transparent; font:inherit; font-weight:600; color:#116980; cursor:pointer; }
+.lp-reused-sources button:hover { text-decoration:underline; }
 .lp-source-ref { margin-block:5px; font-size:11px; line-height:1.6; overflow-wrap:anywhere; color:#466a79; }
 .lp-source-ref summary { color:#116980; cursor:pointer; }
 .lp-source-ref code { display:block; font-size:10px; }
@@ -126,6 +130,9 @@
 .lp-open-final { margin:5px 18px; padding:8px 12px; border:1px solid #a6d6dd; border-radius:5px; background:#eff9fb; color:#16677c; text-align:left; }
 .lp-open-final svg { vertical-align:middle; margin-right:6px; }
 .lp-final header,.lp-final nav { flex:none; }
+.lp-final > header { flex-wrap:wrap; }
+.lp-final > header > div { flex-basis:130px; overflow-wrap:anywhere; }
+.lp-final > header > button { white-space:nowrap; }
 .lp-final nav,.lp-final footer { display:flex; flex-wrap:wrap; gap:6px; padding:10px 22px; }
 .lp-final nav button { border:1px solid var(--aw-line); border-radius:4px; padding:4px 10px; background:white; overflow-wrap:anywhere; }
 .lp-final nav button[aria-pressed=true] { color:#176b81; background:#eaf6f9; border-color:#96cbd6; }

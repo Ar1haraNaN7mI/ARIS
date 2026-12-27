@@ -63,7 +63,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [settings, setSettings] = useState(false);
   const [mode, setMode] = useState<"home" | "team" | "models">("home");
   const [selection, setSelection] = useState("overview");
-  const [reviewDraft, setReviewDraft] = useState<{ project: string; team: string; session: string; text: string }>();
+  const [reviewDraft, setReviewDraft] = useState<{ project: string; team: string; session: string | null; text: string }>();
   // Consume the request once, after selecting its original recipient. It must
   // never migrate to another project or overwrite a later edit to the draft.
   useEffect(() => { if (reviewDraft) setReviewDraft(undefined); }, [reviewDraft]);
@@ -308,6 +308,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             : view === "delivery" && data
             ? <Suspense fallback={<p className="lp-delivery-notice" role="status">正在读取最终交付…</p>}>
                 <TeamDelivery key={activeTeam.id} team={activeTeam} token={data.token} workspace={data.workspace}
+                  onPrepareRevision={project && !state.busy && !running && !navigation?.busy ? text => {
+                    selectAgent("overview");
+                    setReviewDraft({ project, team: activeTeam.id, session: null, text });
+                  } : undefined}
                   impact={impact} onOpenTunnel={(id) => openTunnel(activeTeam.id, id)} />
               </Suspense>
             : view === "timeline"

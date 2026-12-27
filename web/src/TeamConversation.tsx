@@ -6,6 +6,7 @@ import type { SessionEvent, SessionResult } from "./types";
 import { conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
 import { CollaborationIcon } from "./CollaborationIcon";
+import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import { actionLabels } from "./collaborationActions";
 import { peerActivities, peerTools } from "./peerTools";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
@@ -19,7 +20,7 @@ import { ToolIcon } from "./ToolIcon";
 import { presentTool, toolState } from "./toolPresentation";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
 
-export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队", reviewDraft }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string; reviewDraft?: { session: string; text: string } }) {
+export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队", reviewDraft }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string; reviewDraft?: { session: string | null; text: string } }) {
   const [text, setText] = useState(() => readDraft(draftKey) || initialText);
   const [filesOpen, setFilesOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -27,7 +28,10 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
   const changeText = (next: string) => { setText(next); saveDraft(draftKey, next); onDraftChange?.(next); };
   const applied = useRef<typeof reviewDraft>(undefined);
   useLayoutEffect(() => {
-    if (!reviewDraft || applied.current === reviewDraft || agent?.session_id !== reviewDraft.session || busy || sending) return;
+    if (!reviewDraft || applied.current === reviewDraft || busy || sending) return;
+    // null targets the team composer. Keep an edit out of whichever worker
+    // conversation was selected before opening the publication.
+    if (reviewDraft.session === null ? !!agent || newChat : agent?.session_id !== reviewDraft.session) return;
     applied.current = reviewDraft;
     changeText(appendReviewDraft(text, reviewDraft.text));
     setFilesOpen(false);
@@ -64,18 +68,30 @@ function sourceDetail(activity: PeerActivity) {
     ...answers.map(row => `审阅答复 · ${row.text}`)].join("\n");
 }
 
+export function ReusedSources({ reuse, onSelectAgent }: { reuse: ReusedDelivery; onSelectAgent: (id: string) => void }) {
+  return <ul className="lp-reused-sources">{reuse.sources.map(source =>
+    <li key={source.id}>
+      {source.author ? <button type="button" title={`上轮交付 · ${source.turn}`} onClick={() => onSelectAgent(source.author!.id)}>{source.author.name}</button>
+        : <span>{missingAuthor}</span>}
+      <span>→</span>
+      <button type="button" title="接收交付的角色" onClick={() => onSelectAgent(reuse.recipient.id)}>{reuse.recipient.name}</button>
+      <span>{reusedFiles(source)}</span>
+    </li>)}</ul>;
+}
+
 export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, token, workspace }: { token?: string; workspace?: string; team: Team; sessions: Record<string, SessionResult>; onSelectAgent: (id: string) => void; onOpenTunnel?: (id: string, messageId: string) => void }) {
   const [filter, setFilter] = useState("all");
   const agents = conversationAgents(team);
   const sources = peerActivities(team);
   let batch = 0;
   const entries = [
-    ...team.events.map((event, i) => {
+    ...teamEventRows(team).map(({ event, index: i, reuse }) => {
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
       const activity = sources.get(event);
-      return { key: `team-${i}`, at: event.at, agentId: wave || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
+      return { key: `team-${i}`, at: event.at, agentId: wave || reuse || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
         references: undefined, update: undefined, receipts: undefined, project: undefined,
-        activity, action: activity?.action, title: isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
+        activity, reuse, action: activity?.action, title: event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
+          : isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
         body: activity ? sourceDetail(activity) : wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
     }),
     ...agents.flatMap((agent) => {
@@ -106,7 +122,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: tool?.result?.at ?? event.at,
           agentId: agent.id, references: references?.get(event), update,
           receipts: receipts.get(event),
-          project: project.get(event), activity: undefined, action: tool?.action,
+          project: project.get(event), activity: undefined, reuse: undefined, action: tool?.action,
           type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
           title: tool ? actionLabels[tool.action] + (tool.result?.ok === false ? " · 失败" : tool.result ? "" : " · 未收到结果")
             : update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
@@ -125,11 +141,13 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
     <div className="aw-filter-tabs" role="tablist" aria-label="记录类型">{filters.map(([id, name]) =>
       <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
     <ol className="aw-timeline">{visible.map((entry) => <li key={entry.key} className={entry.failed ? "failed" : ""}>
-      <span className="aw-timeline-icon">{entry.action ? <CollaborationIcon action={entry.action} /> : entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
+      <span className="aw-timeline-icon">{entry.kind === "delivery_reused" || entry.kind === "admin_replanned" ? <CollaborationIcon action={entry.kind} />
+        : entry.action ? <CollaborationIcon action={entry.action} /> : entry.kind === "dispatch_wave" ? <CollaborationIcon action="dispatch" /> : entry.update ? <UpdateIcon late={entry.update.stage === "late"} /> : entry.project ? <ToolIcon kind={entry.project.view.kind}
         state={entry.project.result && toolState(entry.project.result.ok, true, false)} /> : entry.receipts ? <ReaderIcon /> : entry.type === "tool" ? <CodeIcon /> :
         entry.type === "message" ? <ChatBubbleIcon /> : <CheckIcon />}</span>
       <div className="aw-timeline-item">
         <div><strong>{entry.project ? entry.project.view.label + (entry.project.result ? " · " + entry.title : "") : entry.title}</strong><time>{formatTime(entry.at)}</time></div>
+        {entry.reuse && <ReusedSources reuse={entry.reuse} onSelectAgent={onSelectAgent} />}
         {entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>
           {agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon />
         </button>}
@@ -151,6 +169,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
+  if (event.kind === "delivery_reused" || event.kind === "admin_replanned") return actionLabels[event.kind];
   if (isSourceEvent(event)) return event.kind === "peer_source_read" ? "查阅来源" : "交叉审阅";
   if (event.kind === "dispatch_wave") return "团队派工";
   if (event.kind === "created") return "建立共享工作区";

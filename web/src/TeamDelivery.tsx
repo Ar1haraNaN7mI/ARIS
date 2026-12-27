@@ -16,7 +16,11 @@ type Delivery = {
   sources: { agent_id: string; artifacts?: Artifact[] }[]; tunnel_ids: string[];
 };
 
-type Props = { team: Team; token: string; workspace?: string; impact?: ImpactControls; onOpenTunnel: (id: string) => void };
+type Props = {
+  team: Team; token: string; workspace?: string; impact?: ImpactControls;
+  onOpenTunnel: (id: string) => void;
+  onPrepareRevision?: (text: string) => void;
+};
 
 export function TeamDelivery(props: Props) {
   const { team, token, workspace } = props;
@@ -25,7 +29,7 @@ export function TeamDelivery(props: Props) {
   return <DeliverySnapshot key={scope} {...props} />;
 }
 
-function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel }: Props) {
+function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrepareRevision }: Props) {
   const [delivery, setDelivery] = useState<Delivery | null>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -80,12 +84,16 @@ function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel }: Prop
   const selected = artifacts.get(path) || (chatDraft ? undefined : artifacts.values().next().value);
   const content = selected?.text ?? delivery.text;
   const byline = selected?.author || delivery.agent_id;
+  const canRevise = onPrepareRevision && team.status === "completed" && !team.archived &&
+    byline === delivery.agent_id && content.trim() && author?.run_id && author.run_id === delivery.run_id;
   const copy = async () => {
     try { await navigator.clipboard.writeText(content); setCopied("已复制"); }
     catch { setCopied("复制失败，请选中正文复制"); }
   };
   return <section className="lp-final" aria-label="最终交付" data-delivery-run={delivery.run_id}>
     <header><div><small>{actors.get(byline) || byline} · {byline === delivery.agent_id ? "最终交付" : "研究依据"}</small><h2>{selected?.path.split("/").at(-1) || "最终稿"}</h2></div>
+      {canRevise && <button type="button" className="aw-button" title="返回对话填写修改要求，发送后由 ARIS 安排分工"
+        onClick={() => onPrepareRevision?.(`请在现有终稿${selected ? "「" + selected.path + "」" : ""}基础上修改，沿用仍有效的资料，只更新受影响的部分。\n`)}>继续改稿</button>}
       <button className="aw-button" onClick={() => void copy()}>{copied || "复制正文"}</button></header>
     {dependencies}
     {artifacts.size + Number(chatDraft) > 1 && <nav aria-label="交付文件">
