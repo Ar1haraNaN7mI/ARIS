@@ -56,7 +56,87 @@ fn assert_patterns(request: &Value) -> Value {
         }])
     );
     assert!(hints["guidance"].as_str().unwrap().contains("zero-based"));
+    assert!(!hints["guidance"].as_str().unwrap().contains("micro-USD"));
     body
+}
+
+fn seed_measured(rt: &Runtime) {
+    seed(rt);
+    let path = rt
+        .project_memory
+        .home()
+        .join("learn/delivery-feedback.json");
+    let mut index: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let records = index["records"].as_array_mut().unwrap();
+    for i in 0..3 {
+        let key = format!("sensitive-history-solo-{i}");
+        let mut solo = records[i].clone();
+        for field in [
+            "token",
+            "team_id",
+            "session_id",
+            "run_id",
+            "turn_id",
+            "revision",
+        ] {
+            solo[field] = json!(key);
+        }
+        solo["inputs"] = json!([]);
+        solo["workflow"]["nodes"] = json!([{"category":"writing","depends_on":[]}]);
+        solo["workflow_run"] = json!({"parallel":false, "elapsed_ms":300, "lanes":[
+            ["sensitive-history-final",{"elapsed_ms":250,"requests":1,"tokens":20}]
+        ]});
+        records.push(solo);
+        // Greater adoption despite a longer elapsed time.
+        records[i]["rating"] = json!("adopted");
+        records[i]["workflow_run"] = json!({"parallel":true, "elapsed_ms":990+i*10, "lanes":[
+            ["sensitive-history-analyst",{"elapsed_ms":630,"requests":2,"tokens":50}],
+            ["sensitive-history-reviewer",{"elapsed_ms":540,"requests":1,"tokens":10}],
+            ["sensitive-history-final",{"elapsed_ms":210,"requests":3,"tokens":40}]
+        ]});
+    }
+    std::fs::write(path, index.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn dispatch_comparison_exposes_only_aggregates_and_rechecks_support_before_retry() {
+    let root = TestRoot::new();
+    let rt = test_runtime(&root, "http://127.0.0.1:1/v1".into());
+    seed_measured(&rt);
+    let mut hints = workflows::Hints::new(GOAL, None, chrono::Utc::now());
+    let mut current = ChatMessage::user(json!({"message":GOAL}).to_string());
+    hints.refresh(&rt, &mut current, true).unwrap();
+    let wire = current.text();
+    assert!(!wire.contains("sensitive-history-") && !wire.contains("lanes"));
+    let body: Value = serde_json::from_str(&wire).unwrap();
+    let advice = &body["project_workflows"];
+    let guide = advice["guidance"].as_str().unwrap();
+    assert!(guide.contains("micro-USD") && guide.contains("excluding Admin and Reviewer"));
+    assert_eq!(
+        advice["patterns"][0]["modes"],
+        json!([{
+            "mode":"parallel","adopted":3,"revise":0,"preferred":true,
+            "median_ms":1000,"median_requests":6,"median_tokens":100
+        }])
+    );
+    assert_eq!(
+        advice["patterns"][1]["modes"],
+        json!([{
+            "mode":"solo","adopted":2,"revise":1,
+            "median_ms":300,"median_requests":1,"median_tokens":20
+        }])
+    );
+    feedback::forget(&rt, "sensitive-history-0").unwrap();
+    assert!(hints.refresh(&rt, &mut current, true).unwrap());
+    let remaining: Value = serde_json::from_str(&current.text()).unwrap();
+    let patterns = remaining["project_workflows"]["patterns"]
+        .as_array()
+        .unwrap();
+    assert_eq!(patterns.len(), 1);
+    assert_eq!(patterns[0]["modes"][0]["mode"], "solo");
+    assert!(patterns[0]["modes"][0].get("preferred").is_none());
+    hints.refresh(&rt, &mut current, false).unwrap();
+    assert!(!current.text().contains("project_workflows"));
 }
 
 #[tokio::test]

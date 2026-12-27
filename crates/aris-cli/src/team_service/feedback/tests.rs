@@ -4,6 +4,47 @@ use aris_core::AppConfig;
 use clap::Parser;
 
 #[test]
+fn measured_modes_distinguish_missing_quotes_from_zero_and_mark_only_supported_choices() {
+    let mut row = WorkflowMode {
+        mode: "parallel".into(),
+        adopted: 3,
+        revise: 1,
+        median_ms: 1750,
+        median_requests: 7,
+        median_tokens: Some(890),
+        median_cost_microusd: Some(25),
+        preferred: true,
+    };
+    let rendered = mode_label(&row);
+    for part in [
+        "实际并行",
+        "同类历史优选",
+        "4 个团队",
+        "采纳率 75.0%",
+        "1.75 秒",
+        "7 次请求",
+        "890 Token",
+        "$0.000025",
+    ] {
+        assert!(rendered.contains(part), "{rendered}");
+    }
+    row.preferred = false;
+    row.mode = "serial".into();
+    row.median_cost_microusd = Some(0);
+    let serial = mode_label(&row);
+    assert!(serial.contains("多人串行") && serial.contains("$0.000000"));
+    assert!(!serial.contains("优选"));
+    row.mode = "solo".into();
+    row.adopted = 1;
+    row.median_cost_microusd = None;
+    row.median_tokens = None;
+    let solo = mode_label(&row);
+    assert!(solo.contains("独立执行") && solo.contains("未满 3 份"));
+    assert!(solo.contains("Token 记录不全") && solo.contains("估价暂缺"));
+    assert!(!solo.contains('$'));
+}
+
+#[test]
 fn team_feedback_always_inspects_without_booting_agents_and_rejects_partial_targets() {
     let parse = |options: &[&str]| {
         Cli::try_parse_from(
@@ -108,6 +149,9 @@ fn the_feedback_endpoints_reject_mixed_projects_unpinned_edits_and_injected_scor
         "cowork",
         "workflow",
         "workflows",
+        "workflow_run",
+        "modes",
+        "preferred",
         "requester_model",
         "start_ms",
         "result_ms",

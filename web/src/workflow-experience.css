@@ -15,3 +15,16 @@
 }
 .mc-votes { background: transparent; border: 0; cursor: pointer; color: var(--mc-accent); padding: 2px 0; font: inherit; }
 .mc-votes:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mc-plan-number { color: var(--mc-muted); margin-inline-end: 6px; font-size: 11px; }
+.mc-workflows tbody:focus { outline: 2px solid var(--mc-accent); outline-offset: -2px; }
+.mc-runs { padding-block: 3px 5px; border-bottom: 1px solid var(--mc-line); }
+.mc-runs table { table-layout: fixed; }
+.mc-runs caption { font-weight: 600; }
+.mc-runs th:first-child { width: 30%; }
+.mc-runs th:nth-child(2) { width: 20%; }
+.mc-partners .mc-runs :is(th,td):not(:first-child) { white-space: normal; overflow-wrap: anywhere; }
+.mc-runs tbody :is(th,td) { padding-block: 5px; vertical-align: top; }
+.mc-runs :is(small, button) { display: block; font-size: 11px; padding-block: 0; }
+.mc-runs small { color: var(--mc-muted); }
+.mc-runs .mc-preferred { background: color-mix(in srgb, var(--mc-accent) 7%, transparent); }
+.mc-preferred strong { margin-inline-start: 5px; color: var(--mc-accent); font-size: 11px; white-space: nowrap; }

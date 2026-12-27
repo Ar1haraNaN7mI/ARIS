@@ -4,7 +4,7 @@
 use super::{
     delivery::{resolve, Resolved},
     enabled, median, Collaboration, CoworkGroup, CoworkOrigin, DeliveryEffort, Partner,
-    PartnerEfficiency, Workflow,
+    PartnerEfficiency, Workflow, WorkflowRun,
 };
 use crate::{
     synthesis::impact::estimate::ReceiptPrices,
@@ -24,6 +24,7 @@ use std::{
 use uuid::Uuid;
 
 mod effort;
+mod modes;
 mod workflows;
 pub use workflows::{workflow_hints, workflows};
 #[cfg(test)]
@@ -64,6 +65,12 @@ pub struct Record {
     /// Frozen at the original vote, never inferred from a later roster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<Workflow>,
+    #[serde(
+        default,
+        deserialize_with = "optional_run",
+        skip_serializing_if = "Option::is_none"
+    )]
+    workflow_run: Option<WorkflowRun>,
     // Persist only the counters. Expose a compact summary, repriced when
     // the user opens this history. Never persist previously quoted prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +78,15 @@ pub struct Record {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub efficiency: Option<PartnerEfficiency>,
     revision: String,
+}
+
+// A malformed optional measurement must not prevent viewing or revoking
+// the associated vote, or disable unrelated project learning.
+fn optional_run<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<WorkflowRun>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -200,6 +216,8 @@ pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
     let rates = prices(rt, &index);
     for record in &mut index.records {
         workflows::validate(record);
+        // Raw per-model counters stay inside the local rating file.
+        record.workflow_run = None;
         if let Some(effort) = record
             .effort
             .take()
@@ -215,11 +233,12 @@ pub fn history(rt: &Runtime) -> Result<Vec<Record>> {
 }
 
 fn prices(rt: &Runtime, index: &Index) -> Option<ReceiptPrices> {
-    if index
-        .records
-        .iter()
-        .any(|r| r.effort.as_ref().is_some_and(|e| !e.kei.is_empty()))
-    {
+    if index.records.iter().any(|r| {
+        r.effort.as_ref().is_some_and(|e| !e.kei.is_empty())
+            || r.workflow_run
+                .as_ref()
+                .is_some_and(|run| run.lanes.iter().any(|(_, e)| !e.kei.is_empty()))
+    }) {
         return ReceiptPrices::cached(&rt.outer_home);
     }
     None
@@ -535,6 +554,14 @@ fn apply(
     } else {
         preview
     };
+    let preview = if let Some(run) = &source.workflow_run {
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&("dispatch", preview, run))?)
+        )
+    } else {
+        preview
+    };
     let existing = index
         .records
         .iter()
@@ -573,6 +600,15 @@ fn apply(
             let workflow = record
                 .map(|r| r.workflow.clone())
                 .unwrap_or(source.workflow);
+            let workflow_run = record
+                .map(|r| r.workflow_run.clone())
+                .unwrap_or(source.workflow_run);
+            // Preserve the direct inputs that justified the frozen graph.
+            // Editing a vote must not bind yesterday's dispatch to a newly
+            // recovered upstream model or backfill a legacy measurement.
+            let original = record.filter(|r| r.workflow.is_some());
+            let inputs = original.map_or_else(|| source.inputs.clone(), |r| r.inputs.clone());
+            let effort = original.map(|r| r.effort.clone()).unwrap_or(source.effort);
             if let Some(i) = existing {
                 index.records.remove(i);
             }
@@ -591,10 +627,11 @@ fn apply(
                     turn_id: source.turn_id.clone(),
                     model: source.model.clone(),
                     category: source.category.clone(),
-                    inputs: source.inputs.clone(),
+                    inputs,
                     cowork: source.cowork.clone(),
                     workflow,
-                    effort: source.effort,
+                    workflow_run,
+                    effort,
                     efficiency: None,
                     revision: revision.clone(),
                 });

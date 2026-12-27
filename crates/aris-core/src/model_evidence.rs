@@ -17,7 +17,7 @@ mod workflow;
 use crate::synthesis::impact::estimate::{ReceiptCounts, ReceiptPrices};
 pub(crate) use delivery::requested_model;
 pub use feedback::{quality, Quality};
-pub use workflow::{Workflow, WorkflowGroup, WorkflowNode};
+pub use workflow::{Workflow, WorkflowGroup, WorkflowMode, WorkflowNode};
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +99,16 @@ pub(super) struct DeliveryEffort {
     pub tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kei: Vec<ReceiptCounts>,
+}
+
+/// Observed from one complete dispatch at the time of the first rating.
+/// Every worker appears once. The last lane is the verified publisher.
+/// Prices and identifiers of the original tasks are deliberately absent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct WorkflowRun {
+    pub parallel: bool,
+    pub elapsed_ms: u64,
+    pub lanes: Vec<(String, DeliveryEffort)>,
 }
 
 /// One proven contribution, independent of user ratings. Model names are

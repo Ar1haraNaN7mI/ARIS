@@ -468,6 +468,7 @@ pub(super) fn resolve(
         effort: helper.effort.filter(|_| origin.start_ms.is_some()),
         cowork: Some(origin),
         workflow: None,
+        workflow_run: None,
         revision: format!("{:x}", digest.finalize()),
     }))
 }

@@ -6,7 +6,7 @@ use aris_core::{
     model_evidence::{
         self,
         feedback::{self, Change, CoworkTarget, Rating},
-        CoworkGroup, CoworkOrigin, Workflow,
+        CoworkGroup, CoworkOrigin, Workflow, WorkflowMode,
     },
     Runtime,
 };
@@ -45,7 +45,7 @@ pub(crate) struct Args {
     /// 按邀请方模型和任务类型，对比协助者的采纳率、响应和交付用量
     #[arg(long, conflicts_with_all = ["id", "forget", "partners"])]
     helpers: bool,
-    /// 按任务类型对比整个团队交付时的分工和评价
+    /// 按同类任务对比分工、采纳率、执行耗时、请求数和 KEI 公开价估算
     #[arg(long, conflicts_with_all = ["id", "forget", "partners", "helpers", "cowork"])]
     workflows: bool,
     /// 预览新会话中 Admin 能参考的同类分工，仅读取本项目记录
@@ -400,6 +400,43 @@ fn print_workflow(graph: &Workflow) {
     }
 }
 
+fn mode_label(row: &WorkflowMode) -> String {
+    let mode = match row.mode.as_str() {
+        "solo" => "独立执行",
+        "serial" => "多人串行",
+        "parallel" => "实际并行",
+        _ => "方式未知",
+    };
+    let samples = row.adopted + row.revise;
+    let preference = if row.preferred && samples >= 3 {
+        " · 同类历史优选"
+    } else {
+        ""
+    };
+    let time = match row.median_ms {
+        ms @ 0..=999 => format!("{ms} 毫秒"),
+        ms @ 1000..=59999 => format!("{:.2} 秒", ms as f64 / 1000.),
+        ms => format!("{} 分 {} 秒", ms / 60_000, ms / 1000 % 60),
+    };
+    let tokens = row
+        .median_tokens
+        .map_or_else(|| "Token 记录不全".to_owned(), |n| format!("{n} Token"));
+    let cost = row.median_cost_microusd.map_or_else(
+        || "KEI 估价暂缺".to_owned(),
+        |micro| {
+            format!(
+                "KEI 估价上限 ${}.{:06}",
+                micro / 1_000_000,
+                micro % 1_000_000
+            )
+        },
+    );
+    format!(
+        "    {mode}{preference} · {samples} 个团队 · 已采纳 {} · 需返工 {} · {}\n      中位数 · {time} · {} 次请求 · {tokens} · {cost}",
+        row.adopted, row.revise, acceptance(row.adopted, row.revise), row.median_requests,
+    )
+}
+
 fn workflows(rt: &Runtime, goal: Option<&str>, json: bool) -> Result<()> {
     let groups = if let Some(text) = goal {
         ensure!(!text.trim().is_empty(), "请填写要预览的任务描述");
@@ -435,6 +472,17 @@ fn workflows(rt: &Runtime, goal: Option<&str>, json: bool) -> Result<()> {
                 "本项目分工经验"
             }
         );
+        if groups.iter().any(|group| !group.modes.is_empty()) {
+            println!("只对比整轮回执完整的团队。多个角色同时执行过，才计入并行。");
+            println!("耗时从派工算到结束，用量统计所有执行者，均不含 Admin 和 Reviewer。费用按本机当前 KEI 公开价估算。");
+            if groups
+                .iter()
+                .flat_map(|group| &group.modes)
+                .any(|m| m.preferred)
+            {
+                println!("同类历史优选要求至少两种执行方式各有 3 个团队。相同交付类别先看采纳率，持平时依次比较耗时、可比费用和请求数。");
+            }
+        }
         for group in groups {
             print_workflow(&group.workflow);
             println!(
@@ -443,6 +491,9 @@ fn workflows(rt: &Runtime, goal: Option<&str>, json: bool) -> Result<()> {
                 group.revise,
                 acceptance(group.adopted, group.revise)
             );
+            for mode in &group.modes {
+                println!("{}", mode_label(mode));
+            }
         }
     }
     Ok(())

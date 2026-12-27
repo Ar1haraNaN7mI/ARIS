@@ -22,6 +22,25 @@ pub struct WorkflowGroup {
     pub workflow: Workflow,
     pub adopted: usize,
     pub revise: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<WorkflowMode>,
+}
+
+/// Medians over one measured dispatch per distinct team on this graph.
+/// A parallel-capable graph can also have fully sequential observations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkflowMode {
+    pub mode: String,
+    pub adopted: usize,
+    pub revise: usize,
+    pub median_ms: u64,
+    pub median_requests: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median_cost_microusd: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preferred: bool,
 }
 
 impl Workflow {

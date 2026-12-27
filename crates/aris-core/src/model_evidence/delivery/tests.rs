@@ -6,6 +6,174 @@ use aris_protocol::{GoalSpec, RunState, TaskRecord, TaskState, TeamTaskOwner};
 use chrono::TimeDelta;
 use serde_json::json;
 
+/// Run the same graph with different real concurrency limits. The controlled
+/// transport waits for both independent requests before answering in parallel.
+async fn observed_dispatch(workers: usize, limit: usize) -> (RuntimeFixture, Team) {
+    use crate::harness::{
+        native_tests::{fixture, request, settled, worker},
+        TeamExecutionBudget, TeamSpec,
+    };
+    let (f, mut rx, server) = fixture().await;
+    let rt = &f.runtime;
+    let mut gateway = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+    let mut writer = gateway.profile("native").unwrap();
+    writer.id = "writer".into();
+    writer.model = "final-model".into();
+    gateway.profiles.push(writer);
+    crate::save_kei_config(&rt.outer_home, &gateway).unwrap();
+    let deps: &[&str] = if workers == 1 { &[] } else { &["a", "b"] };
+    let mut agents = deps.iter().map(|id| worker(id, &[])).collect::<Vec<_>>();
+    let mut end = worker("last", deps);
+    end.profile_id = "writer".into();
+    agents.push(end);
+    let t = rt
+        .teams
+        .create(
+            rt,
+            TeamSpec {
+                name: "Measure handoff".into(),
+                goal: "Research and write an article".into(),
+                agents,
+                files: vec![],
+            },
+        )
+        .unwrap();
+    rt.teams
+        .mutate(&t.id, |t| {
+            t.execution_budget = Some(TeamExecutionBudget {
+                agent_ids: t.agents.iter().map(|a| a.id.clone()).collect(),
+                max_agent_runs: workers,
+                max_steps_per_agent: 4,
+                max_tool_calls_per_agent: 4,
+                max_tokens_per_step: 4096,
+                max_parallel: limit,
+                max_runtime_secs: 300,
+                finalization_window_secs: 0,
+                peer_closeout_secs: 0,
+            });
+            Ok(())
+        })
+        .unwrap();
+    rt.teams.start(rt.clone(), &t.id).unwrap();
+    for batch in t.agents.chunks(limit) {
+        let mut waiting = vec![];
+        for _ in batch {
+            waiting.push(request(&mut rx).await);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+        for req in waiting {
+            req.reply.send("A verified response.".into()).unwrap();
+        }
+    }
+    let done = settled(rt, &t.id).await;
+    assert_eq!(done.status, "completed");
+    server.abort();
+    (f, done)
+}
+
+#[tokio::test]
+async fn dispatch_wall_time_counts_real_overlap_and_includes_the_final_publisher_once() {
+    let mut expected = None;
+    for (n, limit) in [(1, 1), (3, 1), (3, 2)] {
+        let (f, t) = observed_dispatch(n, limit).await;
+        let proof = resolve(&f.runtime, &t, "last").unwrap().unwrap();
+        let graph = proof.workflow.unwrap();
+        if n == 3 {
+            if let Some(first) = expected.replace(graph.clone()) {
+                assert_eq!(first, graph);
+            }
+        }
+        let run = proof.workflow_run.expect("complete dispatch receipts");
+        assert_eq!(run.lanes.len(), n);
+        assert_eq!(run.parallel, limit > 1);
+        let stamp = |kind: &str| {
+            t.events
+                .iter()
+                .find(|e| e.kind == kind)
+                .unwrap()
+                .at
+                .parse::<DateTime<Utc>>()
+                .unwrap()
+        };
+        assert_eq!(
+            run.elapsed_ms,
+            (stamp("finished") - stamp("started")).num_milliseconds() as u64
+        );
+        for (index, (model, effort)) in run.lanes.iter().enumerate() {
+            assert_eq!(
+                model,
+                if index + 1 == n {
+                    "final-model"
+                } else {
+                    "local-subagent-fixture"
+                }
+            );
+            assert_eq!(effort.requests, 1);
+            assert!(effort.elapsed_ms > 0 && effort.elapsed_ms <= run.elapsed_ms);
+            assert!(effort.kei.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn dispatch_with_missing_or_extra_work_retains_the_publication_and_loses_only_the_measurement(
+) {
+    let (f, t) = observed_dispatch(3, 2).await;
+    let rt = &f.runtime;
+    let read = |team: &Team| resolve(rt, team, "last").unwrap().unwrap();
+    let mut expected = read(&t);
+    assert!(expected.workflow_run.take().is_some());
+    for kind in [
+        "started",
+        "agent_started",
+        "delivery_reused",
+        "recovery_started",
+        "final_review",
+        "cowork_turn_started",
+    ] {
+        let mut changed = t.clone();
+        let i = changed
+            .events
+            .iter()
+            .position(|e| e.kind == "agent_started")
+            .unwrap();
+        let mut extra = changed.events[i].clone();
+        extra.kind = kind.into();
+        changed.events.insert(i, extra);
+        assert_eq!(read(&changed), expected, "{kind}");
+    }
+    for kind in ["started", "agent_started", "agent_finished", "finished"] {
+        let mut changed = t.clone();
+        let index = changed.events.iter().position(|e| e.kind == kind).unwrap();
+        changed.events.remove(index);
+        assert_eq!(read(&changed), expected, "{kind}");
+    }
+    let chat = rt.sessions.get(&t.agents[0].session_id).unwrap();
+    let first = chat.read().clone();
+    let mut bad = first.clone();
+    bad.events
+        .retain(|e| !matches!(e, SessionEvent::StepEnd { .. }));
+    *chat.write() = bad;
+    assert_eq!(read(&t), expected);
+    *chat.write() = first;
+    let stamp = t
+        .events
+        .iter()
+        .find(|e| e.kind == "agent_started")
+        .unwrap()
+        .at
+        .parse::<DateTime<Utc>>()
+        .unwrap();
+    chat.write().append(SessionEvent::TurnStart {
+        id: "omitted-side-job".into(),
+        at: stamp,
+        model_id: None,
+        profile_id: None,
+        family: None,
+    });
+    assert_eq!(read(&t), expected);
+}
+
 fn stage(category: &str, depends_on: &[usize]) -> WorkflowNode {
     WorkflowNode {
         category: category.into(),

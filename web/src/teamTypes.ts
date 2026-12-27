@@ -9,7 +9,10 @@ export type Workflow = {
   intents: TaskCategory[];
   nodes: { category: TaskCategory; depends_on: number[] }[];
 };
-export type WorkflowGroup = Workflow & ModelQuality;
+export type WorkflowMode = ModelQuality & Omit<PartnerEfficiency, "samples"> & {
+  mode: "solo" | "serial" | "parallel"; preferred?: boolean;
+};
+export type WorkflowGroup = Workflow & ModelQuality & { modes?: WorkflowMode[] | null };
 export type Partner = { model: string; category: TaskCategory };
 export type PartnerEfficiency = {
   samples: number; median_ms: number; median_requests: number;

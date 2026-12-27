@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+mod dispatch;
 #[cfg(test)]
 pub(super) mod tests;
 mod workflow;
@@ -27,6 +28,7 @@ pub(super) struct Resolved {
     pub(super) category: String,
     pub(super) inputs: Vec<Partner>,
     pub(super) workflow: Option<super::Workflow>,
+    pub(super) workflow_run: Option<super::WorkflowRun>,
     pub(super) cowork: Option<super::CoworkOrigin>,
     pub(super) effort: Option<DeliveryEffort>,
     pub(super) revision: String,
@@ -47,17 +49,18 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
     let Some(run) = source.run_id.as_ref() else {
         return Ok(None);
     };
-    let Some(origin) = author(rt, agent, &source, !evidence.direct.is_empty())? else {
+    let Some(origin) = author(rt, agent, &source)? else {
         return Ok(None);
     };
     // An ambiguous peer must not invalidate the author's own rating. Keep
     // the original revision digest independent of this optional attribution.
     let direct =
         direct_inputs(rt, team, agent, &origin.brief, &evidence.direct).unwrap_or_default();
-    let workflow = evidence
+    let (workflow, workflow_run) = evidence
         .upstream
         .as_deref()
-        .and_then(|sources| workflow::capture(rt, team, agent, &origin, &direct, sources));
+        .and_then(|sources| workflow::capture(rt, team, agent, &origin, &direct, sources))
+        .map_or((None, None), |(graph, run)| (Some(graph), run));
     let mut inputs: Vec<_> = direct.into_values().map(|a| a.partner).collect();
     inputs.sort();
     let Partner { model, category } = origin.partner;
@@ -73,6 +76,7 @@ pub(super) fn resolve(rt: &Runtime, team: &Team, agent_id: &str) -> Result<Optio
         effort: origin.effort.filter(|_| !inputs.is_empty()),
         inputs,
         workflow,
+        workflow_run,
         cowork: None,
         revision: format!("{:x}", digest.finalize()),
     }))
@@ -100,14 +104,10 @@ struct Author {
     partner: Partner,
     brief: String,
     effort: Option<DeliveryEffort>,
+    trace: dispatch::Trace,
 }
 
-fn author(
-    rt: &Runtime,
-    agent: &TeamAgent,
-    source: &DeliverySource,
-    measure: bool,
-) -> Result<Option<Author>> {
+fn author(rt: &Runtime, agent: &TeamAgent, source: &DeliverySource) -> Result<Option<Author>> {
     let Some(task) = source.task_id.as_deref().and_then(|id| rt.tasks.task(id)) else {
         return Ok(None);
     };
@@ -133,7 +133,7 @@ fn author(
         if chat.id != source.session_id || chat.archived || !rt.session_in_project(chat) {
             return None;
         }
-        worker_model(chat, source, measure)
+        worker_model(chat, source)
     };
     let model = if let Some(chat) = rt.sessions.get(&source.session_id) {
         inspect(&chat.read())
@@ -143,7 +143,7 @@ fn author(
             .as_ref()
             .and_then(inspect)
     };
-    let Some((model, effort)) = model else {
+    let Some((model, effort, trace)) = model else {
         return Ok(None);
     };
     Ok(Some(Author {
@@ -153,6 +153,7 @@ fn author(
         },
         brief: task.goal.outcome,
         effort,
+        trace,
     }))
 }
 
@@ -194,7 +195,7 @@ fn direct_inputs(
         } else if !matches_delivery(row, source)? {
             return None;
         }
-        partners.insert(peer.id.clone(), author(rt, peer, source, false).ok()??);
+        partners.insert(peer.id.clone(), author(rt, peer, source).ok()??);
     }
     Some(partners)
 }
@@ -225,36 +226,29 @@ pub(crate) fn requested_model(receipt: &ModelReceipt) -> Option<&str> {
 fn worker_model(
     chat: &Session,
     source: &DeliverySource,
-    measure: bool,
-) -> Option<(String, Option<DeliveryEffort>)> {
+) -> Option<(String, Option<DeliveryEffort>, dispatch::Trace)> {
     let mut active = false;
     let mut ended = false;
     let mut answer = None;
     let mut writes = HashSet::new();
     let mut attempts = HashMap::<&str, u32>::new();
     let mut authored = None;
-    let mut start = None;
-    let mut end = None;
+    let mut trace = dispatch::Trace::default();
     let mut receipts = Vec::new();
     for event in &chat.events {
+        trace.observe(event, &source.turn_id, active, ended);
         match event {
-            SessionEvent::TurnStart { id, at, .. } => {
+            SessionEvent::TurnStart { id, .. } => {
                 if active || (ended && id == &source.turn_id) {
                     return None;
                 }
                 active = id == &source.turn_id;
-                if active && measure {
-                    start = Some(*at);
-                }
             }
-            SessionEvent::TurnEnd { id, at } => {
+            SessionEvent::TurnEnd { id, .. } => {
                 if active != (id == &source.turn_id) {
                     return None;
                 }
                 ended |= active;
-                if active && measure {
-                    end = Some(*at);
-                }
                 active = false;
             }
             SessionEvent::ModelReceipt {
@@ -272,9 +266,7 @@ fn worker_model(
                 if transport.attempt != *count {
                     return None;
                 }
-                if measure {
-                    receipts.push((*at, receipt.as_ref()));
-                }
+                receipts.push((*at, receipt.as_ref()));
                 if transport.status == AttemptStatus::Success {
                     let model = requested_model(receipt)?;
                     if authored.is_some_and(|name| name != model) {
@@ -306,10 +298,11 @@ fn worker_model(
         return None;
     }
     let model = authored?;
-    let effort = start
-        .zip(end)
+    let effort = trace
+        .start
+        .zip(trace.end)
         .and_then(|(begin, finish)| measure_turn(begin, finish, &receipts, model));
-    Some((model.to_owned(), effort))
+    Some((model.to_owned(), effort, trace))
 }
 
 /// Count physical attempts for the exact publishing turn. The elapsed time

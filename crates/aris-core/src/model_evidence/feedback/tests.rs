@@ -1,6 +1,7 @@
 use super::*;
 use crate::model_evidence::WorkflowNode;
 use crate::{model_evidence::delivery::tests::publish, tests::RuntimeFixture};
+mod comparison;
 
 fn node(category: &str, depends_on: &[usize]) -> WorkflowNode {
     WorkflowNode {

@@ -288,13 +288,29 @@ impl ReceiptPrices {
     /// Price the whole turn before rounding. Keep per-request rates,
     /// group ranges and cache semantics identical to the usage inspector.
     pub(crate) fn high_microusd(&self, model: &str, rows: &[ReceiptCounts]) -> Option<u64> {
-        if rows.is_empty() {
-            return None;
-        }
-        let rate = self.0.rates.get(&model_id(model))?;
+        self.combined_high_microusd([(model, rows)])
+    }
+
+    /// Round once per dispatch. Rounding tiny prices up once per lane
+    /// would systematically penalize teams with more participants.
+    pub(crate) fn combined_high_microusd<'a>(
+        &self,
+        turns: impl IntoIterator<Item = (&'a str, &'a [ReceiptCounts])>,
+    ) -> Option<u64> {
         let mut usd = 0.;
-        for row in rows {
-            usd += rate.counts(row)?.1;
+        let mut any = false;
+        for (model, rows) in turns {
+            if rows.is_empty() {
+                return None;
+            }
+            any = true;
+            let rate = self.0.rates.get(&model_id(model))?;
+            for row in rows {
+                usd += rate.counts(row)?.1;
+            }
+        }
+        if !any {
+            return None;
         }
         let amount = usd * 1e6;
         if !amount.is_finite() || amount < 0. || amount >= u64::MAX as f64 {
