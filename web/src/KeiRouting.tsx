@@ -3,11 +3,13 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
 import DeliveryFeedbackHistory from "./DeliveryFeedbackHistory";
 import { categories, comparison, Evidence, qualitySnapshot, RouteReference } from "./ModelChoiceEvidence";
-import type { KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
+import { PartnerComparison, partnerGroups } from "./PartnerComparison";
+import type { Collaboration, KeiConfig, ModelEvidence, ModelQuality, ModelReference, TaskCategory } from "./teamTypes";
 
 type RecordRow = ModelReference & {
   history: Partial<Record<TaskCategory, ModelEvidence>>;
   quality?: Partial<Record<TaskCategory, ModelQuality>>;
+  collaborations?: Collaboration[];
 };
 type Report = { profiles: Record<string, RecordRow>; learning_enabled: boolean; workspace?: string };
 type Props = { token: string; saved: KeiConfig; busy: boolean };
@@ -72,7 +74,7 @@ function ReferencePanel({ token, saved, busy }: Props) {
     request.current?.abort();
     request.current = null;
     setReport(data => data && { ...data, profiles: Object.fromEntries(
-      Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined }])
+      Object.entries(data.profiles).map(([key, row]) => [key, { ...row, quality: undefined, collaborations: undefined }])
     ) });
     void load("records");
   }
@@ -80,8 +82,10 @@ function ReferencePanel({ token, saved, busy }: Props) {
   const rows = report ? saved.profiles.flatMap(p =>
     Object.hasOwn(report.profiles, p.id) ? [{ profile: p, info: report.profiles[p.id] }] : []) : [];
   const learning = report?.learning_enabled;
+  const groups = learning ? partnerGroups(rows.map(({ info }) => info)) : undefined;
   const category = selected ?? (learning ? topics.find(key =>
-    rows.some(({ info }) => info.history?.[key]?.turns || qualitySnapshot(info.quality?.[key]))) : undefined) ?? "general";
+    groups?.has(key) || rows.some(({ info }) => info.history?.[key]?.turns || qualitySnapshot(info.quality?.[key]))) : undefined) ?? "general";
+  const matches = groups?.get(category);
   return <div className="mc-routing">
     <button type="button" disabled={busy} aria-expanded={open} onClick={() => open ? close() : void load("records")}>
       <MixerHorizontalIcon />派工参考<ChevronRightIcon />
@@ -107,9 +111,10 @@ function ReferencePanel({ token, saved, busy }: Props) {
       {report && <>
         {learning ? <div className="mc-note">同一模型的不同档案共享本项目近期记录。验证通过指已完成的轮次有检查记录，且各项检查均通过。</div>
           : <div>项目学习已关闭，仅显示模型、参考价和线路状态。</div>}
-        {learning && <div className="mc-note">同类交付至少有 3 份评价的模型才比较采纳率。与最高值相差 10 个百分点以内的模型和评价不足的模型继续参与后续比较。</div>}
+        {learning && <div className="mc-note">自动派工先比较直接上游组合相同的交付，再比较同类交付总体表现。每次只比较满 3 份评价的模型，采纳率距最高值 10 个百分点以内的模型和评价不足的模型继续参与后续比较。</div>}
         {report.workspace && <DeliveryFeedbackHistory key={report.workspace} token={token}
           workspace={report.workspace} onChanged={feedbackChanged} />}
+        {matches && <PartnerComparison key={category} category={category} groups={matches} />}
         <div className="mc-note">仅列出已保存的可用档案，线路状态取自读取时。</div>
         {!rows.length && <div>暂无可供派工的模型档案。</div>}
         <div className="mc-list">
@@ -120,7 +125,8 @@ function ReferencePanel({ token, saved, busy }: Props) {
               {info.reference_usd == null && <span>暂无公开价</span>}
               <RouteReference info={info} />
             </div>
-            {learning && <Evidence history={info.history?.[category]} quality={info.quality?.[category]} />}
+            {learning && <Evidence history={info.history?.[category]} quality={info.quality?.[category]}
+              hasCollaboration={matches && [...matches.values()].some(group => group.models.has(info.model))} />}
           </div>)}
         </div>
       </>}

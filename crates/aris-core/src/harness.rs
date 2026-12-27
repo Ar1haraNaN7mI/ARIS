@@ -104,6 +104,8 @@ pub struct ModelChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<crate::model_evidence::Quality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<crate::model_evidence::Collaboration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<aris_llm::KeiHealth>,
@@ -163,6 +165,7 @@ pub enum SelectionReason {
     Budget,
     KeyQuota,
     Quality,
+    Collaboration,
     Load,
     RouteLoad,
     Health,

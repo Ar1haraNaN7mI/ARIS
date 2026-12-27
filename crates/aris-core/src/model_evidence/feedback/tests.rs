@@ -143,3 +143,78 @@ fn changed_artifacts_or_broken_index_cannot_be_rated() {
     );
     assert!(!path(rt).exists());
 }
+
+#[test]
+fn an_input_set_is_one_downstream_observation_and_legacy_votes_stay_unpaired() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = publish(rt);
+    let view = access(rt, &team.id, "author", None, None).unwrap();
+    vote(rt, &view, Some(Rating::Adopted)).unwrap();
+    let mut index = read(rt).unwrap();
+    let old = index.records[0].clone();
+    assert!(!serde_json::to_value(&old)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("inputs"));
+    assert!(summary(rt).collaborations.is_empty());
+    let a = Partner {
+        category: "research".into(),
+        model: "a".into(),
+    };
+    let b = Partner {
+        category: "review".into(),
+        model: "b".into(),
+    };
+    for (i, inputs) in [
+        vec![a.clone(), b.clone()],
+        vec![a.clone(), b],
+        vec![a.clone(), a.clone()],
+        vec![a],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        index.records.push(Record {
+            token: format!("t-{i}"),
+            turn_id: format!("turn-{i}"),
+            run_id: format!("r-{i}"),
+            inputs,
+            rating: if i == 0 {
+                Rating::Revise
+            } else {
+                Rating::Adopted
+            },
+            ..old.clone()
+        });
+    }
+    persist(rt, &index).unwrap();
+    let before = summary(rt);
+    assert_eq!(before.individual.len(), 1);
+    assert_eq!(
+        before.individual.values().next().unwrap(),
+        &Quality {
+            adopted: 4,
+            revise: 1
+        }
+    );
+    let cases = &before.collaborations["writer-model"];
+    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.iter().map(|c| c.adopted + c.revise).sum::<usize>(), 4);
+    let ab = cases
+        .iter()
+        .find(|c| c.inputs.len() == 2 && c.inputs[1].model == "b")
+        .unwrap();
+    assert_eq!((ab.adopted, ab.revise), (1, 1));
+    forget(rt, "t-0").unwrap();
+    let current = summary(rt);
+    assert!(current.collaborations["writer-model"]
+        .iter()
+        .all(|r| r.revise == 0));
+    rt.settings.write().memory_inject = false;
+    assert!(summary(rt).collaborations.is_empty());
+    rt.settings.write().memory_inject = true;
+    crate::workflow_reviewer::clear_memory(rt).unwrap();
+    assert!(summary(rt).collaborations.is_empty());
+}

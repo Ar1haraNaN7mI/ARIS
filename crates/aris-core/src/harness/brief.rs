@@ -19,6 +19,11 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     if !agent.files.is_empty() {
         packet["owned_output_files"] = json!(agent.files);
     }
+    // source_deliveries may also contain indirect ancestors. Freeze the
+    // worker's direct edges before the roster can be edited.
+    if !agent.depends_on.is_empty() {
+        packet["depends_on"] = json!(agent.depends_on);
+    }
     // Only this dispatch's first primary turn gets the targeted revision brief.
     // Keep it out of user messages and of subsequent ordinary conversations.
     if let Some(refresh) = team
@@ -125,7 +130,7 @@ pub(crate) fn add_handoffs(
     }
 }
 
-pub(super) fn worker_prompt(team: &Team, agent: &TeamAgent) -> String {
+pub(crate) fn worker_prompt(team: &Team, agent: &TeamAgent) -> String {
     let mut packet = assignment(team, agent);
     let dependencies: Vec<_> = team
         .agents

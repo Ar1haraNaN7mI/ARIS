@@ -16,6 +16,19 @@ const data = { workspace: "/papers", enabled: false, records: [note, other] };
 const props = { token: "token", workspace: data.workspace, onChanged: vi.fn() };
 const open = () => fireEvent.click(screen.getByRole("button", { name: "本项目交付评价" }));
 
+it("searches stored direct partners without inventing input labels for legacy records", async () => {
+  const withPartner = { ...note, inputs: [{ model: "source", category: "analysis" }] };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...data, records: [withPartner, other] });
+  render(<DeliveryFeedbackHistory {...props} />);
+  open();
+  await screen.findByText("直接上游 · 分析 source");
+  expect(screen.getAllByText(/直接上游/)).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText("搜索交付评价"), { target: { value: "分析 SOURCE 作者" } });
+  expect(screen.getByText("市场调研 · 作者")).toBeTruthy();
+  expect(screen.queryByText("市场调研 · 审稿")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("reads only on request and revokes an exact filtered vote even after learning was disabled", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(data).mockResolvedValueOnce({ ...data, records: [other] });
   render(<DeliveryFeedbackHistory {...props} />);

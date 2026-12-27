@@ -291,6 +291,80 @@ const joint = { ...edited, proposals: [merged.proposal, {
   ],
 }] };
 
+const frozenChoice = {
+  profile_id: "original", mode: "auto", category: "writing", model: agent.model, reason: "collaboration",
+  collaboration: { category: "writing", inputs: [{ model: "historical-peer", category: "research" }], adopted: 3, revise: 1 },
+};
+const savedWriter = { ...save.actor, assignment: frozenChoice };
+const recorded = { ...save, actor: savedWriter };
+
+it("opens the original assignment from a restored version offline and keeps it available after archival", async () => {
+  const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restored, edited, recorded] })
+    .mockResolvedValueOnce({ conversations: [{ ...directory.conversations[0], archived: true }] });
+  render(detail());
+  fireEvent.click(await screen.findByRole("button", { name: "选模依据" }));
+  expect(screen.getByText(/内容来自 v1 · 视觉设计/)).toBeTruthy();
+  expect(screen.getByText("写入时留存 · 本地自动推荐 · 写作")).toBeTruthy();
+  expect(screen.getByText("计划上游 · 调研 historical-peer")).toBeTruthy();
+  expect(screen.getByText(/直接上游组合相同.*采纳率更高/)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText(writeLabel));
+  await screen.findByText(/来源会话已归档/);
+  expect(screen.getByText("创建角色时指派 " + agent.model)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual(["projectMemory/history", "projects/history"]);
+});
+
+it("does not substitute a newer team binding or repeat the saved choice in the dispatch inspector", async () => {
+  const team = { id: agent.team_id, agents: [{ id: agent.agent_id, name: agent.agent_name, session_id: agent.session_id,
+    profile_id: "new", model_choice: { ...frozenChoice, profile_id: "new", mode: "fixed" } }] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [recorded] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ session: { id: agent.session_id, cwd: workspace, events: [] } })
+    .mockResolvedValueOnce({ team });
+  render(detail());
+  fireEvent.click(await screen.findByText(writeLabel));
+  fireEvent.click(await screen.findByText("查看当轮分工"));
+  await screen.findByText(/没有可核对的 Admin 续办记录/);
+  fireEvent.click(screen.getByRole("button", { name: "选模依据" }));
+  expect(screen.queryByText(/用户固定/)).toBeNull();
+  expect(screen.getByText("计划上游 · 调研 historical-peer")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(4);
+});
+
+it("separates the submission and previous draft snapshots after a merge without opening either session", async () => {
+  const older = { ...savedWriter, turn_id: "earlier", model: "draft-model",
+    assignment: { ...frozenChoice, mode: "fixed", model: "draft-model", collaboration: undefined } };
+  const submission = { ...merged, proposal: { ...merged.proposal, author: savedWriter, creator: older,
+    versions: [{ ...merged.proposal.versions[0], actor: savedWriter }, { ...merged.proposal.versions[1], actor: older }] } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [sameText, submission, created] });
+  render(detail());
+  const group = within(await screen.findByRole("group", { name: "合并来源 · 晴天方案" }));
+  fireEvent.click(group.getByRole("button", { name: "选模依据" }));
+  expect(group.getByText("创建角色时指派 " + agent.model)).toBeTruthy();
+  fireEvent.click(group.getByText("查看方案修改记录"));
+  expect(group.getAllByRole("button", { name: "选模依据" })).toHaveLength(1);
+  const drafts = group.getByLabelText("选择方案稿次");
+  fireEvent.change(drafts, { target: { value: "1" } });
+  fireEvent.click(group.getByText("写入时留存 · 用户固定 · 写作"));
+  expect(group.getByText("创建角色时指派 draft-model")).toBeTruthy();
+  fireEvent.change(drafts, { target: { value: "0" } });
+  expect(group.queryByText("创建角色时指派 draft-model")).toBeNull();
+  expect(group.getByText("创建角色时指派 " + agent.model)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { kind: "user" }, { via: "chat" }, { agent_id: " " }, { session_id: "" }, { turn_id: undefined }, { team_id: "" },
+  { model: "another" }, { assignment: { ...frozenChoice, profile_id: "" } },
+  { assignment: { ...frozenChoice, category: "constructor" } }, { assignment: { ...frozenChoice, mode: "unknown" } },
+])("omits the saved choice for an incomplete or mismatched write %j", async changed => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [{ ...save, actor: { ...savedWriter, ...changed } }] });
+  render(detail());
+  await screen.findByText("本版内容");
+  expect(screen.queryByRole("button", { name: "选模依据" })).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("keeps joint sources separate across nested rollbacks, search and exact contributor sessions", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
   const rollback = (version: number) => ({ ...edited, version, action: "rollback", restored_from: version - 1,
@@ -403,6 +477,8 @@ it("traces the writing turn of a restored version to the question and rechecks t
     { id: sender.agent_id, session_id: sender.session_id, name: "主笔" },
     { id: writer.agent_id, session_id: writer.session_id, name: agent.agent_name, profile_id: "first",
       model_choice: { mode: "auto", category: "writing", model: agent.model, profile_id: "first", reason: "route_load",
+        collaboration: { category: "writing", inputs: [{ model: "original-researcher", category: "research" }],
+          adopted: 3, revise: 1 },
         route_load: { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 } } },
   ], followups: [plan], tunnels: [{ id: "room", topic: "品牌配色", participants: [sender.agent_id, writer.agent_id],
     messages: [{ id: "ask", kind: "question", from: sender.agent_id, to: writer.agent_id, session_id: sender.session_id,
@@ -417,6 +493,8 @@ it("traces the writing turn of a restored version to the question and rechecks t
   const jump = await screen.findByText("查看与主笔的协作 · 品牌配色");
   fireEvent.click(screen.getByRole("button", { name: "选模依据" }));
   expect(screen.getByText("创建角色时指派 " + agent.model)).toBeTruthy();
+  expect(screen.getByRole("region", { name: "本次计划的搭档记录" }).textContent).toContain("original-researcher");
+  expect(screen.getByText("相同搭档的写作交付 · 采纳 3 份 · 需返工 1 份")).toBeTruthy();
   expect(screen.getByText("此 Key 当时没有进行中的请求。")).toBeTruthy();
   expect(screen.getByText(/第 1 次续办 · 计划外开工 · 讨论答复/)).toBeTruthy();
   fireEvent.click(jump);
@@ -433,10 +511,12 @@ it("traces the writing turn of a restored version to the question and rechecks t
 });
 
 it("keeps private proposal versions out of answer and update references", async () => {
-  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [merged, created] });
+  const submission = { ...merged, proposal: { ...merged.proposal, author: savedWriter } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [submission, created] });
   render(<MemoryTimeline token="current" workspace={workspace} id={merged.entry.id} onBack={vi.fn()}
     reference={{ version: 2, updated_at: merged.entry.updated_at, onUnavailable: vi.fn() }} />);
   await screen.findByText("回答时的版本");
+  expect(screen.queryByRole("button", { name: "选模依据" })).toBeNull();
   expect(screen.queryByText("查看方案修改记录")).toBeNull();
   expect(screen.queryByText("方案提交当轮模型回执")).toBeNull();
   expect(screen.queryByText("打开方案提交会话")).toBeNull();

@@ -47,14 +47,25 @@ pub(in crate::model_evidence) fn publish(rt: &Runtime) -> Team {
             .unwrap(),
         )
         .unwrap();
-    let agent = &team.agents[0];
-    let prepared = synthesis::prepare(rt, &team, agent, String::new()).unwrap();
+    publish_step(rt, &team, "author", "writer-model", "摘要已保存。")
+}
+
+fn publish_step(rt: &Runtime, team: &Team, id: &str, model: &str, text: &str) -> Team {
+    let agent = team.agents.iter().find(|a| a.id == id).unwrap();
+    let turn = if id == "author" {
+        "publish".to_owned()
+    } else {
+        format!("publish-{id}")
+    };
+    let subagent_id = format!("{id}-subagent");
+    let fallback = crate::harness::brief::worker_prompt(team, agent);
+    let prepared = synthesis::prepare(rt, team, agent, fallback).unwrap();
     let mut task = TaskRecord::new(GoalSpec::new(prepared.prompt.clone())).unwrap();
     task.session_id = Some(agent.session_id.clone());
     task.owner = Some(TeamTaskOwner {
         team_id: team.id.clone(),
         agent_id: agent.id.clone(),
-        subagent_id: "author-subagent".into(),
+        subagent_id: subagent_id.clone(),
         parent_session_id: None,
         workspace: rt.workspace_root.to_string_lossy().into_owned(),
     });
@@ -65,7 +76,7 @@ pub(in crate::model_evidence) fn publish(rt: &Runtime) -> Team {
     let run = rt.tasks.create_run(&task.id, 1).unwrap();
     let chat = rt.sessions.get(&agent.session_id).unwrap();
     chat.write().append(SessionEvent::TurnStart {
-        id: "publish".into(),
+        id: turn.clone(),
         profile_id: Some("gpt".into()),
         model_id: Some("primary".into()),
         family: Some("gpt".into()),
@@ -75,12 +86,12 @@ pub(in crate::model_evidence) fn publish(rt: &Runtime) -> Team {
         "worker",
         Some("primary"),
         Some(&agent.session_id),
-        Some("publish"),
+        Some(&turn),
     );
     record(request(1, AttemptStatus::Failed, "primary"));
-    record(request(2, AttemptStatus::Success, "writer-model"));
-    std::fs::write(rt.workspace_root.join("summary.md"), "original").unwrap();
-    {
+    record(request(2, AttemptStatus::Success, model));
+    if !agent.files.is_empty() {
+        std::fs::write(rt.workspace_root.join("summary.md"), "original").unwrap();
         let mut chat = chat.write();
         chat.append(SessionEvent::ToolCall {
             id: "write".into(),
@@ -97,16 +108,19 @@ pub(in crate::model_evidence) fn publish(rt: &Runtime) -> Team {
             content: "saved".into(),
             at: Utc::now(),
         });
+    }
+    {
+        let mut chat = chat.write();
         chat.append(SessionEvent::AssistantMessage {
             id: "answer".into(),
-            text: "摘要已保存。".into(),
+            text: text.into(),
             reasoning: None,
             provider_items: None,
             replay_route: None,
             at: Utc::now(),
         });
         chat.append(SessionEvent::TurnEnd {
-            id: "publish".into(),
+            id: turn,
             at: Utc::now(),
         });
     }
@@ -117,16 +131,16 @@ pub(in crate::model_evidence) fn publish(rt: &Runtime) -> Team {
     rt.tasks
         .transition_task(&task.id, TaskState::Completed)
         .unwrap();
-    synthesis::capture(rt, &team, agent, &task.id, Some(&run.id), &prepared).unwrap();
+    synthesis::capture(rt, team, agent, &task.id, Some(&run.id), &prepared).unwrap();
     rt.teams
         .mutate(&team.id, |team| {
             team.status = "completed".into();
-            let author = &mut team.agents[0];
-            author.subagent_id = Some("author-subagent".into());
+            let author = team.agents.iter_mut().find(|a| a.id == id).unwrap();
+            author.subagent_id = Some(subagent_id);
             author.task_id = Some(task.id);
             author.run_id = Some(run.id);
             author.status = "completed".into();
-            author.output = "摘要已保存。".into();
+            author.output = text.into();
             Ok(())
         })
         .unwrap()
@@ -144,6 +158,7 @@ fn supporting_file_credits_only_the_actual_request_and_frozen_brief() {
     assert_eq!(initial.turn_id, "publish");
     assert_eq!(initial.model, "writer-model");
     assert_eq!(initial.category, "writing");
+    assert!(initial.inputs.is_empty());
     assert_eq!(initial.revision.len(), 64);
     // The command-line inspector has only the cold session, team receipts
     // and task journal. A lookup must not promote that session into a chat.
@@ -171,6 +186,130 @@ fn supporting_file_credits_only_the_actual_request_and_frozen_brief() {
         })
         .unwrap();
     assert!(read().is_none());
+}
+
+#[test]
+fn credits_exact_direct_publishers_from_the_same_verified_graph() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = rt.teams.create(rt, serde_json::from_value(json!({
+        "name":"研究报告", "goal":"审核调研报告",
+        "agents":[
+            {"id":"source","name":"研究员","role":"researcher","prompt":"查找资料",
+             "profile_id":"gpt","delivery":"supporting"},
+            {"id":"draft","name":"初稿","role":"writer","prompt":"写草稿",
+             "profile_id":"gpt","delivery":"supporting","depends_on":["source"],"files":["summary.md"]},
+            {"id":"edit","name":"修订","role":"writer","prompt":"补充案例",
+             "profile_id":"gpt","delivery":"supporting","depends_on":["source"]},
+            {"id":"data","name":"统计","role":"analyst","prompt":"计算占比",
+             "profile_id":"gpt","delivery":"supporting"},
+            {"id":"review","name":"审稿","role":"reviewer","prompt":"审核结果",
+             "profile_id":"gpt","delivery":"final","depends_on":["draft","edit","data"]}
+        ]
+    })).unwrap()).unwrap();
+    let team = publish_step(rt, &team, "source", "research-model", "原始资料");
+    let team = publish_step(rt, &team, "draft", "writer-model", &"长篇初稿".repeat(800));
+    let team = publish_step(rt, &team, "edit", "writer-model", "案例");
+    let team = publish_step(rt, &team, "data", "analyst-model", "统计结果");
+    let team = publish_step(rt, &team, "review", "review-model", "审核完成");
+    let team = rt
+        .teams
+        .mutate(&team.id, |t| {
+            t.agents[1].role = "engineer".into();
+            t.agents[1].profile_id = "subsequent-profile".into();
+            Ok(())
+        })
+        .unwrap();
+    let initial = resolve(rt, &team, "review").unwrap().unwrap();
+    assert_eq!(initial.model, "review-model");
+    assert_eq!(
+        initial.inputs,
+        [
+            Partner {
+                model: "analyst-model".into(),
+                category: "analysis".into()
+            },
+            Partner {
+                model: "writer-model".into(),
+                category: "writing".into()
+            },
+            Partner {
+                model: "writer-model".into(),
+                category: "writing".into()
+            },
+        ]
+    );
+    let reviewer = &team.agents[4];
+    let (_, _, direct) = synthesis::rating_result(rt, &team, reviewer)
+        .unwrap()
+        .unwrap();
+    let brief = rt
+        .tasks
+        .task(reviewer.task_id.as_ref().unwrap())
+        .unwrap()
+        .goal
+        .outcome;
+    let mut packet: Value = serde_json::from_str(brief.lines().last().unwrap()).unwrap();
+    let draft = packet["source_deliveries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["agent_id"] == "draft")
+        .unwrap();
+    assert_eq!(draft["encoding"], "jsonl-utf8-parts");
+    draft["sha256"] = json!("changed");
+    assert!(direct_inputs(rt, &team, reviewer, &packet.to_string(), &direct).is_none());
+
+    // Reclassifying an existing ancestor leaves the transitive set unchanged.
+    // Only the frozen brief proves that it was never a direct collaborator.
+    let edited = rt
+        .teams
+        .mutate(&team.id, |t| {
+            t.agents[4].depends_on.push("source".into());
+            Ok(())
+        })
+        .unwrap();
+    let uncredited = resolve(rt, &edited, "review").unwrap().unwrap();
+    assert_eq!(uncredited.revision, initial.revision);
+    assert!(uncredited.inputs.is_empty());
+}
+
+#[test]
+fn manual_reply_needs_an_unambiguous_successful_upstream_model() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let team = rt.teams.create(rt, serde_json::from_value(json!({
+        "name":"问答", "goal":"整理调研发现",
+        "agents":[
+            {"id":"source","name":"资料员","role":"researcher","prompt":"查找资料","profile_id":"gpt"},
+            {"id":"editor","name":"编辑","role":"writer","prompt":"撰写总结",
+             "profile_id":"gpt","depends_on":["source"]}
+        ]
+    })).unwrap()).unwrap();
+    let team = publish_step(rt, &team, "source", "research-model", "研究发现");
+    let team = publish_step(rt, &team, "editor", "writer-model", "整理完成");
+    let read = || resolve(rt, &team, "editor").unwrap().unwrap();
+    let initial = read();
+    assert_eq!(
+        initial.inputs,
+        [Partner {
+            model: "research-model".into(),
+            category: "research".into()
+        }]
+    );
+    let chat = rt.sessions.get(&team.agents[0].session_id).unwrap();
+    for event in &mut chat.write().events {
+        if let SessionEvent::ModelReceipt { receipt, .. } = event {
+            receipt.transport.status = AttemptStatus::Success;
+        }
+    }
+    assert_eq!(
+        read(),
+        Resolved {
+            inputs: vec![],
+            ..initial
+        }
+    );
 }
 
 #[test]

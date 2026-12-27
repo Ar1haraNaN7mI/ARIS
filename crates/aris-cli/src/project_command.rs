@@ -305,6 +305,32 @@ fn actor_line(actor: &Actor) -> String {
         actor.agent_id.as_deref(),
     );
     add("模型", actor.model.as_deref(), None);
+    if let Some(choice) = actor.assignment.as_deref().filter(|c| {
+        actor.kind == "agent" && actor.via == "team" && actor.model.as_ref() == Some(&c.model)
+    }) {
+        use crate::team_output::{category_label, choice_reason, partner_labels};
+        let paired = choice.collaboration.as_ref();
+        let reason = choice_reason(
+            choice.mode,
+            choice.reason,
+            paired,
+            choice.quality.is_some(),
+            choice.key_fit.is_some(),
+            choice.route_load.is_some(),
+        );
+        parts.push(format!(
+            "写入时选模 {} · {reason}",
+            category_label(&choice.category)
+        ));
+        if let Some(row) = paired {
+            parts.push(format!(
+                "计划上游 {} · 同组采纳 {} 份，返工 {} 份",
+                partner_labels(&row.inputs),
+                row.adopted,
+                row.revise
+            ));
+        }
+    }
     if let Some(e) = &actor.evidence {
         let kind = if e.kind == "decision" {
             "确认结论"
@@ -885,6 +911,24 @@ mod tests {
                 && !text.contains("仅保存在记忆里")
                 && !text.contains("不应随记录输出的回答")
         );
+    }
+
+    #[test]
+    fn memory_history_explains_the_planned_partners_of_the_original_writer() {
+        let mut actor: Actor = serde_json::from_value(serde_json::json!({
+            "kind":"agent","via":"team","team_id":"team","agent_id":"editor","session_id":"session",
+            "model":"chosen-editor","turn_id":"turn",
+            "assignment":{"category":"writing","profile_id":"best","model":"chosen-editor",
+                "mode":"auto","reason":"collaboration","requires_vision":false,
+                "collaboration":{"category":"writing","adopted":4,"revise":1,
+                    "inputs":[{"category":"research","model":"original-source"}]}}
+        }))
+        .unwrap();
+        let line = actor_line(&actor);
+        assert!(line.contains("计划上游 调研 original-source"));
+        assert!(line.contains("同组采纳 4 份，返工 1 份"));
+        actor.model = Some("other".into());
+        assert!(!actor_line(&actor).contains("original-source"));
     }
 
     #[test]

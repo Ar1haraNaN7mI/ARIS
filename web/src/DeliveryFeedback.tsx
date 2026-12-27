@@ -1,8 +1,8 @@
 import { CheckCircledIcon, ChevronRightIcon, Pencil1Icon, ResetIcon, StarIcon } from "@radix-ui/react-icons";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
-import { categories } from "./ModelChoiceEvidence";
-import type { TaskCategory, Team, TeamAgent } from "./teamTypes";
+import { categories, upstream } from "./ModelChoiceEvidence";
+import type { Partner, TaskCategory, Team, TeamAgent } from "./teamTypes";
 import "./delivery-feedback.css";
 
 type Props = {
@@ -15,6 +15,7 @@ type Rating = "adopted" | "revise" | null;
 type Snapshot = Target & {
   available: boolean; enabled: boolean; reason?: string; revision?: string; token?: string | null;
   rating?: Rating; category?: TaskCategory; model?: string; turn_id?: string;
+  inputs?: Partner[];
 };
 
 export function DeliveryFeedback({ team, agent, token, workspace, disabled }: Props) {
@@ -92,6 +93,7 @@ function Panel({ token, target, name, disabled }: {
   }
   const category = snapshot?.category && Object.hasOwn(categories, snapshot.category) && categories[snapshot.category];
   const rating = snapshot?.rating;
+  const inputs = upstream(snapshot?.inputs);
   return <div className="df-feedback" data-open={open}>
     <button type="button" className="df-toggle" aria-expanded={open} aria-controls={open ? id : undefined}
       aria-label="评价交付" disabled={disabled || busy === "write"} onClick={toggle}>
@@ -106,6 +108,7 @@ function Panel({ token, target, name, disabled }: {
       {snapshot?.available && <>
         <div className="df-scope"><strong>{name}</strong>{category && <span>{category}</span>}
           {snapshot.model && <span>{snapshot.model}</span>}</div>
+        {inputs && <div>直接上游 · {inputs.label}</div>}
         <div className="df-actions">
           <button type="button" aria-pressed={rating === "adopted"}
             disabled={disabled || !!busy || !snapshot.enabled || rating === "adopted"} onClick={() => void load("adopted")}>
@@ -120,7 +123,7 @@ function Panel({ token, target, name, disabled }: {
           </button>}
           <span role="status">{busy === "write" ? "正在保存…" : notice}</span>
         </div>
-        <p>{snapshot.enabled
+        <p>{inputs && "本次只评价接收这些成果后交付的内容。"}{snapshot.enabled
           ? "该角色本轮的回复和文件共用一次评价，供本项目自动选模参考。标记「需返工」不会启动任务。"
           : snapshot.reason || "项目学习已关闭，暂停记录新评价。"}</p>
       </>}

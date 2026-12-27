@@ -19,6 +19,24 @@ mod tests;
 const WINDOW: u64 = 8 * 1024 * 1024;
 const MAX_TURNS: usize = 128;
 
+/// One direct upstream role. Repeated items mean distinct roles used the
+/// same requested model in the same category. No project identifiers here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Partner {
+    pub model: String,
+    pub category: String,
+}
+
+/// User decisions on the downstream delivery, conditioned on its complete
+/// set of direct inputs. The downstream model is the containing profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Collaboration {
+    pub category: String,
+    pub inputs: Vec<Partner>,
+    pub adopted: usize,
+    pub revise: usize,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Evidence {
     pub turns: usize,

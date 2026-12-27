@@ -90,6 +90,71 @@ async fn a_withdrawal_during_planning_reaches_the_final_choice_without_balance_c
 }
 
 #[tokio::test]
+async fn direct_inputs_override_aggregate_ratings_locally_until_a_vote_is_withdrawn() {
+    use aris_core::{harness::SelectionReason, model_evidence::feedback};
+    let root = TestRoot::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt = test_runtime(&root, format!("http://{}/v1", listener.local_addr().unwrap()));
+    let mut gateway = rt.config.kei.clone();
+    let mut alternative = gateway.profile("writer").unwrap();
+    alternative.id = "reviewer".into();
+    alternative.model = "exact-reviewer-model".into();
+    gateway.profiles.push(alternative);
+    aris_core::kei::save_kei_config(&rt.outer_home, &gateway).unwrap();
+    let inputs = json!([
+        {"category":"review","model":"exact-reviewer-model"},
+        {"category":"writing","model":"exact-writer-model"}
+    ]);
+    let mut records = Vec::new();
+    // The writer leads 5:3 overall but trails 0:3 with the two planned inputs.
+    for (m, model) in ["exact-writer-model","exact-reviewer-model"].iter().enumerate() {
+        for i in 0..8 {
+            let rating = if (m == 1) == (i < 3) { "adopted" } else { "revise" };
+            records.push(json!({
+                "token":format!("private-{m}-{i}"), "rated_at":chrono::Utc::now(),
+                "rating":rating, "team_id":"some-team", "team_name":"private-team",
+                "agent_id":"author", "agent_name":"private-role", "session_id":"private-session",
+                "run_id":format!("run-{m}-{i}"), "turn_id":format!("turn-{m}-{i}"),
+                "model":model, "category":"writing", "revision":format!("content-{m}-{i}"),
+                "inputs":if i < 3 { inputs.clone() } else {
+                    json!([{"category":"research","model":"private-upstream"}])
+                }
+            }));
+        }
+    }
+    let home = rt.project_memory.home();
+    let index = json!({"project":home.file_name().unwrap().to_str().unwrap(),
+                        "cleared_at":null, "records":records});
+    std::fs::write(home.join("learn/delivery-feedback.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+    for withdraw in [false, true] {
+        let planner = rt.clone();
+        let job = tokio::spawn(async move { plan(&planner, &json!({"goal": GOAL})).await.unwrap() });
+        let (mut controller, request) = pending_admin_request(&listener).await;
+        let input = request["messages"][1]["content"].as_str().unwrap();
+        assert!(!input.contains("private-") && !input.contains("collaborations"));
+        if withdraw {
+            feedback::forget(&rt, "private-1-0").unwrap();
+        }
+        let mut proposal = draft();
+        proposal["agents"][2]["prompt"] = json!("撰写推广稿，给出完整中文定稿。");
+        proposal["agents"][2]["profile_id"] = json!("@auto");
+        reply_fixture(&mut controller, chat_body(&proposal.to_string(), "stop")).await;
+        let team = tokio::time::timeout(Duration::from_secs(10), job).await.unwrap().unwrap();
+        let choice = team.agents[2].model_choice.as_ref().unwrap();
+        if withdraw {
+            assert_eq!(choice.profile_id, "writer");
+            assert_eq!(choice.reason, Some(SelectionReason::Quality));
+        } else {
+            assert_eq!(choice.profile_id, "reviewer");
+            assert_eq!(choice.reason, Some(SelectionReason::Collaboration));
+            let proof = choice.collaboration.as_ref().unwrap();
+            assert_eq!(serde_json::to_value(&proof.inputs).unwrap(), inputs);
+            assert_eq!((proof.adopted, proof.revise), (3, 0));
+        }
+    }
+}
+
+#[tokio::test]
 async fn post_planning_quota_uses_the_latest_key_and_current_local_prices_only() {
     use aris_core::{
         harness::{KeyFitStatus, SelectionReason},

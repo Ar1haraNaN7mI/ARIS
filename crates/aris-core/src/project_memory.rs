@@ -35,7 +35,7 @@ pub use history::proposals::{
 pub(crate) use history::DeliveryVersion;
 pub use history::Revision;
 pub use live::ActiveTurn;
-pub use origin::Actor;
+pub use origin::{Actor, WriteAssignment};
 pub(crate) mod review;
 mod rules;
 pub(crate) mod semantic;

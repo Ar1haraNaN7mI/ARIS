@@ -1,5 +1,6 @@
 import { rpc } from "../api";
 import type { Destination } from "../ProjectSidebar";
+import type { ModelChoice } from "../teamTypes";
 import type { Entry } from "./ProjectMemory";
 
 export type Actor = {
@@ -13,6 +14,7 @@ export type Actor = {
   agent_id?: string;
   agent_name?: string;
   model?: string;
+  assignment?: ModelChoice | null;
   evidence?: {
     kind: "decision" | "cowork_result";
     tunnel_id: string; message_id: string; related_id: string;
@@ -93,7 +95,22 @@ export async function checkMemorySource(token: string, workspace: string, target
   if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
 }
 
-export type WritingSource = { target: { kind: Destination["kind"]; id: string }; agentId?: string; model?: string; proposal?: boolean };
+export type WritingSource = {
+  target: { kind: Destination["kind"]; id: string }; agentId?: string; model?: string; proposal?: boolean;
+  // Only old entries (undefined) may fall back to the original team. An
+  // inconsistent snapshot (null) must not silently adopt a newer binding.
+  assignment?: ModelChoice | null;
+};
+
+function writeAssignment(actor: Actor): ModelChoice | null | undefined {
+  if (actor.assignment == null) return;
+  const { profile_id, model, category, mode, reason, requires_vision, history, quality, collaboration, key_fit, route_load } = actor.assignment;
+  if (actor.via !== "team" || model !== actor.model ||
+      ![actor.team_id, actor.agent_id, profile_id, model].every(id => typeof id === "string" && id.trim()) ||
+      model.includes("://") || profile_id.includes("://")) return null;
+  // Keep the memory record separate from live pricing, account and route data.
+  return { profile_id, model, category, mode, reason, requires_vision, history, quality, collaboration, key_fit, route_load };
+}
 
 export function writingTurn({ actor: owner, action, proposal }: Revision) {
   if (action !== "created" && action !== "edited") return;
@@ -102,11 +119,14 @@ export function writingTurn({ actor: owner, action, proposal }: Revision) {
 
 export function authorTurn(actor: Actor, proposal: boolean) {
   if (actor.kind !== "agent" ||
-    (actor.via !== "team" && actor.via !== "chat") || !actor.session_id?.trim() || !actor.turn_id?.trim()) return;
+    (actor.via !== "team" && actor.via !== "chat") ||
+    typeof actor.session_id !== "string" || !actor.session_id.trim() ||
+    typeof actor.turn_id !== "string" || !actor.turn_id.trim()) return;
   const target = sourceTarget(actor);
   if (!target?.id) return;
   return { sessionId: actor.session_id, turnId: actor.turn_id,
-    writing: { target: { kind: target.kind, id: target.id }, agentId: actor.agent_id, model: actor.model, proposal } };
+    writing: { target: { kind: target.kind, id: target.id }, agentId: actor.agent_id, model: actor.model,
+      assignment: writeAssignment(actor), proposal } };
 }
 
 // Follow only earlier revisions of this note. The rollback itself belongs

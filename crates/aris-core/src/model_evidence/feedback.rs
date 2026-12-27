@@ -3,7 +3,7 @@
 //! The planner only gets counts indexed by requested model and category.
 use super::{
     delivery::{resolve, Resolved},
-    enabled,
+    enabled, Collaboration, Partner,
 };
 use crate::{
     workflow_reviewer::{last_clear, learning_lease},
@@ -51,6 +51,8 @@ pub struct Record {
     pub turn_id: String,
     pub model: String,
     pub category: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Partner>,
     revision: String,
 }
 
@@ -75,6 +77,8 @@ pub struct View {
     pub turn_id: Option<String>,
     pub model: Option<String>,
     pub category: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Partner>,
     pub revision: Option<String>,
     pub token: Option<String>,
     pub rating: Option<Rating>,
@@ -170,26 +174,73 @@ pub fn forget(rt: &Runtime, token: &str) -> Result<()> {
     persist(rt, &index)
 }
 
-pub fn quality(rt: &Runtime) -> BTreeMap<(String, String), Quality> {
+#[derive(Default)]
+pub struct Summary {
+    pub individual: BTreeMap<(String, String), Quality>,
+    pub collaborations: BTreeMap<String, Vec<Collaboration>>,
+}
+
+impl Quality {
+    fn count(&mut self, rating: Rating) {
+        match rating {
+            Rating::Adopted => self.adopted += 1,
+            Rating::Revise => self.revise += 1,
+        }
+    }
+}
+
+/// Both projections must see the same set of votes, including when a
+/// desktop and CLI update the project at the same time.
+pub fn summary(rt: &Runtime) -> Summary {
     if !enabled(rt) {
-        return BTreeMap::new();
+        return Summary::default();
     }
     let Ok(index) = read(rt) else {
-        return BTreeMap::new();
+        return Summary::default();
     };
-    let mut counts = BTreeMap::<_, Quality>::new();
+    let mut counts = Summary::default();
+    let mut grouped = BTreeMap::<_, Quality>::new();
     for r in index.records {
-        let q = counts.entry((r.model, r.category)).or_default();
-        match r.rating {
-            Rating::Adopted => q.adopted += 1,
-            Rating::Revise => q.revise += 1,
+        // Only a full, canonical set is attributable. Older records
+        // never acquire partners from today's editable team roster.
+        if !r.inputs.is_empty()
+            && r.inputs.is_sorted()
+            && r.inputs
+                .iter()
+                .all(|input| !input.model.is_empty() && !input.category.is_empty())
+        {
+            grouped
+                .entry((r.model.clone(), r.category.clone(), r.inputs))
+                .or_default()
+                .count(r.rating);
         }
+        counts
+            .individual
+            .entry((r.model, r.category))
+            .or_default()
+            .count(r.rating);
+    }
+    for ((model, category, inputs), q) in grouped {
+        counts
+            .collaborations
+            .entry(model)
+            .or_default()
+            .push(Collaboration {
+                category,
+                inputs,
+                adopted: q.adopted,
+                revise: q.revise,
+            });
     }
     if enabled(rt) && last_clear(rt).is_ok_and(|now| now == index.cleared_at) {
         counts
     } else {
-        BTreeMap::new()
+        Summary::default()
     }
+}
+
+pub fn quality(rt: &Runtime) -> BTreeMap<(String, String), Quality> {
+    summary(rt).individual
 }
 
 /// Pinned reads are used by the browser. A CLI preview can look up the
@@ -223,6 +274,7 @@ pub fn access(
         turn_id: None,
         model: None,
         category: None,
+        inputs: Vec::new(),
         revision: None,
         token: None,
         rating: None,
@@ -247,7 +299,7 @@ pub fn access(
     if change.is_some() {
         let current = rt.teams.inspection(rt, id)?;
         ensure!(
-            resolve(rt, &current, agent_id)?.is_some_and(|row| row.revision == source.revision),
+            resolve(rt, &current, agent_id)?.is_some_and(|row| row == source),
             "交付已变化，请重新打开最新版本"
         );
     }
@@ -288,6 +340,17 @@ fn apply(
             &source.revision,
         ))?)
     );
+    // Keep the original delivery fingerprint in the durable record.
+    // The short-lived edit token also pins the input attribution shown by
+    // the preview, so changing an upstream receipt cannot retarget a vote.
+    let preview = if source.inputs.is_empty() {
+        revision.clone()
+    } else {
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(&revision, &source.inputs))?)
+        )
+    };
     let existing = index
         .records
         .iter()
@@ -300,7 +363,7 @@ fn apply(
     view.enabled = enabled(rt);
     if let Some(request) = change {
         ensure!(
-            request.revision == revision,
+            request.revision == preview,
             "交付或学习记录已变化，请重新打开评价"
         );
         ensure!(
@@ -330,6 +393,7 @@ fn apply(
                     turn_id: source.turn_id.clone(),
                     model: source.model.clone(),
                     category: source.category.clone(),
+                    inputs: source.inputs.clone(),
                     revision: revision.clone(),
                 });
                 record = index.records.last();
@@ -341,7 +405,8 @@ fn apply(
     view.turn_id = Some(source.turn_id);
     view.model = Some(source.model);
     view.category = Some(source.category);
-    view.revision = Some(revision);
+    view.inputs = record.map(|r| r.inputs.clone()).unwrap_or(source.inputs);
+    view.revision = Some(preview);
     view.token = record.map(|r| r.token.clone());
     view.rating = record.map(|r| r.rating);
     Ok(())

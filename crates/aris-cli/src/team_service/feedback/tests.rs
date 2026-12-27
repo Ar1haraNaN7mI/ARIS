@@ -19,6 +19,7 @@ fn team_feedback_always_inspects_without_booting_agents_and_rejects_partial_targ
         &["t", "writer", "revise", "--json"],
         &["t", "writer", "clear"],
         &["--forget", "exact-token"],
+        &["--partners", "--json"],
     ] {
         let Some(Commands::Team { action }) = parse(options).unwrap().command else {
             panic!()
@@ -30,6 +31,8 @@ fn team_feedback_always_inspects_without_booting_agents_and_rejects_partial_targ
         &["t", "writer", "maybe"],
         &["t", "writer", "--forget", "other"],
         &["--run", "r"],
+        &["--partners", "--forget", "other"],
+        &["t", "writer", "revise", "--partners"],
     ] {
         assert!(parse(options).is_err());
     }

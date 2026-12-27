@@ -1,8 +1,8 @@
 import { ChevronRightIcon, ReloadIcon, StarIcon } from "@radix-ui/react-icons";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { errorText, rpc } from "./api";
-import { categories } from "./ModelChoiceEvidence";
-import type { TaskCategory } from "./teamTypes";
+import { categories, upstream } from "./ModelChoiceEvidence";
+import type { Partner, TaskCategory } from "./teamTypes";
 import "./delivery-feedback-history.css";
 
 type Props = { token: string; workspace: string; onChanged?: () => void };
@@ -10,6 +10,7 @@ type Entry = {
   token: string; rated_at: string; rating: "adopted" | "revise";
   team_id: string; team_name: string; agent_id: string; agent_name: string;
   run_id: string; category: TaskCategory; model: string;
+  inputs?: Partner[];
 };
 type Report = { workspace: string; enabled: boolean; records: Entry[] };
 
@@ -68,9 +69,9 @@ function Panel({ token, workspace, onChanged }: Props) {
   }
 
   const words = search.trim().toLowerCase().split(/\s+/);
-  const rows = report?.records.filter(r => {
+  const rows = report?.records.map(r => ({ ...r, partners: upstream(r.inputs)?.label })).filter(r => {
     if (filter && r.rating !== filter) return false;
-    const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category]].join(" ").toLowerCase();
+    const line = [r.team_name, r.team_id, r.agent_name, r.agent_id, r.run_id, r.model, categories[r.category], r.partners].join(" ").toLowerCase();
     return words.every(word => line.includes(word));
   }) ?? [];
   return <section className="df-history">
@@ -80,7 +81,7 @@ function Panel({ token, workspace, onChanged }: Props) {
     </button>
     {open && <div id={panel}>
       <div className="df-query">
-        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型或任务类型"
+        <input type="search" aria-label="搜索交付评价" placeholder="会话、角色、模型、搭档或任务类型"
           value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="筛选交付评价" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="">全部评价</option><option value="adopted">已采纳</option><option value="revise">需返工</option>
@@ -97,6 +98,7 @@ function Panel({ token, workspace, onChanged }: Props) {
             <strong>{r.team_name || r.team_id} · {r.agent_name || r.agent_id}</strong>
             <div>{categories[r.category]} · {r.model} · <span className={r.rating === "adopted" ? "mc-price" : "mc-incident"}>
               {r.rating === "adopted" ? "已采纳" : "需返工"}</span></div>
+            {r.partners && <div>直接上游 · {r.partners}</div>}
             <time className="mc-note" dateTime={r.rated_at}>{new Date(r.rated_at).toLocaleString("zh-CN")}</time>
             <details><summary>交付编号</summary>团队 {r.team_id} · 角色 {r.agent_id} · 运行 {r.run_id}</details>
           </div>

@@ -221,7 +221,21 @@ pub(crate) fn reusable_with_memory(
     team: &Team,
     agent: &TeamAgent,
 ) -> Result<Option<VerifiedPublication>> {
-    resolve(runtime, team, agent, Scope::Published)
+    resolve(runtime, team, agent, Scope::Published, None)
+}
+
+/// For local attribution only. Use the exact inputs checked in the same
+/// graph traversal, without reopening the mutable latest slots for each peer.
+pub(crate) fn rating_result(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<Option<(DeliverySource, String, Vec<DeliverySource>)>> {
+    let mut direct = Vec::new();
+    Ok(
+        resolve(runtime, team, agent, Scope::Published, Some(&mut direct))?
+            .map(|(owner, at, _)| (owner, at, direct)),
+    )
 }
 
 /// Same-team readers may also request supporting work from a selected worker.
@@ -231,7 +245,7 @@ pub(crate) fn reusable_peer_result(
     team: &Team,
     agent: &TeamAgent,
 ) -> Result<Option<(DeliverySource, String)>> {
-    Ok(resolve(runtime, team, agent, Scope::Peer)?.map(|(owner, at, _)| (owner, at)))
+    Ok(resolve(runtime, team, agent, Scope::Peer, None)?.map(|(owner, at, _)| (owner, at)))
 }
 
 fn resolve(
@@ -239,6 +253,7 @@ fn resolve(
     team: &Team,
     agent: &TeamAgent,
     scope: Scope,
+    direct: Option<&mut Vec<DeliverySource>>,
 ) -> Result<Option<VerifiedPublication>> {
     if !scope.allows(team, agent) {
         return Ok(None);
@@ -366,6 +381,14 @@ fn resolve(
         })
         .collect();
     project_links(&mut snapshot, scope);
+    if let Some(direct) = direct.filter(|_| member.depends_on == agent.depends_on) {
+        direct.extend(
+            snapshot
+                .sources
+                .into_iter()
+                .filter(|s| member.depends_on.contains(&s.agent_id)),
+        );
+    }
     Ok(Some((snapshot.owner, snapshot.at, memory)))
 }
 

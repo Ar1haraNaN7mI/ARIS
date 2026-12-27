@@ -4,7 +4,7 @@ use super::{CatalogProfile, PlannedAgent};
 use anyhow::{Context, Result};
 use aris_core::{
     harness::{ModelChoice, SelectionMode, SelectionReason as Reason},
-    model_evidence::{self, Evidence, Quality},
+    model_evidence::{self, Collaboration, Evidence, Partner, Quality},
     synthesis::impact::estimate,
     KeiConfig, Runtime,
 };
@@ -24,6 +24,7 @@ pub(super) const AUTO: &str = "@auto";
 pub(super) const GUIDE: &str = r#"For each new role, honor explicit user choices. Use profile_id "@auto" to let ARIS choose locally by role when profiles are interchangeable. Prefer it for ordinary work with comparable capabilities. For specialized capabilities, independent model checks, or a specific requested model use its exact catalog id. A fixed_profile_id always overrides automatic choice. Existing roles retain their bindings. Use a vision-enabled profile when reading images directly.
 Set requires_vision=true only for direct image inspection. For @auto roles ARIS checks vision, availability and comparable outcomes, considers the current budget and Key capacity, then project delivery feedback, latency and price. ARIS balances equally suitable routes against project requests still running at dispatch and independent roles at the same dependency depth. Express real dependencies, and leave interchangeable choices on @auto.
 Profile quality counts explicit user ratings (adopted, revise) by category. Let @auto compare adoption rates among models with at least three ratings each. Leave new models eligible. A rating refers to a past delivery and never requests more work.
+For roles that consume other workers' results, declare exactly the direct dependencies. ARIS can locally match downstream @auto roles using project ratings on comparable handoffs. Do not add dependencies to obtain a model preference.
 Profile history summarizes this project's worker outcomes by category. completed counts finished turns, verified counts those with recorded verification, median_ms measures model time per request. median_tokens and median_requests measure whole completed turns, including retries. Use these to allow for follow-ups on multi-step tasks. These are operational signals, not content ratings. recommended_for gives local suggestions before applying the current budget or workload. Missing evidence is unknown. reference_usd compares one uncached request with 10000 input and 2000 output tokens at the highest listed group rate, never actual spend. Prefer comparable healthy profiles over cooldown or probing. Keep internal metrics out of the final answer unless requested."#;
 const KINDS: [&str; 7] = [
     "coding", "research", "writing", "review", "analysis", "media", "general",
@@ -47,6 +48,10 @@ pub(super) struct Signals {
     history: BTreeMap<String, Evidence>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     quality: BTreeMap<String, Quality>,
+    // Matched after upstream profiles are known. The full history of
+    // combinations stays local, including on planning retries.
+    #[serde(skip)]
+    collaborations: Vec<Collaboration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_usd: Option<f64>,
     #[serde(skip)]
@@ -165,23 +170,32 @@ pub(super) fn refresh_history(
     if !model_evidence::enabled(rt) {
         return withdraw_history(profiles);
     }
-    let ratings = model_evidence::quality(rt);
+    let ratings = model_evidence::feedback::summary(rt);
     if !model_evidence::still_current(rt, sampled_at) {
         return withdraw_history(profiles);
     }
-    replace_quality(profiles, &ratings)
+    for p in &mut *profiles {
+        p.signals.collaborations = ratings
+            .collaborations
+            .get(&p.model)
+            .cloned()
+            .unwrap_or_default();
+    }
+    replace_quality(profiles, &ratings.individual)
 }
 
 pub(super) fn withdraw_history(profiles: &mut [CatalogProfile]) -> bool {
-    if profiles
-        .iter()
-        .all(|p| p.signals.history.is_empty() && p.signals.quality.is_empty())
-    {
+    if profiles.iter().all(|p| {
+        p.signals.history.is_empty()
+            && p.signals.quality.is_empty()
+            && p.signals.collaborations.is_empty()
+    }) {
         return false;
     }
     for p in &mut *profiles {
         p.signals.history.clear();
         p.signals.quality.clear();
+        p.signals.collaborations.clear();
     }
     suggest(profiles);
     true
@@ -230,6 +244,9 @@ pub(crate) async fn report(rt: Arc<Runtime>, refresh: bool) -> Result<Value> {
             if !p.signals.quality.is_empty() {
                 value["quality"] = json!(p.signals.quality);
             }
+            if !p.signals.collaborations.is_empty() {
+                value["collaborations"] = json!(p.signals.collaborations);
+            }
             if let Some(price) = p.signals.reference_usd {
                 value["reference_usd"] = json!(price);
             }
@@ -256,7 +273,7 @@ fn reliability(row: Option<&Evidence>) -> f64 {
 // Record the step that actually decided the selection. A tie broken by
 // configuration or profile order is never presented as a measured advantage.
 fn recommend(profiles: &[CatalogProfile], kind: &str) -> Option<(usize, Reason)> {
-    rank(profiles, kind, false, None, None, &Default::default())
+    rank(profiles, kind, false, None, None, &Default::default(), &[])
 }
 
 // Hard requirements, comparable outcomes and the user's budget take
@@ -304,6 +321,34 @@ fn contenders(
     Some((pool, Reason::Budget))
 }
 
+fn matching<'a>(signals: &'a Signals, kind: &str, inputs: &[Partner]) -> Option<&'a Collaboration> {
+    if inputs.is_empty() {
+        return None;
+    }
+    signals
+        .collaborations
+        .iter()
+        .find(|row| row.category == kind && row.inputs == inputs)
+}
+
+pub(super) fn adoption(q: Quality) -> Option<f64> {
+    let total = q.adopted.checked_add(q.revise)?;
+    (total >= 3).then(|| q.adopted as f64 / total as f64)
+}
+
+pub(super) fn tied(rate: f64, best: f64) -> bool {
+    rate + 0.10 + f64::EPSILON >= best
+}
+
+// A single sufficiently rated model cannot displace an unmeasured one.
+// Use the same minimum and tie band for both views of the user's ratings.
+fn prefer_rated(pool: &mut Vec<usize>, counts: impl Fn(usize) -> Option<Quality>) {
+    let rate = |i| counts(i).and_then(adoption);
+    if let Some(best) = pool.iter().filter_map(|&i| rate(i)).reduce(f64::max) {
+        pool.retain(|&i| rate(i).is_none_or(|r| tied(r, best)));
+    }
+}
+
 fn rank(
     profiles: &[CatalogProfile],
     kind: &str,
@@ -311,6 +356,7 @@ fn rank(
     budget: Option<aris_core::harness::budget::BudgetFit>,
     usage: Option<&quota::Ledger>,
     load: &batch::Cohort,
+    inputs: &[Partner],
 ) -> Option<(usize, Reason)> {
     let (mut pool, reason) = contenders(profiles, kind, vision, budget)?;
     if pool.len() == 1 {
@@ -322,18 +368,25 @@ fn rank(
             return Some((pool[0], Reason::KeyQuota));
         }
     }
-    // Compare only sufficiently rated models. A single rated candidate
-    // cannot displace any cold model. Keep differences up to 10 points tied.
-    let adoption = |i: usize| {
-        let q = profiles[i].signals.quality.get(kind)?;
-        let total = q.adopted.checked_add(q.revise)?;
-        (total >= 3).then(|| q.adopted as f64 / total as f64)
-    };
-    if let Some(best) = pool.iter().filter_map(|&i| adoption(i)).reduce(f64::max) {
-        pool.retain(|&i| adoption(i).is_none_or(|rate| rate + 0.10 + f64::EPSILON >= best));
+    // Prefer evidence for this exact input set, then fall back to the
+    // broader category among remaining candidates. Never add both scores.
+    if usage.is_some() && !inputs.is_empty() {
+        prefer_rated(&mut pool, |i| {
+            let row = matching(&profiles[i].signals, kind, inputs)?;
+            Some(Quality {
+                adopted: row.adopted,
+                revise: row.revise,
+            })
+        });
         if pool.len() == 1 {
-            return Some((pool[0], Reason::Quality));
+            return Some((pool[0], Reason::Collaboration));
         }
+    }
+    prefer_rated(&mut pool, |i| {
+        profiles[i].signals.quality.get(kind).copied()
+    });
+    if pool.len() == 1 {
+        return Some((pool[0], Reason::Quality));
     }
     let evidence = |i: usize| profiles[i].signals.history.get(kind);
     // Speed is comparable only if everyone in the remaining group has
@@ -385,6 +438,7 @@ fn select(
     budget_fit: Option<aris_core::harness::budget::BudgetFit>,
     quota: &quota::Ledger,
     load: &batch::Cohort,
+    inputs: &[Partner],
 ) -> Result<ModelChoice> {
     let kind = model_evidence::category(&agent.role, &agent.prompt);
     // Explicit choices already count against the Key. Comparing that role
@@ -397,6 +451,7 @@ fn select(
         budget_fit,
         automatic.then_some(quota),
         load,
+        inputs,
     )
     .context(if agent.requires_vision {
         "没有可读取图片的模型，请在 KEI 模型设置中检查视觉能力"
@@ -447,6 +502,7 @@ fn select(
         route_load: None,
         history: signals.history.get(kind).cloned(),
         quality: signals.quality.get(kind).copied(),
+        collaboration: matching(signals, kind, inputs).cloned(),
         reference_usd: signals.reference_usd,
         health: signals.health.clone(),
         suggested_model: (informed

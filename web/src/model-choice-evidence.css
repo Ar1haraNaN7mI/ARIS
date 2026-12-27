@@ -47,6 +47,15 @@
 .mc-controls label { display: inline-flex; align-items: center; gap: 6px; }
 .mc-controls select { background: var(--aw-surface, transparent); color: inherit; border: 1px solid var(--mc-line); border-radius: 5px; padding: 4px 6px; }
 .mc-list { max-height: min(39dvh, 360px); overflow: auto; scrollbar-width: thin; }
+.mc-partners { min-width: 0; border-block: 1px solid var(--mc-line); }
+.mc-partners summary { cursor: pointer; color: var(--mc-accent); padding-block: 5px; font-weight: 550; }
+.mc-partners label { width: 100%; }
+.mc-partners select { flex: 1; min-width: 0; font: inherit; text-overflow: ellipsis; }
+.mc-partners table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.mc-partners caption { text-align: start; padding-block: 5px; }
+.mc-partners :is(th,td) { text-align: end; padding: 3px; border-top: 1px solid var(--mc-line); }
+.mc-partners th:first-child { text-align: start; font-weight: 500; }
+.mc-partners :is(th,td):not(:first-child) { white-space: nowrap; }
 .mc-record { border-top: 1px solid var(--mc-line); padding-block: 7px; }
 .mc-record code { white-space: normal; font-size: 11px; }
 .mc-price { color: var(--mc-accent); font-variant-numeric: tabular-nums; }

@@ -1,5 +1,6 @@
 //! Local user actions only. No model tool or reviewer API may supply a
 //! category, candidate model or vote weight.
+use crate::team_output::{category_label, partner_labels};
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     model_evidence::{
@@ -31,6 +32,9 @@ pub(crate) struct Args {
     /// 撤销历史评价，使用列表中的评价编号
     #[arg(long, conflicts_with = "id")]
     forget: Option<String>,
+    /// 按完整的直接上游组合，对比同类下游交付的用户评价
+    #[arg(long, conflicts_with_all = ["id", "forget"])]
+    partners: bool,
     #[arg(long)]
     json: bool,
 }
@@ -123,6 +127,9 @@ fn label(rating: Option<Rating>) -> &'static str {
 
 impl Args {
     pub(crate) fn run(self, rt: &Runtime) -> Result<()> {
+        if self.partners {
+            return partners(rt, self.json);
+        }
         let (Some(id), Some(agent)) = (self.id, self.agent) else {
             if self.json {
                 println!(
@@ -153,6 +160,9 @@ impl Args {
                         row.run_id,
                         row.token
                     );
+                    if !row.inputs.is_empty() {
+                        println!("  直接上游 · {}", partner_labels(&row.inputs));
+                    }
                 }
             }
             return Ok(());
@@ -202,7 +212,69 @@ impl Args {
             if !row.enabled {
                 println!("项目学习已关闭，仍可撤销已有评价。");
             }
+            if !row.inputs.is_empty() {
+                println!("直接上游 · {}", partner_labels(&row.inputs));
+            }
         }
         Ok(())
     }
+}
+
+fn partners(rt: &Runtime, json: bool) -> Result<()> {
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (model, rows) in feedback::summary(rt).collaborations {
+        for row in rows {
+            groups.entry((row.inputs, row.category)).or_default().push((
+                model.clone(),
+                row.adopted,
+                row.revise,
+            ));
+        }
+    }
+    let enabled = model_evidence::enabled(rt);
+    if json {
+        let combinations = groups
+            .into_iter()
+            .map(|((inputs, category), rows)| {
+                let models = rows
+                    .into_iter()
+                    .map(|(model, adopted, revise)| {
+                        json!({
+                            "model": model, "adopted": adopted, "revise": revise
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({"inputs": inputs, "category": category, "models": models})
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "workspace":rt.workspace_root, "enabled":enabled, "groups":combinations
+            }))?
+        );
+    } else if !enabled {
+        println!("项目学习已关闭，搭档统计暂停用于派工。");
+    } else if groups.is_empty() {
+        println!("本项目还没有带直接上游记录的交付评价。");
+    } else {
+        println!("本项目的搭档记录 · 评价对象为下游交付");
+        for ((inputs, category), rows) in groups {
+            println!(
+                "{} → {}",
+                partner_labels(&inputs),
+                category_label(&category)
+            );
+            for (model, adopted, revise) in rows {
+                let total = adopted + revise;
+                let rate = if total >= 3 {
+                    format!("采纳率 {:.1}%", adopted as f64 / total as f64 * 100.)
+                } else {
+                    "未满 3 份".into()
+                };
+                println!("  {model} · 已采纳 {adopted} 份 · 需返工 {revise} 份 · {rate}");
+            }
+        }
+    }
+    Ok(())
 }

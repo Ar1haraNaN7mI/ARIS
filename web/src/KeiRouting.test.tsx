@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { KeiRouting } from "./KeiRouting";
@@ -29,6 +29,8 @@ const report = { learning_enabled: true, profiles: { p: {
 const button = (name: string) => screen.getByRole("button", { name });
 const open = () => fireEvent.click(button("派工参考"));
 const panel = (token = "project", config = saved) => <KeiRouting token={token} saved={config} busy={false} />;
+const source = { category: "research" as const, model: "source" };
+const pairing = { category: "writing" as const, inputs: [source, source], adopted: 4, revise: 1 };
 
 it("compares saved profiles on demand without changing the draft or automatically asking KEI for prices", async () => {
   vi.mocked(rpc).mockImplementation(async (_token, method) => {
@@ -71,12 +73,13 @@ it("compares saved profiles on demand without changing the draft or automaticall
 
 it("hides evidence when learning is disabled and does not substitute a zero price", async () => {
   vi.mocked(rpc).mockResolvedValue({ learning_enabled: false, workspace: "/one", profiles: { p: {
-    ...report.profiles.p, reference_usd: null, quality: { general: { adopted: 5, revise: 1 } },
+    ...report.profiles.p, reference_usd: null, quality: { general: { adopted: 5, revise: 1 } }, collaborations: [pairing],
   } } });
   render(panel());
   open();
   await screen.findByText(/项目学习已关闭/);
   expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.queryByText(/对比搭档/)).toBeNull();
   expect(screen.queryByText(/同类任务完成/)).toBeNull();
   expect(screen.queryByText(/同类交付评价/)).toBeNull();
   expect(button("模拟撤回 · /one")).toBeTruthy();
@@ -104,9 +107,40 @@ it("shows only the category's user decisions, even after the runtime evidence wi
   expect(rpc).toHaveBeenCalledTimes(1);
 });
 
+it("compares each downstream model once, locally filtering by both category and the full upstream set", async () => {
+  const alias = { ...saved.profiles[0], id: "alias" };
+  const second = { ...saved.profiles[0], id: "other", model: "m2" };
+  const p = { model: "m1", history: {}, collaborations: [
+    pairing, { ...pairing, inputs: [source], adopted: 8 }, { ...pairing, category: "review", adopted: 7 },
+    { ...pairing, inputs: [source, null] }, { ...pairing, inputs: [], adopted: 10 },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce({ learning_enabled: true, profiles: {
+    p, alias: p, other: { model: "m2", history: {}, collaborations: [{ ...pairing, adopted: 1 }] },
+  } });
+  render(panel("project", { ...saved, profiles: [...saved.profiles, alias, second] }));
+  open();
+  fireEvent.click(await screen.findByText("对比搭档 · 写作 · 2 组"));
+  const table = within(screen.getByRole("table", { name: "写作交付的搭档记录" }));
+  expect(table.getAllByRole("row")).toHaveLength(3);
+  expect(table.getByRole("row", { name: "m1 4 1 80%" })).toBeTruthy();
+  expect(table.getByRole("row", { name: "m2 1 1 未满 3 份" })).toBeTruthy();
+  const select = screen.getByRole("combobox", { name: "直接上游组合" });
+  const one = within(select).getByRole("option", { name: "调研 source" }) as HTMLOptionElement;
+  fireEvent.change(select, { target: { value: one.value } });
+  expect(table.getAllByRole("row")).toHaveLength(2);
+  expect(table.getByRole("row", { name: "m1 8 1 88.9%" })).toBeTruthy();
+  const task = screen.getByRole("combobox", { name: "任务类型" });
+  fireEvent.change(task, { target: { value: "review" } });
+  fireEvent.click(screen.getByText("对比搭档 · 审查 · 1 组"));
+  expect(screen.getByRole("row", { name: "m1 7 1 87.5%" })).toBeTruthy();
+  fireEvent.change(task, { target: { value: "coding" } });
+  expect(screen.queryByText(/对比搭档/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("retires a pending lookup and stale counts when a rating is withdrawn even if refreshing fails", async () => {
   const snapshot = { ...report, workspace: "/notes", profiles: { p: {
-    ...report.profiles.p, quality: { writing: { adopted: 5, revise: 0 } },
+    ...report.profiles.p, quality: { writing: { adopted: 5, revise: 0 } }, collaborations: [pairing],
   } } };
   let finish!: (value: unknown) => void;
   vi.mocked(rpc).mockResolvedValueOnce(snapshot)
@@ -115,6 +149,7 @@ it("retires a pending lookup and stale counts when a rating is withdrawn even if
   render(panel());
   open();
   await screen.findByText(/同类交付评价/);
+  fireEvent.click(screen.getByText(/对比搭档/));
   fireEvent.click(button("刷新本地记录"));
   const signal = vi.mocked(rpc).mock.calls[1][3];
   fireEvent.click(button("模拟撤回 · /notes"));
@@ -122,6 +157,7 @@ it("retires a pending lookup and stale counts when a rating is withdrawn even if
   await screen.findByRole("alert");
   await act(async () => finish(snapshot));
   expect(screen.queryByText(/同类交付评价/)).toBeNull();
+  expect(screen.queryByText(/对比搭档|调研 source/)).toBeNull();
   expect(screen.getByText("同类任务完成 4/5 轮")).toBeTruthy();
   expect(vi.mocked(rpc).mock.calls.map(([, method]) => method)).toEqual(Array(3).fill("kei/routing"));
 });
@@ -183,6 +219,42 @@ function choiceWith(key_fit: ModelChoice["key_fit"], mode: ModelChoice["mode"] =
 }
 
 const idle = { active_key: 0, active_model: 0, parallel_key: 0, parallel_model: 0 };
+
+function withPartners(collaboration: ModelChoice["collaboration"], mode: ModelChoice["mode"] = "auto") {
+  const agent: TeamAgent = {
+    id: "author", name: "作者", role: "写作", profile_id: "p", prompt: "", files: [], depends_on: [], status: "completed",
+    model_choice: { profile_id: "p", model: "writer", category: "writing", reason: "collaboration", collaboration, mode },
+  };
+  return <AgentModelChoice agent={agent} />;
+}
+
+it("distinguishes planned inputs from attribution and explains only automatic choices with enough votes", () => {
+  const view = render(withPartners(pairing));
+  fireEvent.click(button("选模依据"));
+  expect(screen.getByText(/直接上游组合相同.*采纳率更高/)).toBeTruthy();
+  expect(screen.getByText("计划上游 · 调研 source ×2")).toBeTruthy();
+  expect(screen.getByText("相同搭档的写作交付 · 采纳 4 份 · 需返工 1 份")).toBeTruthy();
+  expect(screen.queryByText(/暂无同类任务记录/)).toBeNull();
+  for (const mode of ["admin", "fixed"] as const) {
+    view.rerender(withPartners(pairing, mode));
+    expect(screen.queryByText(/采纳率更高/)).toBeNull();
+    expect(screen.getByText(/计划上游/)).toBeTruthy();
+  }
+  view.rerender(withPartners({ ...pairing, adopted: 1 }));
+  expect(screen.queryByText(/采纳率更高/)).toBeNull();
+  expect(screen.getByText(/未满 3 份/)).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it.each([null, {}, { ...pairing, category: "research" }, { ...pairing, revise: -1 },
+  { ...pairing, inputs: [] }, { ...pairing, inputs: [source, { ...source, category: "constructor" }] },
+  { ...pairing, inputs: [source, { ...source, model: "abc" }] },
+  { ...pairing, inputs: [{ ...source, model: "https://private" }] },
+])("hides an invalid or unrelated collaboration snapshot %j", value => {
+  render(withPartners(value as ModelChoice["collaboration"]));
+  fireEvent.click(button("选模依据"));
+  expect(screen.queryByText(/上游|搭档|采纳率更高/)).toBeNull();
+});
 
 function withQuality(quality: ModelChoice["quality"], mode: ModelChoice["mode"] = "auto") {
   const agent: TeamAgent = {

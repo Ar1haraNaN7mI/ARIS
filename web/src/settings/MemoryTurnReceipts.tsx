@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ChevronRightIcon, ReloadIcon, StopwatchIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { ConversationUsage } from "../ConversationUsage";
+import { Choice } from "../ModelChoiceEvidence";
 import { meter } from "../liveUsage";
 import { answerReferences } from "../memoryTrace";
 import { receiptDuration, receiptGroups, receiptSummary } from "../receiptSummary";
@@ -49,13 +50,16 @@ function extract(session: Session & { archived?: boolean }, { sessionId, workspa
 
 export function MemoryTurnReceipts(props: Props) {
   const { token, workspace, sessionId, turnId, assistantId, memoryId, writing } = props;
-  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id, writing?.agentId, writing?.proposal, props.proposalRef?.id, props.proposalRef?.version];
+  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt,
+    writing?.target.kind, writing?.target.id, writing?.agentId, writing?.model, writing?.assignment?.profile_id,
+    writing?.proposal, props.proposalRef?.id, props.proposalRef?.version];
   return <Disclosure key={JSON.stringify(identity)} {...props} />;
 }
 
 function Disclosure(props: Props) {
   const [open, setOpen] = useState(false);
   return <div className="mi-turn">
+    {props.writing?.assignment && <Choice choice={props.writing.assignment} savedAtWrite />}
     <button type="button" className="mi-toggle" aria-expanded={open} disabled={props.disabled}
       onClick={() => setOpen(!open)}>
       <StopwatchIcon aria-hidden="true" />{props.draftNumber ? "第 " + props.draftNumber + " 稿模型回执"
@@ -117,7 +121,8 @@ function TurnDetails(props: Props) {
   return <div className="rc-receipts">
     {!error && props.writing && <div>开工指派模型 <strong>{props.writing.model || "未记录"}</strong></div>}
     {!error && details && props.writing?.target.kind === "team" && props.writing.agentId &&
-      <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId} model={props.writing.model} />}
+      <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId}
+        model={props.writing.assignment === undefined ? props.writing.model : undefined} />}
     {!error && details && <ConsultedSources {...props} reads={details.reads} />}
     <div className="mi-turn-summary">
       {error ? <span className="rc-failure" role="alert">{error}</span> : events?.length

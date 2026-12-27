@@ -1,7 +1,11 @@
 //! Provenance is captured when a revision is committed. Never accept author
 //! fields from a tool request, or resolve old versions against today's roster.
 use super::{sensitive, CollaborationEvidence};
-use crate::{harness::Team, Runtime, Session, SessionEvent};
+use crate::{
+    harness::{admin_workers, KeyFit, RouteLoadFit, SelectionMode, SelectionReason, Team},
+    model_evidence::{Collaboration, Evidence, Quality},
+    Runtime, Session, SessionEvent,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,8 +30,79 @@ pub struct Actor {
     pub agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Local role creation evidence at the time of the write. A later
+    /// reassignment or recovery can clear the team's original model_choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Box<WriteAssignment>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<CollaborationEvidence>,
+}
+
+/// Preserve only the decision and its aggregate evidence in memory history.
+/// Leave provider incidents, account information and monetary values in the
+/// original team, never in a memory entry or a model-facing tool result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WriteAssignment {
+    pub profile_id: String,
+    pub model: String,
+    pub category: String,
+    pub mode: SelectionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SelectionReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<Collaboration>,
+    pub requires_vision: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_fit: Option<KeyFit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_load: Option<RouteLoadFit>,
+}
+
+impl WriteAssignment {
+    fn capture(team: &Team, actor: &Actor, profile: &str) -> Option<Box<Self>> {
+        let session = actor.session_id.as_deref()?;
+        let id = actor.agent_id.as_deref()?;
+        let mut workers = admin_workers(team).filter(|a| a.session_id == session || a.id == id);
+        let worker = workers.next()?;
+        let choice = worker.model_choice.as_ref()?;
+        if workers.next().is_some()
+            || actor.turn_id.is_none()
+            || worker.session_id != session
+            || worker.id != id
+            || worker.profile_id != profile
+            || choice.profile_id != profile
+            || actor.model.as_ref() != Some(&choice.model)
+            || label(profile).as_deref() != Some(profile)
+            || profile.contains("://")
+            || choice.model.contains("://")
+            || sensitive(&choice.category)
+            || choice.collaboration.as_ref().is_some_and(|group| {
+                group.category != choice.category
+                    || group.inputs.iter().any(|p| {
+                        sensitive(&p.model) || p.model.contains("://") || sensitive(&p.category)
+                    })
+            })
+        {
+            return None;
+        }
+        Some(Box::new(Self {
+            profile_id: choice.profile_id.clone(),
+            model: choice.model.clone(),
+            category: choice.category.clone(),
+            mode: choice.mode,
+            reason: choice.reason,
+            history: choice.history.clone(),
+            quality: choice.quality,
+            collaboration: choice.collaboration.clone(),
+            requires_vision: choice.requires_vision,
+            key_fit: choice.key_fit,
+            route_load: choice.route_load,
+        }))
+    }
 }
 
 // A conversation's title can come from a pasted first message. A stable ID
@@ -50,6 +125,7 @@ impl Actor {
             agent_id: None,
             agent_name: None,
             model: None,
+            assignment: None,
             evidence: None,
         }
     }
@@ -131,8 +207,9 @@ impl Runtime {
             return actor;
         }
         actor.session_id = Some(session_id.into());
-        if let Some(team) = self.teams.cached_session_team(session_id) {
-            actor = actor.in_team(&team, Some(session_id));
+        let team = self.teams.cached_session_team(session_id);
+        if let Some(team) = &team {
+            actor = actor.in_team(team, Some(session_id));
         }
         if let Ok(session) = self.sessions.get_or_load(session_id) {
             let chat = session.read();
@@ -157,6 +234,8 @@ impl Runtime {
                 actor.model = model_id.as_deref().and_then(label);
                 if actor.team_id.is_none() {
                     actor.agent_name = profile_id.as_deref().and_then(label);
+                } else if let (Some(team), Some(profile)) = (&team, profile_id.as_deref()) {
+                    actor.assignment = WriteAssignment::capture(team, &actor, profile);
                 }
             }
         }
@@ -228,6 +307,19 @@ mod tests {
         .unwrap();
         let team = rt.teams.create(rt, spec).unwrap();
         let sid = &team.agents[1].session_id;
+        let choice = json!({
+            "model":"frozen-model", "profile_id":"gpt", "category":"review",
+            "mode":"auto", "reason":"collaboration", "reference_usd":1.75,
+            "suggested_model":"unrelated-model",
+            "collaboration":{"category":"review","adopted":5,"revise":1,
+                "inputs":[{"category":"research","model":"source-model"}]}
+        });
+        rt.teams
+            .mutate(&team.id, |t| {
+                t.agents[1].model_choice = Some(serde_json::from_value(choice.clone())?);
+                Ok(())
+            })
+            .unwrap();
         let chat = rt.sessions.get_or_load(sid).unwrap();
         let turn = start_turn(&mut chat.write(), "frozen-model");
         let ctx = ToolContext {
@@ -238,16 +330,33 @@ mod tests {
             cancel: tokio::sync::watch::channel(false).1,
         };
         let save = rt.tools.get(crate::project_memory::SAVE).unwrap();
-        save.call(json!({"title":"引用","content":"原始来源", "actor":{"kind":"user","agent_id":"first","turn_id":"forged"}}), &ctx).await.unwrap();
+        let receipt = save.call(json!({"title":"引用","content":"原始来源", "actor":{"kind":"user","agent_id":"first","turn_id":"forged"}}), &ctx).await.unwrap();
+        assert!(!receipt.contains("source-model") && !receipt.contains("assignment"));
+        let captured = rt.memory_agent_actor(sid);
+        let mut snapshot = rt.teams.cached_session_team(sid).unwrap();
+        assert!(WriteAssignment::capture(&snapshot, &captured, "other-profile").is_none());
+        snapshot.agents[1]
+            .model_choice
+            .as_mut()
+            .unwrap()
+            .collaboration
+            .as_mut()
+            .unwrap()
+            .inputs[0]
+            .model = "sk-test-private-fixture".into();
+        assert!(WriteAssignment::capture(&snapshot, &captured, "gpt").is_none());
         start_turn(&mut chat.write(), "later-model");
+        assert!(rt.memory_agent_actor(sid).assignment.is_none());
         let recipient = Actor::user_team(&team, Some("check"));
         assert_eq!(recipient.kind, "user");
+        assert!(recipient.assignment.is_none());
         assert_eq!(recipient.agent_id.as_deref(), Some("check"));
         assert!(Actor::user_team(&team, None).agent_id.is_none());
         rt.teams
             .mutate(&team.id, |t| {
                 t.name = "已改名".into();
                 t.agents[1].name = "编辑".into();
+                t.agents[1].model_choice = None;
                 Ok(())
             })
             .unwrap();
@@ -261,8 +370,13 @@ mod tests {
         assert_eq!(actor.agent_id.as_deref(), Some("check"));
         assert_eq!(actor.model.as_deref(), Some("frozen-model"));
         assert_eq!(actor.turn_id.as_ref(), Some(&turn));
+        let kept = serde_json::to_value(actor.assignment.as_deref().unwrap()).unwrap();
+        assert_eq!(kept["collaboration"], choice["collaboration"]);
+        assert_eq!(kept["reason"], "collaboration");
+        assert!(kept.get("reference_usd").is_none() && kept.get("suggested_model").is_none());
         let legacy: Actor =
             serde_json::from_value(json!({"kind":"agent","via":"team","session_id":sid})).unwrap();
         assert!(legacy.turn_id.is_none());
+        assert!(legacy.assignment.is_none());
     }
 }

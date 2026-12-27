@@ -211,6 +211,222 @@ fn serial_dependencies_do_not_create_parallel_load_even_in_reverse_order() {
     }
 }
 
+fn rated(inputs: &[(&str, &str)]) -> Vec<CatalogProfile> {
+    let mut profiles = candidates();
+    let mut inputs = inputs
+        .iter()
+        .map(|&(model, kind)| Partner {
+            model: model.into(),
+            category: kind.into(),
+        })
+        .collect::<Vec<_>>();
+    inputs.sort_unstable();
+    for (i, p) in profiles.iter_mut().enumerate() {
+        p.signals
+            .collaborations
+            .push(aris_core::model_evidence::Collaboration {
+                category: "writing".into(),
+                inputs: inputs.clone(),
+                adopted: [0, 4][i],
+                revise: [4, 0][i],
+            });
+    }
+    profiles
+}
+
+#[test]
+fn collaboration_resolves_auto_inputs_in_either_order_and_uses_only_direct_roles() {
+    let ps = rated(&[("model-a", "writing")]);
+    let mut roles = [
+        role("draft", AUTO, &[]),
+        role("edit", AUTO, &["draft"]),
+        role("publish", AUTO, &["edit"]),
+    ];
+    for reverse in [false, true] {
+        if reverse {
+            roles.reverse();
+        }
+        let choices = Batch::new(&roles, &[], &[], &ps, None)
+            .allocate(&roles, &ps, None)
+            .unwrap();
+        let pick = |id: &str| &choices[roles.iter().position(|r| r.id == id).unwrap()];
+        assert_eq!(pick("draft").profile_id, "a");
+        assert_eq!(pick("edit").profile_id, "b");
+        assert_eq!(pick("edit").reason, Some(Reason::Collaboration));
+        assert_eq!(pick("edit").collaboration.as_ref().unwrap().adopted, 4);
+        assert_eq!(pick("publish").profile_id, "a");
+        assert!(pick("publish").collaboration.is_none());
+    }
+}
+
+#[test]
+fn direct_inputs_preserve_repeated_models_and_resolve_active_legacy_profiles() {
+    let mut ps = rated(&[
+        ("model-a", "research"),
+        ("model-a", "research"),
+        ("model-b", "writing"),
+    ]);
+    ps[0].id = "gpt".into();
+    let existing = [serde_json::from_value(json!({
+        "id":"old","name":"Old","role":"researcher","profile_id":"codex"
+    }))
+    .unwrap()];
+    let mut roles = [
+        role("edit", AUTO, &["draft", "old", "source"]),
+        role("draft", AUTO, &[]),
+        role("source", "gpt", &[]),
+    ];
+    roles[2].role = "researcher".into();
+    let assigned = assignments(&["old", "edit", "draft", "source"]);
+    let choices = Batch::new(&roles, &existing, &assigned, &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[0].reason, Some(Reason::Collaboration));
+    assert_eq!(
+        choices[0].collaboration,
+        Some(ps[1].signals.collaborations[0].clone())
+    );
+    assert_eq!(choices[1].profile_id, "b");
+    assert_eq!(choices[2].profile_id, "gpt");
+    assert_eq!(choices[2].mode, SelectionMode::Admin);
+
+    // An old idle role must supply neither stale evidence nor a partial
+    // combination that accidentally matches a different, shorter history.
+    let shorter = rated(&[("model-a", "research"), ("model-b", "writing")]);
+    for (p, other) in ps.iter_mut().zip(shorter) {
+        p.signals
+            .collaborations
+            .extend(other.signals.collaborations);
+    }
+    roles.swap(0, 1);
+    let choices = Batch::new(&roles, &existing, &assigned[1..], &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[1].profile_id, "gpt");
+    assert!(choices[1].collaboration.is_none());
+}
+
+#[test]
+fn unrelated_history_preserves_controller_order_and_explicit_models_stay_pinned() {
+    for ps in [
+        candidates(),
+        rated(&[("model-a", "research")]),
+        rated(&[("removed", "writing")]),
+    ] {
+        let choices = assert_original_order(&ps);
+        assert!(choices.iter().all(|c| c.collaboration.is_none()));
+    }
+    let ps = rated(&[("model-a", "writing")]);
+    let pinned = [role("edit", "a", &["draft"]), role("draft", "a", &[])];
+    for fixed in [None, Some("a")] {
+        let choices = Batch::new(&pinned, &[], &[], &ps, None)
+            .allocate(&pinned, &ps, fixed)
+            .unwrap();
+        assert_eq!(choices[0].profile_id, "a");
+        assert!(choices[0].reason.is_none());
+        assert_eq!(choices[0].collaboration.as_ref().unwrap().revise, 4);
+    }
+}
+
+#[test]
+fn pending_input_does_not_jump_ahead_of_an_independent_ready_role() {
+    let ps = rated(&[("model-b", "writing")]);
+    let roles = [
+        role("edit", AUTO, &["draft"]),
+        role("independent", AUTO, &[]),
+        role("draft", AUTO, &[]),
+    ];
+    let choices = Batch::new(&roles, &[], &[], &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[1].profile_id, "a");
+    assert_eq!(choices[2].profile_id, "b");
+    assert_eq!(choices[0].profile_id, "b");
+    assert_eq!(choices[0].reason, Some(Reason::Collaboration));
+}
+
+fn assert_original_order(ps: &[CatalogProfile]) -> Vec<ModelChoice> {
+    // Same-depth roles compete for the preferred model. If the first
+    // waits for draft, the second takes model A before it can be assigned.
+    let roles = [
+        role("first", AUTO, &["draft"]),
+        role("second", AUTO, &["pinned"]),
+        role("draft", AUTO, &[]),
+        role("pinned", "b", &[]),
+    ];
+    let choices = Batch::new(&roles, &[], &[], ps, None)
+        .allocate(&roles, ps, None)
+        .unwrap();
+    assert_eq!(choices[0].profile_id, "a");
+    assert_eq!(choices[1].profile_id, "b");
+    assert!(choices[0].collaboration.is_none());
+    choices
+}
+
+#[test]
+fn a_single_vote_or_one_well_rated_candidate_does_not_delay_dispatch() {
+    let mut ps = rated(&[("model-a", "writing")]);
+    ps[0].signals.collaborations[0].revise = 1;
+    ps[1].signals.collaborations[0].adopted = 1;
+    assert_original_order(&ps);
+    ps[1].signals.collaborations[0].adopted = 4;
+    assert_original_order(&ps);
+    ps[1].signals.collaborations.clear();
+    assert_original_order(&ps);
+}
+
+#[test]
+fn aliases_and_different_input_sets_cannot_create_a_comparison() {
+    let mut ps = rated(&[("model-a", "writing")]);
+    let mut alias = ps[1].clone();
+    alias.id = "also-a".into();
+    alias.model = ps[0].model.clone();
+    ps[1].signals.collaborations[0].inputs[0].model = "model-b".into();
+    assert_original_order(&ps);
+    // Even inconsistent snapshots of two routes to A must not look like
+    // two independently rated downstream models.
+    ps.push(alias);
+    assert_original_order(&ps);
+}
+
+#[test]
+fn adoption_rates_within_ten_percentage_points_keep_dispatch_order() {
+    for adopted in [9, 8] {
+        let mut ps = rated(&[("model-a", "writing")]);
+        let row = &mut ps[0].signals.collaborations[0];
+        row.adopted = 8;
+        row.revise = 2;
+        let row = &mut ps[1].signals.collaborations[0];
+        row.adopted = adopted;
+        row.revise = 10 - adopted;
+        assert_original_order(&ps);
+    }
+}
+
+#[test]
+fn collaboration_cannot_take_the_only_key_eligible_for_a_dependent_role() {
+    let mut ps = rated(&[("model-b", "writing")]);
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.official = true;
+        p.signals.reference_usd = Some(0.1);
+        p.signals.allowance = Some(aris_core::kei_balance::Allowance {
+            bucket: i,
+            remaining_usd: Some(0.1),
+        });
+    }
+    ps[0].signals.vision = true;
+    let mut roles = [role("draft", AUTO, &[]), role("image", AUTO, &["draft"])];
+    roles[1].requires_vision = true;
+    let choices = Batch::new(&roles, &[], &[], &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[0].profile_id, "b");
+    assert_eq!(choices[0].reason, Some(Reason::KeyQuota));
+    assert_eq!(choices[1].profile_id, "a");
+    assert_eq!(choices[1].reason, Some(Reason::Vision));
+    assert!(choices[1].collaboration.is_none());
+}
+
 fn measured() -> Vec<CatalogProfile> {
     let mut profiles = candidates();
     for (i, p) in profiles.iter_mut().enumerate() {

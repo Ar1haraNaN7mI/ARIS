@@ -141,6 +141,74 @@ fn ratings(a: (usize, usize), b: (usize, usize)) -> BTreeMap<(String, String), Q
 }
 
 #[test]
+fn only_the_matching_direct_inputs_can_override_global_adoption_rates() {
+    let mut profiles = candidates();
+    replace_quality(&mut profiles, &ratings((14, 4), (5, 12)));
+    let upstream = Partner {
+        model: "peer-private".into(),
+        category: "review".into(),
+    };
+    let inputs = [upstream.clone()];
+    for (idx, profile) in profiles.iter_mut().enumerate() {
+        profile.signals.collaborations = vec![Collaboration {
+            category: "writing".into(),
+            inputs: inputs.to_vec(),
+            adopted: [0, 4][idx],
+            revise: [4, 0][idx],
+        }];
+    }
+    let evaluate = |profiles: &[CatalogProfile], via: &[Partner], id: &str| {
+        select(
+            &assign(id),
+            profiles,
+            None,
+            None,
+            &Default::default(),
+            &Default::default(),
+            via,
+        )
+        .unwrap()
+    };
+    let paired = evaluate(&profiles, &inputs, AUTO);
+    assert_eq!(paired.profile_id, "b");
+    assert_eq!(paired.reason, Some(Reason::Collaboration));
+    assert_eq!(paired.collaboration.unwrap().adopted, 4);
+    assert_eq!(paired.quality.unwrap().revise, 12);
+    assert_eq!(recommend(&profiles, "writing"), Some((0, Reason::Quality)));
+    let visible = serde_json::to_string(&profiles).unwrap();
+    assert!(!visible.contains("peer-private") && !visible.contains("collaborations"));
+    let fixed = evaluate(&profiles, &inputs, "a");
+    assert_eq!(fixed.profile_id, "a");
+    assert!(fixed.reason.is_none());
+    for via in [
+        vec![],
+        vec![upstream.clone(), upstream.clone()],
+        vec![Partner {
+            category: "research".into(),
+            ..upstream
+        }],
+    ] {
+        let generic = evaluate(&profiles, &via, AUTO);
+        assert_eq!(generic.reason, Some(Reason::Quality));
+        assert!(generic.collaboration.is_none());
+    }
+    profiles[1].signals.availability = Some(KeiHealthState::Cooldown);
+    assert_eq!(
+        evaluate(&profiles, &inputs, AUTO).reason,
+        Some(Reason::Health)
+    );
+    profiles[1].signals.availability = None;
+    profiles[0].signals.collaborations[0].revise = 2;
+    assert_eq!(
+        evaluate(&profiles, &inputs, AUTO).reason,
+        Some(Reason::Quality)
+    );
+    replace_quality(&mut profiles, &BTreeMap::new());
+    assert!(withdraw_history(&mut profiles));
+    assert!(evaluate(&profiles, &inputs, AUTO).collaboration.is_none());
+}
+
+#[test]
 fn quality_needs_two_rated_models_and_keeps_cold_or_close_contenders() {
     let mut ps = candidates();
     for a in [(0, 0), (0, 2), (9, 1), (21, 2)] {

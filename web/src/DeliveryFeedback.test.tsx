@@ -34,6 +34,17 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 const click = (name: string) => fireEvent.click(button(name));
 const show = () => click("评价交付");
 
+it("shows the exact upstream roles from the delivery receipt while rating only the selected result", async () => {
+  const partner = { category: "research", model: "grok", private: "sensitive-note" };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...result, inputs: [partner, partner, { category: "analysis", model: "kimi" }] });
+  const view = render(<DeliveryFeedback {...props} />);
+  show();
+  await screen.findByText("直接上游 · 调研 grok ×2 ＋ 分析 kimi");
+  expect(screen.getByText(/本次只评价接收这些成果后交付的内容/)).toBeTruthy();
+  expect(view.container.innerHTML).not.toContain("sensitive-note");
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("offers a scoped rating in the selected worker's chat and closes it on leaving the chat", async () => {
   workspaceState.harness.mockReturnValue({ data: { token: "local", workspace: "/demo" } });
   workspaceState.teams.mockReturnValue({ team, teams: [team], select: vi.fn(), busy: false,

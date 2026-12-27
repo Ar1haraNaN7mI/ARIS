@@ -17,6 +17,63 @@ pub(crate) fn text_requested(format: Option<Format>, terminal: bool) -> bool {
     format.map_or(terminal, |format| format == Format::Text)
 }
 
+pub(crate) fn category_label(category: &str) -> &str {
+    match category {
+        "coding" => "编程",
+        "research" => "调研",
+        "writing" => "写作",
+        "review" => "审查",
+        "analysis" => "分析",
+        "media" => "多媒体",
+        "general" => "通用",
+        other => other,
+    }
+}
+
+pub(crate) fn partner_labels(inputs: &[aris_core::model_evidence::Partner]) -> String {
+    inputs
+        .iter()
+        .map(|p| format!("{} {}", category_label(&p.category), p.model))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+pub(crate) fn choice_reason(
+    mode: aris_core::harness::SelectionMode,
+    reason: Option<aris_core::harness::SelectionReason>,
+    paired: Option<&aris_core::model_evidence::Collaboration>,
+    has_quality: bool,
+    has_key_fit: bool,
+    has_load: bool,
+) -> &'static str {
+    use aris_core::harness::{SelectionMode, SelectionReason as Reason};
+    match mode {
+        SelectionMode::Admin => "Admin 指定",
+        SelectionMode::Fixed => "用户固定",
+        SelectionMode::Auto => match reason {
+            Some(Reason::Only) => "唯一可用档案",
+            Some(Reason::Vision) => "支持视觉输入",
+            Some(Reason::Health) => "避开冷却或恢复中的线路",
+            Some(Reason::Outcome) => "同类任务完成与验证记录",
+            Some(Reason::Collaboration)
+                if paired.is_some_and(|row| row.adopted.saturating_add(row.revise) >= 3) =>
+            {
+                "与计划上游搭配时，同类交付的采纳率较高"
+            }
+            Some(Reason::Quality) if has_quality => "同类交付的用户采纳率较高",
+            Some(Reason::Time) => "单次调用耗时较短",
+            Some(Reason::Price) => "参考价较低",
+            Some(Reason::Budget) => "预计占用预算比例较低",
+            Some(Reason::KeyQuota) if has_key_fit => "优先选择额度预计够用的 Key",
+            Some(Reason::Load) => "同批角色分散到不同模型",
+            Some(Reason::RouteLoad) if has_load => "优先选择负载较低的线路",
+            Some(Reason::Default) => "沿用默认档案",
+            Some(Reason::Order) => "按档案顺序选择",
+            _ => "本地自动推荐",
+        },
+    }
+}
+
 /// Keep dispatch metadata in its own read-only view, out of public answers.
 pub(crate) fn render_choices(team: &Team) -> String {
     use aris_core::harness::{admin_workers, SelectionMode, SelectionReason as Reason};
@@ -34,27 +91,30 @@ pub(crate) fn render_choices(team: &Team) -> String {
             .route_load
             .as_ref()
             .filter(|s| s.active_model <= s.active_key && s.parallel_model <= s.parallel_key);
-        let mode = match choice.mode {
-            SelectionMode::Admin => "Admin 指定",
-            SelectionMode::Fixed => "用户固定",
-            SelectionMode::Auto => match choice.reason {
-                Some(Reason::Only) => "唯一可用档案",
-                Some(Reason::Vision) => "支持视觉输入",
-                Some(Reason::Health) => "避开冷却或恢复中的线路",
-                Some(Reason::Outcome) => "同类任务完成与验证记录",
-                Some(Reason::Quality) if choice.quality.is_some() => "同类交付的用户采纳率较高",
-                Some(Reason::Time) => "单次调用耗时较短",
-                Some(Reason::Price) => "参考价较低",
-                Some(Reason::Budget) => "预计占用预算比例较低",
-                Some(Reason::KeyQuota) if choice.key_fit.is_some() => "优先选择额度预计够用的 Key",
-                Some(Reason::Load) => "同批角色分散到不同模型",
-                Some(Reason::RouteLoad) if load.is_some() => "优先选择负载较低的线路",
-                Some(Reason::Default) => "沿用默认档案",
-                Some(Reason::Order) => "按档案顺序选择",
-                _ => "本地自动推荐",
-            },
-        };
+        let paired = choice.collaboration.as_ref().filter(|row| {
+            !row.inputs.is_empty()
+                && row.category == choice.category
+                && (row.adopted > 0 || row.revise > 0)
+        });
+        let mode = choice_reason(
+            choice.mode,
+            choice.reason,
+            paired,
+            choice.quality.is_some(),
+            choice.key_fit.is_some(),
+            load.is_some(),
+        );
         lines.push(format!("{} · {} · {mode}", agent.name, choice.model));
+        if let Some(row) = paired {
+            lines.push(format!(
+                "  计划搭档 · {} → {} {} · 同组合下游交付已采纳 {} 份 · 需返工 {} 份",
+                partner_labels(&row.inputs),
+                category_label(&choice.category),
+                choice.model,
+                row.adopted,
+                row.revise
+            ));
+        }
         if let Some(q) = choice.quality.filter(|q| q.adopted > 0 || q.revise > 0) {
             lines.push(format!(
                 "  本项目同类交付 · 已采纳 {} 份 · 需返工 {} 份",

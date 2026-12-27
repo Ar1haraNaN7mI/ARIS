@@ -1,14 +1,14 @@
 //! Selection across one roster. Explicit assignments reserve their models
 //! first, regardless of the order in which the controller listed the roles.
 use super::{
-    contenders, quota::Ledger, select, CatalogProfile, ModelChoice, PlannedAgent, Reason, Result,
-    AUTO,
+    adoption, contenders, quota::Ledger, select, tied, CatalogProfile, ModelChoice, PlannedAgent,
+    Reason, Result, AUTO,
 };
 use aris_core::harness::{
     budget::{BudgetFit, TeamBudget},
     AdminAssignment, RouteLoadFit, TeamAgent,
 };
-use aris_core::model_evidence::category;
+use aris_core::model_evidence::{category, Partner, Quality};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -90,6 +90,7 @@ impl Cohort {
 pub(in crate::team_planner) struct Batch {
     depth: HashMap<String, usize>,
     load: HashMap<usize, Cohort>,
+    assigned: HashMap<String, Partner>,
     budget: Option<BudgetFit>,
     keys: Ledger,
 }
@@ -134,6 +135,7 @@ impl Batch {
         let mut batch = Self {
             depth,
             load: HashMap::new(),
+            assigned: HashMap::new(),
             keys: Ledger::default(),
             // A standalone plan has no Admin assignments. Every new role
             // still takes a share of the prospective project balance.
@@ -150,20 +152,43 @@ impl Batch {
                 .iter()
                 .find(|p| p.id == crate::kei_failover::canonical(profile))
             {
-                batch.record(id, p);
-                if p.signals.allowance.is_some() {
-                    batch.keys.record(p, category(role, prompt));
-                }
+                batch.record(id, p, category(role, prompt));
             }
         }
         batch
     }
 
-    fn record(&mut self, id: &str, profile: &CatalogProfile) {
+    fn record(&mut self, id: &str, profile: &CatalogProfile, kind: &str) {
+        self.assigned.insert(
+            id.into(),
+            Partner {
+                model: profile.model.clone(),
+                category: kind.into(),
+            },
+        );
+        self.keys.record(profile, kind);
         self.load.entry(self.depth[id]).or_default().roles.push((
             profile.model.clone(),
             profile.signals.route.map(|r| r.key_group),
         ));
+    }
+
+    /// A missing role (including an idle worker from a previous run) makes
+    /// the whole combination unknown. Distinct IDs can have identical models.
+    fn inputs(&self, agent: &PlannedAgent) -> Vec<Partner> {
+        let mut seen = HashSet::new();
+        let mut inputs = Vec::with_capacity(agent.depends_on.len());
+        for id in &agent.depends_on {
+            let Some(partner) = self.assigned.get(id) else {
+                return Vec::new();
+            };
+            if !seen.insert(id) {
+                return Vec::new();
+            }
+            inputs.push(partner.clone());
+        }
+        inputs.sort_unstable();
+        inputs
     }
 
     pub(in crate::team_planner) fn choose(
@@ -172,6 +197,7 @@ impl Batch {
         catalog: &[CatalogProfile],
         fixed: Option<&str>,
     ) -> Result<ModelChoice> {
+        let inputs = self.inputs(agent);
         let choice = select(
             agent,
             catalog,
@@ -179,14 +205,95 @@ impl Batch {
             self.budget,
             &self.keys,
             self.load.entry(self.depth[&agent.id]).or_default(),
+            &inputs,
         )?;
         if agent.profile_id == AUTO {
             if let Some(p) = catalog.iter().find(|p| p.id == choice.profile_id) {
-                self.record(&agent.id, p);
-                self.keys.record(p, &choice.category);
+                self.record(&agent.id, p, &choice.category);
             }
         }
         Ok(choice)
+    }
+
+    /// Wait only for a possible combination that can distinguish models
+    /// within this quota tier. Ranking still uses resolved assignments only.
+    fn waits_for_inputs(
+        &self,
+        agent: &PlannedAgent,
+        peers: &[usize],
+        agents: &[PlannedAgent],
+        catalog: &[CatalogProfile],
+    ) -> bool {
+        if agent.profile_id != AUTO
+            || agent
+                .depends_on
+                .iter()
+                .all(|id| self.assigned.contains_key(id))
+        {
+            return false;
+        }
+        let pool = |a: &PlannedAgent| {
+            let kind = category(&a.role, &a.prompt);
+            let mut pool = contenders(catalog, kind, a.requires_vision, self.budget)
+                .map(|(pool, _)| pool)
+                .unwrap_or_default();
+            self.keys.prefer_fit(&mut pool, catalog, kind);
+            pool
+        };
+        let mut options = Vec::new();
+        for id in &agent.depends_on {
+            if let Some(known) = self.assigned.get(id) {
+                options.push(vec![known.clone()]);
+                continue;
+            }
+            let Some(upstream) = peers
+                .iter()
+                .map(|&i| &agents[i])
+                .find(|a| a.id == *id && a.profile_id == AUTO)
+            else {
+                return false;
+            };
+            let kind = category(&upstream.role, &upstream.prompt);
+            options.push(
+                pool(upstream)
+                    .into_iter()
+                    .map(|i| Partner {
+                        model: catalog[i].model.clone(),
+                        category: kind.into(),
+                    })
+                    .collect(),
+            );
+        }
+        options.sort_by_key(Vec::len);
+        let kind = category(&agent.role, &agent.prompt);
+        // Aliases share a model's votes. Compare rates only for the same
+        // complete set of inputs and count each downstream model once.
+        let mut seen = HashSet::new();
+        let mut ranges = HashMap::<&[Partner], (f64, f64)>::new();
+        for i in pool(agent) {
+            let profile = &catalog[i];
+            for row in &profile.signals.collaborations {
+                let inputs = row.inputs.as_slice();
+                if row.category != kind
+                    || inputs.len() != options.len()
+                    || !seen.insert((profile.model.as_str(), inputs))
+                {
+                    continue;
+                }
+                let Some(rate) = adoption(Quality {
+                    adopted: row.adopted,
+                    revise: row.revise,
+                }) else {
+                    continue;
+                };
+                let (low, high) = ranges.entry(inputs).or_insert((rate, rate));
+                *low = low.min(rate);
+                *high = high.max(rate);
+            }
+        }
+        ranges
+            .into_iter()
+            .any(|(inputs, (low, high))| !tied(low, high) && possible(&options, inputs, 0))
     }
 
     /// Protect scarce choices (e.g. the only vision-capable Key) before
@@ -198,32 +305,49 @@ impl Batch {
         fixed: Option<&str>,
     ) -> Result<Vec<ModelChoice>> {
         let mut order: Vec<_> = (0..agents.len()).collect();
+        let mut scarcity = vec![0; agents.len()];
         if catalog.iter().any(|p| {
             p.signals
                 .allowance
                 .is_some_and(|a| a.remaining_usd.is_some())
         }) {
-            order.sort_by_cached_key(|&i| {
-                let agent = &agents[i];
+            for (i, agent) in agents.iter().enumerate() {
                 if agent.profile_id != AUTO {
-                    return 0;
+                    continue;
                 }
                 let kind = category(&agent.role, &agent.prompt);
                 let Some((pool, _)) = contenders(catalog, kind, agent.requires_vision, self.budget)
                 else {
-                    return 0;
+                    continue;
                 };
-                pool.into_iter()
+                scarcity[i] = pool
+                    .into_iter()
                     .map(|idx| match catalog[idx].signals.allowance {
                         Some(a) => (true, a.bucket),
                         None => (false, idx),
                     })
                     .collect::<HashSet<_>>()
-                    .len()
-            });
+                    .len();
+            }
+            order.sort_by_key(|&i| scarcity[i]);
         }
+        let has_history =
+            fixed.is_none() && catalog.iter().any(|p| !p.signals.collaborations.is_empty());
         let mut choices = Vec::with_capacity(agents.len());
-        for index in order {
+        while let Some(&first) = order.first() {
+            let next = if has_history {
+                let end = order.partition_point(|&i| scarcity[i] == scarcity[first]);
+                let peers = &order[..end];
+                // Preserve controller order among ready roles. Invalid cycles
+                // are rejected by graph validation; never stall here.
+                peers
+                    .iter()
+                    .position(|&i| !self.waits_for_inputs(&agents[i], peers, agents, catalog))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let index = order.remove(next);
             choices.push((index, self.choose(&agents[index], catalog, fixed)?));
         }
         choices.sort_unstable_by_key(|(idx, _)| *idx);
@@ -241,6 +365,18 @@ impl Batch {
             })
             .collect())
     }
+}
+
+/// At most eight roles. Consume each occurrence once, even when a vision
+/// requirement gives two roles of the same category different model pools.
+fn possible(options: &[Vec<Partner>], inputs: &[Partner], used: usize) -> bool {
+    let Some((choices, rest)) = options.split_first() else {
+        return true;
+    };
+    inputs.iter().enumerate().any(|(i, input)| {
+        let bit = 1 << i;
+        used & bit == 0 && choices.contains(input) && possible(rest, inputs, used | bit)
+    })
 }
 
 /// Only a limit that's tight enough to distinguish candidates can change the

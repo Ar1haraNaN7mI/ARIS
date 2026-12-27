@@ -18,7 +18,8 @@ use std::{
 pub mod impact;
 mod reuse;
 pub(crate) use reuse::{
-    historical_result, reusable_peer_result, reusable_result, reusable_url, reusable_with_memory,
+    historical_result, rating_result, reusable_peer_result, reusable_result, reusable_url,
+    reusable_with_memory,
 };
 
 // Transport granularity for offset-based reads. There is no maximum page count.

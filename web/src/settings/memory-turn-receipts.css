@@ -2,8 +2,8 @@
 .mi-turn .mi-toggle { padding-left: 0; }
 .mi-dispatch { min-width: 0; color: var(--muted); margin-block: 3px; }
 .mi-dispatch > div:not(.mc-choice) { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; color: var(--ink); }
-.mi-dispatch > .mc-choice { padding-inline: 0; margin-bottom: 4px; border-bottom: 0; }
-.mi-dispatch .mc-body { max-height: none; overflow: visible; }
+.mi-turn .mc-choice { padding-inline: 0; margin-bottom: 4px; border-bottom: 0; color: var(--sc-text); }
+.mi-turn .mc-body { max-height: none; overflow: visible; }
 .mi-dispatch .sc-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .mi-turn .rc-receipts {
   --ink: var(--sc-text);

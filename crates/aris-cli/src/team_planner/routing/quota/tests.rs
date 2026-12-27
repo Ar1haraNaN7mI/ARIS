@@ -58,6 +58,31 @@ fn a_high_adoption_rate_cannot_overrule_a_known_key_shortfall() {
 }
 
 #[test]
+fn partner_ratings_only_rank_routes_that_survive_key_checks() {
+    use aris_core::model_evidence::{Collaboration, Partner};
+    let mut ps = priced();
+    let inputs = vec![Partner {
+        model: ps[0].model.clone(),
+        category: "writing".into(),
+    }];
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.collaborations.push(Collaboration {
+            category: "writing".into(),
+            inputs: inputs.clone(),
+            adopted: [0, 3][i],
+            revise: [3, 0][i],
+        });
+    }
+    let mut roles = [role("source", "a"), role("editor", AUTO)];
+    roles[1].depends_on = vec!["source".into()];
+    assert_eq!(allocate(&ps, &roles)[1].reason, Some(Reason::Collaboration));
+    ps[1].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.05);
+    let choices = allocate(&ps, &roles);
+    assert_eq!(choices[1].reason, Some(Reason::KeyQuota));
+    assert_eq!(choices[1].profile_id, "a");
+}
+
+#[test]
 fn same_model_different_keys_share_neither_quota_nor_estimates() {
     let mut ps = priced();
     ps[0].signals.allowance.as_mut().unwrap().remaining_usd = Some(0.11234567);
@@ -224,6 +249,7 @@ fn estimates_never_escape_health_reliability_and_the_configured_budget() {
         Some(budget),
         &Default::default(),
         &Default::default(),
+        &[],
     )
     .unwrap();
     assert_eq!(p.reason, Some(Reason::Budget));
