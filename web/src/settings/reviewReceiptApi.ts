@@ -75,7 +75,13 @@ function snapshot(value: DeliverySnapshot | null, available: boolean) {
     typeof f.sha256 === "string" && /^[a-f0-9]{64}$/.test(f.sha256));
 }
 
-export async function readReviewDelivery(token: string, workspace: string, log: DecisionLog, batch: ReviewBatch, signal: AbortSignal) {
+// A revision-level disclosure identifies an exact team dispatch. The role and
+// its acceptance event still have to match the original history entry. The
+// per-role view can additionally pin the exact sequence and planned count.
+export type Dispatch = Pick<ReviewBatch, "id" | "team_id" | "team_name" | "created_at" | "updated_at" |
+  "resumed_from" | "status" | "team_status"> & { published: true };
+export async function readReviewDelivery(token: string, workspace: string, log: DecisionLog,
+  batch: ReviewBatch | Dispatch, signal: AbortSignal) {
   const pointer = pointerFor(log);
   signal.throwIfAborted();
   const value = await rpc<Delivery>(token, "projectMemory/reviewDelivery", { pointer, batch_id: batch.id }, signal);
@@ -83,9 +89,9 @@ export async function readReviewDelivery(token: string, workspace: string, log: 
   const row = value?.batch;
   if (!related(value, workspace, pointer) || !matches(row, log) || row.id !== batch.id || row.team_id !== batch.team_id ||
       row.team_name !== batch.team_name || row.created_at !== batch.created_at || row.updated_at !== batch.updated_at ||
-      row.sequence !== batch.sequence || row.resumed_from !== batch.resumed_from || row.roles !== batch.roles ||
-      row.status !== batch.status || row.team_status !== batch.team_status ||
-      (!batch.before_available && row.before_available) || (!batch.after_available && row.after_available) ||
+      row.resumed_from !== batch.resumed_from || row.status !== batch.status || row.team_status !== batch.team_status ||
+      (!("published" in batch) && (row.sequence !== batch.sequence || row.roles !== batch.roles ||
+        (!batch.before_available && row.before_available) || (!batch.after_available && row.after_available))) ||
       !snapshot(value.before, row.before_available) || !snapshot(value.after, row.after_available)) throw new Error(stale);
   return value;
 }

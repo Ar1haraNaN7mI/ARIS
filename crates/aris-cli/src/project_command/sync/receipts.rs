@@ -129,6 +129,11 @@ fn batch(out: &mut impl Write, row: &ReviewBatch) -> Result<()> {
 fn list(out: &mut impl Write, history: &ReviewBatches) -> Result<()> {
     let p = &history.pointer;
     heading(out, p, &history.workspace)?;
+    writeln!(
+        out,
+        "查看本版本跨批次统计  aris team review-usage {} {}",
+        p.id, p.version
+    )?;
     if history.incomplete {
         writeln!(out, "有批次回执无法核对，以下仅列出已确认的记录。")?;
     } else if history.batches.is_empty() {
@@ -301,6 +306,7 @@ mod tests {
             "采纳序号 3",
             "财务 (team) · 已完成",
             "编辑 (copy editor)",
+            "aris team review-usage note 2",
             "查看整批用量  aris team queue-usage --id second",
             "aris team queue-usage --id second --with-billing",
             "aris memory sync --batches note 2 D1 --batch second",

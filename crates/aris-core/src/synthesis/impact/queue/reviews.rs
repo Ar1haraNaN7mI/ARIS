@@ -1,6 +1,9 @@
 //! Exact, local attribution of approved reviews to queue receipts. Neither
 //! source prose nor private decision notes are copied to the queue. The two
 //! proofs point at immutable publications, never the latest workspace files.
+mod usage;
+pub use usage::{review_usage, ReviewUsage, ReviewUsageBatch, ReviewUsageRequest, ReviewUsageTeam};
+
 use super::{estimate, Ledger, Queue, Runtime};
 use crate::{
     memory_sync::{decision_history, CheckRequest, DecisionLog, DecisionStatus, ReviewPlan},
@@ -228,10 +231,16 @@ fn validate(rt: &Runtime, pointer: &CheckRequest) -> Result<DecisionLog> {
     Ok(log)
 }
 
+enum Attribution {
+    Role,
+    Team,
+}
+
 fn batch(
     queue: &Queue,
     pointer: &CheckRequest,
     log: &DecisionLog,
+    attribution: Attribution,
 ) -> Result<Option<(ReviewBatch, Binding)>> {
     let mut found = None;
     for b in &queue.reviews {
@@ -270,10 +279,13 @@ fn batch(
             INVALID
         );
         let scope = queue.accounting.get(&b.team).context(INVALID)?;
-        // A continuation may only rerun the downstream roles. It has no
-        // second result or cost to attribute to an already completed author.
+        // A downstream-only continuation counts toward the team's workload.
+        // It never creates a second publication for a retained author.
         if !scope.includes(&b.agent, &b.session) {
-            continue;
+            if matches!(attribution, Attribution::Role) {
+                continue;
+            }
+            ensure!(queue.resumed_from.is_some() && b.after.is_none(), INVALID);
         }
         if let Some(proof) = &b.after {
             ensure!(
@@ -319,7 +331,7 @@ pub fn review_batches(rt: &Runtime, pointer: &CheckRequest) -> Result<ReviewBatc
     let log = validate(rt, pointer)?;
     let mut batches = vec![];
     let incomplete = Ledger::new(rt).inspect(None, |queue| {
-        if let Some((batch, _)) = batch(&queue, pointer, &log)? {
+        if let Some((batch, _)) = batch(&queue, pointer, &log, Attribution::Role)? {
             batches.push(batch);
         }
         Ok(())
@@ -427,7 +439,7 @@ pub fn review_delivery(
     let log = validate(rt, pointer)?;
     let mut found = None;
     Ledger::new(rt).inspect(Some(batch_id), |queue| {
-        found = batch(&queue, pointer, &log)?;
+        found = batch(&queue, pointer, &log, Attribution::Role)?;
         Ok(())
     })?;
     let (mut batch, binding) = found.context(INVALID)?;

@@ -3631,6 +3631,109 @@ mod memory_delivery_refresh {
             server.abort();
         }
 
+        fn usage_query(
+            rt: &Runtime,
+            pointer: &crate::memory_sync::CheckRequest,
+        ) -> queue::ReviewUsageRequest {
+            queue::ReviewUsageRequest {
+                workspace: Some(rt.workspace_root.to_string_lossy().into_owned()),
+                id: pointer.id.clone(),
+                version: pointer.version,
+                updated_at: Some(pointer.updated_at),
+                with_billing: false,
+                snapshot: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn review_usage_includes_downstream_retry_when_only_author_was_selected() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let chain = published(rt, &mut rx).await;
+            let (_, plan) = accept_deliveries(rt, &freight, &["D1", "D2"]);
+            let pin = plan
+                .items
+                .iter()
+                .find(|i| i.check.agent_id.as_deref() == Some("a"))
+                .unwrap()
+                .request
+                .clone();
+            let query = usage_query(rt, &pin.pointer);
+            let empty = queue::review_usage(rt.clone(), query.clone())
+                .await
+                .unwrap();
+            assert!(empty.batches.is_empty() && empty.totals.is_none());
+            assert_eq!(empty.accepted, ["D1", "D2"]);
+            let initial = queue::start_accepted(
+                rt.clone(),
+                batch(selection(rt, &[&chain]), 1),
+                vec![pin.clone()],
+            )
+            .await
+            .unwrap();
+            queue_chain(&mut rx, "LOCAL_TOOL_FIXTURE:{invalid").await;
+            let failed = queue_done(rt, &initial.id).await;
+            let before = queue::review_usage(rt.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!((before.completed_teams, before.total_teams), (0, 1));
+            let first = &before.batches[0].teams[0];
+            assert_eq!(first.checks, [pin.pointer.check_id.clone()]);
+            assert_eq!(first.published, first.checks);
+            let preview = queue::preview_resume(rt.clone(), failed.id.clone())
+                .await
+                .unwrap();
+            let retry = queue::resume(rt.clone(), resume_request(&preview, &chain))
+                .await
+                .unwrap();
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send("续办完成。".into())
+                .unwrap();
+            assert_eq!(queue_done(rt, &retry.id).await.status, "completed");
+            assert_eq!(
+                queue::review_batches(rt, &pin.pointer)
+                    .unwrap()
+                    .batches
+                    .len(),
+                1
+            );
+            let report = queue::review_usage(rt.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!(report.batches.len(), 2);
+            assert_eq!(report.timed_batches, 2);
+            assert_eq!(report.batches[0].id, retry.id);
+            assert_eq!(report.batches[0].teams[0].checks, first.checks);
+            assert!(report.batches[0].teams[0].published.is_empty());
+            assert_eq!((report.completed_teams, report.total_teams), (1, 1));
+            let totals = report.totals.as_ref().unwrap();
+            assert_eq!(totals.roles, 3);
+            assert_eq!(totals.actual.calls, before.totals.unwrap().actual.calls + 1);
+            let mut bill = query.clone();
+            bill.with_billing = true;
+            assert!(queue::review_usage(rt.clone(), bill.clone()).await.is_err());
+            bill.snapshot = Some(before.snapshot);
+            assert!(queue::review_usage(rt.clone(), bill.clone()).await.is_err());
+            bill.snapshot = Some(report.snapshot.clone());
+            // The fixture uses a loopback worker, so there is no KEI route.
+            assert_eq!(totals.billing_attempts, 0);
+            let billed = queue::review_usage(rt.clone(), bill).await.unwrap();
+            assert_eq!(billed.snapshot, report.snapshot);
+            assert!(billed.with_billing && billed.totals.unwrap().billed_usd.is_none());
+            let path = rt
+                .workspace_outer
+                .join("refresh-queue")
+                .join(format!("receipt-{}.json", initial.id));
+            std::fs::write(path, b"{}").unwrap();
+            let partial = queue::review_usage(rt.clone(), query).await.unwrap();
+            assert!(partial.incomplete && partial.batches.is_empty() && partial.totals.is_none());
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
         #[tokio::test]
         async fn accepted_review_retry_attributes_only_new_work_to_the_resumed_batch() {
             let (fixture, mut rx, server) = fixture_with_learning(true).await;
@@ -3688,6 +3791,32 @@ mod memory_delivery_refresh {
             let usage = batch_usage(rt, &done).await;
             assert_eq!(usage.totals.actual.calls, 1);
             assert_eq!(usage.teams[0].lanes[0].agent_id, "b");
+            let report = queue::review_usage(rt.clone(), usage_query(rt, pointer("a")))
+                .await
+                .unwrap();
+            assert_eq!(report.batches.len(), 2);
+            for row in &report.batches {
+                assert_eq!(row.teams.len(), 1);
+                assert_eq!(row.teams[0].checks, ["D1", "D2"]);
+            }
+            assert_eq!(
+                report.batches[0].teams[0].published,
+                [pointer("b").check_id.clone()]
+            );
+            assert_eq!(
+                report.batches[1].teams[0].published,
+                [pointer("a").check_id.clone()]
+            );
+            let combined = report.totals.unwrap();
+            let original = queue::usage(rt.clone(), Some(initial.id.clone()), false)
+                .await
+                .unwrap();
+            assert_eq!(combined.roles, 3);
+            assert_eq!(
+                combined.actual.attempts,
+                original.totals.actual.attempts + usage.totals.actual.attempts
+            );
+            assert_eq!((report.completed_teams, report.total_teams), (1, 1));
             assert!(rx.try_recv().is_err());
             server.abort();
         }
@@ -3738,6 +3867,14 @@ mod memory_delivery_refresh {
             assert_eq!(active.batches.len(), 1);
             assert_eq!(active.batches[0].status, "running");
             assert!(!active.batches[0].after_available);
+            let query = usage_query(rt, pointer);
+            let live = queue::review_usage(rt.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!(live.batches.len(), 1);
+            assert_eq!(live.batches[0].status, "running");
+            assert!(live.duration_ms.is_none() && live.totals.is_none());
+            assert!(live.batches[0].teams[0].totals.is_none());
             assert!(queue::review_batches(rt, other).unwrap().batches.is_empty());
             assert!(queue::review_delivery(rt, other, &q.id).is_err());
             let updated = "已经按出库日核算本月运费。【记忆：计费口径】";
@@ -3797,6 +3934,42 @@ mod memory_delivery_refresh {
             assert_eq!(history.batches.len(), 1);
             assert!(!history.incomplete);
             assert_eq!(history.batches[0].id, q.id);
+            let report = queue::review_usage(rt.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!(report.batches.len(), 1);
+            assert_eq!(report.batches[0].id, q.id);
+            assert_eq!(report.accepted.len(), 2);
+            assert_eq!(
+                report.batches[0].teams[0].checks,
+                [pointer.check_id.clone()]
+            );
+            assert_eq!(report.totals.as_ref().unwrap().actual.calls, 1);
+            for text in [
+                "项目私密跟进备注",
+                "核对文中统计依据。",
+                updated,
+                FREIGHT_REPLY,
+                &second.id,
+            ] {
+                assert!(!json!(report).to_string().contains(text));
+            }
+            for bad in [
+                queue::ReviewUsageRequest {
+                    workspace: Some("another".into()),
+                    ..query.clone()
+                },
+                queue::ReviewUsageRequest {
+                    version: pointer.version + 1,
+                    ..query.clone()
+                },
+                queue::ReviewUsageRequest {
+                    updated_at: Some(pointer.updated_at + chrono::Duration::nanoseconds(1)),
+                    ..query.clone()
+                },
+            ] {
+                assert!(queue::review_usage(rt.clone(), bad).await.is_err());
+            }
             assert!(queue::review_delivery(rt, pointer, &rerun.id).is_err());
             let later = queue::review_delivery(rt, pointer, &q.id).unwrap();
             assert_eq!(json!(pinned), json!(later));
@@ -3843,6 +4016,7 @@ mod memory_delivery_refresh {
             )
             .unwrap();
             assert!(queue::review_delivery(rt, pointer, &q.id).is_err());
+            assert!(queue::review_usage(rt.clone(), query).await.is_err());
             server.abort();
         }
 

@@ -919,6 +919,30 @@ mod tests {
         assert_eq!(listing["workspace"], json!(f.runtime().workspace_root));
         assert_eq!(listing["batches"], json!([]));
         assert!(!listing.to_string().contains("内部备注"));
+        let rt = f.runtime().clone();
+        let usage = "teams/reviewUsage";
+        let query = json!({"workspace":rt.workspace_root, "id":a.id,
+            "version":2, "updated_at":b.updated_at, "with_billing":false});
+        let result = crate::app_server::dispatch_http(rt.clone(), usage, query.clone()).await;
+        let summary = &result["result"];
+        assert_eq!(summary["accepted"], json!(["D1"]), "{result}");
+        assert_eq!(summary["batches"], json!([]));
+        assert!(summary["totals"].is_null());
+        assert_eq!(summary["with_billing"], false);
+        assert!(!summary.to_string().contains("内部备注"));
+        let mut stale = query.clone();
+        stale["updated_at"] = json!(b.updated_at - chrono::Duration::seconds(1));
+        let mut changed = query;
+        changed["with_billing"] = json!(true);
+        changed["snapshot"] = summary["snapshot"].clone();
+        let billed = crate::app_server::dispatch_http(rt.clone(), usage, changed.clone()).await;
+        assert_eq!(billed["result"]["with_billing"], true, "{billed}");
+        assert_eq!(billed["result"]["snapshot"], summary["snapshot"]);
+        changed["snapshot"] = json!("0".repeat(64));
+        for invalid in [stale, changed] {
+            let response = crate::app_server::dispatch_http(rt.clone(), usage, invalid).await;
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+        }
         let mut forged = pointer.clone();
         forged["agent_id"] = json!("editor");
         let request = json!({"pointer":pointer, "batch_id":batch});

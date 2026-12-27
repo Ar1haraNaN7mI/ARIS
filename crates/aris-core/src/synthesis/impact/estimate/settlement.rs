@@ -204,6 +204,111 @@ impl UsageSummary {
     }
 }
 
+fn settled(queue: &queue::Queue) -> Result<()> {
+    ensure!(
+        matches!(
+            queue.status.as_str(),
+            "completed" | "partial" | "stopped" | "interrupted"
+        ),
+        "本批仍在处理，结束后可查看用量"
+    );
+    Ok(())
+}
+
+/// The caller selects the linked teams in stable batch order and computes
+/// each subset's quote. A batch budget does not belong to a subset.
+pub(in crate::synthesis::impact) struct Group {
+    batches: Vec<collect::Prepared>,
+    lookup: gateway::Lookup,
+    with_billing: bool,
+}
+
+impl Group {
+    pub(in crate::synthesis::impact) fn prepare(
+        rt: &Runtime,
+        queues: Vec<queue::Queue>,
+        with_billing: bool,
+    ) -> Result<Self> {
+        let mut seen = std::collections::HashSet::new();
+        let workspace = rt.workspace_root.to_string_lossy();
+        for q in &queues {
+            settled(q)?;
+            ensure!(
+                q.workspace.as_str() == workspace.as_ref()
+                    && seen.insert(&q.id)
+                    && q.budget_usd.is_none()
+                    && q.items
+                        .iter()
+                        .all(|i| i.selected && !matches!(i.status.as_str(), "running" | "pending")),
+                "请重新核对本项目的派工范围"
+            );
+        }
+        collect::prepare_many(rt, queues, with_billing)
+    }
+
+    pub(in crate::synthesis::impact) fn signature(&self) -> Result<String> {
+        let signatures = self
+            .batches
+            .iter()
+            .map(collect::Prepared::signature)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(crate::synthesis::hash(&serde_json::to_vec(&(
+            "group-usage-v1",
+            signatures,
+        ))?))
+    }
+
+    // All teams, including retries sharing a key, must register their claims
+    // before any owner can be credited with a KEI request.
+    fn ready(mut self) -> (Vec<collect::Prepared>, gateway::Lookup) {
+        for batch in &mut self.batches {
+            batch.deduplicate(&self.lookup);
+        }
+        (self.batches, self.lookup)
+    }
+
+    pub(in crate::synthesis::impact) async fn finish(
+        self,
+    ) -> Result<(Vec<UsageReport>, Option<UsageSummary>)> {
+        let billing = self.with_billing;
+        let (batches, lookup) = self.ready();
+        let rates = if billing && lookup.needed() {
+            lookup.fetch().await
+        } else {
+            gateway::Rates::default()
+        };
+        Self::combine(batches, &rates)
+    }
+
+    fn combine(
+        batches: Vec<collect::Prepared>,
+        rates: &gateway::Rates,
+    ) -> Result<(Vec<UsageReport>, Option<UsageSummary>)> {
+        if batches.is_empty() {
+            return Ok((vec![], None));
+        }
+        let reports = batches
+            .into_iter()
+            .map(|b| b.finish(rates))
+            .collect::<Result<Vec<_>>>()?;
+        let high_usd = reports.iter().try_fold(0.0_f64, |total, report| {
+            let next = report.totals.high_usd?;
+            let sum = total + next;
+            (next >= 0. && sum.is_finite()).then_some(sum)
+        });
+        let teams = reports.iter().flat_map(|report| &report.teams);
+        let untracked = teams
+            .clone()
+            .try_fold(0usize, |sum, team| {
+                sum.checked_add(team.totals.roles.checked_sub(team.lanes.len())?)
+            })
+            .context("队列角色数量无效")?;
+        let summary =
+            UsageSummary::rollup(teams.flat_map(|team| &team.lanes), untracked, high_usd)?;
+        Ok((reports, Some(summary)))
+    }
+}
+
 fn read(rt: &Runtime, id: Option<&str>) -> Result<queue::Queue> {
     let queue = match id {
         Some(id) => {
@@ -213,13 +318,7 @@ fn read(rt: &Runtime, id: Option<&str>) -> Result<queue::Queue> {
         None => queue::status(rt)?,
     }
     .context("本项目未找到这次更新的回执")?;
-    ensure!(
-        matches!(
-            queue.status.as_str(),
-            "completed" | "partial" | "stopped" | "interrupted"
-        ),
-        "本批仍在处理，结束后可查看用量"
-    );
+    settled(&queue)?;
     Ok(queue)
 }
 

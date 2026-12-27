@@ -1,5 +1,6 @@
 import { Timestamp } from "./MergedProposalSources";
 import { ReviewReceipts } from "./ReviewReceipts";
+import { ReviewUsage } from "./ReviewUsage";
 import type { Revision } from "./memoryOrigins";
 import { decisionLabels, isDecisionLog, type DecisionEvent, type DecisionLog } from "./reviewDecision";
 
@@ -50,6 +51,7 @@ export function TimelineDecisions({ logs, onOpen, token, workspace, disabled }: 
   logs: DecisionLog[]; onOpen?: (log: DecisionLog) => void; token: string; workspace: string; disabled: boolean;
 }) {
   return <section className="mt-decisions" aria-label="KEI 复核记录">
+    <ReviewUsage token={token} workspace={workspace} logs={logs} disabled={disabled} />
     {logs.map(({ check, reviewed_at, version, model, returned_model, events }, index) =>
       <details key={JSON.stringify([reviewed_at, check.id])}>
         <summary>

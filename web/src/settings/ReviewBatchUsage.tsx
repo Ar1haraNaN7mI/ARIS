@@ -5,7 +5,8 @@ import { format } from "../publicPrice";
 import { states } from "./queuePlan";
 import { QueueUsageDetails } from "./QueueUsageDetails";
 import { duplicateTags, labelRoles, labelTeams } from "./teamLabels";
-import { matchesUsage, type Counts, type LaneUsage, type UsageReport, type UsageSummary } from "./usageReport";
+import { count, validSummary, validUsage } from "./reviewUsageValidation";
+import { matchesUsage, type LaneUsage, type UsageReport, type UsageSummary } from "./usageReport";
 import "./refresh-queue.css";
 import "./queue-usage.css";
 
@@ -15,22 +16,6 @@ type Props = {
 };
 type Team = UsageReport["teams"][number];
 const terminal = (status: string) => Object.hasOwn(states, status) && status !== "running" && status !== "pending";
-const count = (value: number) => Number.isSafeInteger(value) && value >= 0;
-const counts = (c: Counts) => c && count(c.calls) && count(c.attempts) && c.attempts >= c.calls &&
-  [c.input_tokens, c.output_tokens, c.cache_read_tokens].every(n => n === null || count(n));
-const validCharge = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0);
-function validUsage(row: UsageSummary | LaneUsage, billing: boolean) {
-  return row && counts(row.actual) && counts(row.planned) && validCharge(row.high_usd) && validCharge(row.billed_usd) &&
-    count(row.billing_attempts) && count(row.matched_attempts) && row.matched_attempts <= row.billing_attempts &&
-    row.billing_attempts <= row.actual.attempts && (billing || (!row.matched_attempts && row.billed_usd === null));
-}
-function validSummary(row: UsageSummary, billing: boolean) {
-  return validUsage(row, billing) && count(row.roles) && row.roles > 0 &&
-    [row.started_roles, row.verified_roles, row.billed_roles].every(n => count(n) && n <= row.roles) &&
-    row.billed_roles <= Math.min(row.started_roles, row.verified_roles) &&
-    (row.billed_roles > 0) === (row.billed_usd !== null) &&
-    (row.delta_usd === null || (Number.isFinite(row.delta_usd) && row.billed_roles === row.roles));
-}
 
 // Team and batch costs are subtotals of fully reconciled lanes, in the
 // order in which the host emitted them. A missing price is not a free turn.

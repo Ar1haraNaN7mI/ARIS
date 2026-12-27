@@ -1,4 +1,5 @@
 use super::super::accounts::{append_models, Accounts};
+use super::super::usage::Usage;
 use super::*;
 use crate::harness::foreign_team_session;
 use std::collections::{HashMap, HashSet};
@@ -17,11 +18,13 @@ struct Row {
     ids: Vec<String>,
 }
 
-fn targets(rt: &Runtime, queue: &queue::Queue) -> Result<Vec<(String, String)>> {
+fn add_targets(
+    rt: &Runtime,
+    queue: &queue::Queue,
+    targets: &mut HashSet<(String, String)>,
+) -> Result<()> {
     let mut teams = HashSet::new();
-    let mut unique = HashSet::new();
     let mut sessions = HashSet::new();
-    let mut targets = vec![];
     for item in queue.items.iter().filter(|item| item.selected) {
         ensure!(teams.insert(&item.team_id), INVALID);
         let Some(scope) = queue.accounting.get(&item.team_id) else {
@@ -47,18 +50,17 @@ fn targets(rt: &Runtime, queue: &queue::Queue) -> Result<Vec<(String, String)>> 
                 INVALID
             );
             ensure!(*roles.entry(&turn.agent_id).or_insert(sid) == sid, INVALID);
-            ensure!(unique.insert((sid, &turn.turn_id)), INVALID);
+            ensure!(targets.insert((sid.clone(), turn.turn_id.clone())), INVALID);
             if sessions.insert(sid) {
                 ensure!(
                     !foreign_team_session(&rt.sessions, &rt.workspace_root, sid),
                     "该轮次属于其他项目"
                 );
             }
-            targets.push((sid.clone(), turn.turn_id.clone()));
         }
     }
     ensure!(!teams.is_empty(), INVALID);
-    Ok(targets)
+    Ok(())
 }
 
 pub(super) fn prepare(
@@ -66,13 +68,54 @@ pub(super) fn prepare(
     queue: queue::Queue,
     with_billing: bool,
 ) -> Result<(Prepared, gateway::Lookup)> {
-    let targets = targets(rt, &queue)?;
-    let (mut history, incomplete) = super::super::usage::collect(rt, &targets);
+    let (mut batches, lookup) = prepare_many(rt, vec![queue], with_billing)?.ready();
+    Ok((batches.pop().context(INVALID)?, lookup))
+}
+
+pub(super) fn prepare_many(
+    rt: &Runtime,
+    queues: Vec<queue::Queue>,
+    with_billing: bool,
+) -> Result<Group> {
+    // Validate all turns before charging any one batch with a receipt.
+    let mut targets = HashSet::new();
+    for queue in &queues {
+        add_targets(rt, queue, &mut targets)?;
+    }
+    let targets: Vec<_> = targets.into_iter().collect();
+    let (mut history, scan_failed) = super::super::usage::collect(rt, &targets);
     let mut lookup = gateway::Lookup::default();
     let mut accounts = Accounts::new(
         rt,
         with_billing && history.values().any(|v| !v.request_ids.is_empty()),
     );
+    let mut batches = Vec::with_capacity(queues.len());
+    for queue in queues {
+        batches.push(prepare_batch(
+            queue,
+            with_billing,
+            &mut history,
+            &mut accounts,
+            &mut lookup,
+            scan_failed,
+        )?);
+    }
+    Ok(Group {
+        batches,
+        lookup,
+        with_billing,
+    })
+}
+
+fn prepare_batch(
+    queue: queue::Queue,
+    with_billing: bool,
+    history: &mut HashMap<(String, String), Usage>,
+    accounts: &mut Accounts<'_>,
+    lookup: &mut gateway::Lookup,
+    scan_failed: bool,
+) -> Result<Prepared> {
+    let mut incomplete = false;
     let mut rows = vec![];
     for item in queue.items.iter().filter(|item| item.selected) {
         let Some(scope) = queue.accounting.get(&item.team_id) else {
@@ -106,6 +149,7 @@ pub(super) fn prepare(
             for turn in &observed {
                 let Some(prior) = history.remove(&(turn.session_id.clone(), turn.turn_id.clone()))
                 else {
+                    incomplete |= scan_failed;
                     actual.add(&Counts::default())?;
                     continue;
                 };
@@ -118,7 +162,7 @@ pub(super) fn prepare(
                     output_tokens: prior.output_tokens,
                     cache_read_tokens: prior.cache_read_tokens,
                 })?;
-                accounts.register(&mut lookup, Some(&turn.profile_id), &prior);
+                accounts.register(lookup, Some(&turn.profile_id), &prior);
                 append_models(&mut models, prior.models);
                 ids.extend(prior.request_ids);
             }
@@ -161,23 +205,39 @@ pub(super) fn prepare(
         }
         rows.push(lanes);
     }
-    // Deduplicate *after* visiting all teams, never credit just the first owner.
-    for row in rows.iter_mut().flatten() {
-        row.ids.retain(|id| lookup.unique(id));
-        row.lane.billing_attempts = row.ids.len();
-    }
-    Ok((
-        Prepared {
-            queue,
-            with_billing,
-            incomplete,
-            rows,
-        },
-        lookup,
-    ))
+    Ok(Prepared {
+        queue,
+        with_billing,
+        incomplete,
+        rows,
+    })
 }
 
 impl Prepared {
+    pub(super) fn signature(&self) -> Result<String> {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .flatten()
+            .map(|r| (&r.lane, &r.ids))
+            .collect();
+        // The public queue deliberately skips its worker identities. Bind the
+        // local counts and original IDs to those turns before collision removal.
+        Ok(crate::synthesis::hash(&serde_json::to_vec(&(
+            &self.queue,
+            &self.queue.accounting,
+            self.incomplete,
+            rows,
+        ))?))
+    }
+
+    pub(super) fn deduplicate(&mut self, lookup: &gateway::Lookup) {
+        for row in self.rows.iter_mut().flatten() {
+            row.ids.retain(|id| lookup.unique(id));
+            row.lane.billing_attempts = row.ids.len();
+        }
+    }
+
     pub fn finish(self, rates: &gateway::Rates) -> Result<UsageReport> {
         let mut teams = vec![];
         let mut untracked = 0usize;

@@ -616,6 +616,8 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 汇总指定记忆版本的已采纳交付建议、跨批次进度和用量，默认只查本机
+    ReviewUsage(team_queue::review_usage::Args),
     /// 停止指定队列的后续派发，已开工的团队继续收尾
     QueueStop {
         #[arg(value_name = "QUEUE_ID")]
@@ -677,6 +679,7 @@ impl TeamCmd {
             | Self::QueueStatus { .. }
             | Self::QueueHistory { .. }
             | Self::QueueUsage { .. }
+            | Self::ReviewUsage(_)
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
             _ => false,
@@ -1158,6 +1161,7 @@ async fn run(cli: Cli) -> Result<()> {
                         | TeamCmd::QueueStatus { .. }
                         | TeamCmd::QueueHistory { .. }
                         | TeamCmd::QueueUsage { .. }
+                        | TeamCmd::ReviewUsage(_)
                         | TeamCmd::QueueStop { .. }
                 ) {
                     anyhow::ensure!(
@@ -3187,6 +3191,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         } => {
             return team_queue::usage::show(runtime, id, with_billing, json).await;
         }
+        TeamCmd::ReviewUsage(args) => return args.run(runtime).await,
         TeamCmd::QueueStop { id, json } => {
             return team_queue::show(Some(&team_queue::stop(runtime, id).await?), json);
         }

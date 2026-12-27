@@ -218,6 +218,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             );
             crate::team_queue::history::list(runtime).await?
         }
+        "teams/reviewUsage" => crate::team_queue::review_usage::rpc(runtime, params).await?,
         "teams/refreshQueueUsage" => {
             // Require a named object and an explicit boolean. Serde's struct
             // deserializer can also accept positional arrays without this check.

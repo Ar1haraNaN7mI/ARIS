@@ -27,7 +27,7 @@ pub(crate) async fn show(
     Ok(())
 }
 
-fn counts(value: &Counts) -> String {
+pub(super) fn counts(value: &Counts) -> String {
     if value.calls == 0
         && value.attempts == 0
         && value.input_tokens.is_none()

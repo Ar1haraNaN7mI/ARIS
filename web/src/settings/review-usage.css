@@ -1,0 +1,27 @@
+.ru-panel {
+  min-width: 0;
+  padding: 4px 0 7px;
+  border-bottom: 1px solid var(--sc-line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ru-panel .ru-line { display: flex; align-items: center; gap: 5px 8px; flex-wrap: wrap; }
+.ru-panel .sc-button { font-size: 12px; padding: 4px 7px; }
+.ru-panel .sc-button[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
+.ru-panel .ru-hint { color: var(--sc-muted); font-size: 11px; line-height: 1.6; }
+.ru-panel .ru-warning { color: var(--pm-alert); }
+.ru-panel .ru-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+  gap: 8px 12px;
+  margin: 7px 0 4px;
+}
+.ru-panel .ru-metrics dt { color: var(--sc-muted); font-size: 11px; }
+.ru-panel .ru-metrics dd { margin: 0; font-size: 13px; font-weight: 550; color: var(--pm-accent); }
+.ru-panel .ru-usage { padding-block: 8px; border-block: 1px solid var(--sc-line); margin-block: 7px 4px; }
+.ru-panel .ru-team { border-inline-start: 2px solid var(--sc-line); margin: 6px 0 8px 4px; padding-inline-start: 9px; }
+.ru-panel .ru-team strong { color: var(--pm-accent); }
+.ru-panel strong { font-weight: 550; }
+.ru-panel code { font-size: 11px; user-select: all; }
+.ru-panel [hidden] { display: none; }

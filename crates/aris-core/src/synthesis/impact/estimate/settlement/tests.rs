@@ -264,3 +264,150 @@ fn legacy_batches_are_explicitly_untracked_and_duplicate_turns_are_rejected() {
     assert_eq!(report.totals.billed_usd, None);
     assert_eq!(report.totals.actual.input_tokens, None);
 }
+
+fn selected(rt: &Runtime, names: &[&str]) -> queue::Queue {
+    let mut q = batch(rt, names);
+    q.budget_usd = None;
+    q
+}
+
+#[tokio::test]
+async fn retries_share_one_lookup_but_keep_their_own_turns_and_quotes() {
+    let fixture = fixture(false);
+    let rt = &fixture.runtime;
+    let mut original = selected(rt, &["a"]);
+    original.status = "partial".into();
+    original.items[0].status = "failed".into();
+    let mut retry = selected(rt, &["a"]);
+    retry.resumed_from = Some(original.id.clone());
+    retry
+        .accounting
+        .get_mut("a")
+        .unwrap()
+        .turns
+        .as_mut()
+        .unwrap()[0]
+        .turn_id = "retry".into();
+    let queues = vec![original, retry];
+    record(rt, "a", &[("req-a", 1)]);
+    let initial = Group::prepare(rt, queues.clone(), false)
+        .unwrap()
+        .signature()
+        .unwrap();
+    rt.model_call("worker", Some("alpha"), Some("session-a"), Some("retry"))(attempt("req-b", 1));
+
+    let local = Group::prepare(rt, queues.clone(), false).unwrap();
+    assert!(!local.lookup.needed());
+    let signature = local.signature().unwrap();
+    assert_ne!(initial, signature);
+    let (_, local) = local.finish().await.unwrap();
+    let local = local.unwrap();
+    assert_eq!(local.billed_usd, None);
+    assert_eq!(local.actual.input_tokens, Some(160));
+    assert_eq!(local.actual.attempts, 2);
+    let group = Group::prepare(rt, queues.clone(), true).unwrap();
+    assert_eq!(signature, group.signature().unwrap());
+    let (batches, lookup) = group.ready();
+    let (rates, requests) = lookup.fetch_fixture().await;
+    assert_eq!(
+        requests,
+        vec![
+            ("/api/status".into(), None),
+            ("/api/log/token".into(), Some("Bearer fixture-key".into())),
+        ]
+    );
+    let (reports, totals) = Group::combine(batches, &rates).unwrap();
+    let totals = totals.unwrap();
+    assert_eq!(reports[0].id, queues[0].id);
+    assert_eq!(reports[1].id, queues[1].id);
+    assert_eq!(reports[0].totals.billed_usd, Some(0.125));
+    assert_eq!(reports[1].totals.billed_usd, Some(0.25));
+    assert_eq!(totals.actual, local.actual);
+    assert_eq!(totals.billed_roles, 2);
+    assert_eq!(totals.billed_usd, Some(0.375));
+    assert_eq!(totals.high_usd, Some(1.));
+    assert_eq!(totals.delta_usd, Some(-0.625));
+    let json = serde_json::to_string(&(signature, reports, totals)).unwrap();
+    for private in [
+        "req-a",
+        "req-b",
+        "fixture-key",
+        "private-profile",
+        "session-a",
+    ] {
+        assert!(!json.contains(private), "{private}");
+    }
+}
+
+#[tokio::test]
+async fn repeated_ids_across_batches_disqualify_both_claims_and_keep_partial_totals() {
+    let fixture = fixture(false);
+    let rt = &fixture.runtime;
+    record(rt, "a", &[("req-a", 1)]);
+    record(rt, "b", &[("ambiguous", 1)]);
+    record(rt, "c", &[("ambiguous", 1)]);
+    record(rt, "d", &[("req-b", 2)]);
+    let mut first = selected(rt, &["a", "b"]);
+    // An ID seen on an unavailable route must still disqualify the other owner.
+    first
+        .accounting
+        .get_mut("b")
+        .unwrap()
+        .turns
+        .as_mut()
+        .unwrap()[0]
+        .profile_id = "gone".into();
+    let second = selected(rt, &["c", "d"]);
+    let mut legacy = selected(rt, &["e"]);
+    legacy.accounting.clear();
+    legacy.high_usd = None;
+    legacy.items[0].high_usd = None;
+    let (batches, lookup) = Group::prepare(rt, vec![first, second, legacy], true)
+        .unwrap()
+        .ready();
+    let (rates, requests) = lookup.fetch_fixture().await;
+    assert_eq!(requests.len(), 2);
+    let (reports, totals) = Group::combine(batches, &rates).unwrap();
+    let totals = totals.unwrap();
+    assert_eq!(reports[0].teams[1].totals.billing_attempts, 0);
+    assert_eq!(reports[1].teams[0].totals.billing_attempts, 0);
+    assert_eq!(reports[1].teams[1].lanes[0].billing, "partial");
+    assert!(reports[1].incomplete && reports[2].incomplete);
+    assert_eq!(
+        (totals.roles, totals.started_roles, totals.verified_roles),
+        (5, 4, 3)
+    );
+    assert_eq!(totals.actual.attempts, 4);
+    assert_eq!(totals.actual.input_tokens, None);
+    assert_eq!(totals.planned.input_tokens, None);
+    assert_eq!((totals.billing_attempts, totals.matched_attempts), (2, 2));
+    assert_eq!(totals.billed_roles, 1);
+    assert_eq!(totals.billed_usd, Some(0.125));
+    assert_eq!(totals.high_usd, None);
+    assert_eq!(totals.delta_usd, None);
+}
+
+#[tokio::test]
+async fn no_settled_batches_give_no_usage_and_invalid_scopes_are_rejected() {
+    let fixture = fixture(false);
+    let rt = &fixture.runtime;
+    let empty = Group::prepare(rt, vec![], true).unwrap();
+    assert!(!empty.lookup.needed());
+    let (reports, totals) = empty.finish().await.unwrap();
+    assert!(reports.is_empty() && totals.is_none());
+    let first = selected(rt, &["a"]);
+    // Distinct batches, same physical turn.
+    assert!(Group::prepare(rt, vec![first.clone(), selected(rt, &["a"])], false).is_err());
+    let mut repeated = selected(rt, &["b"]);
+    repeated.id = first.id.clone();
+    assert!(Group::prepare(rt, vec![first.clone(), repeated], false).is_err());
+    let mut foreign = first.clone();
+    foreign.workspace.push_str("-other");
+    let mut active = first.clone();
+    active.status = "stopping".into();
+    let mut unselected = first;
+    unselected.items[0].selected = false;
+    for invalid in [foreign, active, unselected, batch(rt, &["b"])] {
+        assert!(Group::prepare(rt, vec![invalid], false).is_err());
+    }
+}

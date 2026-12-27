@@ -542,6 +542,7 @@ async fn handle_scoped_request(
                 "projectMemoryInbox": true,
                 "projectMemoryInboxQueue": true,
                 "projectMemoryQueueUsage": true,
+                "projectMemoryReviewUsage": true,
                 "projectMemoryQueueHistory": true,
                 "conversationUsage": true,
                 "sessionManagement": true

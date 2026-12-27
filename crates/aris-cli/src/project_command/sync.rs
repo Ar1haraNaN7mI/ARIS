@@ -24,6 +24,7 @@ use std::{collections::HashSet, io::Write};
 查看计划  aris memory sync --plan
 查看记录  aris memory sync --decisions <NOTE_ID>
 更新批次  aris memory sync --batches <NOTE_ID> 4 D1
+跨批用量  aris team review-usage <NOTE_ID> 4
 对比改稿  aris memory sync --batches <NOTE_ID> 4 D1 --batch <BATCH_ID>
 
 每条建议有独立的处理序号。首次处理用 0，后续请用 aris memory sync 显示的最新序号。处理只写入本地记录，记忆正文、文件和任务保持原样。
