@@ -259,3 +259,115 @@ async fn queue_intersecting_files_keep_order_without_blocking_unrelated_work() {
     assert_eq!(driver.queue.items[0].status, "waiting_input");
     assert_eq!(driver.queue.items[2].status, "cancelled");
 }
+
+#[tokio::test]
+async fn exhausted_team_is_skipped_at_dispatch_and_blocked_on_resume_without_requoting() {
+    use crate::harness::budget::Limits;
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let note = rt
+        .project_memory
+        .save("计费口径", "按月结算", None)
+        .unwrap();
+    let spec = serde_json::from_value(serde_json::json!({
+        "name":"运营", "goal":"复核计费", "agents":[{"name":"分析员","profile_id":"gpt"}]
+    }))
+    .unwrap();
+    let team = rt
+        .teams
+        .create_with_budget(
+            rt,
+            spec,
+            Some(Limits {
+                max_usd: Some(2.5),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let mut q = queue(rt);
+    q.memory_id = note.id;
+    q.latest_updated_at = memory::timestamp(note.updated_at);
+    let mut prior = row("retained", "completed");
+    prior.selected = false;
+    q.items = vec![row(&team.id, "pending"), prior];
+    let ledger = Ledger::new(rt);
+    let owner = ledger.acquire().unwrap();
+    let mut driver = Driver::new(rt.clone(), ledger, owner, q).unwrap();
+    driver
+        .ledger
+        .transaction()
+        .unwrap()
+        .begin(&mut driver.queue)
+        .unwrap();
+
+    // Another task consumed the last units while this team was queued.
+    // Recompute from counters even if a cached display reason is absent.
+    let spent = rt
+        .teams
+        .mutate(&team.id, |t| {
+            let budget = t.usage_budget.as_mut().unwrap();
+            budget.requests = 1;
+            budget.usd_high = 2.5;
+            Ok(())
+        })
+        .unwrap();
+    let lane = super::super::Lane {
+        agent_id: spent.agents[0].id.clone(),
+        session_id: spent.agents[0].session_id.clone(),
+        run_id: None,
+        published_turn: None,
+        status: "affected".into(),
+        depends_on: vec![],
+        files: vec![],
+        reasons: vec![],
+    };
+    let check = |team| super::super::blocked(rt, team, std::slice::from_ref(&lane)).unwrap();
+    let reason = check(&spent).unwrap();
+    assert!(reason.contains("任务预算"));
+    assert!(matches!(driver.step().unwrap(), Step::Skipped));
+    let item = &driver.queue.items[0];
+    assert_eq!(item.status, "skipped");
+    assert!(item.message.contains("任务预算"));
+    assert!(!item.message.contains("凭据"));
+    let error = inspect(rt, &driver.queue, item).unwrap_err();
+    assert_eq!(error.to_string(), reason);
+    assert!(matches!(driver.step().unwrap(), Step::Finished));
+    let id = driver.queue.id.clone();
+    let plan = preview_resume(rt.clone(), id.clone()).await.unwrap();
+    assert_eq!(plan.items[0].mode, "blocked");
+    assert_eq!(plan.items[0].message, reason);
+    assert!(plan.items[0].revision.is_none());
+    assert!(plan.items[0].remaining.is_empty());
+    assert_eq!(plan.items[1].mode, "completed");
+    let current = rt.teams.budget(&team.id).unwrap().unwrap();
+    assert_eq!((current.requests, current.in_flight), (1, 0));
+
+    rt.teams
+        .mutate(&team.id, |t| {
+            t.status = "waiting_input".into();
+            Ok(())
+        })
+        .unwrap();
+    let waiting = preview_resume(rt.clone(), id).await.unwrap();
+    assert_eq!(waiting.items[0].mode, "waiting_input");
+    rt.teams
+        .mutate(&team.id, |t| {
+            t.status = "idle".into();
+            Ok(())
+        })
+        .unwrap();
+
+    let raised = rt
+        .teams
+        .set_budget(
+            &team.id,
+            Some(&current.revision),
+            Some(Limits {
+                max_usd: Some(5.),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(check(&raised).is_none());
+    assert_eq!(raised.usage_budget.unwrap().usd_high, 2.5);
+}

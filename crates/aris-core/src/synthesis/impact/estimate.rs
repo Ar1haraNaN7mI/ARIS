@@ -10,6 +10,7 @@ mod usage;
 
 pub use gateway::official;
 pub use pricing::upper_usd;
+pub(crate) use pricing::BudgetRate;
 pub use reference::{reference_prices, refresh_reference_prices};
 
 use super::{admin_workers, memory, preview, queue, Impact, Team};
@@ -20,6 +21,21 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+
+/// Match all controller and worker candidates against a single local price
+/// snapshot. The transport rechecks the actual route at dispatch time.
+pub fn priced_models<'a>(
+    home: &std::path::Path,
+    models: impl Iterator<Item = &'a str>,
+) -> HashSet<String> {
+    let Some((_, catalog)) = reference::cached_catalog(home) else {
+        return HashSet::new();
+    };
+    models
+        .filter(|model| catalog.has_rate(model))
+        .map(str::to_owned)
+        .collect()
+}
 
 /// The local CLI can request the latest state. Interactive callers bind to the
 /// exact version of the preview they have already shown.
@@ -555,4 +571,14 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
         totals: Totals::from_lanes(teams.iter().flat_map(|t| &t.lanes)),
         teams,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn store_fixture_prices(
+    home: &std::path::Path,
+    at: chrono::DateTime<chrono::Utc>,
+    response: serde_json::Value,
+) {
+    let catalog = pricing::parse(&serde_json::to_vec(&response).unwrap()).unwrap();
+    reference::store(home, at, &catalog).unwrap();
 }

@@ -523,6 +523,8 @@ fn skip_reason(err: &anyhow::Error) -> &'static str {
     let error = err.to_string();
     if error.contains("Another workflow") || error.contains("already running") {
         "团队或交付文件正被其他任务使用，请稍后重新核对"
+    } else if error.contains("任务预算") {
+        "请到原团队核对任务预算，调整后重新检查更新计划"
     } else if error.contains("KEI") || error.contains("profile") {
         "模型或凭据不可用，请检查 KEI 模型配置"
     } else if error.contains("变化") || error.contains("归档") {

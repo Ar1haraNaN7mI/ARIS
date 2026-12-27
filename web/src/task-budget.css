@@ -1,0 +1,116 @@
+.aw-compose-footer:has(.tb-trigger), .composer-submit:has(.tb-trigger) { flex-wrap: wrap; }
+.aw-compose-footer .tb-trigger, .composer-submit .tb-trigger, .cu-usage .tb-trigger {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: start;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--cu-accent, #157d93);
+  font: inherit;
+  font-weight: 550;
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  text-align: left;
+}
+.aw-compose-footer .tb-trigger { font-size: 10px; padding: 2px 0; }
+.tb-trigger span { font-weight: 450; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tb-trigger svg { width: 13px; height: 13px; }
+.tb-trigger:hover { text-decoration: underline; }
+.tb-trigger:disabled, .tb-dialog button:disabled { opacity: .55; cursor: default; }
+.cu-usage .tb-trigger[data-blocked=true], .tb-notice { color: #995a18; }
+.tb-notice {
+  padding: 5px 16px;
+  flex: none;
+  background: #fff6e6;
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.tb-overlay { position: fixed; z-index: 122; inset: 0; background: #213d4b42; backdrop-filter: blur(2px); }
+.tb-dialog {
+  --tb-ink: #294351;
+  --tb-muted: #526c79;
+  --tb-accent: #127d93;
+  --tb-line: #d7e6ed;
+  --tb-surface: #fff;
+  --tb-warning: #945421;
+  box-sizing: border-box;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 123;
+  width: min(510px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow: auto;
+  scrollbar-width: thin;
+  background: var(--tb-surface);
+  color: var(--tb-ink);
+  border-radius: 12px;
+  border: 1px solid var(--tb-line);
+  box-shadow: 0 16px 60px #23435333;
+  padding: 18px;
+  font: 12px/1.6 Inter,"Segoe UI","Microsoft YaHei",sans-serif;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.tb-dialog h2 { font-size: 15px; margin: 0; }
+.tb-dialog p { margin: 6px 0; color: var(--tb-muted); }
+.tb-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; justify-content: space-between; }
+.tb-dialog button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--tb-line);
+  background: transparent;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font: inherit;
+  cursor: pointer;
+  color: var(--tb-accent);
+}
+.tb-dialog button:not(:disabled):hover { border-color: var(--tb-accent); }
+.tb-dialog :is(button,input):focus-visible, .tb-trigger:focus-visible { outline: 2px solid #169db7; outline-offset: 1px; }
+.tb-dialog header button { padding: 4px; border: none; }
+.tb-dialog .tb-primary { margin-left: auto; color: white; background: #127d93; border-color: #127d93; }
+.tb-dialog footer { border-top: 1px solid var(--tb-line); margin-top: 14px; padding-top: 12px; }
+.tb-dialog .tb-warning, .tb-dialog [role=alert], .tb-dialog .tb-danger { color: var(--tb-warning); }
+.tb-prices, .tb-progress {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--tb-accent) 6%, transparent);
+  padding: 9px 11px;
+  margin: 9px 0;
+}
+.tb-progress { display: grid; gap: 7px; }
+.tb-progress progress { width: 100%; height: 5px; display: block; margin-top: 4px; accent-color: var(--tb-accent); }
+.tb-progress strong { color: var(--tb-accent); font-weight: 550; }
+.tb-prices p:first-child { margin-top: 0; }
+.tb-fields { margin: 10px 0; display: grid; gap: 9px; grid-template-columns: repeat(auto-fit,minmax(min(125px,100%),1fr)); }
+.tb-fields label { display: grid; gap: 4px; min-width: 0; }
+.tb-fields input {
+  box-sizing: border-box;
+  border: 1px solid var(--tb-line);
+  border-radius: 6px;
+  min-width: 0;
+  width: 100%;
+  padding: 6px 8px;
+  color: inherit;
+  font: inherit;
+  background: var(--tb-surface);
+}
+:root[data-theme=dark] .tb-dialog {
+  --tb-ink: #dce9ef;
+  --tb-muted: #b3c7d0;
+  --tb-line: #415963;
+  --tb-surface: #1a2c34;
+  --tb-accent: #83d8e9;
+  --tb-warning: #efbe84;
+}
+:root[data-theme=dark] .tb-trigger, :root[data-theme=dark] .cu-usage .tb-trigger { color: #83d8e9; }
+:root[data-theme=dark] .tb-notice { color: #efbe84; background: #593f1f52; }

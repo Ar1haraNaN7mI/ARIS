@@ -10,6 +10,8 @@ import { useTeams } from "./useTeams";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
+import { BudgetNotice, TaskBudget } from "./TaskBudget";
+import type { BudgetLimits } from "./teamTypes";
 import { teamMeter } from "./liveUsage";
 import { SettingsCenter } from "./SettingsCenter";
 import { KeiSettingsPanel } from "./KeiSettingsPanel";
@@ -76,6 +78,11 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [quickGoal, setQuickGoal] = useState("");
   const [initialTemplate, setInitialTemplate] = useState<TeamTemplate>();
   const [savedDraft, setSavedDraft] = useState<TeamDraft>();
+  const [budgetDraft, setBudgetDraft] = useState<{ scope: string; limits: BudgetLimits }>();
+  const budgetScope = JSON.stringify([data?.token, project]);
+  const budget = budgetDraft?.scope === budgetScope ? budgetDraft.limits : undefined;
+  const newBudget = data && <TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
+    draft={budget} apply={limits => setBudgetDraft(limits ? { scope: budgetScope, limits } : undefined)} />;
   const [templates, setTemplates] = useState<TeamTemplate[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [newProfile, setNewProfile] = useState("");
@@ -181,7 +188,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     if (activeTeam?.id !== id) selectTeam(id);
     setChannel({ id: tunnelId, team: id, project }); setView("tunnel"); setMobileNav(false);
   }
-  function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); }
+  function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); if (mode !== "home") setBudgetDraft(undefined); }
+  function createTeam(draft: TeamDraft) {
+    return state.create(budget ? { ...draft, budget } : draft);
+  }
   function startDraft(template?: TeamTemplate) { setSavedDraft(undefined); setInitialTemplate(template); setDraftVersion((value) => value + 1); setCreateOpen(true); setMobileNav(false); }
   async function sendNewGoal(goal: string) {
     setLocalError("");
@@ -198,8 +208,11 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       setCreateOpen(true);
       return;
     }
-    const created = draft ? await state.create(draft) : await state.admin(goal, undefined, newProfile || undefined);
+    const created = draft ? await createTeam(draft) : budget
+      ? await state.admin(goal, undefined, newProfile || undefined, budget)
+      : await state.admin(goal, undefined, newProfile || undefined);
     if (!created) return;
+    setBudgetDraft(undefined);
     selectTeam(created.id, !selectedTemplate ? adminAgent(created)?.id : undefined); setQuickGoal("");
     if (selectedTemplate) await state.run(created.id);
     return created;
@@ -278,7 +291,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         </header>
         {activeTeam && data && <ConversationUsage token={data.token} workspace={data.workspace}
           target={{ team_id: activeTeam.id }} selected={conversation?.session_id ?? undefined}
+          toolbar={<TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
+            team={activeTeam} save={state.setBudget} />}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
+        {activeTeam && <BudgetNotice team={activeTeam} />}
         {view === "chat" && activeTeam && agent && <AgentModelChoice key={activeTeam.id} agent={agent} />}
         {initialTeam && restored.current !== project && !activeTeam
           ? <div role="status" className="lp-empty-chat">{state.pollError ? "暂时无法读取这段会话" : "正在读取会话…"}</div>
@@ -329,14 +345,14 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               onTargetChange={(id) => selectAgent(id || "overview")}
               onSend={sendFollowUp} />
           </div>}
-        </> : <><div className="lp-empty-chat"><Emblem size={30} /><p>开始一个新的会话</p><span>直接提问或交代任务，ARIS 会按需协作。</span>{!profiles.length && <button className="aw-button" onClick={() => setMode("models")}>连接 KEI API</button>}</div><div className="lp-composer-wrap"><MessageComposer key={newDraftKey || "new-chat"} draftKey={newDraftKey} newChat initialText={quickGoal} onDraftChange={setQuickGoal} running={false} busy={state.busy} onSend={sendNewGoal} toolbar={<><select aria-label="选择工作流模板" value={templateId} onChange={(event) => setTemplateId(event.target.value)}><option value="">自动安排</option>{templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select><button type="button" className="lp-compose-action" onClick={() => startDraft(selectedTemplate)}>自定义</button></>} />{state.busy && <div className="lp-planning">正在接收消息…</div>}</div></>}
+        </> : <><div className="lp-empty-chat"><Emblem size={30} /><p>开始一个新的会话</p><span>直接提问或交代任务，ARIS 会按需协作。</span>{!profiles.length && <button className="aw-button" onClick={() => setMode("models")}>连接 KEI API</button>}</div><div className="lp-composer-wrap"><MessageComposer key={newDraftKey || "new-chat"} draftKey={newDraftKey} newChat initialText={quickGoal} onDraftChange={setQuickGoal} running={false} busy={state.busy} onSend={sendNewGoal} toolbar={<><select aria-label="选择工作流模板" value={templateId} onChange={(event) => setTemplateId(event.target.value)}><option value="">自动安排</option>{templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select><button type="button" className="lp-compose-action" onClick={() => startDraft(selectedTemplate)}>自定义</button>{newBudget}</>} />{state.busy && <div className="lp-planning">正在接收消息…</div>}</div></>}
       </>}
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
     <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
     <Dialog.Root open={details && !moved} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && !moved && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
-      <TeamComposer key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await state.create(draft); if (created) { setCreateOpen(false); selectTeam(created.id); } }} />
+      <TeamComposer budget={newBudget} key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await createTeam(draft); if (created) { setBudgetDraft(undefined); setCreateOpen(false); selectTeam(created.id); } }} />
     </Suspense></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </div>;
 }

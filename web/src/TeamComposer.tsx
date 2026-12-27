@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRightIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import type { AgentDraft, KeiConfig, TeamDraft, TeamTemplate } from "./teamTypes";
 import { errorText, rpc } from "./api";
@@ -31,8 +31,9 @@ function draftAgents(preset: Preset, config?: KeiConfig): AgentDraft[] {
     files: [`deliverables/${definition.files[i]}`], delivery: agent.role === finalRole ? "final" : undefined,
   }));
 }
-export function TeamComposer({ token, config, busy, onCreate, onConfigure, initialGoal = "", initialTemplate, initialDraft, onDraftChange }: {
+export function TeamComposer({ token, config, busy, onCreate, onConfigure, initialGoal = "", initialTemplate, initialDraft, onDraftChange, budget }: {
   token?: string; config?: KeiConfig; busy: boolean; onCreate: (draft: TeamDraft) => Promise<unknown>; onConfigure: () => void;
+  budget?: ReactNode;
   initialGoal?: string; initialTemplate?: TeamTemplate; initialDraft?: TeamDraft; onDraftChange?: (draft: TeamDraft) => void;
 }) {
   const seed = initialDraft || initialTemplate;
@@ -125,6 +126,6 @@ export function TeamComposer({ token, config, busy, onCreate, onConfigure, initi
     </select></label>
     <label className="aris-field shared-draft">共享输入文件 <small>相对工作区路径，每行一个</small><textarea rows={2} value={shared} onChange={(e) => setShared(e.target.value)} placeholder="brief.md" /></label>
     <details className="template-save"><summary>保存为可重复使用的模板</summary><label className="aris-field">模板名称<input value={templateName} onChange={(e) => setTemplateName(e.target.value)} placeholder={name || "我的团队模板"} /></label><label className="aris-field">模板说明<input value={templateDescription} onChange={(e) => setTemplateDescription(e.target.value)} placeholder="适合完成什么工作？" /></label><div className="inline-actions"><button type="button" className="outline-button" disabled={templateBusy || !profiles.length || !goal.trim() || agents.some((a) => !a.prompt.trim())} onClick={() => void saveTemplate()}>保存为新模板</button>{templateId && templates.find((t) => t.id === templateId)?.builtin === false && <button type="button" className="outline-button" disabled={templateBusy} onClick={() => { setTemplateBusy(true); void rpc(token!, "templates/delete", { id: templateId }).then(() => { setTemplates((items) => items.filter((t) => t.id !== templateId)); setTemplateId(""); setTemplateNotice("模板已删除，当前草稿保留。"); }).catch((e) => setTemplateError(errorText(e))).finally(() => setTemplateBusy(false)); }}>删除此模板</button>}</div></details>
-    <div className="composer-submit"><span>团队与执行记录保存在本机</span><button className="solid-button" disabled={busy || !goal.trim() || !profiles.length || !validAssignments}>{busy ? "正在创建…" : "创建团队"}<ArrowRightIcon /></button></div>
+    <div className="composer-submit">{budget}<span>团队与执行记录保存在本机</span><button className="solid-button" disabled={busy || !goal.trim() || !profiles.length || !validAssignments}>{busy ? "正在创建…" : "创建团队"}<ArrowRightIcon /></button></div>
   </form>;
 }

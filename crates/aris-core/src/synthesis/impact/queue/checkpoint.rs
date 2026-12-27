@@ -109,6 +109,9 @@ pub(crate) fn preview(rt: &Runtime, team: &Team, ticket: Ticket<'_>) -> Result<(
         !team.agents.iter().any(|a| a.status == "waiting_input") && team.status != "waiting_input",
         "请先在原团队补充信息"
     );
+    // A retry can mark a previously current lane as affected. Check the live
+    // spending period before reconstructing the historical delivery below.
+    crate::harness::budget::before_run(team)?;
     let Some(saved) = team
         .refresh_checkpoint
         .as_ref()

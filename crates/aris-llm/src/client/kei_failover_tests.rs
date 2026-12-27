@@ -13,6 +13,8 @@ use tokio::{
     time::timeout,
 };
 
+mod attempt_gate;
+
 const CHAT: &str = "chat/completions";
 const SUCCESS: &str = r#"{"model":"reported-alt","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}"#;
 

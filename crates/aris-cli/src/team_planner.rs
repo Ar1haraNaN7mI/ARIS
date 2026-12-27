@@ -1,6 +1,8 @@
 //! Model-generated plans and bounded admin control calls. Only the admin can
 //! create/dispatch roles; worker tools and arbitrary execution stay separate.
 pub(crate) mod routing;
+mod spending;
+pub(crate) use spending::budget_prices;
 
 use anyhow::{bail, ensure, Context, Result};
 use aris_core::{
@@ -218,7 +220,19 @@ pub(crate) async fn generate_scoped(
     cache_scope: Option<String>,
     record: impl Fn(aris_llm::AttemptReceipt) + Send + Sync,
 ) -> Result<AssembledResponse> {
-    let client = OpenAiCompatibleClient::new(config)?;
+    generate_governed(config, messages, tools, timeout, cache_scope, None, record).await
+}
+
+async fn generate_governed(
+    config: LlmConfig,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    timeout: Duration,
+    cache_scope: Option<String>,
+    gate: Option<Arc<dyn aris_llm::AttemptGate>>,
+    record: impl Fn(aris_llm::AttemptReceipt) + Send + Sync,
+) -> Result<AssembledResponse> {
+    let client = OpenAiCompatibleClient::new(config)?.with_attempt_gate(gate);
     let deadline = tokio::time::Instant::now() + timeout;
     let operation = async {
         let (tx, mut rx) = mpsc::channel(8);
@@ -474,6 +488,8 @@ fn validate_file(file: &str, workspace: &Path) -> Result<()> {
 #[serde(deny_unknown_fields)]
 struct AdminRequest {
     message: String,
+    #[serde(default)]
+    budget: Option<aris_core::harness::budget::Limits>,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -776,10 +792,21 @@ fn configured_effort(config: &LlmConfig) -> Option<String> {
 /// one model request and owns the run lease until its answer or dispatch is saved.
 pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     let timeout = planning_timeout("ARIS_ADMIN_TIMEOUT_SECS", ADMIN_TIMEOUT)?;
+    ensure!(
+        params.get("budget").is_none_or(Value::is_object),
+        "任务预算必须为对象"
+    );
     let request: AdminRequest = serde_json::from_value(params.clone())
-        .context("teams/admin expects {message, id?, profile_id?, allow_new_roles?}")?;
+        .context("teams/admin expects {message, id?, profile_id?, allow_new_roles?, budget?}")?;
+    if let Some(limits) = &request.budget {
+        ensure!(
+            request.id.is_none(),
+            "已有会话请使用 teams/setBudget 单独调整任务预算"
+        );
+        limits.validate()?;
+    }
     ensure!(!request.message.trim().is_empty(), "message is required");
-    let catalog = configured_catalog(&runtime)?;
+    let mut catalog = configured_catalog(&runtime)?;
     let previous = request
         .id
         .as_deref()
@@ -791,20 +818,37 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             .as_ref()
             .and_then(|t| t.admin.as_ref().map(|a| a.profile_id.as_str()))
     });
+    let dollar_limit = request
+        .budget
+        .as_ref()
+        .or_else(|| previous.as_ref()?.usage_budget.as_ref().map(|b| &b.limits))
+        .is_some_and(|limits| limits.max_usd.is_some());
+    if dollar_limit {
+        spending::filter_priced(&runtime, &mut catalog, fixed)?;
+    }
     // The resolved profile contains only its explicitly ordered KEI backups.
     // Keep the assigned identity stable while attempt receipts track each route.
     let (profile, config) = admin_selection(&catalog, fixed, &runtime.llm.config())?.clone();
     let existing = previous.is_some();
     let team = match previous {
         Some(team) => team,
-        None => runtime.teams.create(&runtime, TeamSpec {
+        None => runtime.teams.create_with_budget(&runtime, TeamSpec {
             name: request.message.chars().take(40).collect(), goal:request.message.clone(), files:vec![],
             agents:vec![TeamAgent {id:"admin".into(), name:"ARIS".into(), role:"admin".into(),
                 profile_id:profile.id.clone(), model_choice:None, prompt:"Conversation controller; answers directly or dispatches bounded work. Never delegate recursively.".into(),
                 depends_on:vec![], files:vec![], delivery:None, session_id:String::new(), subagent_id:None, task_id:None, run_id:None, status:"pending".into(), output:String::new(), error:None}],
-        })?,
+        }, request.budget.clone())?,
     };
     let lease = runtime.teams.admin_lease(&team.id)?;
+    ensure!(
+        runtime
+            .teams
+            .budget(&team.id)?
+            .as_ref()
+            .map(|b| &b.revision)
+            == team.usage_budget.as_ref().map(|b| &b.revision),
+        "任务预算已变更，请刷新后重试"
+    );
     let admin_session = if let Some(admin) = &team.admin {
         runtime.sessions.get_or_load(&admin.session_id)?
     } else if !existing {
@@ -863,7 +907,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         &dispatch_advice,
         skill,
     )?;
-    let tools = admin_tools(&preview, &catalog_public, request.allow_new_roles);
+    let mut tools = admin_tools(&preview, &catalog_public, request.allow_new_roles);
     let (reserved, lease) = runtime.teams.reserve_admin(&team.id, state, lease)?;
     {
         let mut s = admin_session.write();
@@ -923,8 +967,10 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let mut attempt = 1;
             let mut rewriting_answer = false;
             let mut reconsidered = false;
+            let mut budget_replanned = false;
+            let gate = runtime.team_attempt_gate(&reserved);
             let (response, additions, assignments, late) = loop {
-                let update = if attempt > 1 || rewriting_answer || reconsidered {
+                let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
                     memory.refresh(&runtime)
                 } else {
@@ -945,13 +991,17 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     refresh_admin_request(&mut messages, request_index,
                         update.as_ref().map(|change| &change.context), can_read, rewriting_answer)?;
                 }
+                if let Some(budget) = spending::snapshot(&runtime, &reserved)? {
+                    spending::apply(&budget, &reserved, &mut messages[request_index], &mut tools,
+                        request.allow_new_roles, budget_replanned)?;
+                }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 ensure!(!remaining.is_zero(), "Admin planning deadline expired; no roles were created");
                 let output = {
                     let allowed_tools = if rewriting_answer { &[][..] } else { &tools[..] };
                     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, &session_id);
                     memory.track_turn(&runtime.project_memory, &session_id, &turn_id);
-                    let future = generate_scoped(config.clone(), &messages, allowed_tools, remaining, Some(scope),
+                    let future = generate_governed(config.clone(), &messages, allowed_tools, remaining, Some(scope), gate.clone(),
                         runtime.model_call("admin", Some(&config.model), Some(&session_id), Some(&turn_id)));
                     tokio::pin!(future);
                     loop {
@@ -970,6 +1020,29 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 ensure!(!rewriting_answer || proposed.is_empty(), "重写公开答复时收到了额外的派工请求。");
                 let decision = parse_admin_output(&output, &proposed, &tools, &reserved,
                     &catalog_public, request.allow_new_roles, &runtime.workspace_root);
+                let settled = spending::snapshot(&runtime, &reserved)?;
+                if let Ok((_, _, assignments)) = &decision {
+                    if !assignments.is_empty() {
+                        if let Some(reason) = settled.as_ref().and_then(|b| b.blocked.as_ref()) {
+                            bail!("{reason}");
+                        }
+                        if settled.as_ref().and_then(|b| b.remaining_requests())
+                            .is_some_and(|left| assignments.len() as u64 > left) {
+                            ensure!(!budget_replanned && attempt == 1 && !rewriting_answer,
+                                "剩余请求数不足以启动全部指派角色，请调整任务预算");
+                            budget_replanned = true;
+                            continue;
+                        }
+                        if dollar_limit {
+                            for a in assignments {
+                                if let Some(worker) = reserved.agents.iter().find(|w| w.id == a.agent_id) {
+                                    ensure!(catalog_public.iter().any(|p| p.id == crate::kei_failover::canonical(&worker.profile_id)),
+                                        "角色 {} 的绑定模型缺少有效的 KEI 官方参考价，请刷新公开价或调整预算", worker.name);
+                                }
+                            }
+                        }
+                    }
+                }
                 // Keep the transport receipt but never persist or execute an
                 // obsolete proposal. Malformed calls and drafts follow their
                 // own recovery rules; a replacement roster is still the last.
@@ -978,6 +1051,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 });
                 let late = ready.then(|| memory.late_update(&runtime)).flatten();
                 if late.is_some() && attempt == 1 && !rewriting_answer && !reconsidered
+                    && settled.as_ref().is_none_or(|b| b.blocked.is_none())
                     && tokio::time::Instant::now() < deadline {
                     reconsidered = true;
                     continue;
@@ -1013,7 +1087,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
                     continue;
                 }
-                ensure!(attempt == 1 || creating, "A truncated creation requires a complete replacement roster; no roles were created");
+                ensure!(attempt == 1 || creating || (gate.is_some() && tools.is_empty()), "A truncated creation requires a complete replacement roster; no roles were created");
                 match decision {
                     Ok((response, additions, assignments)) => {
                         ensure!(!rewriting_answer || assignments.is_empty(), "重写公开答复时收到了额外的派工请求。");
@@ -1215,6 +1289,9 @@ Preserve evidence links/file references, mark unknowns, and send workers to orig
         include_str!("admin_dispatch_rules.md"),
         aris_core::WRITING_GUIDANCE
     );
+    if team.usage_budget.is_some() {
+        system.push_str(spending::GUIDE);
+    }
     if let Some(body) = skill {
         aris_core::append_scientific_workflow(&mut system, body);
     }
@@ -3050,6 +3127,125 @@ mod tests {
             receipts[1].usage.requested_model.as_deref(),
             Some("backup-model")
         );
+    }
+
+    #[tokio::test]
+    async fn admin_budget_rejects_invalid_limits_before_creating_a_team() {
+        let root = TestRoot::new();
+        let runtime = test_runtime(&root, "http://127.0.0.1:1/v1".into());
+        for budget in [
+            Value::Null,
+            json!([1, 2, 3]),
+            json!({}),
+            json!({"max_tokens":0}),
+            json!({"max_requests":-1}),
+            json!({"max_usd":0.25}),
+        ] {
+            let error =
+                admin(runtime.clone(), &json!({"message":"hello","budget":budget})).unwrap_err();
+            if budget.get("max_usd").is_some() {
+                assert!(error.to_string().contains("公开价"));
+            }
+        }
+        assert!(runtime.teams.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn admin_budget_last_request_has_no_dispatch_tools_and_resume_keeps_the_period() {
+        let root = TestRoot::new();
+        let (url, server) = sequence_server(vec![
+            chat_body(
+                r#"{"mode":"answer","response":"你好，我是 ARIS。"}"#,
+                "stop",
+            ),
+            chat_body(r#"{"mode":"answer","response":"刚才打过招呼了。"}"#, "stop"),
+        ])
+        .await;
+        let runtime = test_runtime(&root, url);
+        let queued = admin(
+            runtime.clone(),
+            &json!({"message":"你好","budget":{"max_requests":1}}),
+        )
+        .unwrap();
+        let first = settled(&runtime, &queued.id).await;
+        let spent = first.usage_budget.as_ref().unwrap();
+        assert_eq!(first.status, "completed", "{:?}", first.events);
+        assert_eq!((spent.requests, spent.in_flight), (1, 0));
+        assert!(spent.blocked.is_some());
+        let next = json!({"id":first.id,"message":"我们刚才聊了什么？"});
+        assert!(admin(runtime.clone(), &next)
+            .unwrap_err()
+            .to_string()
+            .contains("请求数"));
+        assert!(admin(
+            runtime.clone(),
+            &json!({"id":first.id,"message":"改额度","budget":{"max_requests":8}})
+        )
+        .is_err());
+        let mut raised = spent.limits.clone();
+        raised.max_requests = Some(2);
+        runtime
+            .teams
+            .set_budget(&first.id, Some(&spent.revision), Some(raised))
+            .unwrap();
+        admin(runtime.clone(), &next).unwrap();
+        let second = settled(&runtime, &first.id).await;
+        assert_eq!(second.status, "completed", "{:?}", second.events);
+        assert_eq!(second.agents.len(), 1);
+        assert_eq!(first.agents[0].session_id, second.agents[0].session_id);
+        let budget = second.usage_budget.unwrap();
+        assert_eq!((budget.requests, budget.in_flight), (2, 0));
+        assert_eq!(budget.started_at, spent.started_at);
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert!(call["tools"].as_array().is_none_or(Vec::is_empty));
+            let input = call["messages"].as_array().unwrap().last().unwrap();
+            let body: Value = serde_json::from_str(input["content"].as_str().unwrap()).unwrap();
+            assert_eq!(body["team_budget"]["remaining_requests_including_this"], 1);
+            assert_eq!(body["worker_limit"], 0);
+            assert_eq!(body["allow_new_roles"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_budget_reduces_an_oversized_plan_once_before_creating_sessions() {
+        let root = TestRoot::new();
+        let (url, server) = sequence_server(vec![
+            admin_tool_body("create_sub_agents", eight_worker_decision()),
+            admin_tool_body("create_sub_agents", one_worker()),
+            chat_body("已完成核对。", "stop"),
+        ])
+        .await;
+        let runtime = test_runtime(&root, url);
+        let queued = admin(
+            runtime.clone(),
+            &json!({"message":"核对现有材料","budget":{"max_requests":3}}),
+        )
+        .unwrap();
+        let done = settled(&runtime, &queued.id).await;
+        assert_eq!(done.status, "completed", "{:?}", done.events);
+        assert_eq!(done.agents.len(), 2);
+        assert_eq!(done.agents[1].id, "reader");
+        let spent = done.usage_budget.unwrap();
+        assert_eq!((spent.requests, spent.in_flight), (3, 0));
+        let calls = server.await.unwrap();
+        assert_eq!(calls.len(), 3);
+        for (i, call) in calls.iter().take(2).enumerate() {
+            let input = call["messages"].as_array().unwrap().last().unwrap();
+            let body: Value = serde_json::from_str(input["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                body["team_budget"]["remaining_requests_including_this"],
+                3 - i
+            );
+            assert_eq!(body["team_budget"]["correction"].is_string(), i == 1);
+            assert_eq!(body["worker_limit"], 2 - i);
+            assert_eq!(body["new_worker_slots"], 2 - i);
+            assert_eq!(
+                call["tools"][0]["function"]["parameters"]["properties"]["new_agents"]["maxItems"],
+                2 - i
+            );
+        }
     }
 
     #[tokio::test]

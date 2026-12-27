@@ -1,5 +1,5 @@
 import { BarChartIcon, ChevronRightIcon, ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { errorText, rpc } from "./api";
 import { readingText, type Meter } from "./liveUsage";
 import { format, upperPrice } from "./publicPrice";
@@ -8,7 +8,7 @@ import "./conversation-usage.css";
 type Target = { session_id: string; turn_id?: string } | { team_id: string };
 type Props = {
   token: string; workspace: string; target: Target; reading: Meter; disabled?: boolean;
-  selected?: string;
+  selected?: string; toolbar?: ReactNode;
 };
 type Summary = {
   turns: number; calls: number; attempts: number; input_tokens: number | null; output_tokens: number | null;
@@ -91,7 +91,7 @@ export function ConversationUsage(props: Props) {
   return <Panel key={JSON.stringify([token, workspace, target])} {...props} />;
 }
 
-function Panel({ token, workspace, target, reading, disabled, selected }: Props) {
+function Panel({ token, workspace, target, reading, disabled, selected, toolbar }: Props) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<ConversationReport>();
   const [pending, setPending] = useState<Action>();
@@ -134,12 +134,15 @@ function Panel({ token, workspace, target, reading, disabled, selected }: Props)
   }, [open, reading.revision]);
 
   return <div className="cu-usage">
+    <div className="cu-toolbar">
     <button type="button" className="cu-toggle" aria-label={name} aria-expanded={open} disabled={disabled}
       onClick={() => setOpen(value => !value)}>
       <BarChartIcon aria-hidden="true" />{name}
       {!!reading.attempts && <span title="按已加载回执汇总输入和输出">{readingText(reading)}</span>}
       <ChevronRightIcon aria-hidden="true" />
     </button>
+    {toolbar}
+    </div>
     {open && <section className="cu-panel" aria-label={name + "明细"}>
       {pending && <div role="status">{busyLabels[pending]}</div>}
       {error && <div className="cu-line">

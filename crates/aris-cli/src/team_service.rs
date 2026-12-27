@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use aris_core::{
-    harness::TeamSpec,
     kei::{load_kei_config, save_kei_config, validate_gateway_url, KeiConfig},
     Runtime,
 };
@@ -210,10 +209,8 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
         "teams/model" => json!({"team":runtime.teams.set_model(
             &runtime, string(params,"id")?, string(params,"agent_id")?, string(params,"profile_id")?
         )?}),
-        "teams/create" => {
-            let spec: TeamSpec = serde_json::from_value(params.clone())?;
-            json!({"team":runtime.teams.create(&runtime,spec)?})
-        }
+        "teams/create" => crate::team_budget::create(runtime, params).await?,
+        "teams/setBudget" => crate::team_budget::set(runtime, params).await?,
         "teams/run" => {
             json!({"accepted":true,"team":runtime.teams.start_all(runtime.clone(),string(params,"id")?)?})
         }

@@ -193,6 +193,7 @@ type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
 
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
+    attempt_gate: Option<Arc<dyn aris_llm::AttemptGate>>,
     dispatch_progress: Option<DispatchProgress>,
     profile: Option<crate::kei::ModelProfileConfig>,
     execution_limits: Option<(usize, u32, usize)>,
@@ -221,6 +222,7 @@ impl AgentLoop {
     pub fn new(runtime: Arc<Runtime>) -> Self {
         Self {
             runtime,
+            attempt_gate: None,
             dispatch_progress: None,
             profile: None,
             execution_limits: None,
@@ -237,12 +239,21 @@ impl AgentLoop {
         profile.resolve_single(&gateway, &runtime.llm.config(), &runtime.outer_home)?;
         Ok(Self {
             runtime,
+            attempt_gate: None,
             dispatch_progress: None,
             profile: Some(profile),
             execution_limits: None,
             cowork_only: false,
             required_files: Vec::new(),
         })
+    }
+
+    pub(crate) fn with_attempt_gate(
+        mut self,
+        gate: Option<Arc<dyn aris_llm::AttemptGate>>,
+    ) -> Self {
+        self.attempt_gate = gate;
+        self
     }
 
     pub(crate) fn with_dispatch_progress(mut self, progress: Option<DispatchProgress>) -> Self {
@@ -418,7 +429,10 @@ impl AgentLoop {
                     || aris_skill::scientific_workflow::matches(&p.instructions)
             }),
         };
-        let turn_llm = Arc::new(aris_llm::OpenAiCompatibleClient::new(llm_config)?);
+        let turn_llm = Arc::new(
+            aris_llm::OpenAiCompatibleClient::new(llm_config)?
+                .with_attempt_gate(self.attempt_gate.clone()),
+        );
         turn_llm.set_send_local_api_key(self.runtime.llm.sends_local_api_key());
         let mut turn_prompt = self.runtime.prompt.read().clone();
         if let Some(profile) = &self.profile {

@@ -353,6 +353,48 @@ describe("role-owned workspace trajectory", () => {
     expect(headers(view.container)[0].dataset.laneTeam).toBe("archive");
   });
 
+  it("keeps budget changes and limits on their original team and timestamp, even when the IDs and times overlap", () => {
+    const { current, archive } = fixture();
+    const change = { at: at(11), agent_id: null, kind: "budget_changed", message: "已调整任务预算，保留本期累计用量" };
+    const limit = { ...change, kind: "budget_reached", message: "部分请求未返回完整 Token 数，请核对后调整任务预算" };
+    current.events.push(change, limit);
+    archive.events.push(change);
+    const { teamEvents, lanes } = projectWorkspaceTrace([current, archive], profiles, current.id, {});
+    const records = teamEvents.get(current.id)!.filter((node) => node.kind.startsWith("budget_"));
+    expect(records).toHaveLength(2);
+    expect(records).toContainEqual(expect.objectContaining({ kind: change.kind, teamId: current.id, at: change.at, detail: change.message }));
+    expect(records).toContainEqual(expect.objectContaining({ kind: limit.kind, teamId: current.id, at: limit.at, detail: limit.message }));
+    const other = teamEvents.get(archive.id)!.find((node) => node.kind === change.kind)!;
+    expect(other.teamId).toBe(archive.id);
+    expect(new Set([...records, other].map((node) => node.id)).size).toBe(3);
+    expect(lanes.flatMap((lane) => lane.nodes).some((node) => node.kind.startsWith("budget_"))).toBe(false);
+  });
+
+  it("distinguishes both budget icons and preserves the full reason in team records without selecting a role", () => {
+    const { current, archive, sessions } = fixture(); const select = vi.fn();
+    const reason = "本轮请求未返回完整 Token 数，暂时无法核算全部用量。请核对缺失的模型回执后调整任务预算。";
+    current.events.push(
+      { at: at(11), kind: "budget_changed", message: "已启用任务预算，从下一次请求开始累计" },
+      { at: at(12), kind: "budget_reached", message: reason },
+    );
+    const draw = (team: Team) => <WorkspaceTrajectory teams={[current, archive]} activeTeamId={team.id} profiles={profiles} sessions={sessions} onSelectAgent={select} />;
+    const view = render(draw(current));
+    const toggle = screen.getByRole("button", { name: "团队记录" });
+    expect(toggle.title).toContain(reason);
+    expect(view.container.querySelectorAll(".wt-legend .wt-budget")).toHaveLength(2);
+    fireEvent.click(toggle);
+    const records = screen.getByRole("region", { name: "团队记录" });
+    const summary = (kind: string) => records.querySelector(`[data-budget-kind="${kind}"]`)!.closest("summary")!;
+    expect(summary("budget_changed").textContent).toContain("预算变更");
+    const reached = summary("budget_reached");
+    expect(reached.textContent).toContain("预算受限");
+    fireEvent.click(reached);
+    expect(reached.closest("details")?.querySelector("pre")?.textContent).toBe(reason);
+    expect(select).not.toHaveBeenCalled();
+    view.rerender(draw(archive));
+    expect(view.container.querySelector(".wt-budget")).toBeNull();
+  });
+
   it("keeps shared checkpoints in team records rather than inventing a role column", () => {
     const { current, sessions } = fixture(); const select = vi.fn();
     const view = render(<WorkspaceTrajectory teams={[current]} activeTeamId={current.id} profiles={profiles} sessions={sessions} onSelectAgent={select} />);

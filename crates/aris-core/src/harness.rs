@@ -1,5 +1,6 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
+pub mod budget;
 mod research;
 mod time_window;
 pub(crate) mod work_budget;
@@ -319,6 +320,9 @@ pub struct Team {
     pub admin: Option<TeamAdmin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_budget: Option<TeamExecutionBudget>,
+    /// User spending policy persists across dispatches and continuations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_budget: Option<budget::TeamBudget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_agent_ids: Option<Vec<String>>,
     #[serde(default)]
@@ -618,6 +622,9 @@ impl TeamStore {
                         .iter()
                         .any(|agent| matches!(agent.status.as_str(), "failed" | "running"));
                 team.status = if waiting { "waiting_input" } else { "failed" }.into();
+                if let Some(budget) = &mut team.usage_budget {
+                    budget.interrupted();
+                }
                 crate::tunnel::close_all(
                     &mut team,
                     "interrupted",
@@ -1035,15 +1042,34 @@ impl TeamStore {
         })?;
         Ok(task)
     }
-    pub fn create(&self, runtime: &Runtime, mut spec: TeamSpec) -> Result<Team> {
+    pub fn create(&self, runtime: &Runtime, spec: TeamSpec) -> Result<Team> {
+        self.create_with_budget(runtime, spec, None)
+    }
+
+    pub fn create_with_budget(
+        &self,
+        runtime: &Runtime,
+        mut spec: TeamSpec,
+        limits: Option<budget::Limits>,
+    ) -> Result<Team> {
         for agent in &mut spec.agents {
             agent.model_choice = None;
         }
-        self.create_planned(runtime, spec)
+        self.create_inner(runtime, spec, limits)
     }
 
     /// Call only with a validated local plan, after attaching routing evidence.
-    pub fn create_planned(&self, runtime: &Runtime, mut spec: TeamSpec) -> Result<Team> {
+    pub fn create_planned(&self, runtime: &Runtime, spec: TeamSpec) -> Result<Team> {
+        self.create_inner(runtime, spec, None)
+    }
+
+    fn create_inner(
+        &self,
+        runtime: &Runtime,
+        mut spec: TeamSpec,
+        limits: Option<budget::Limits>,
+    ) -> Result<Team> {
+        let usage_budget = limits.map(budget::TeamBudget::new).transpose()?;
         ensure!(!spec.name.trim().is_empty(), "team name is required");
         ensure!(!spec.goal.trim().is_empty(), "goal is required");
         ensure!(
@@ -1090,6 +1116,7 @@ impl TeamStore {
             created_at: now(),
             admin: None,
             execution_budget: None,
+            usage_budget,
             dispatch_agent_ids: None,
             tunnels: vec![],
             tunnel_turns: HashMap::new(),
@@ -1307,6 +1334,7 @@ impl TeamStore {
                 "wait for the team to stop before handoff"
             );
             ensure!(from != to, "invalid handoff");
+            budget::before_run(team)?;
             let source = team
                 .agents
                 .iter()
@@ -1416,6 +1444,7 @@ impl TeamStore {
     pub fn reserve_admin(&self, id: &str, admin: TeamAdmin, lease: File) -> Result<(Team, File)> {
         let team = self.mutate(id, |team| {
             ensure!(!team.archived, "请先恢复已归档的会话");
+            budget::before_run(team)?;
             ensure!(
                 !matches!(team.status.as_str(), "running" | "cancelling" | "planning"),
                 "Wait for the current team operation before asking the admin"
@@ -1470,6 +1499,16 @@ impl TeamStore {
             );
             let admin_session = admin.session_id.clone();
             let scientific_workflow = admin.scientific_workflow;
+            if !assignments.is_empty() {
+                budget::before_request(team)?;
+                ensure!(
+                    team.usage_budget
+                        .as_ref()
+                        .and_then(|b| b.remaining_requests())
+                        .is_none_or(|left| assignments.len() as u64 <= left),
+                    "剩余请求数不足以启动全部指派角色，请调整任务预算"
+                );
+            }
             ensure!(
                 additions.len() <= admin_worker_capacity(team),
                 "Admin may add only enough roles to reach {ADMIN_WORKER_LIMIT} workers"
@@ -1645,6 +1684,7 @@ impl TeamStore {
         ensure!(!text.trim().is_empty(), "message is required");
         self.mutate(id, |team| {
             ensure!(!team.archived, "请先恢复已归档的会话");
+            budget::before_request(team)?;
             ensure!(team.status != "planning" && !(team.status == "cancelling" && team.admin.as_ref().is_some_and(|a| a.phase == "planning")),
                 "Wait for the admin to finish planning, or cancel it first");
             // A controller can already own the lease while preparing its
@@ -1715,6 +1755,7 @@ impl TeamStore {
         self.get(id)?;
         let lease = self.run_lock(id)?;
         self.mutate(id, |team| {
+            budget::before_run(team)?;
             team.dispatch_agent_ids = None;
             Ok(())
         })?;
@@ -1843,6 +1884,7 @@ impl TeamStore {
             self.get(id)?
         };
         ensure!(!team.archived, "请先恢复已归档的会话");
+        budget::before_run(&team)?;
         let file_leases = self.artifact_leases(&team)?;
         if let Some((expected, ticket)) = revision {
             Self::stage_refresh(&runtime, &mut team, expected, ticket)?;
@@ -2058,11 +2100,25 @@ impl TeamStore {
             }
             // User follow-ups can change several roles' assignments. Drain
             // existing work before applying them, as for ordinary reruns.
-            let ready = if team.messages.iter().any(|message| message.queued) {
+            let mut ready = if team.messages.iter().any(|message| message.queued) {
                 vec![]
             } else {
                 ready_wave_with_policy(&team, &in_flight, scheduling)
             };
+            // A final response may have consumed the last slot. Let running
+            // workers finish and accept a fully delivered team in that case.
+            if !ready.is_empty() {
+                if let Some(limit) = &team.usage_budget {
+                    if limit.blocked.is_some() {
+                        if running.is_empty() {
+                            budget::before_request(&team)?;
+                        }
+                        ready.clear();
+                    } else if let Some(left) = limit.remaining_requests() {
+                        ready.truncate(left as usize);
+                    }
+                }
+            }
             if ready.is_empty() && running.is_empty() {
                 let terminal = self.mutate(id, |t| {
                     // A message may arrive after ready_wave was computed. Keep
@@ -2376,6 +2432,7 @@ impl TeamStore {
             let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
             let profile = kei.profile(&agent.profile_id)?;
             let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?
+                .with_attempt_gate(runtime.team_attempt_gate(&team))
                 .with_cowork_only(cowork_only)
                 .with_dispatch_progress(progress.clone());
             if let Some(budget) = &team.execution_budget {
@@ -2940,6 +2997,7 @@ mod tests {
             created_at: now(),
             admin: None,
             execution_budget: None,
+            usage_budget: None,
             dispatch_agent_ids: None,
             tunnels: vec![],
             tunnel_turns: HashMap::new(),

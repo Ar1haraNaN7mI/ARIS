@@ -193,7 +193,26 @@ pub(super) fn parse(data: &[u8]) -> Option<Catalog> {
     Some(prices)
 }
 
+/// Keep the single public rate that applied when the request was admitted.
+/// A concurrent price refresh must not reprice an in-flight request.
+pub(crate) struct BudgetRate(Rate);
+
+impl BudgetRate {
+    pub(crate) fn get(home: &std::path::Path, model: &str) -> Option<Self> {
+        let (_, mut catalog) = super::reference::cached_catalog(home)?;
+        catalog.rates.remove(&model_id(model)).map(Self)
+    }
+
+    pub(crate) fn high(&self, usage: &aris_llm::ModelUsage) -> Option<f64> {
+        self.0.observed(usage).map(|(_, high)| high)
+    }
+}
+
 impl Catalog {
+    pub(super) fn has_rate(&self, model: &str) -> bool {
+        self.rates.contains_key(&model_id(model))
+    }
+
     pub(super) fn samples(&self, usage: &Usage) -> BTreeMap<String, f64> {
         self.rates
             .iter()
@@ -227,8 +246,13 @@ impl Catalog {
     /// in OpenAI-compatible input totals. Only the unclassified remainder can
     /// vary when a provider omits a counter. No cold run or fallback is added.
     pub(super) fn observed(&self, model: &str, usage: &aris_llm::ModelUsage) -> Option<(f64, f64)> {
-        let rate = self.rates.get(&model_id(model))?;
-        let (low, high) = match rate.unit {
+        self.rates.get(&model_id(model))?.observed(usage)
+    }
+}
+
+impl Rate {
+    fn observed(&self, usage: &aris_llm::ModelUsage) -> Option<(f64, f64)> {
+        let (low, high) = match self.unit {
             Unit::Request(price) => (price, price),
             Unit::Token {
                 input,
@@ -247,9 +271,11 @@ impl Catalog {
                 ((low + completion) * input, (high + completion) * input)
             }
         };
-        rate.group_range(low, high)
+        self.group_range(low, high)
     }
+}
 
+impl Catalog {
     /// The cheapest path may be a single successful backup. The conservative
     /// estimate includes a full set of attempts on *every* direct route.
     /// An unknown backup price invalidates the lane for budgeted dispatch.

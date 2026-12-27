@@ -46,6 +46,22 @@ pub struct AttemptReceipt {
     pub skipped_routes: Vec<crate::SkippedRoute>,
 }
 
+/// Admit one outbound model request. A protocol retry or fallback needs its
+/// own permit, while skipped routes and pre-cancelled calls never reach here.
+/// Returning an error stops the logical call immediately.
+pub trait AttemptGate: Send + Sync {
+    fn acquire(&self, model: &str, kei_gateway: bool) -> Result<Box<dyn AttemptPermit>, String>;
+}
+
+/// Exactly one callback settles each permit. Both run synchronously and
+/// `finish` may run from Drop if the caller abandons a request in flight.
+pub trait AttemptPermit: Send + Sync {
+    fn finish(&mut self, receipt: &AttemptReceipt);
+    /// Release the reservation if the HTTP client rejected the local request
+    /// before dispatch. No receipt is emitted in this case.
+    fn not_dispatched(&mut self);
+}
+
 pub(crate) type Reporter<'a> = dyn Fn(AttemptReceipt) + Send + Sync + 'a;
 
 fn official_origin(url: &reqwest::Url) -> bool {
@@ -63,6 +79,7 @@ pub(crate) fn kei_target(original: &str, sent: &reqwest::Url) -> bool {
 
 pub(crate) struct Attempt<'a> {
     report: Option<&'a Reporter<'a>>,
+    pub permit: Option<Box<dyn AttemptPermit>>,
     credential: &'a str,
     started: Instant,
     http_status: Option<u16>,
@@ -86,6 +103,7 @@ impl<'a> Attempt<'a> {
     ) -> Self {
         Self {
             report,
+            permit: None,
             credential,
             started: Instant::now(),
             http_status: None,
@@ -106,6 +124,9 @@ impl<'a> Attempt<'a> {
 
     pub fn not_dispatched(mut self) {
         self.report = None;
+        if let Some(mut permit) = self.permit.take() {
+            permit.not_dispatched();
+        }
     }
 
     pub fn finish(mut self, status: AttemptStatus) {
@@ -148,9 +169,11 @@ impl<'a> Attempt<'a> {
     }
 
     fn emit(&mut self, status: AttemptStatus, returned: Option<&ModelUsage>) {
-        let Some(report) = self.report.take() else {
+        let report = self.report.take();
+        let permit = self.permit.take();
+        if report.is_none() && permit.is_none() {
             return;
-        };
+        }
         let elapsed_ms = self
             .started
             .elapsed()
@@ -189,7 +212,7 @@ impl<'a> Attempt<'a> {
             .clone()
             .or_else(|| usage.requested_model.clone())
             .unwrap_or_default();
-        report(AttemptReceipt {
+        let receipt = AttemptReceipt {
             skipped_routes: std::mem::take(&mut self.skipped_routes),
             kei_request_id: if self.kei_gateway && self.explicit_oneapi_id {
                 usage.request_id.clone()
@@ -204,7 +227,13 @@ impl<'a> Attempt<'a> {
             attempt: self.attempt,
             metered: returned.is_some(),
             kei_gateway: self.kei_gateway,
-        });
+        };
+        if let Some(mut permit) = permit {
+            permit.finish(&receipt);
+        }
+        if let Some(report) = report {
+            report(receipt);
+        }
     }
 }
 

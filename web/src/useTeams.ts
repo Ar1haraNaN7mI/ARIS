@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isAbort, rpc } from "./api";
 import { readKei, watchKei } from "./keiSync";
-import type { KeiConfig, Team, TeamDraft } from "./teamTypes";
+import type { BudgetLimits, KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
+import { sameLimits } from "./budgetLimits";
 import type { ConversationChange } from "./types";
 
 export function stableTeams(previous: Team[], incoming: Team[]): Team[] {
@@ -74,23 +75,45 @@ export function useTeams(token?: string) {
     operation.current = true;
     const version = ++generation.current;
     const refresh = method === "teams/refreshAffected";
+    const budget = method === "teams/setBudget";
     setBusy(true); setError("");
     try {
       const result = await rpc<{ team: Team; accepted?: boolean }>(token, method, params);
       if (!alive.current) return;
+      const limits = (budget ? params.limits : params.budget) as BudgetLimits | null | undefined;
+      if (limits) {
+        if (version !== generation.current) return;
+        const saved = result.team?.usage_budget;
+        if (!saved?.revision || !sameLimits(saved.limits, limits))
+          throw new Error("团队回执中的预算与提交的上限不一致，请先核对任务预算。");
+      }
       // A late acknowledgement must not reopen an archived team or pull
       // focus away from the conversation the user switched to.
-      if (refresh) {
+      if (budget) {
+        if (version !== generation.current) return;
+        const current = result.team?.usage_budget;
+        if (result.team?.id !== params.id || (params.limits ? !current?.revision : !!current))
+          throw new Error("返回的任务预算与当前团队不一致，请重新核对。");
+      } else if (refresh) {
         if (version !== generation.current) return;
         if (!result.accepted || result.team?.id !== params.id) throw new Error("未收到本次更新的确认，请重新核对交付依赖。");
       } else select(result.team.id);
       reconcile(result.team);
       return result.team;
     } catch (failure) {
-      if (refresh) throw failure;
+      if (refresh || budget) throw failure;
       if (alive.current) setError(errorText(failure));
     }
-    finally { operation.current = false; generation.current++; if (alive.current) { setBusy(false); setRevision((value) => value + 1); } }
+    finally {
+      operation.current = false;
+      generation.current++;
+      if (alive.current) {
+        setBusy(false);
+        // A budget write already returns the team. The ordinary team observer
+        // will pick up external changes without any additional read loop.
+        if (!budget) setRevision((value) => value + 1);
+      }
+    }
   }
   function applyConversationChange(id: string, change: ConversationChange) {
     // Ignore a poll that began before the metadata write was acknowledged.
@@ -109,9 +132,12 @@ export function useTeams(token?: string) {
     teams, selectedId, select, config, refreshConfig, busy, loading, pollError, error: error || pollError,
     team: teams.find((item) => item.id === selectedId),
     retry: () => { setError(""); setRevision((value) => value + 1); },
-    create: (draft: TeamDraft) => act("teams/create", draft),
+    create: (draft: TeamDraft & { budget?: BudgetLimits }) => act("teams/create", draft),
     plan: (goal: string, profile_id?: string, template_id?: string) => act("teams/plan", { goal, profile_id, template_id }),
-    admin: (message: string, id?: string, profile_id?: string) => act("teams/admin", { message, id, profile_id }),
+    admin: (message: string, id?: string, profile_id?: string, budget?: BudgetLimits) =>
+      act("teams/admin", { message, id, profile_id, ...(!id && budget && { budget }) }),
+    setBudget: (workspace: string, id: string, expected_revision: string | null, limits: BudgetLimits | null) =>
+      act("teams/setBudget", { workspace, id, expected_revision, limits }),
     model: (id: string, agent_id: string, profile_id: string) => act("teams/model", { id, agent_id, profile_id }),
     run: (id: string) => act("teams/run", { id }),
     refreshAffected: (id: string, revision: string) => act("teams/refreshAffected", { id, revision }),

@@ -52,6 +52,10 @@
 .wt-node[data-trace-kind=tool] .wt-node-label { font-size:9px; color:#7d949e; }
 .wt-node[data-trace-kind=tool] .wt-node-label small { display:none; }
 .wt-receipt { color:var(--receipt-color,var(--lc)); background:var(--wt-bg); }
+.wt-budget { flex:none; color:#127792; vertical-align:middle; }
+.wt-budget[data-budget-kind=budget_reached] { color:#a95916; }
+.wt-marker .wt-budget { background:var(--wt-bg); }
+.wt-records-toggle .wt-budget, .wt-records summary .wt-budget { margin-right:4px; vertical-align:-3px; }
 .wt-node[data-update-stage] .wt-marker svg { background:var(--wt-bg); }
 .wt-node[data-update-stage=refreshed] { color:#0c728b; }
 .wt-node[data-update-stage=late] { color:#995b09; }

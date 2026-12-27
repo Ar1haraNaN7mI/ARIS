@@ -51,8 +51,14 @@ export type TeamAgent = {
   status: "pending" | "running" | "waiting_input" | "completed" | "failed" | "cancelled";
   output?: string | null; error?: string | null;
 };
+export type BudgetLimits = { max_requests?: number | null; max_tokens?: number | null; max_usd?: number | null };
+export type TeamBudget = {
+  revision: string; started_at: string; limits: BudgetLimits; requests: number; in_flight: number;
+  tokens: number; unknown_tokens: number; usd_high: number; unpriced: number; blocked?: string | null;
+};
 export type Team = {
   id: string; name: string; goal: string;
+  usage_budget?: TeamBudget | null;
   pinned?: boolean; archived?: boolean;
   status: "idle" | "planning" | "running" | "waiting_input" | "cancelling" | "completed" | "failed" | "cancelled";
   admin?: { session_id: string; profile_id: string; model_id: string; family: ModelFamily; phase: "planning" | "answered" | "delegated" | "failed" | "cancelled"; response: string; error?: string; request_id?: string; requested_effort?: string; applied_effort?: string };

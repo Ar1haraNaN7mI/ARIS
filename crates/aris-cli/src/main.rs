@@ -14,6 +14,7 @@ mod model_receipts;
 mod model_service;
 mod project_command;
 mod sim_optimizer;
+mod team_budget;
 mod team_estimate;
 mod team_impact;
 mod team_output;
@@ -468,13 +469,16 @@ enum Commands {
 #[derive(Subcommand, Debug, Clone)]
 enum TeamCmd {
     /// Ask the admin to answer or orchestrate work, then wait for the result
+    #[command(
+        after_help = "新建团队时可设置上限。--id 和 --last 沿用已有预算，修改请用 aris team budget <团队ID>。"
+    )]
     Admin {
         message: String,
         /// Continue an existing team, preserving its configured roles
-        #[arg(long, group = "existing_team")]
+        #[arg(long, group = "existing_team", conflicts_with = "team_limits")]
         id: Option<String>,
         /// Continue the team most recently addressed in this project
-        #[arg(long, group = "existing_team", conflicts_with = "id")]
+        #[arg(long, group = "existing_team", conflicts_with_all = ["id", "team_limits"])]
         last: bool,
         /// Pin the admin to a configured KEI model profile
         #[arg(long)]
@@ -482,6 +486,8 @@ enum TeamCmd {
         /// Use only the roles already configured for this team
         #[arg(long, requires = "existing_team")]
         existing_roles_only: bool,
+        #[command(flatten)]
+        budget: team_budget::LimitFlags,
         #[arg(long, value_enum)]
         output: Option<team_output::Format>,
     },
@@ -497,8 +503,21 @@ enum TeamCmd {
         output: Option<team_output::Format>,
     },
     /// Create a workflow from a JSON specification
+    #[command(after_help = "预算可通过文件里的 budget 对象或命令行指定，二者选一。")]
     Create {
         file: PathBuf,
+        #[command(flatten)]
+        budget: team_budget::LimitFlags,
+    },
+    /// 查看或替换团队的累计请求、Token 和预估费用上限
+    Budget(team_budget::Args),
+    /// 在创建任务前查看哪些 KEI 模型可用美元预算
+    Prices {
+        /// 匿名刷新 KEI 公开价。默认仅读取本地缓存
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long)]
+        json: bool,
     },
     List,
     Get {
@@ -630,7 +649,9 @@ enum TeamCmd {
 impl TeamCmd {
     fn inspection_only(&self) -> bool {
         match self {
-            Self::Impact { .. }
+            Self::Budget(_)
+            | Self::Prices { .. }
+            | Self::Impact { .. }
             | Self::MemoryImpact { .. }
             | Self::Estimate { .. }
             | Self::QueueStatus { .. }
@@ -1112,7 +1133,9 @@ async fn run(cli: Cli) -> Result<()> {
                 let runtime = inspect_runtime(workspace, &cli).await?;
                 if !matches!(
                     &action,
-                    TeamCmd::QueueStatus { .. }
+                    TeamCmd::Budget(_)
+                        | TeamCmd::Prices { .. }
+                        | TeamCmd::QueueStatus { .. }
                         | TeamCmd::QueueHistory { .. }
                         | TeamCmd::QueueUsage { .. }
                         | TeamCmd::QueueStop { .. }
@@ -3074,6 +3097,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             last,
             profile,
             existing_roles_only,
+            budget,
             ..
         } => {
             let id = if last {
@@ -3083,18 +3107,22 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             };
             (
                 "teams/admin",
-                json!({"message":message,"id":id,"profile_id":profile,"allow_new_roles":!existing_roles_only}),
+                budget.attach(json!({"message":message,"id":id,"profile_id":profile,"allow_new_roles":!existing_roles_only}))?,
                 true,
             )
         }
         TeamCmd::Plan {
             goal, profile, run, ..
         } => ("teams/plan", json!({"goal":goal,"profile_id":profile}), run),
-        TeamCmd::Create { file } => (
+        TeamCmd::Create { file, budget } => (
             "teams/create",
-            serde_json::from_slice(&std::fs::read(file)?)?,
+            budget.attach(serde_json::from_slice(&std::fs::read(file)?)?)?,
             false,
         ),
+        TeamCmd::Budget(args) => return args.run(runtime).await,
+        TeamCmd::Prices { refresh, json } => {
+            return team_planner::budget_prices(runtime, refresh, json).await
+        }
         TeamCmd::List => ("teams/list", json!({}), false),
         TeamCmd::Get { id } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),

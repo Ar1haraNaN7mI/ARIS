@@ -385,6 +385,11 @@ fn blocked(runtime: &Runtime, team: &Team, lanes: &[Lane]) -> Result<Option<Stri
             "当前任务仍有工作或消息待处理，请结束后重新检查".into(),
         ));
     }
+    if lanes.iter().any(|lane| lane.status == "affected") {
+        if let Err(reason) = crate::harness::budget::before_run(team) {
+            return Ok(Some(reason.to_string()));
+        }
+    }
     for lane in lanes {
         if let Some(path) = lane
             .reasons

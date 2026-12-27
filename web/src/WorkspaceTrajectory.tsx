@@ -33,10 +33,18 @@ const receiptStates: Record<ReceiptState, string> = {
   mismatch: "模型名差异", failed: "有失败", truncated: "有截断", cancelled: "有取消", unknown: "未回传名称", success: "已返回",
 };
 
+const isBudgetRecord = (node: TraceNode) => node.kind === "budget_changed" || node.kind === "budget_reached";
+
 function TraceGlyph({ kind, action, failed = false, receiptState, late }: {
   kind: TraceKind; action?: CollaborationAction; failed?: boolean; receiptState?: ReceiptState; late?: boolean;
 }) {
   if (kind === "memory") return <UpdateIcon late={late} />;
+  if (kind === "budget_changed" || kind === "budget_reached") return <svg className="wt-budget" data-budget-kind={kind}
+    width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {kind === "budget_changed"
+      ? <><path d="M3 6h3m4 0h7M3 14h7m4 0h3" /><circle cx="8" cy="6" r="2" /><circle cx="12" cy="14" r="2" /></>
+      : <path d="M7 2.5h6L17.5 7v6L13 17.5H7L2.5 13V7ZM10 6v5m0 2.5v.2" />}
+  </svg>;
   if (kind === "receipt") return <svg className="wt-receipt" width="16" height="16" viewBox="0 0 20 20"
     stroke="currentColor" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M4 2.5h12v15l-3-2-3 2-3-2-3 2z" />
@@ -116,6 +124,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     return [{ team, tunnel, left: first, width: last - first, names: pair.map(({ lane }) => lane.agent.name).join(" ↔ ") }];
   }));
   const recordCount = visibleTeams.reduce((count, team) => count + (teamEvents.get(team.id)?.length || 0), 0);
+  const budgetRecords = visibleTeams.flatMap((team) => teamEvents.get(team.id)?.filter(isBudgetRecord) ?? []);
+  const lastBudget = visibleTeams.length === 1 ? budgetRecords.at(-1) : undefined;
   const lastTimestamp = visibleTeams.reduce((latest, team) => {
     const at = teamEvents.get(team.id)?.at(-1)?.at || "";
     return at > latest ? at : latest;
@@ -212,6 +222,9 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
   const legend: TraceKind[] = ["reply", "checkpoint", "start", "merge", "artifact", "tool", "model", "wait", "complete", "error", "cancelled", "message"];
   if (visible.some((lane) => lane.nodes.some((node) => node.kind === "receipt"))) legend.push("receipt");
   if (visible.some((lane) => lane.nodes.some((node) => node.kind === "memory"))) legend.push("memory");
+  for (const kind of ["budget_changed", "budget_reached"] as const) {
+    if (budgetRecords.some((node) => node.kind === kind) || visible.some((lane) => lane.nodes.some((node) => node.kind === kind))) legend.push(kind);
+  }
   const actionLegend = new Set<CollaborationAction>();
   for (const lane of visible) for (const node of lane.nodes) if (node.action) actionLegend.add(node.action);
   return <aside className="lp-trajectory wt-panel" aria-label="工作树与泳道">
@@ -245,7 +258,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     <div className="wt-filter">
       <button type="button" className={focused ? "selected" : ""} aria-pressed={focused} disabled={!activeTeamId} onClick={() => setScope("team")}>当前任务</button>
       <button type="button" className={!focused ? "selected" : ""} aria-pressed={!focused} onClick={() => setScope("all")}>全部泳道</button>
-      <button type="button" className="wt-records-toggle" aria-expanded={showTeamEvents} disabled={!recordCount} onClick={() => { setShowTeamEvents(!showTeamEvents); setDetail(undefined); }}>团队记录</button>
+      <button type="button" className="wt-records-toggle" aria-expanded={showTeamEvents} disabled={!recordCount}
+        title={lastBudget && `最近预算记录 · ${clock(lastBudget.at)} · ${lastBudget.detail}`}
+        onClick={() => { setShowTeamEvents(!showTeamEvents); setDetail(undefined); }}>
+        {lastBudget && <TraceGlyph kind={lastBudget.kind} />}团队记录
+      </button>
       <time>{clock(lastTimestamp)}</time>
     </div>
     <div className="wt-scroll" ref={scroll} onScroll={(event) => {
@@ -305,7 +322,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
         const records = teamEvents.get(team.id);
         if (!records?.length) return null;
         return <div key={team.id}>{visibleTeams.length > 1 && <strong>{team.name}</strong>}
-          {records.slice().reverse().map((node) => <details key={node.id}><summary>{clock(node.at)} · {node.label}</summary><pre>{node.detail}</pre></details>)}
+          {records.slice().reverse().map((node) => <details key={node.id} data-trace-kind={node.kind}>
+            <summary>{isBudgetRecord(node) && <TraceGlyph kind={node.kind} />}{clock(node.at)} · {node.label}</summary>
+            <pre>{node.detail}</pre>
+            {node.kind === "budget_reached" && <p>可在团队顶部的「任务预算」核对用量、价格和上限。</p>}
+          </details>)}
         </div>;
       })}
     </section>}

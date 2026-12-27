@@ -49,7 +49,7 @@ pub(crate) struct Args {
     json: bool,
 }
 
-fn budget(value: &str) -> Result<f64, String> {
+pub(crate) fn budget(value: &str) -> Result<f64, String> {
     value
         .parse::<f64>()
         .ok()

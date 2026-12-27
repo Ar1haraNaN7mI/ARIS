@@ -174,6 +174,11 @@ fn summarize(rt: &Runtime, q: &Queue, item: &Item) -> ResumeItem {
                 row.message = "原团队已经完成".into();
             } else if e.to_string().contains("already running") {
                 row.message = "原团队仍在运行，请稍后检查".into();
+            } else if let Some(reason) = state
+                .as_ref()
+                .and_then(|team| crate::harness::budget::before_run(team).err())
+            {
+                row.message = reason.to_string();
             } else {
                 row.message = "无法核对原任务、文件或交付版本，请回到团队检查".into();
             }

@@ -8,7 +8,8 @@ import { sessionModelIdentities, type SessionModelIdentity } from "./sessionMode
 import { receiptGroups, receiptSummary, type ReceiptEvent } from "./receiptSummary";
 import { memoryUpdates, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 
-export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory";
+export type TraceKind = "start" | "message" | "reply" | "tool" | "artifact" | "checkpoint" | "merge" | "wait" | "error" | "complete" | "cancelled" | "model" | "note" | "tunnel" | "receipt" | "memory"
+  | "budget_changed" | "budget_reached";
 export type ReceiptState = "success" | "mismatch" | "failed" | "cancelled" | "truncated" | "unknown";
 export type TraceEdgeKind = "sequence" | "dependency" | "handoff" | "dispatch" | "tunnel";
 export type TraceNode = {
@@ -36,6 +37,7 @@ export type TraceHistory = { revisions: Set<string>; latest: number; baseline?: 
 // The column identity belongs to the role, never to its current model.
 const LANE_COLORS = ["#3B82F6", "#8B5CF6", "#10B981", "#DB2777", "#0891b2", "#b58430"];
 export const traceLabels: Record<TraceKind, string> = {
+  budget_changed: "预算变更", budget_reached: "预算受限",
   tunnel: "角色协商", receipt: "模型回执", memory: "记忆变更",
   start: "开始", message: "消息", reply: "回复", tool: "工具调用", artifact: "文件写入",
   checkpoint: "检查点", merge: "依赖汇合", wait: "等待确认", error: "错误", complete: "阶段完成",
@@ -157,6 +159,10 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
   let action: CollaborationAction | undefined;
   const channel = event.kind.startsWith("tunnel_") ? team.tunnels?.find((t) => event.message.startsWith(t.id + ": ")) : undefined;
   switch (event.kind) {
+    case "budget_changed": case "budget_reached":
+      kind = event.kind;
+      label = [traceLabels[kind], event.message].filter(Boolean).join(" · ");
+      break;
     case "created": kind = "start"; label = "工作区已创建"; break;
     case "started": kind = "start"; label = "开始执行"; break;
     case "admin_started": kind = "start"; label = "ARIS · 正在处理"; break;

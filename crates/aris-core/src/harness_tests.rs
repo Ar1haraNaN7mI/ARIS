@@ -7,12 +7,12 @@ use tokio::{
     sync::oneshot,
 };
 
-struct Request {
-    body: Value,
-    reply: oneshot::Sender<String>,
+pub(super) struct Request {
+    pub(super) body: Value,
+    pub(super) reply: oneshot::Sender<String>,
 }
 
-fn worker_packet(request: &Request) -> Value {
+pub(super) fn worker_packet(request: &Request) -> Value {
     request.body["messages"]
         .as_array()
         .unwrap()
@@ -25,7 +25,7 @@ fn worker_packet(request: &Request) -> Value {
         .expect("worker receives a structured commission")
 }
 
-async fn fixture() -> (
+pub(super) async fn fixture() -> (
     crate::tests::RuntimeFixture,
     mpsc::Receiver<Request>,
     tokio::task::JoinHandle<()>,
@@ -112,7 +112,7 @@ async fn fixture_with_learning(
     (fixture, rx, server)
 }
 
-fn worker(id: &str, deps: &[&str]) -> TeamAgent {
+pub(super) fn worker(id: &str, deps: &[&str]) -> TeamAgent {
     serde_json::from_value(json!({"id":id,"name":id,"role":"analyst","profile_id":"native","prompt":format!("Answer as {id}"),"depends_on":deps})).unwrap()
 }
 
@@ -516,7 +516,7 @@ async fn admin_window_preserves_pending_approval_and_explicit_cancel() {
     server.abort();
 }
 
-async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
+pub(super) async fn request(rx: &mut mpsc::Receiver<Request>) -> Request {
     tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
         .await
         .unwrap()

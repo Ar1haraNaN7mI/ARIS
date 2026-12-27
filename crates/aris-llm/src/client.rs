@@ -21,6 +21,7 @@ pub struct DeepSeekClient {
     progress_timeout: Duration,
     config: RwLock<LlmConfig>,
     send_local_api_key: RwLock<Option<bool>>,
+    attempt_gate: Option<std::sync::Arc<dyn crate::AttemptGate>>,
 }
 
 /// Provider-neutral name for new integrations. `DeepSeekClient` remains the
@@ -72,7 +73,18 @@ impl DeepSeekClient {
             progress_timeout,
             config: RwLock::new(config),
             send_local_api_key: RwLock::new(None),
+            attempt_gate: None,
         })
+    }
+
+    /// Gate each outbound model request, including calls without a receipt
+    /// callback. Multiple clients may share the same gate.
+    pub fn with_attempt_gate(
+        mut self,
+        gate: Option<std::sync::Arc<dyn crate::AttemptGate>>,
+    ) -> Self {
+        self.attempt_gate = gate;
+        self
     }
 
     pub fn config(&self) -> LlmConfig {
@@ -459,19 +471,25 @@ impl DeepSeekClient {
                 biased;
                 _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
                 result = async {
+                    let model = body["model"].as_str().unwrap_or(&endpoint.model);
+                    let kei_gateway = crate::attempt::kei_target(&url, request.url());
+                    let budget = self.attempt_gate.as_ref()
+                        .map(|gate| gate.acquire(model, kei_gateway))
+                        .transpose()?;
                     request_count = request_count.saturating_add(1);
                     let mut record = Attempt::start(
                         on_receipt,
                         &endpoint.api_key,
-                        body["model"].as_str().unwrap_or(&endpoint.model),
+                        model,
                         endpoint.protocol,
                         route,
                         request_count,
-                        crate::attempt::kei_target(&url, request.url()),
+                        kei_gateway,
                     );
+                    record.permit = budget;
                     record.skipped_routes = std::mem::take(&mut skipped_routes);
-                    (self.http.execute(request).await,record)
-                } => result,
+                    Ok::<_, String>((self.http.execute(request).await, record))
+                } => result.map_err(LlmError::Api)?,
             };
             if let Ok(candidate) = &sent {
                 record.headers(candidate);

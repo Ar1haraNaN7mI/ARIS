@@ -266,6 +266,60 @@ it("routes a no-role home message through admin exactly once without a second ru
   expect(mocks.admin).toHaveBeenCalledTimes(1); expect(mocks.run).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled();
   expect(mocks.harness).toHaveBeenCalledWith(undefined, undefined, false);
 });
+it("only passes the applied limits on creation of a blank admin task", async () => {
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
+  fireEvent.change(screen.getByLabelText("新消息"), { target: { value: "Review the market" } });
+  fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
+  const limit = screen.getByLabelText("请求次数上限");
+  fireEvent.change(limit, { target: { value: "16" } });
+  fireEvent.keyDown(limit, { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "应用预算" }));
+  expect(mocks.admin).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "任务预算" }).textContent).toContain("16 次");
+  fireEvent.keyDown(screen.getByLabelText("新消息"), { key: "Enter" });
+  await waitFor(() => expect(mocks.admin).toHaveBeenCalledExactlyOnceWith(
+    "Review the market", undefined, undefined, { max_requests: 16 }));
+  expect(mocks.run).not.toHaveBeenCalled();
+});
+it("attaches the budget to a template team before its first run", async () => {
+  const template = { id: "launch", name: "发布模板", goal: "发布", description: "", category: "研究", files: [], agents: [worker] };
+  vi.mocked(rpc).mockResolvedValue({ templates: [template] });
+  mocks.create.mockResolvedValueOnce(base);
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
+  await screen.findByRole("option", { name: "发布模板" });
+  fireEvent.change(screen.getByLabelText("选择工作流模板"), { target: { value: template.id } });
+  fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
+  fireEvent.change(screen.getByLabelText("Token 上限"), { target: { value: "12000" } });
+  fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value: "0.3" } });
+  fireEvent.click(screen.getByRole("button", { name: "应用预算" }));
+  expect(vi.mocked(rpc).mock.calls.some(([, method]) => method === "kei/routing/prices")).toBe(false);
+  expect(mocks.create).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("新消息"), { target: { value: "Review" } });
+  fireEvent.keyDown(screen.getByLabelText("新消息"), { key: "Enter" });
+  await waitFor(() => expect(mocks.run).toHaveBeenCalledWith(base.id));
+  expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    goal: "Review", budget: { max_tokens: 12000, max_usd: 0.3 },
+  }));
+  expect(mocks.create.mock.invocationCallOrder[0]).toBeLessThan(mocks.run.mock.invocationCallOrder[0]);
+  expect(mocks.admin).not.toHaveBeenCalled();
+});
+it("inherits launch limits in the custom team editor and allows removing them before creating", async () => {
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
+  fireEvent.change(screen.getByLabelText("新消息"), { target: { value: "Write a report" } });
+  fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
+  fireEvent.change(screen.getByLabelText("请求次数上限"), { target: { value: "18" } });
+  fireEvent.click(screen.getByRole("button", { name: "应用预算" }));
+  fireEvent.click(screen.getByRole("button", { name: "自定义" }));
+  await screen.findByRole("button", { name: "创建团队" });
+  fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
+  expect(screen.getByLabelText<HTMLInputElement>("请求次数上限").value).toBe("18");
+  fireEvent.click(screen.getByRole("button", { name: "移除预算" }));
+  expect(mocks.create).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "创建团队" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+  expect(mocks.create.mock.calls[0][0]).not.toHaveProperty("budget");
+  expect(mocks.run).not.toHaveBeenCalled();
+});
 it("opens the coordinator conversation and gives each spawned worker a peer lane with its own target", async () => {
   const coordinator = { ...worker, id: "admin", name: "ARIS", role: "admin", session_id: "controller-session" };
   const writer = { ...worker, id: "writer", name: "Writer", session_id: "writer-session", subagent_id: "sub-writer", depends_on: [worker.id] };

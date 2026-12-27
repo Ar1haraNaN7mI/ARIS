@@ -34,6 +34,7 @@
 .cu-usage button:disabled { opacity: .6; cursor: default; }
 .cu-usage svg { width: 13px; height: 13px; flex: none; }
 .cu-toggle span, .cu-panel p { color: var(--cu-muted); font-size: 11px; font-weight: 400; }
+.cu-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
 .cu-toggle[aria-expanded="true"] svg:last-child, .cu-panel details[open] summary svg { transform: rotate(90deg); }
 .cu-panel {
   margin-block: 2px 6px;
