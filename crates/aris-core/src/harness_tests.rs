@@ -1991,6 +1991,73 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
     server.abort();
 }
 
+/// Ground comparison expectations in what the receiving worker actually read.
+struct ProjectRead {
+    session_id: String,
+    turn_id: String,
+    at: chrono::DateTime<chrono::Utc>,
+    payload: Value,
+}
+
+impl ProjectRead {
+    fn received(rt: &Runtime, team: &Team, agent: &str, call: &str) -> Self {
+        use crate::SessionEvent::{ToolResult, TurnStart};
+
+        let session_id = &team
+            .agents
+            .iter()
+            .find(|a| a.id == agent)
+            .unwrap()
+            .session_id;
+        let session = rt.sessions.get_or_load(session_id).unwrap();
+        let mut turn = None;
+        for event in &session.read().events {
+            match event {
+                TurnStart { id, .. } => turn = Some(id),
+                ToolResult {
+                    call_id,
+                    name,
+                    ok: true,
+                    content,
+                    at,
+                    ..
+                } if call_id == call && name == crate::project_results::NAME => {
+                    let payload: Value = serde_json::from_str(content).unwrap();
+                    assert_eq!(payload["action"], "read");
+                    return Self {
+                        session_id: session_id.clone(),
+                        turn_id: turn.unwrap().clone(),
+                        at: *at,
+                        payload,
+                    };
+                }
+                _ => {}
+            }
+        }
+        panic!("missing project_results receipt for {agent}/{call}");
+    }
+
+    fn result_id(&self) -> &str {
+        self.payload["result"]["result_id"].as_str().unwrap()
+    }
+
+    fn compare(&self, rt: &Runtime, status: &str) -> Value {
+        let comparison =
+            crate::project_results::compare(rt, &self.session_id, &self.turn_id, self.result_id())
+                .unwrap();
+        assert_eq!(comparison["status"], status, "{comparison}");
+        assert_eq!(comparison["session_id"], self.session_id);
+        assert_eq!(comparison["turn_id"], self.turn_id);
+        assert_eq!(comparison["result_id"], self.result_id());
+        assert_eq!(comparison["before"], self.payload);
+        if status != "changed" {
+            assert_eq!(comparison.get("current"), Some(&Value::Null));
+            assert_eq!(comparison.get("reread"), Some(&Value::Null));
+        }
+        comparison
+    }
+}
+
 mod memory_delivery_refresh {
     use super::*;
     use crate::project_memory::{Actor, Entry, SEARCH};
@@ -3051,7 +3118,17 @@ mod memory_delivery_refresh {
             let (fixture, mut rx, server) = fixture_with_learning(true).await;
             let rt = &fixture.runtime;
             let (note, a, [b, c]) = published_result_chain(rt, &mut rx).await;
+            let previous = [
+                ProjectRead::received(rt, &b, "analyst", "load"),
+                ProjectRead::received(rt, &c, "reviewer", "load"),
+            ];
+            for read in &previous {
+                read.compare(rt, "same");
+            }
             let current = edit(rt, &note, EDIT);
+            for read in &previous {
+                read.compare(rt, "unavailable");
+            }
             // Three slots and no common files. Only the read receipts require A → B → C.
             let revisions = selection(rt, &[&c, &b, &a]);
             let q = queue::start_inbox(rt.clone(), batch(revisions, 3))
@@ -3080,7 +3157,7 @@ mod memory_delivery_refresh {
             check_order(["running", "pending", "pending"]);
             publisher.reply.send("Revised April audit.".into()).unwrap();
 
-            for (reader, source, author, revised, expected) in [
+            for (old, (reader, source, author, revised, expected)) in previous.iter().zip([
                 (
                     "analyst",
                     &a,
@@ -3095,7 +3172,7 @@ mod memory_delivery_refresh {
                     "Revised quarterly report.",
                     ["completed", "completed", "running"],
                 ),
-            ] {
+            ]) {
                 let req = request(&mut rx).await;
                 check_order(expected);
                 let packet = worker_packet(&req);
@@ -3130,6 +3207,11 @@ mod memory_delivery_refresh {
                     .iter()
                     .find(|s| s["team_id"] == source.id && s["agent_id"] == author)
                     .expect("the new upstream publication should already be available");
+                // Searching for a replacement does not count as reading it.
+                let changed = old.compare(rt, "changed");
+                assert_eq!(changed["current"]["result"], *pick);
+                assert_eq!(changed["current"]["text"], revised);
+                assert_eq!(changed.get("reread"), Some(&Value::Null));
                 worker_tool_reply(
                     next,
                     "load-new",
@@ -3137,7 +3219,7 @@ mod memory_delivery_refresh {
                     json!({"action":"read","result_id":pick["result_id"]}),
                 );
                 let response = request(&mut rx).await;
-                assert_eq!(result_response(&response, "load-new")["text"], revised);
+                assert_eq!(result_response(&response, "load-new"), changed["current"]);
                 response
                     .reply
                     .send("Checked the updated publication.".into())
@@ -3155,6 +3237,34 @@ mod memory_delivery_refresh {
             let done = queue_done(rt, &q.id).await;
             assert_eq!(done.status, "completed", "{:?}", done.items);
             check_order(["completed"; 3]);
+            for (old, (team, reader)) in previous.iter().zip([(&b, "analyst"), (&c, "reviewer")]) {
+                let new = ProjectRead::received(rt, team, reader, "load-new");
+                assert_eq!(new.session_id, old.session_id);
+                assert_ne!(new.turn_id, old.turn_id);
+                assert_ne!(new.result_id(), old.result_id());
+                let changed = old.compare(rt, "changed");
+                assert_eq!(changed["current"], new.payload);
+                assert_eq!(
+                    changed["reread"],
+                    json!({"turn_id":new.turn_id,"at":new.at})
+                );
+                new.compare(rt, "same");
+                // Both locators exist, but each belongs to exactly one receiving turn.
+                assert!(crate::project_results::compare(
+                    rt,
+                    &old.session_id,
+                    &old.turn_id,
+                    new.result_id()
+                )
+                .is_err());
+                assert!(crate::project_results::compare(
+                    rt,
+                    &new.session_id,
+                    &new.turn_id,
+                    old.result_id()
+                )
+                .is_err());
+            }
             assert!(memory_impact(rt, &note.id)
                 .unwrap()
                 .teams
@@ -4687,9 +4797,14 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         ..Default::default()
     })
     .unwrap();
+    rt.settings.write().approval = crate::ApprovalPolicy::Never;
+    file_tools(rt);
     let create = |name: &str, role: &str| {
         let mut agent = worker(role, &[]);
         agent.delivery = Some(crate::synthesis::DeliveryKind::Independent);
+        if role == "auditor" {
+            agent.files = vec!["freight.md".into()];
+        }
         rt.teams
             .create(
                 rt,
@@ -4705,6 +4820,17 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     let origin = create("Aurora freight", "auditor");
     rt.teams.start(rt.clone(), &origin.id).unwrap();
     let published = "Audited shipment total was 1405 in April.";
+    let original_file = "April shipments: 1405";
+    let assert_redacted = |text: String| {
+        // A date, UUID or digest can contain the digits of the shipment count.
+        assert!(!text.contains(published) && !text.contains(original_file));
+    };
+    worker_tool_reply(
+        request(&mut rx).await,
+        "save-original",
+        "write_file",
+        json!({"path":"freight.md","content":original_file}),
+    );
     request(&mut rx).await.reply.send(published.into()).unwrap();
     let first = settled(rt, &origin.id).await;
     assert_eq!(first.status, "completed", "{:?}", first.events);
@@ -4718,7 +4844,7 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     let pick = &body["project_results"]["results"][0];
     assert_eq!(pick["team_id"], origin.id, "{body}");
     assert_eq!(pick["agent_id"], "auditor");
-    assert!(!body.to_string().contains("1405"));
+    assert_redacted(body.to_string());
     let id = pick["result_id"].as_str().unwrap();
     let second = create("New comparison", "editor");
     rt.teams.start(rt.clone(), &second.id).unwrap();
@@ -4743,7 +4869,7 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         .unwrap();
     let matches: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
     assert_eq!(matches["results"][0]["result_id"], id);
-    assert!(!matches.to_string().contains("1405"));
+    assert_redacted(matches.to_string());
     worker_tool_reply(
         next,
         "load",
@@ -4760,6 +4886,7 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     let result: Value = serde_json::from_str(read["content"].as_str().unwrap()).unwrap();
     assert_eq!(result["text"], published);
     assert_eq!(result["result"], *pick);
+    assert_eq!(result["files"][0]["text"], original_file);
     last.reply
         .send("Reviewed the April source for the comparison.".into())
         .unwrap();
@@ -4767,7 +4894,14 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     assert_eq!(done.status, "completed", "{:?}", done.events);
     let session = rt.sessions.get_or_load(&done.agents[0].session_id).unwrap();
     let replay = session.read().derive_messages("later");
-    assert!(!serde_json::to_string(&replay).unwrap().contains("1405"));
+    assert_redacted(serde_json::to_string(&replay).unwrap());
+    let old = ProjectRead::received(rt, &done, "editor", "load");
+    assert_eq!(old.payload, result);
+    old.compare(rt, "same");
+    let compare = |runtime: &Runtime, recipient: &str| {
+        crate::project_results::compare(runtime, recipient, &old.turn_id, id)
+    };
+    assert!(compare(rt, &first.agents[0].session_id).is_err());
 
     let ctx = |runtime: &crate::Runtime| aris_tools::ToolContext {
         agent_id: runtime.sessions.create().read().id.clone(),
@@ -4777,6 +4911,7 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         cancel: tokio::sync::watch::channel(false).1,
     };
     let caller = ctx(rt);
+    assert!(compare(rt, &caller.agent_id).is_err());
     let tool = rt.tools.get("project_results").unwrap();
     let args = json!({"action":"read","result_id":id});
     assert!(tool
@@ -4799,6 +4934,7 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     )
     .unwrap();
     let elsewhere = ctx(&sibling);
+    assert!(compare(&sibling, &old.session_id).is_err());
     assert!(tool.call(args.clone(), &elsewhere).await.is_err());
     let other_tool = sibling.tools.get("project_results").unwrap();
     assert!(other_tool.call(args.clone(), &elsewhere).await.is_err());
@@ -4816,7 +4952,61 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         .unwrap();
         assert_eq!(tool.call(args.clone(), &caller).await.is_ok(), enabled);
         assert_eq!(tool.call(query.clone(), &caller).await.is_ok(), enabled);
+        assert_eq!(compare(rt, &old.session_id).is_ok(), enabled);
     }
+    // A sidebar rename changes the catalog ID but never rewrites the name
+    // at read time. The same publishing turn should still compare cleanly.
+    crate::projects::edit_conversation(
+        rt,
+        &rt.workspace_root,
+        &rt.workspace_outer,
+        "team",
+        &first.id,
+        crate::projects::ConversationEdit::Rename("Aurora freight April".into()),
+    )
+    .unwrap();
+    let renamed = old.compare(rt, "changed");
+    assert_eq!(renamed["before"]["result"]["team_name"], "Aurora freight");
+    assert_eq!(
+        renamed["current"]["result"]["team_name"],
+        "Aurora freight April"
+    );
+    assert_eq!(
+        renamed["before"]["result"]["turn_id"],
+        renamed["current"]["result"]["turn_id"]
+    );
+    assert_eq!(renamed["before"]["files"], renamed["current"]["files"]);
+    // A new publication overwrites the same path. The recipient must still
+    // be able to compare the exact original bytes it saw with the new ones.
+    rt.teams
+        .chat_message(
+            &first.id,
+            Some("auditor"),
+            "Correct the April shipment count.",
+        )
+        .unwrap();
+    rt.teams.start(rt.clone(), &first.id).unwrap();
+    worker_tool_reply(
+        request(&mut rx).await,
+        "save-correction",
+        "write_file",
+        json!({"path":"freight.md","content":"April shipments: 1410"}),
+    );
+    let revised = "April shipment total corrected to 1410.";
+    request(&mut rx).await.reply.send(revised.into()).unwrap();
+    let updated = settled(rt, &first.id).await;
+    assert_eq!(updated.status, "completed", "{:?}", updated.events);
+    assert!(tool.call(args, &caller).await.is_err());
+    let changed = old.compare(rt, "changed");
+    assert_eq!(changed.get("reread"), Some(&Value::Null));
+    let current = &changed["current"];
+    assert_eq!(current["text"], revised);
+    assert_eq!(current["files"][0]["path"], "freight.md");
+    assert_eq!(current["files"][0]["text"], "April shipments: 1410");
+    assert_ne!(current["files"][0]["sha256"], result["files"][0]["sha256"]);
+    let latest = json!({"action":"read","result_id":current["result"]["result_id"]});
+    let verified = tool.call(latest.clone(), &caller).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&verified).unwrap(), *current);
     crate::projects::edit_conversation(
         rt,
         &rt.workspace_root,
@@ -4826,7 +5016,18 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         crate::projects::ConversationEdit::Archive(true),
     )
     .unwrap();
-    assert!(tool.call(args, &caller).await.is_err());
+    assert!(tool.call(latest, &caller).await.is_err());
+    old.compare(rt, "unavailable");
+    crate::projects::edit_conversation(
+        rt,
+        &rt.workspace_root,
+        &rt.workspace_outer,
+        "team",
+        &done.id,
+        crate::projects::ConversationEdit::Archive(true),
+    )
+    .unwrap();
+    assert!(compare(rt, &old.session_id).is_err());
     assert!(!tool
         .call(query, &caller)
         .await

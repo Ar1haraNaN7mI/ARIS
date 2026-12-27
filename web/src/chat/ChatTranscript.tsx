@@ -14,7 +14,9 @@ import type { Activity, SessionEvent } from "../types";
 export function Reasoning({ text }: { text: string }) {
   return <details className="reasoning"><summary>模型思考</summary><pre>{text}</pre></details>;
 }
-export function ToolActivity({ item, args, running }: { item: Activity; args?: unknown; running: boolean }) {
+export function ToolActivity({ item, args, running, token, workspace, sessionId, turnId }: {
+  item: Activity; args?: unknown; running: boolean; token?: string; workspace?: string; sessionId?: string; turnId?: string;
+}) {
   const [preferences] = useUiPreferences();
   const tool = presentTool(item.name, args ?? { action: item.action });
   const action = toolAction(item.name, args);
@@ -28,7 +30,8 @@ export function ToolActivity({ item, args, running }: { item: Activity; args?: u
         <ChevronRightIcon />
       </summary>
       {item.name === "project_results" && item.finished && args !== undefined
-        ? <ProjectResultReceipt args={args} ok={item.ok} content={item.text} />
+        ? <ProjectResultReceipt args={args} ok={item.ok} content={item.text} token={token} workspace={workspace}
+          sessionId={sessionId} turnId={turnId} />
         : item.text && <pre>{item.text}</pre>}
     </details>
   );
@@ -91,6 +94,7 @@ export function Transcript({ events, running, token, workspace, sessionId, selec
               key={event.id}
               running={running && !entry.turnEnded}
               args={event.arguments}
+              token={token} workspace={workspace} sessionId={sessionId} turnId={entry.turnId}
               item={{
                 id: event.id,
                 kind: "tool",

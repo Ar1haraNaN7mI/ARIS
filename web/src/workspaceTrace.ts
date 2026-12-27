@@ -21,7 +21,7 @@ export type TraceNode = {
   kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel" | "peer";
   tunnelId?: string; tunnelMessageId?: string; sentNodeId?: string; tunnelOrder?: number;
   action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean;
-  eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string;
+  eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string; toolTurnId?: string;
   identity?: SessionModelIdentity;
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
   update?: MemoryUpdateEvent;
@@ -99,6 +99,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const updates = memoryUpdates(events);
   const sourceTools = peerTools(events, agent.id, sources);
   const pending = new Map<string, TraceNode>();
+  let turnId: string | undefined;
   const occurrences = new Map<string, number>();
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
@@ -126,7 +127,13 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
       continue;
     }
     const event = presentSessionEvent(raw);
-    if (event.type === "turn_start" || event.type === "turn_end") { closeTurn(); continue; }
+    if (event.type === "turn_start" || event.type === "turn_end") {
+      turnId = event.type === "turn_start" ? event.id : undefined;
+    }
+    if (event.type === "turn_start" || event.type === "turn_end" || event.type === "step_start" || event.type === "step_end") {
+      closeTurn();
+      continue;
+    }
     if (!["user_message", "assistant_message", "tool_call", "tool_result", "system_note"].includes(event.type)) continue;
     if (event.type === "system_note" && mirrorsReceivedTunnelMessage(team, agent.id, event.id)) continue;
     const call = event.type === "tool_result" && event.call_id ? pending.get(event.call_id) : undefined;
@@ -135,6 +142,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
       node.durationMs = Math.max(0, time(event.at) - time(node.at));
       node.at = event.at; node.eventId = event.id; node.revision = `${node.id}/result/${key(event.type, event.id, event.at)}`;
       node.ok = event.ok; node.running = false; node.result = event.content; node.toolReturned = true;
+      if (event.name === "project_results") node.toolTurnId = turnId;
       node.tool = presentTool(node.tool?.name || event.name, node.arguments);
       node.label = `${node.action ? actionLabels[node.action] : event.name || node.label}${event.ok === false ? " · 失败" : ""}`;
       const path = toolFile(node.arguments);

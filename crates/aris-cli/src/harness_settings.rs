@@ -758,6 +758,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn result_comparison_never_accepts_an_injected_document_or_foreign_session() {
+        let fixture = Fixture::new();
+        let rt = fixture.runtime();
+        let id = uuid::Uuid::new_v4().to_string();
+        for params in [
+            json!({"session_id":id, "turn_id":"turn", "result_id":"old", "before":{"text":"forged"}}),
+            json!({"session_id":id, "turn_id":"turn", "result_id":"old", "workspace":"/other"}),
+            json!({"session_id":id, "turn_id":"turn", "result_id":"old"}),
+            json!({"session_id":id, "result_id":"old"}),
+        ] {
+            let response =
+                crate::team_service::dispatch(rt.clone(), "teams/compareResult", &params)
+                    .await
+                    .unwrap();
+            assert!(response.is_err());
+        }
+        assert!(rt.teams.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn inbox_dispatch_accepts_only_explicit_local_team_revisions_before_any_work() {
         let f = Fixture::new();
         let rt = f.runtime();

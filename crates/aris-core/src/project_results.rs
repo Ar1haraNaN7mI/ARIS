@@ -17,6 +17,9 @@ use std::{
     sync::{Arc, Weak},
 };
 
+mod comparison;
+pub use comparison::compare;
+
 pub const NAME: &str = "project_results";
 const SHORTLIST: usize = 3;
 // Skip the publication body while parsing the receipt. An internally tagged
@@ -206,23 +209,42 @@ fn publication(
     {
         return None;
     }
+    let meta = publication_meta(
+        runtime,
+        &team.id,
+        &team.name,
+        &agent.name,
+        &source,
+        &saved_at,
+    )?;
+    Some(Publication {
+        meta,
+        source,
+        memory,
+    })
+}
+
+fn publication_meta(
+    runtime: &Runtime,
+    team_id: &str,
+    team_name: &str,
+    agent_name: &str,
+    source: &DeliverySource,
+    saved_at: &str,
+) -> Option<Value> {
     // A rename, new publication or changed dependency invalidates the lookup.
     // The token is a locator, not a capability; reads repeat all project checks.
     let mut meta = json!({
-        "team_id": team.id, "team_name":team.name, "agent_id":agent.id, "agent_name":agent.name,
+        "team_id": team_id, "team_name":team_name, "agent_id":source.agent_id, "agent_name":agent_name,
         "session_id":source.session_id, "turn_id":source.turn_id, "saved_at":saved_at,
         "files":source.artifacts.iter().map(|a| &a.path).collect::<Vec<_>>(),
         "reference_count":source.references.len(),
     });
     let mut digest = Sha256::new();
     digest.update(runtime.workspace_root.as_os_str().as_encoded_bytes());
-    serde_json::to_writer(&mut digest, &(&meta, &source)).ok()?;
-    meta["result_id"] = json!(format!("{}.{:x}", team.id, digest.finalize()));
-    Some(Publication {
-        meta,
-        source,
-        memory,
-    })
+    serde_json::to_writer(&mut digest, &(&meta, source)).ok()?;
+    meta["result_id"] = json!(format!("{}.{:x}", team_id, digest.finalize()));
+    Some(meta)
 }
 
 fn search(runtime: &Runtime, query: &str, omit: Option<&str>, automatic: bool) -> Result<Value> {
@@ -311,7 +333,7 @@ fn search(runtime: &Runtime, query: &str, omit: Option<&str>, automatic: bool) -
 // The assignment carries the stable publisher identity, never an outdated
 // locator. A renamed team or a deliberately reused role name cannot redirect
 // an exact lookup to a different worker.
-fn by_publisher(runtime: &Runtime, publisher: &Value) -> Result<Value> {
+fn publisher_result(runtime: &Runtime, publisher: &Value) -> Result<Option<Publication>> {
     ensure!(enabled(runtime), "项目记忆读取已关闭");
     let field = |name: &str| {
         publisher[name]
@@ -335,18 +357,24 @@ fn by_publisher(runtime: &Runtime, publisher: &Value) -> Result<Value> {
             if authors.next().is_some() {
                 return None;
             }
-            publication(runtime, &team, author, false).map(|p| p.meta)
+            publication(runtime, &team, author, false)
         });
     ensure!(enabled(runtime), "项目记忆读取已关闭");
-    let results: Vec<_> = found.into_iter().collect();
+    Ok(found)
+}
+
+fn by_publisher(runtime: &Runtime, publisher: &Value) -> Result<Value> {
+    let results: Vec<_> = publisher_result(runtime, publisher)?
+        .into_iter()
+        .map(|p| p.meta)
+        .collect();
     Ok(
         json!({"action":"search","matches":results.len(),"results":results,
         "usage":"Only this publisher's verified current result. Use read with its result_id before reusing content."}),
     )
 }
 
-fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
-    ensure!(enabled(runtime), "项目记忆读取已关闭");
+fn result_team(result_id: &str) -> Result<&str> {
     let (team_id, digest) = result_id
         .split_once('.')
         .context("请使用检索返回的完整 result_id")?;
@@ -356,6 +384,22 @@ fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
             && digest.bytes().all(|b| b.is_ascii_hexdigit()),
         "请使用检索返回的完整 result_id"
     );
+    Ok(team_id)
+}
+
+fn read_payload(meta: &Value, source: DeliverySource) -> Value {
+    let files = source
+        .artifacts
+        .into_iter()
+        .map(|a| json!({"path":a.path,"sha256":a.sha256,"text":a.text}))
+        .collect::<Vec<_>>();
+    json!({"action":"read","result":meta,"saved_at":meta["saved_at"],"text":source.text,"files":files,
+        "references":source.references,"usage":READ_GUIDANCE})
+}
+
+fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
+    ensure!(enabled(runtime), "项目记忆读取已关闭");
+    let team_id = result_team(result_id)?;
     const GONE: &str = "这份项目成果已变化或不可用，请重新检索。";
     let team = runtime
         .teams
@@ -374,17 +418,7 @@ fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
             continue;
         }
         ensure!(enabled(runtime), "项目记忆读取已关闭");
-        let files = source
-            .artifacts
-            .into_iter()
-            .map(|a| {
-                json!({
-                    "path":a.path,"sha256":a.sha256,"text":a.text
-                })
-            })
-            .collect::<Vec<_>>();
-        let content = json!({"action":"read","result":meta,"saved_at":meta["saved_at"],"text":source.text,"files":files,
-            "references":source.references,"usage":READ_GUIDANCE}).to_string();
+        let content = read_payload(&meta, source).to_string();
         if memory.is_empty() {
             return Ok(ToolResult::ok(content));
         }

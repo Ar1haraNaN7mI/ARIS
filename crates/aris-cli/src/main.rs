@@ -20,6 +20,7 @@ mod team_impact;
 mod team_output;
 mod team_planner;
 mod team_queue;
+mod team_result_diff;
 mod team_service;
 mod web_access;
 mod web_host;
@@ -540,6 +541,21 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 对比接收会话读到的原稿与原作者的当前交付
+    #[command(
+        after_help = "在 aris memory impact <MEMORY_ID> --via-results 中查看接收会话、轮次和成果编号。只核对本地记录，不派工。"
+    )]
+    ResultDiff {
+        /// 读取成果的会话
+        session_id: String,
+        /// 读取成果的轮次
+        turn_id: String,
+        /// 原稿的 result_id
+        result_id: String,
+        /// 输出完整原稿、可用的当前稿与重读记录
+        #[arg(long)]
+        json: bool,
+    },
     /// 按上次交付用量预估受影响角色的 KEI 费用，不启动任务
     Estimate {
         /// 团队 ID。跨团队可使用 --memory 或 --inbox
@@ -653,6 +669,7 @@ impl TeamCmd {
             | Self::Prices { .. }
             | Self::Impact { .. }
             | Self::MemoryImpact { .. }
+            | Self::ResultDiff { .. }
             | Self::Estimate { .. }
             | Self::QueueStatus { .. }
             | Self::QueueHistory { .. }
@@ -3079,6 +3096,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     use serde_json::json;
     let preview = matches!(&command, TeamCmd::Impact { json: false, .. });
     let memory_preview = matches!(&command, TeamCmd::MemoryImpact { json: false, .. });
+    let result_diff = matches!(&command, TeamCmd::ResultDiff { json: false, .. });
     let output = match &command {
         TeamCmd::Admin { output, .. }
         | TeamCmd::Run { output, .. }
@@ -3127,6 +3145,16 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Get { id } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
+        TeamCmd::ResultDiff {
+            session_id,
+            turn_id,
+            result_id,
+            ..
+        } => (
+            "teams/compareResult",
+            json!({"session_id":session_id,"turn_id":turn_id,"result_id":result_id}),
+            false,
+        ),
         TeamCmd::Estimate {
             id,
             memory,
@@ -3209,6 +3237,10 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     if memory_preview {
         let report = serde_json::from_value(result).context("无法读取记忆变更影响的交付")?;
         println!("{}", team_impact::render_memory(&report));
+        return Ok(());
+    }
+    if result_diff {
+        println!("{}", team_result_diff::render(&result)?);
         return Ok(());
     }
     if !wait {

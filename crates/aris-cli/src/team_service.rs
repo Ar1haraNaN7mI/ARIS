@@ -77,6 +77,26 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/compareResult" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Read {
+                session_id: String,
+                turn_id: String,
+                result_id: String,
+            }
+            let read: Read =
+                serde_json::from_value(params.clone()).context("请指定接收会话、轮次和成果编号")?;
+            tokio::task::spawn_blocking(move || {
+                aris_core::project_results::compare(
+                    &runtime,
+                    &read.session_id,
+                    &read.turn_id,
+                    &read.result_id,
+                )
+            })
+            .await??
+        }
         "teams/memoryImpact" => {
             let id = string(params, "id")?.to_owned();
             let report = tokio::task::spawn_blocking(move || {

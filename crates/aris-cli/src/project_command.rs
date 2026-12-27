@@ -428,8 +428,15 @@ fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
             write!(out, "  回答 {answer}")?;
         }
         writeln!(out)?;
-        for source in &row.via_results {
-            writeln!(out, "  {}", crate::team_impact::result_source(source))?;
+        for publication in &row.via_results {
+            writeln!(out, "  {}", crate::team_impact::result_source(publication))?;
+            if !source.archived && !row.active && row.assistant_id.is_some() {
+                writeln!(
+                    out,
+                    "  对比  aris team result-diff {} {} {}",
+                    source.session_id, row.turn_id, publication.result_id
+                )?;
+            }
         }
     }
     Ok(())
@@ -805,6 +812,8 @@ mod tests {
         assert!(
             text.contains("经项目成果")
                 && text.contains("月报 · 数据员 · 原团队检索命中 · report.md")
+                && text.contains("aris team result-diff ")
+                && text.contains("turn-indirect-answer prior")
         );
         assert!(
             !text.contains("明确引用")

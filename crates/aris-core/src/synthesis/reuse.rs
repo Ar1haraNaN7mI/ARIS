@@ -358,6 +358,49 @@ fn resolve(
     {
         return Ok(None);
     }
+    let memory = keys
+        .into_iter()
+        .filter_map(|key| {
+            let relation = relations[&key];
+            matches!(relation, "cited" | "searched" | "result").then_some((key, relation))
+        })
+        .collect();
+    project_links(&mut snapshot, scope);
+    Ok(Some((snapshot.owner, snapshot.at, memory)))
+}
+
+/// Only for verifying a receipt already in the reader's history. Never use
+/// this historical copy to supply the current version or to initiate a read.
+pub(crate) fn historical_result(
+    runtime: &Runtime,
+    team_id: &str,
+    agent_id: &str,
+    turn_id: &str,
+) -> Result<Option<(DeliverySource, String)>> {
+    let root = directory(&runtime.workspace_outer, team_id)?;
+    let path = root.join(publication_name(agent_id, turn_id));
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    ensure!(
+        fs::symlink_metadata(&path)?.is_file()
+            && root
+                .canonicalize()?
+                .starts_with(runtime.workspace_outer.canonicalize()?),
+        "原始交付快照位置无效"
+    );
+    let mut snapshot: Snapshot = serde_json::from_reader(BufReader::new(fs::File::open(path)?))?;
+    ensure!(
+        snapshot.team_id == team_id
+            && snapshot.owner.agent_id == agent_id
+            && snapshot.owner.turn_id == turn_id,
+        "原始交付快照身份不符"
+    );
+    project_links(&mut snapshot, Scope::Published);
+    Ok(Some((snapshot.owner, snapshot.at)))
+}
+
+fn project_links(snapshot: &mut Snapshot, scope: Scope) {
     let mut links = vec![];
     let mut seen = HashSet::new();
     // A peer receives only the publisher's own links, never a third party's
@@ -383,12 +426,4 @@ fn resolve(
         }
     }
     snapshot.owner.references = links;
-    let memory = keys
-        .into_iter()
-        .filter_map(|key| {
-            let relation = relations[&key];
-            matches!(relation, "cited" | "searched" | "result").then_some((key, relation))
-        })
-        .collect();
-    Ok(Some((snapshot.owner, snapshot.at, memory)))
 }

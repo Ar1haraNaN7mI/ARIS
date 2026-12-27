@@ -16,7 +16,7 @@ type TimelineItem =
   | { kind: "receipts"; event: SessionEvent; at: string; receipts: SessionEvent[] }
   | { kind: "message"; event: SessionEvent; references?: MemoryReference[] }
   | { kind: "note"; event: SessionEvent }
-  | { kind: "tool"; event: SessionEvent; result?: SessionEvent; turnEnded: boolean };
+  | { kind: "tool"; event: SessionEvent; result?: SessionEvent; turnEnded: boolean; turnId?: string };
 
 // Providers can reuse call IDs in later turns. Pair each result with a pending
 // call in its own turn instead of replacing history with the latest result.
@@ -27,6 +27,7 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const groups = receiptGroups(events);
   const receipts: SessionEvent[][] = [];
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
+  let turnId: string | undefined;
   // The first receipt stays the anchor throughout streaming. The group
   // follows the turn's messages, including turns that end with only tools.
   const flushReceipts = (end?: SessionEvent) => {
@@ -53,7 +54,10 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
     }
     const event = presentSessionEvent(raw);
     if (event.type === "turn_start" || event.type === "turn_end") {
+      turnId = event.type === "turn_start" ? event.id : undefined;
       flushReceipts(event.type === "turn_end" ? event : undefined);
+    }
+    if (event.type === "turn_start" || event.type === "turn_end" || event.type === "step_start" || event.type === "step_end") {
       for (const tool of pending.values()) tool.turnEnded = true;
       pending.clear();
       continue;
@@ -62,7 +66,7 @@ export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
       if (event.type === "assistant_message" && !event.text?.trim() && !event.reasoning?.trim()) continue;
       items.push({ kind: "message", event, references: references.get(raw) });
     } else if (event.type === "tool_call") {
-      const item: Extract<TimelineItem, { kind: "tool" }> = { kind: "tool", event, turnEnded: false };
+      const item: Extract<TimelineItem, { kind: "tool" }> = { kind: "tool", event, turnEnded: false, turnId };
       items.push(item);
       if (event.call_id) pending.set(event.call_id, item);
     } else if (event.type === "tool_result") {
@@ -91,7 +95,9 @@ function MessageBody({ text }: { text: string }) {
   return <div className="message-body"><Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{text}</Markdown></div>;
 }
 
-function ToolRecord({ item, running }: { item: Extract<TimelineItem, { kind: "tool" }>; running: boolean }) {
+function ToolRecord({ item, running, token, workspace, sessionId }: {
+  item: Extract<TimelineItem, { kind: "tool" }>; running: boolean; token?: string; workspace?: string; sessionId?: string;
+}) {
   const { event, result } = item;
   const state = result ? result.ok === true ? "completed" : result.ok === false ? "failed" : "unknown" : running && !item.turnEnded ? "running" : "unknown";
   const label = { completed: "已完成", failed: "失败", running: "执行中", unknown: result ? "已返回" : "未收到结果" }[state];
@@ -103,7 +109,8 @@ function ToolRecord({ item, running }: { item: Extract<TimelineItem, { kind: "to
     {event.call_id && <div className="agent-tool-id">调用标识 <code>{event.call_id}</code></div>}
     {event.type === "tool_call" && <details className="agent-tool-block" open={!project || !result}><summary>输入参数</summary><pre>{contentText(event.arguments) || "无参数"}</pre></details>}
     {result ? <details className="agent-tool-block" open><summary>{result.ok === false ? "错误与返回结果" : "返回结果"}<Timestamp at={result.at} /></summary>
-      {project ? <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content} />
+      {project ? <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content}
+        token={token} workspace={workspace} sessionId={sessionId} turnId={item.turnId} />
         : <pre>{contentText(result.content) || "工具返回了空内容。"}</pre>}</details>
       : <p className="agent-tool-pending">{state === "running" ? "等待工具返回实际结果。" : "会话未记录该调用的返回结果。"}</p>}
   </details>;
@@ -133,7 +140,8 @@ export function SessionTimeline({ events, agentName, running = false, messages, 
     if (item.kind === "memory") return <MemoryUpdate key={event.id} event={item.event} token={token} workspace={workspace} />;
     if (item.kind === "receipts") return <ModelReceipts key={event.id} events={item.receipts}
       sessionId={sessionId} token={token} workspace={workspace} />;
-    if (item.kind === "tool") return <ToolRecord key={event.id} item={item} running={running} />;
+    if (item.kind === "tool") return <ToolRecord key={event.id} item={item} running={running}
+      token={token} workspace={workspace} sessionId={sessionId} />;
     if (item.kind === "note") return <details className="agent-tool agent-note" key={event.id}><summary>运行记录<Timestamp at={event.at} /></summary><pre>{event.text}</pre></details>;
     const user = event.type === "user_message";
     const instruction = user ? instructionAt(event, messages, goal) : "";

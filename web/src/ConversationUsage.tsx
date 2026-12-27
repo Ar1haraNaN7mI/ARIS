@@ -22,7 +22,7 @@ export type ConversationReport = {
 type Action = "local" | "prices" | "billing";
 const busyLabels = { local: "正在读取本地用量…", prices: "正在刷新公开价…", billing: "正在核对 KEI 用量日志…" };
 
-function belongs(report: ConversationReport, workspace: string, target: Target, action: Action) {
+export function matchesUsage(report: ConversationReport, workspace: string, target: Target, action: Action) {
   if (report?.workspace !== workspace || report.with_billing !== (action === "billing") ||
     !report.totals || !Array.isArray(report.lanes)) return false;
   if ("team_id" in target) return report.team_id === target.team_id && report.session_id === null && report.turn_id === null;
@@ -90,7 +90,7 @@ function Panel({ token, workspace, target, reading, disabled, selected, toolbar,
         ...(action === "billing" && { with_billing: true }),
       }, signal);
       if (signal.aborted) return;
-      if (!belongs(result, workspace, target, action)) {
+      if (!matchesUsage(result, workspace, target, action)) {
         setReport(undefined);
         throw new Error("用量与当前项目或会话不一致，请重新读取。");
       }

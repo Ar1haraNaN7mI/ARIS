@@ -104,14 +104,14 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
       const receipts = new Map<SessionEvent, SessionEvent[]>();
       const tools = peerTools(session.events, agent.id, sources);
       for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);
-      const project = new Map<SessionEvent, { view: ReturnType<typeof presentTool>; args: unknown; result?: SessionEvent }>();
+      const project = new Map<SessionEvent, { view: ReturnType<typeof presentTool>; args: unknown; result?: SessionEvent; turnId?: string }>();
       if (session.events.some(event => event.name === "project_results")) {
         for (const item of sessionTimeline(session.events)) {
           if (item.kind !== "tool" || item.event.name !== "project_results") continue;
           const args = item.event.arguments;
           const view = presentTool(item.event.name, args);
           project.set(item.event, { view, args });
-          if (item.result) project.set(item.result, { view, args, result: item.result });
+          if (item.result) project.set(item.result, { view, args, result: item.result, turnId: item.turnId });
         }
       }
       return session.events.map((event, i) => ({ event, update: updates?.get(i), tool: tools.get(event) }))
@@ -159,7 +159,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
           <summary>查看{entry.action ? "来源详情" : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
-            ok={entry.project.result.ok} /> : <pre>{entry.body}</pre>}
+            ok={entry.project.result.ok} token={token} workspace={workspace} turnId={entry.project.turnId}
+            sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : <pre>{entry.body}</pre>}
           {entry.references && <MemoryReferences token={token} workspace={workspace} references={entry.references} />}
         </details>}
       </div>

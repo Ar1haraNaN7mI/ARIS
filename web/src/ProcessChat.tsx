@@ -203,7 +203,8 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
           </summary>
           <div className="lp-tool-body">
             {toolName === "project_results" && result &&
-              <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content} />}
+              <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content}
+                token={token} workspace={workspace} sessionId={agent?.session_id} turnId={entry.tool.turnId} />}
             {entry.peerTool ? <pre>{entry.peerTool.detail}</pre> : <>
               {event.type === "tool_call" && <details open={!result || toolName !== "project_results"}><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
               {result && toolName !== "project_results" && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}

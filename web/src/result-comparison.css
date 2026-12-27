@@ -1,0 +1,44 @@
+.project-result-receipt .prc {
+  --prc-accent: #08728a;
+  --prc-line: color-mix(in srgb, var(--prc-accent) 25%, transparent);
+  margin-block: 6px;
+  color: inherit;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+:root[data-theme="dark"] .project-result-receipt .prc { --prc-accent: #83dbee; }
+.prc .prc-actions, .prc .prc-author {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px;
+}
+.project-result-receipt .prc-actions > button {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: transparent; border: 0; color: var(--prc-accent);
+  cursor: pointer; padding: 3px 0; max-width: 100%; min-height: 27px;
+  font: inherit; font-weight: 550; text-align: start; white-space: normal;
+}
+.prc .prc-actions > button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.prc .prc-actions > button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.prc .prc-actions [aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.prc .prc-details {
+  display: block; min-width: 0; padding-block: 7px; font-size: 12px;
+  border-block: 1px solid var(--prc-line);
+}
+.prc .prc-reread, .prc .prc-turn > strong { color: var(--prc-accent); }
+.prc .prc-replies > button[aria-expanded] svg { transform: none; }
+.prc .prc-turn { border-top: 1px solid var(--prc-line); padding-block: 5px; margin-top: 5px; }
+.prc .prc-usage .cu-toolbar { padding: 0; }
+.prc .prc-usage .cu-panel { max-height: none; overflow: visible; }
+.prc .prc-details .cu-panel p { font-size: 11px; white-space: normal; }
+.prc [role="alert"] { color: var(--danger, #ae4f37); }
+:root[data-theme="dark"] .prc [role="alert"] { color: #ffb899; }
+.wt-detail:has(.prc-details) {
+  max-height: min(54%, 600px); scrollbar-width: thin; padding-top: 0;
+}
+.wt-detail:has(.prc-details) > header {
+  position: sticky; top: 0; z-index: 1; padding-block: 7px 5px; background: inherit;
+}
+.wt-panel:has(.wt-detail .prc-details) .wt-scroll { min-height: 58px; }
+@media (max-height: 740px) {
+  .wt-panel:has(.wt-detail .prc-details) .wt-legend { display: none; }
+}

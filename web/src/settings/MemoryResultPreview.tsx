@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { ReaderIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { hasText, parseObject } from "../peerSources";
-import { projection, samePublication } from "../ProjectResultReceipt";
+import { hasText } from "../peerSources";
+import { readReceipt } from "../resultRead";
+import { projection } from "../ProjectResultReceipt";
+import { samePublication } from "../resultDocument";
 import type { ResultSource, SessionEvent, SessionResult } from "../types";
 import type { ImpactRow } from "./MemoryImpact";
 import { checkMemorySource } from "./memoryOrigins";
@@ -14,7 +16,7 @@ type Props = {
 
 // Read the copy in the reader's transcript. Fetching the publisher's current
 // version would silently replace the very document the user wants to audit.
-function snapshot(events: SessionEvent[], { row, memoryId, source, stamp }: Props) {
+function snapshot(events: SessionEvent[], { row, memoryId, source, stamp, token, workspace }: Props) {
   const answers = events.flatMap((e, i) => e.type === "assistant_message" && e.id === row.assistant_id ? [i] : []);
   if (answers.length !== 1 || !hasText(events[answers[0]].text)) return;
   const trace = events[answers[0] + 1];
@@ -22,35 +24,10 @@ function snapshot(events: SessionEvent[], { row, memoryId, source, stamp }: Prop
       !trace.references?.some(ref => ref.id === memoryId && (!stamp || ref.updated_at === stamp) &&
         ref.via_results?.some(item => item.relation === source.relation && samePublication(item, source)))) return;
 
-  const pending = new Map<string, SessionEvent | null>();
-  let active = false, started = false;
-  let read: { args: unknown; content: string } | undefined;
-  for (let i = 0; i < answers[0]; i++) {
-    const event = events[i];
-    if (event.type === "turn_start" || event.type === "turn_end") {
-      active = event.type === "turn_start" && event.id === row.turn_id;
-      if (active && started) return;
-      started ||= active;
-      pending.clear();
-      continue;
-    }
-    if (!active || !hasText(event.call_id)) continue;
-    if (event.type === "tool_call") {
-      pending.set(event.call_id, pending.has(event.call_id) ? null : event);
-      continue;
-    }
-    if (event.type !== "tool_result") continue;
-    const call = pending.get(event.call_id);
-    pending.delete(event.call_id);
-    if (!call || !hasText(call.id) || !hasText(event.id) || event.ok !== true || !hasText(event.content) ||
-        call.name !== "project_results" || event.name !== call.name ||
-        (call.turn_id != null && call.turn_id !== row.turn_id) || (event.turn_id != null && event.turn_id !== row.turn_id)) continue;
-    const args = parseObject(call.arguments);
-    if (args?.action !== "read" || args.result_id !== source.result_id) continue;
-    if (read && read.content !== event.content) return;
-    read = { args, content: event.content };
-  }
-  if (active && read) return projection(parseObject(read.content), read.args, source);
+  const read = readReceipt(events, row.turn_id, source.result_id, answers[0]);
+  if (read) return projection(read.payload, read.args, source, {
+    token, workspace, sessionId: row.session_id, turnId: row.turn_id,
+  });
 }
 
 export function MemoryResultPreview(props: Props) {

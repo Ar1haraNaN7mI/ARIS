@@ -352,7 +352,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
           sessionId={targetColumn?.lane.agent.session_id} token={token} workspace={workspace} /> : <>
         <p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p>
         {currentDetail.tool?.name === "project_results" && currentDetail.result !== undefined
-          ? <ProjectResultReceipt args={currentDetail.arguments} ok={currentDetail.ok} content={currentDetail.result} />
+          ? <ProjectResultReceipt args={currentDetail.arguments} ok={currentDetail.ok} content={currentDetail.result}
+            token={token} workspace={workspace} turnId={currentDetail.toolTurnId} sessionId={targetColumn?.lane.agent.session_id} />
           : <pre>{currentDetail.detail}</pre>}
         {currentDetail.arguments !== undefined && <details><summary>输入参数</summary><pre>{JSON.stringify(currentDetail.arguments, null, 2)}</pre></details>}
         {currentDetail.result !== undefined && currentDetail.tool?.name !== "project_results" && <details><summary>实际返回</summary><pre>{currentDetail.result}</pre></details>}

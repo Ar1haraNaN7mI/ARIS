@@ -69,10 +69,16 @@ it("reads only the selected historical snapshot in the recipient's session, even
   expect(screen.getByText(publication.files[0].text)).toBeTruthy();
   expect(screen.getByRole("link", { name: publication.references[0].url }).getAttribute("href")).toBe(publication.references[0].url);
   expect(screen.queryByText(/新版数据|新版文件/)).toBeNull();
+  vi.mocked(rpc).mockResolvedValueOnce({ session_id: item.session_id, turn_id: item.turn_id, result_id: source.result_id,
+    before: publication, status: "same", current: null, reread: null });
+  fireEvent.click(screen.getByText("与当前稿对比"));
+  await screen.findByText("当时读取的就是当前交付。");
+  expect(vi.mocked(rpc).mock.calls.at(-1)?.slice(0, 3)).toEqual([token, "teams/compareResult",
+    { session_id: item.session_id, turn_id: item.turn_id, result_id: source.result_id }]);
   fireEvent.click(screen.getByRole("button", { name: /收起当时的成果/ }));
   expect(screen.queryByText(publication.text)).toBeNull();
   expect(screen.queryByText("原始 JSON")).toBeNull();
-  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenCalledTimes(3);
 });
 
 it.each([
