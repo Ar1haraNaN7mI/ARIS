@@ -1,6 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Difference } from "./MemoryDifference";
-import { allChanges, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
+import { MemoryRange } from "./MemoryRange";
+import { actionLabels, allChanges, changes, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
@@ -45,27 +46,11 @@ type Props = {
   onUpdate?: never;
 });
 
-const actions = {
-  created: { label: "创建", Icon: PlusIcon },
-  edited: { label: "修改", Icon: Pencil1Icon },
-  confirmed: { label: "用户确认", Icon: CheckCircledIcon },
-  rollback: { label: "回滚", Icon: CounterClockwiseClockIcon },
-  deleted: { label: "删除", Icon: TrashIcon },
-  legacy: { label: "旧版记录", Icon: ClockIcon },
+const actionIcons = {
+  created: PlusIcon, edited: Pencil1Icon, confirmed: CheckCircledIcon,
+  rollback: CounterClockwiseClockIcon, deleted: TrashIcon, legacy: ClockIcon,
 };
 const revisionKey = ({ entry, version }: Revision) => entry.id + ":" + version;
-
-function changes(row: Revision, before?: Revision) {
-  const proposals = proposalSources(row);
-  if (proposals.length) return "合并方案" + proposals.map(p => "「" + p.name + "」").join("、");
-  if (row.action === "rollback") return "回滚至 v" + row.restored_from;
-  if (row.action !== "edited" || !before) return actions[row.action].label;
-  const fields = [];
-  if (row.entry.title !== before.entry.title) fields.push("标题");
-  if (row.entry.content !== before.entry.content) fields.push("内容");
-  if (row.entry.source !== before.entry.source) fields.push("归属");
-  return fields.length ? "修改" + fields.join("、") : "修改";
-}
 
 function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed }: SourceProps & {
   row: Revision; before?: Revision; history: Revision[];
@@ -85,7 +70,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const previous = compared ? entry : base?.entry;
   const next = compared ? compared.entry : entry;
   const versions: [number, number] | undefined = compared ? [row.version, compared.version]
-    : base && base !== before ? [base.version, row.version] : undefined;
+    : base && (base !== before || base.version + 1 !== row.version) ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
     {proposals.map(proposal => <ProposalSource key={proposal.id} source={source} proposal={proposal}
@@ -99,19 +84,22 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
       <select aria-label="选择对比版本" value={base.version} disabled={busy}
         onChange={event => setCompare(Number(event.currentTarget.value))}>
         {earlier.map(item => <option key={item.version} value={item.version}>
-          v{item.version} · {item.entry.title} · {actions[item.action].label} · {byline(item.actor)}
+          v{item.version} · {item.entry.title} · {actionLabels[item.action]} · {byline(item.actor)}
         </option>)}
       </select>
     </label>}
     {versions && previous?.title === next.title && previous.content === next.content &&
       <p>v{versions[0]} 和 v{versions[1]} 的标题与正文相同。</p>}
+    {versions && versions[1] > versions[0] + 1 &&
+      <MemoryRange key={versions.join("-")} history={history} id={entry.id} from={versions[0]} to={versions[1]} />}
     {previous && previous.title !== next.title &&
       <Difference field="标题" before={previous.title} after={next.title} versions={versions} />}
     {previous && previous.content !== next.content
       ? <Difference field="内容" before={previous.content} after={next.content} versions={versions} />
       : <div className="mt-text"><small>{row.action === "deleted" ? "删除前的内容" : "本版内容"}</small>
           <p>{row.action === "deleted" ? before?.entry.content || entry.content : entry.content}</p></div>}
-    {before?.entry.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
+    {previous?.source === "agent" && next.source === "user" &&
+      <p>{versions ? "v" + versions[0] + " 由智能体维护，v" + versions[1] + " 由用户维护。" : "这条记忆已由用户确认，后续由用户维护。"}</p>}
     {!proposals.length && <OriginDetails source={source} receipts={receipts} busy={busy} onSource={onSource} />}
     {sourceError && <p className="pm-error" role="alert">{sourceError}</p>}
   </div>;
@@ -473,7 +461,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
         const current = head === row;
         const deleted = row.action === "deleted";
         const before = previous.get(key);
-        const Icon = actions[row.action].Icon;
+        const Icon = actionIcons[row.action];
         const referenced = row.version === reference?.version;
         const reviewed = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.review.version;
         const sourceVersion = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.comparison?.from;

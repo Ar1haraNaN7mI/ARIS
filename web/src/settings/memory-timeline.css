@@ -49,6 +49,15 @@
   font-size: inherit;
 }
 .mt-restored { font-size: 12px; color: var(--sc-muted); }
+.mt-range { margin: 0 0 8px; }
+.mt-range summary { color: var(--pm-accent); cursor: pointer; padding: 3px 0; }
+.mt-range summary:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
+.mt-range ol { list-style: none; margin: 5px 0; padding: 0 0 0 10px; border-inline-start: 2px solid var(--sc-line); }
+.mt-range li { padding: 5px 0; color: var(--sc-muted); }
+.mt-range li + li { border-top: 1px solid var(--sc-line); }
+.mt-range time { font-size: 11px; color: var(--sc-muted); font-variant-numeric: tabular-nums; }
+.mt-range .sc-button { min-height: 25px; padding: 2px 7px; color: var(--pm-accent); font-size: 12px; }
+.mt-step { background: var(--sc-bg); color: var(--sc-text); padding: 6px 10px; margin-top: 4px; border-radius: 5px; }
 .mt-origin span, .mt-detail small, .mt-source { color: var(--sc-muted); }
 .mt-list {
   list-style: none;

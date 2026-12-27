@@ -3,10 +3,22 @@ import { proposalSources, type Actor, type Revision } from "./memoryOrigins";
 export type HistoryFilters = { writer: string; action: string; accepted: boolean };
 export const allChanges: HistoryFilters = { writer: "", action: "", accepted: false };
 
-const labels = {
+export const actionLabels = {
   created: "创建", edited: "修改", confirmed: "用户确认", rollback: "回滚",
   deleted: "删除", legacy: "旧版记录", merged: "合并方案",
 };
+
+export function changes(row: Revision, before?: Revision) {
+  const proposals = proposalSources(row);
+  if (proposals.length) return actionLabels.merged + proposals.map(p => "「" + p.name + "」").join("、");
+  if (row.action === "rollback") return "回滚至 v" + row.restored_from;
+  if (row.action !== "edited" || !before) return actionLabels[row.action];
+  const fields = [];
+  if (row.entry.title !== before.entry.title) fields.push("标题");
+  if (row.entry.content !== before.entry.content) fields.push("内容");
+  if (row.entry.source !== before.entry.source) fields.push("归属");
+  return fields.length ? "修改" + fields.join("、") : "修改";
+}
 
 // A filter describes who actually committed the change. Proposal authors
 // and authors of restored text still appear in the provenance and search.
@@ -51,6 +63,6 @@ export function historyOptions(rows: Revision[]) {
     const suffix = names.get(name)! > 1 ? [actor.team_id, actor.session_id, actor.agent_id].filter(Boolean).join(" / ") : "";
     return { value, label: [name, suffix, count].filter(Boolean).join(" · ") };
   });
-  return { writers, actions: Object.entries(labels).filter(([key]) => actions.has(key))
+  return { writers, actions: Object.entries(actionLabels).filter(([key]) => actions.has(key))
     .map(([value, label]) => ({ value, label: label + " · " + actions.get(value) })) };
 }
