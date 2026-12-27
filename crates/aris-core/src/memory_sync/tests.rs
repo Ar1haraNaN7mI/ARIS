@@ -405,3 +405,29 @@ fn broken_optional_policy_stays_disabled_without_preventing_note_deletion_and_re
         .unwrap();
     assert_eq!(fs::read(saved.path()).unwrap(), b"invalid");
 }
+
+#[test]
+fn explicit_local_transport_rejection_releases_the_reservation_for_a_later_check() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let rt = &f.runtime;
+    let note = watched(rt);
+    revise(rt, &note, "按到账日");
+    let job = worker::plan(rt).unwrap().unwrap();
+    assert!(snapshot(rt).unwrap().spent_usd > 0.);
+    worker::settle(
+        rt,
+        job.claim,
+        model::Outcome {
+            not_dispatched: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let result = snapshot(rt).unwrap();
+    assert_eq!(result.spent_usd, 0.);
+    assert_eq!(result.notes[0].status, Status::Blocked);
+    assert!(result.notes[0].result.is_none());
+    assert!(worker::prepare_next(rt).unwrap().is_none());
+    configure(rt, selection(rt, &[&note.id])).unwrap();
+    assert!(worker::prepare_next(rt).unwrap().is_some());
+}

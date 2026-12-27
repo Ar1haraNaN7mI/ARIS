@@ -143,6 +143,9 @@
 }
 .mt-evidence strong { display: flex; align-items: center; gap: 6px; color: var(--pm-accent); }
 .mt-evidence strong svg { width: 15px; height: 15px; flex: none; }
+.mt-contribution { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.mt-contribution > .mt-open-source { justify-self: start; }
+.mt-contribution + .mt-contribution { margin-top: 12px; }
 @media (max-width: 550px) {
   .mt-record { align-items: flex-start; flex-direction: column; gap: 3px; }
   .mt-summary { width: 100%; }

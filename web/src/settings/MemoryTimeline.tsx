@@ -4,16 +4,14 @@ import { allChanges, historyOptions, matchesChange, type HistoryFilters } from "
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
-  ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
+  MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { byline, checkMemorySource, contentOrigin, filterRevisions, sourceTarget, writingTurn, type Revision } from "./memoryOrigins";
-import { ProposalHistory } from "./ProposalComparison";
+import { byline, checkMemorySource, contentOrigin, filterRevisions, proposalSources, type Revision } from "./memoryOrigins";
+import { OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
 import { MemoryImpact } from "./MemoryImpact";
-import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
-import { CollaborationIcon } from "../CollaborationIcon";
 import type { Destination } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
 import type { Entry, Snapshot } from "./ProjectMemory";
@@ -52,15 +50,11 @@ const actions = {
   deleted: { label: "删除", Icon: TrashIcon },
   legacy: { label: "旧版记录", Icon: ClockIcon },
 };
-const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 const revisionKey = ({ entry, version }: Revision) => entry.id + ":" + version;
-function Timestamp({ value }: { value: string }) {
-  const date = new Date(value);
-  return <time dateTime={value} title={value}>{Number.isFinite(date.getTime()) ? time.format(date) : value}</time>;
-}
 
 function changes(row: Revision, before?: Revision) {
-  if (row.proposal) return "合并方案「" + row.proposal.name + "」";
+  const proposals = proposalSources(row);
+  if (proposals.length) return "合并方案" + proposals.map(p => "「" + p.name + "」").join("、");
   if (row.action === "rollback") return "回滚至 v" + row.restored_from;
   if (row.action !== "edited" || !before) return actions[row.action].label;
   const fields = [];
@@ -70,10 +64,9 @@ function changes(row: Revision, before?: Revision) {
   return fields.length ? "修改" + fields.join("、") : "修改";
 }
 
-function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed }: {
-  row: Revision; before?: Revision; history: Revision[]; onSource?: (target: Destination) => void;
-  receipts?: { token: string; workspace: string };
-  busy: boolean; sourceError?: string; reviewed?: boolean;
+function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed }: SourceProps & {
+  row: Revision; before?: Revision; history: Revision[];
+  sourceError?: string; reviewed?: boolean;
 }) {
   const { entry } = row;
   const [compare, setCompare] = useState<number>();
@@ -81,11 +74,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
     item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
   const source = useMemo(() => contentOrigin(row, earlier), [row, earlier]);
-  const { proposal } = source;
-  const actor = proposal?.author ?? source.actor;
-  const { evidence } = actor;
-  const target = sourceTarget(actor, source);
-  const turn = receipts && writingTurn(source);
+  const proposals = proposalSources(source);
   const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
   const head = history.find(item => item.entry.id === entry.id);
   const current = head && head !== row && head.action !== "deleted" && row.action !== "deleted" ? head : undefined;
@@ -96,15 +85,8 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
     : base && base !== before ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
-    {proposal && <div className="mt-evidence">
-      <strong>「{proposal.name}」 · 基于正式版 v{proposal.base_version} · 第 {proposal.version} 稿</strong>
-      <span>起草人 · {byline(proposal.creator)}</span>
-      <span>最后提交者 · {byline(proposal.author)}</span>
-      <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>
-      {receipts && !!proposal.versions?.length && <ProposalHistory versions={proposal.versions}
-        scope={{ ...receipts, memoryId: entry.id, proposalId: proposal.id, disabled: busy, onSource }}
-        baseline={source.entry} label={"正式合并版 v" + source.version} />}
-    </div>}
+    {proposals.map(proposal => <ProposalSource key={proposal.id} source={source} proposal={proposal}
+      receipts={receipts} busy={busy} onSource={onSource} />)}
     {current && <button type="button" className="sc-button mt-compare-current" disabled={busy}
       aria-pressed={!!compared} onClick={() => setCompareCurrent(!compared)}>
       {compared ? "返回 v" + row.version + " 详情" : "与当前版本 v" + current.version + " 对比"}
@@ -127,22 +109,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
       : <div className="mt-text"><small>{row.action === "deleted" ? "删除前的内容" : "本版内容"}</small>
           <p>{row.action === "deleted" ? before?.entry.content || entry.content : entry.content}</p></div>}
     {before?.entry.source === "agent" && entry.source === "user" && <p>这条记忆已由用户确认，后续由用户维护。</p>}
-    {evidence && <div className="mt-evidence">
-      <strong><CollaborationIcon action={evidence.kind === "decision" ? "accept" : "cowork_result"} />
-        {evidence.topic}</strong>
-      <span>{evidence.from_name} {evidence.kind === "decision" ? "⇄" : "→"} {evidence.to_name}</span>
-      <small>{evidence.kind === "decision" ? "双方确认" : "交付成果"} · <Timestamp value={evidence.at} /></small>
-    </div>}
-    {(actor.team_id || actor.session_id || actor.agent_id) && <dl className="mt-source">
-      {actor.team_id && <><dt>协作会话</dt><dd>{actor.team_name} <code>{actor.team_id}</code></dd></>}
-      {actor.session_id && <><dt>会话</dt><dd>{actor.session_name} <code>{actor.session_id}</code></dd></>}
-      {actor.agent_id && <><dt>智能体</dt><dd>{actor.agent_name} <code>{actor.agent_id}</code></dd></>}
-    </dl>}
-    {receipts && turn && <MemoryTurnReceipts {...receipts} {...turn} memoryId={entry.id}
-      updatedAt={source.entry.updated_at} proposalRef={proposal && { id: proposal.id, version: proposal.version }} disabled={busy} onSource={onSource} />}
-    {target && onSource && <button type="button" className="sc-button mt-open-source"
-      disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
-      {proposal ? "打开方案提交会话" : evidence ? "查看协作原文" : "打开来源会话"}</button>}
+    {!proposals.length && <OriginDetails source={source} receipts={receipts} busy={busy} onSource={onSource} />}
     {sourceError && <p className="pm-error" role="alert">{sourceError}</p>}
   </div>;
 }

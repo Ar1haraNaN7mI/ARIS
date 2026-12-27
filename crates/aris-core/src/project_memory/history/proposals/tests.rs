@@ -215,3 +215,241 @@ fn private_or_incomplete_drafts_never_advance_the_note() {
         .is_err());
     assert_eq!(s.list().unwrap(), [a]);
 }
+
+fn select(view: &ProposalView, names: &[&str]) -> JointSelection {
+    JointSelection {
+        id: view.current.id.clone(),
+        updated_at: view.current.updated_at.to_rfc3339(),
+        picks: names
+            .iter()
+            .map(|name| {
+                let p = view.proposals.iter().find(|p| p.name == *name).unwrap();
+                ProposalPick {
+                    proposal_id: p.id.clone(),
+                    version: p.versions[0].version,
+                }
+            })
+            .collect(),
+    }
+}
+
+fn assembled(parts: &[MergePart]) -> String {
+    assert!(parts.iter().all(|p| p.choices.is_empty()));
+    parts.iter().map(|p| p.text.as_str()).collect()
+}
+
+#[test]
+fn one_publication_tracks_all_contributors_and_keeps_the_unselected_draft_and_rollback() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let rt = &f.runtime;
+    let s = &rt.project_memory;
+    let note = s.save("月报", "月末\r\n本币\r\n销售", None).unwrap();
+    let mut input = draft(&note, "日期", "签约日\r\n本币\r\n销售");
+    let first = s.propose(input.clone(), agent("a")).unwrap();
+    input.proposal_id = Some(first.proposals[0].id.clone());
+    input.version = Some(1);
+    input.content = "到账日\r\n本币\r\n销售".into();
+    s.propose(input, agent("a")).unwrap();
+    let mut second = draft(&note, "币种", "月末\r\n人民币\r\n销售");
+    second.title = "国内月报".into();
+    s.propose(second, agent("b")).unwrap();
+    let view = s
+        .propose(draft(&note, "范围", "月末\r\n本币\r\n退款"), agent("c"))
+        .unwrap();
+    let selection = select(&view, &["日期", "币种"]);
+    let kept = select(&view, &["范围"]).picks.remove(0);
+    let path = s.draft_path(&kept.proposal_id);
+    let untouched = std::fs::read(&path).unwrap();
+    let a = s.preview_proposals(&selection).unwrap();
+    let b = s
+        .preview_proposals(&select(&view, &["币种", "日期"]))
+        .unwrap();
+    assert_eq!(a.title, b.title);
+    assert_eq!(a.content, b.content);
+    assert_eq!(assembled(&a.content), "到账日\r\n人民币\r\n销售");
+    assert_eq!(assembled(&a.title), "国内月报");
+    assert_eq!(s.list().unwrap(), [note.clone()]);
+    assert_eq!(s.history(Some(&note.id)).unwrap().len(), 1);
+    assert_eq!(s.proposal_counts().unwrap()[&note.id], 3);
+    assert!(s
+        .merge_proposals(
+            selection.clone(),
+            assembled(&a.title),
+            assembled(&a.content),
+            agent("a")
+        )
+        .is_err());
+    let merged = s
+        .merge_proposals(
+            selection.clone(),
+            assembled(&a.title),
+            assembled(&a.content),
+            user(),
+        )
+        .unwrap();
+    assert!(s
+        .merge_proposals(
+            selection,
+            assembled(&a.title),
+            assembled(&a.content),
+            user()
+        )
+        .is_err());
+    assert_eq!(std::fs::read(path).unwrap(), untouched);
+    let reopened = ProjectMemory::open(&rt.outer_home, &rt.workspace_root).unwrap();
+    let log = reopened.history(Some(&note.id)).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].entry, merged);
+    assert_eq!(log[0].actor, user());
+    assert!(log[0].proposal.is_none());
+    assert_eq!(log[0].proposals.len(), 2);
+    let sources = &log[0].proposals;
+    assert_eq!(sources[0].versions[1].content, "签约日\r\n本币\r\n销售");
+    assert_eq!(sources[0].creator.session_id.as_deref(), Some("a"));
+    assert_eq!(sources[1].author.session_id.as_deref(), Some("b"));
+    assert_eq!(
+        reopened.proposals(&note.id).unwrap().proposals[0].id,
+        kept.proposal_id
+    );
+    assert_eq!(
+        reopened
+            .rollback(&note.id, 1, &merged.updated_at.to_rfc3339(), user())
+            .unwrap()
+            .content,
+        note.content
+    );
+    assert_eq!(
+        reopened.history(Some(&note.id)).unwrap()[1].proposals,
+        *sources
+    );
+}
+
+#[test]
+fn conflicts_are_local_to_the_changed_span_and_duplicate_candidates_are_grouped() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let s = &f.runtime.project_memory;
+    let note = s.save("口径", "日期\n币种\n范围\n状态", None).unwrap();
+    for (name, date, currency, scope) in [
+        ("甲", "到账日", "人民币", "范围"),
+        ("乙", "签约日", "币种", "全店"),
+        ("丙", "到账日", "币种", "范围"),
+    ] {
+        let mut d = draft(&note, name, &format!("{date}\n{currency}\n{scope}\n状态"));
+        d.title = date.into();
+        s.propose(d, agent(name)).unwrap();
+    }
+    let current = s
+        .save(
+            "统计口径",
+            "日期\n币种\n范围\n已发布",
+            Some((&note.id, &note.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    let view = s.proposals(&note.id).unwrap();
+    let picked = select(&view, &["甲", "乙", "丙"]);
+    let preview = s.preview_proposals(&picked).unwrap();
+    let reverse = s
+        .preview_proposals(&select(&view, &["丙", "乙", "甲"]))
+        .unwrap();
+    assert_eq!(reverse.content, preview.content);
+    assert_eq!(reverse.title, preview.title);
+    assert_eq!(preview.title[0].text, current.title);
+    assert_eq!(preview.title[0].choices.len(), 2);
+    assert_eq!(preview.content.len(), 2);
+    assert_eq!(preview.content[0].text, "日期\n");
+    let options = &preview.content[0].choices;
+    assert_eq!(options.len(), 2);
+    assert_eq!(
+        options
+            .iter()
+            .find(|c| c.text == "到账日\n")
+            .unwrap()
+            .proposal_ids
+            .len(),
+        2
+    );
+    assert_eq!(assembled(&preview.content[1..]), "人民币\n全店\n已发布");
+    let final_text = "到账日\n人民币\n全店\n已发布";
+    let saved = s
+        .merge_proposals(picked, current.title, final_text.to_owned(), user())
+        .unwrap();
+    assert_eq!(saved.content, final_text);
+    assert!(s.proposal_counts().unwrap().is_empty());
+}
+
+#[test]
+fn different_bases_project_independent_edits_onto_the_current_version() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let s = &f.runtime.project_memory;
+    let a = s.save("规范", "白色\n日\n甲", None).unwrap();
+    s.propose(draft(&a, "色彩", "天青\n日\n甲"), agent("a"))
+        .unwrap();
+    let b = s
+        .save(
+            "规范",
+            "白色\n周\n甲",
+            Some((&a.id, &a.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    let view = s
+        .propose(draft(&b, "签名", "白色\n周\n乙"), agent("b"))
+        .unwrap();
+    let pick = select(&view, &["签名", "色彩"]);
+    let preview = s.preview_proposals(&pick).unwrap();
+    assert_eq!(assembled(&preview.content), "天青\n周\n乙");
+    s.save(
+        "规范",
+        "绿色\n周\n甲",
+        Some((&a.id, &b.updated_at.to_rfc3339())),
+    )
+    .unwrap();
+    assert!(s
+        .merge_proposals(pick, "规范".into(), assembled(&preview.content), user())
+        .is_err());
+    let latest = s.proposals(&a.id).unwrap();
+    let fresh = s
+        .preview_proposals(&select(&latest, &["色彩", "签名"]))
+        .unwrap();
+    assert_eq!(fresh.content.len(), 1);
+    assert_eq!(fresh.content[0].text, "绿色\n周\n甲");
+    assert_eq!(fresh.content[0].choices.len(), 2);
+}
+
+#[test]
+fn guards_every_pick_and_ignores_unselected_damage_even_during_commit() {
+    let f = RuntimeFixture::new(Default::default(), true);
+    let s = &f.runtime.project_memory;
+    let note = s.save("规范", "a\nb", None).unwrap();
+    let mut d = draft(&note, "甲", "A\nb");
+    s.propose(d.clone(), agent("author")).unwrap();
+    s.propose(draft(&note, "乙", "a\nB"), user()).unwrap();
+    let view = s.propose(draft(&note, "丙", "a\nC"), user()).unwrap();
+    let stale = select(&view, &["甲", "乙"]);
+    d.proposal_id = Some(stale.picks[0].proposal_id.clone());
+    d.version = Some(1);
+    d.content = "AA\nb".into();
+    let changed = s.propose(d, agent("author")).unwrap();
+    let valid = select(&changed, &["甲", "乙"]);
+    let broken = select(&changed, &["丙", "乙"]);
+    let file = s.draft_path(&broken.picks[0].proposal_id);
+    std::fs::write(&file, "damaged").unwrap();
+    for bad in [
+        stale,
+        select(&changed, &["甲", "甲"]),
+        select(&changed, &["甲"]),
+        broken,
+    ] {
+        assert!(s.preview_proposals(&bad).is_err());
+        assert!(s
+            .merge_proposals(bad, "规范".into(), "AA\nB".into(), user())
+            .is_err());
+        assert_eq!(s.proposal_counts().unwrap()[&note.id], 3);
+        assert_eq!(s.list().unwrap(), [note.clone()]);
+    }
+    let preview = s.preview_proposals(&valid).unwrap();
+    assert_eq!(assembled(&preview.content), "AA\nB");
+    s.merge_proposals(valid, "规范".into(), assembled(&preview.content), user())
+        .unwrap();
+    assert_eq!(s.proposal_counts().unwrap()[&note.id], 1);
+    assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+}

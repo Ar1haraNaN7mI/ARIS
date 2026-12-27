@@ -5,7 +5,8 @@ import {
 } from "@radix-ui/react-icons";
 import type { Destination } from "../ProjectSidebar";
 import { groupRows, impactFilters, matchesImpact, MemoryActivity, useMemoryImpact, type Filter, type ImpactRow } from "./MemoryImpact";
-import { byline, contentOrigin, sourceTarget, type Revision } from "./memoryOrigins";
+import { byline, contentOrigin, proposalSources, sourceTarget, type MergedProposal, type Revision } from "./memoryOrigins";
+import { ProposalSource } from "./MergedProposalSources";
 import "./memory-graph.css";
 
 type Props = {
@@ -33,9 +34,30 @@ function branches(groups: Group[]) {
   return [...index.values()];
 }
 
-function Source({ history, selected, onSource, sourceError, busy }: Props) {
-  const source = useMemo(() => contentOrigin(selected, history), [selected, history]);
-  const actor = source.proposal?.author ?? source.actor;
+function Source({ source, selected, onSource, sourceError, busy, expanded, choose }: Props & {
+  source: Revision; expanded?: MergedProposal; choose: (item?: MergedProposal) => void;
+}) {
+  const proposals = proposalSources(source);
+  if (proposals.length) return <div className="mg-source">
+    <div className="mg-label"><PersonIcon />合并来源 · {proposals.length} 个方案
+      {source !== selected && <b>v{source.version}</b>}</div>
+    <span>合并人 · {byline(source.actor)}</span>
+    {proposals.map(proposal => {
+      const target = sourceTarget(proposal.author, source, proposal);
+      const active = expanded === proposal;
+      return <div className="mg-contributor" key={proposal.id} role="group" aria-label={"方案来源 · " + proposal.name}>
+        <strong>「{proposal.name}」 · 第 {proposal.version} 稿</strong>
+        <span>提交者 · {byline(proposal.author)}</span>
+        <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>
+        <button type="button" className="mg-link" disabled={busy} aria-expanded={active}
+          onClick={() => choose(active ? undefined : proposal)}><ActivityLogIcon />{active ? "收起稿次和回执" : "查看稿次和回执"}</button>
+        {target && onSource && <button type="button" className="mg-link" disabled={busy}
+          onClick={() => onSource(target)}>打开方案提交会话<ArrowTopRightIcon /></button>}
+      </div>;
+    })}
+    {sourceError && <div role="alert" className="pm-error">{sourceError}</div>}
+  </div>;
+  const actor = source.actor;
   const target = sourceTarget(actor, source);
   const evidence = actor.evidence;
   const savedBy = actor.kind === "user" ? "用户保存" : actor.kind === "agent"
@@ -44,12 +66,11 @@ function Source({ history, selected, onSource, sourceError, busy }: Props) {
   return <div className="mg-source">
     <div className="mg-label"><Icon />{evidence ? evidence.kind === "decision" ? "双方确认的决定" : "协作交付" : "内容来源"}
       {source !== selected && <b>v{source.version}</b>}</div>
-    {source.proposal && <strong>用户合并「{source.proposal.name}」 · 方案提交者</strong>}
     {evidence && <><strong>{evidence.topic}</strong>
       <span>{evidence.from_name} {evidence.kind === "decision" ? "⇄" : "→"} {evidence.to_name}</span></>}
     <span>{evidence ? [savedBy, actor.team_name || actor.team_id, actor.model].filter(Boolean).join(" · ") : byline(actor)}</span>
     {target && onSource && <button type="button" className="mg-link" disabled={busy}
-      onClick={() => onSource(target)}>{source.proposal ? "打开方案提交会话" : evidence ? "查看协作原文" : "打开来源会话"}<ArrowTopRightIcon /></button>}
+      onClick={() => onSource(target)}>{evidence ? "查看协作原文" : "打开来源会话"}<ArrowTopRightIcon /></button>}
     {sourceError && <div role="alert" className="pm-error">{sourceError}</div>}
   </div>;
 }
@@ -87,6 +108,9 @@ function VersionMap({ props, groups, jump, checkedAt }: {
   props: Props; groups: Group[]; jump?: (row: ImpactRow) => void; checkedAt: Date;
 }) {
   const { history, selected, busy, onHistory, token, workspace } = props;
+  const source = useMemo(() => contentOrigin(selected, history), [selected, history]);
+  const [proposalId, setProposalId] = useState<string>();
+  const expanded = proposalSources(source).find(proposal => proposal.id === proposalId);
   const [key, setKey] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -114,7 +138,7 @@ function VersionMap({ props, groups, jump, checkedAt }: {
     </div>}
     <div className="mg-flow" role="group" aria-label="来源、记忆版本与接收者">
       <div className="mg-origin">
-        <Source {...props} />
+        <Source {...props} source={source} expanded={expanded} choose={item => setProposalId(item?.id)} />
         <div className="mg-version">
           <div className="mg-label"><ReaderIcon />v{selected.version}
             {history[0] === selected && <b>当前版本</b>}</div>
@@ -131,6 +155,10 @@ function VersionMap({ props, groups, jump, checkedAt }: {
           onSelect={() => { setKey(key === branch.key ? "" : branch.key); setLimit(batch); }} />)}
       </div> : <p role="status" className="mg-empty">{groups.length ? "未找到符合筛选的接收者" : "本版暂无接收记录"}</p>}
     </div>
+    {expanded && <div className="mt-detail mg-submissions">
+      <ProposalSource key={expanded.id} source={source} proposal={expanded}
+        busy={busy} receipts={{ token, workspace }} onSource={props.onSource} />
+    </div>}
     {recipients.length > shown && <button type="button" className="mg-link mg-more" onClick={() => setShown(shown + batch)}>
       更多接收者（剩余 {recipients.length - shown}）</button>}
     <details className="mg-note"><summary>查看 v{selected.version} 原文</summary><p>{entry.content}</p></details>

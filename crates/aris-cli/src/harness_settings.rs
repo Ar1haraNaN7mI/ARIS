@@ -30,7 +30,8 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .map_err(|_| RpcFailure::invalid_params("请提供当前设置版本、复核模型、预算和记忆列表"))
             .and_then(|selection| aris_core::memory_sync::configure(runtime, selection).map_err(internal))
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
-        "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal" => memory_proposals(runtime,method,params),
+        "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal"
+        | "projectMemory/previewProposals" | "projectMemory/mergeProposals" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
         "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
@@ -124,6 +125,31 @@ fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResul
             store.proposal_by_id(id, required_string(params, "proposal_id")?)
         }
         "projectMemory/proposals" => store.proposals(id),
+        "projectMemory/previewProposals" => {
+            let selection = serde_json::from_value(params.clone())
+                .map_err(|_| RpcFailure::invalid_params("请选择记忆、方案编号和稿次"))?;
+            let preview = store.preview_proposals(&selection).map_err(internal)?;
+            let mut result = serde_json::to_value(preview).map_err(internal)?;
+            result["workspace"] = json!(runtime.workspace_root);
+            return Ok(result);
+        }
+        "projectMemory/mergeProposals" if params["confirm"] == true => {
+            let mut input = params.clone();
+            let fields = input.as_object_mut().unwrap();
+            fields.remove("confirm");
+            let title = required_string(params, "title")?.to_owned();
+            let content = required_string(params, "content")?.to_owned();
+            fields.remove("title");
+            fields.remove("content");
+            let selection = serde_json::from_value(input)
+                .map_err(|_| RpcFailure::invalid_params("请选择记忆、方案编号和稿次"))?;
+            let entry = store
+                .merge_proposals(selection, title, content, actor)
+                .map_err(internal)?;
+            let mut result = project_memory_snapshot(runtime)?;
+            result["entry"] = json!(entry);
+            return Ok(result);
+        }
         "projectMemory/propose" => {
             let input = serde_json::from_value(params.clone())
                 .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、方案名、标题和正文"))?;
@@ -1120,6 +1146,70 @@ mod tests {
         let remaining = call();
         assert_eq!(remaining["proposals"].as_array().unwrap().len(), 1);
         assert_eq!(remaining["proposals"][0]["id"], ids[1]);
+    }
+
+    #[tokio::test]
+    async fn joint_merge_pins_every_submission_and_publishes_once_only_after_confirmation() {
+        let f = Fixture::new();
+        let note = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"月报","content":"签约日\n美元"}),
+            )
+            .unwrap()["entry"]
+            .clone();
+        let id = note["id"].as_str().unwrap();
+        let submit = |name: &str, body: &str| {
+            let view = f
+                .call(
+                    "projectMemory/propose",
+                    json!({"id":id,"updated_at":note["updated_at"],
+                "name":name,"title":"月报","content":body}),
+                )
+                .unwrap();
+            let p = view["proposals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == name)
+                .unwrap();
+            json!({"proposal_id":p["id"],"version":1})
+        };
+        let date = submit("日期", "到账日\n美元");
+        let currency = submit("币种", "签约日\n人民币");
+        let other = submit("其他", "下月");
+        let selection = json!({"id":id,"updated_at":note["updated_at"],"picks":[date,currency]});
+        let preview = f
+            .call("projectMemory/previewProposals", selection.clone())
+            .unwrap();
+        assert_eq!(preview["proposals"].as_array().unwrap().len(), 2);
+        assert!(!preview.to_string().contains("下月"));
+        assert_eq!(preview["content"][0]["text"], "到账日\n人民币");
+        let mut save = selection.clone();
+        save["title"] = json!("月报");
+        save["content"] = preview["content"][0]["text"].clone();
+        let merge = |input| f.call("projectMemory/mergeProposals", input);
+        assert!(merge(save.clone()).is_err());
+        save["confirm"] = json!(true);
+        let mut bad = save.clone();
+        bad["picks"][1]["version"] = json!(2);
+        assert!(merge(bad).is_err());
+        let mut forged = save.clone();
+        forged["actor"] = json!({"kind":"agent"});
+        assert!(merge(forged).is_err());
+        let read =
+            || f.call("projectMemory/history", json!({"id":id})).unwrap()["versions"].clone();
+        assert_eq!(read().as_array().unwrap().len(), 1);
+        let result = merge(save.clone()).unwrap();
+        assert_eq!(result["entry"]["content"], save["content"]);
+        assert_eq!(result["proposal_counts"][id], 1);
+        assert!(merge(save).is_err());
+        let versions = read();
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+        assert_eq!(versions[0]["proposals"][0]["id"], date["proposal_id"]);
+        assert_eq!(versions[0]["proposals"][1]["id"], currency["proposal_id"]);
+        let view = f.call("projectMemory/proposals", json!({"id":id})).unwrap();
+        assert_eq!(view["proposals"][0]["id"], other["proposal_id"]);
     }
 
     #[tokio::test]

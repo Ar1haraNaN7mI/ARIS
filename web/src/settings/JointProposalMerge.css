@@ -1,0 +1,43 @@
+.jp-panel { min-width: 0; }
+.jp-panel summary { cursor: pointer; color: var(--pm-accent); }
+.jp-panel p, .jp-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.jp-panel .pm-actions { margin-top: 6px; }
+.jp-picks {
+  margin-block: 8px;
+  max-height: min(46dvh, 450px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.jp-pick { padding: 9px 12px; border-top: 1px solid var(--sc-line); }
+.jp-pick > label, .jp-panel .jp-conflict > label {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  cursor: pointer;
+}
+.jp-pick > label strong, .jp-panel .jp-conflict label > span { min-width: 0; flex: 1 1 115px; }
+.jp-pick > .mp-credit, .jp-pick > details { margin-left: 22px; }
+.jp-pick > label .mp-credit { margin-left: auto; }
+.jp-panel :is(input[type="checkbox"], input[type="radio"]) {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  accent-color: var(--pm-accent);
+}
+.jp-panel .jp-conflict {
+  min-width: 0;
+  margin: 0 0 9px;
+  padding: 4px;
+  border: 1px solid var(--sc-line);
+  border-radius: 7px;
+  background: var(--sc-bg);
+}
+.jp-conflict legend { color: var(--pm-alert); padding: 0 6px; }
+.jp-panel .jp-conflict > label { padding: 6px 8px; border-radius: 5px; }
+.jp-pick[data-selected="true"], .jp-panel .jp-conflict label[data-selected="true"] { background: var(--sc-selected); }
+.jp-panel [data-selected="true"] strong { color: var(--pm-accent); }
+.jp-panel :is(label, button):focus-within { outline-offset: 2px; }
+.jp-text { display: block; line-height: 1.6; font-weight: 400; }
+.jp-panel .mp-field :read-only:is(input[type="text"], textarea, .sc-input) { color: var(--sc-muted); }

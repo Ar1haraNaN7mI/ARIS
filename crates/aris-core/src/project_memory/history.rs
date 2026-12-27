@@ -29,6 +29,10 @@ pub struct Revision {
     pub restored_from: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<ProposalOrigin>,
+    /// A joint merge has no privileged first author. Single merges keep
+    /// the original wire format and archived logs remain readable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<ProposalOrigin>,
 }
 
 impl Revision {
@@ -40,6 +44,7 @@ impl Revision {
             actor: Actor::legacy(),
             restored_from: None,
             proposal: None,
+            proposals: Vec::new(),
         }
     }
 }
@@ -516,7 +521,7 @@ impl ProjectMemory {
         actor: Actor,
         action: &str,
         restored_from: Option<u64>,
-        proposal: Option<ProposalOrigin>,
+        mut proposals: Vec<ProposalOrigin>,
     ) -> Result<Entry> {
         let head = state.heads.get(&entry.id);
         let previous = state.entries.iter().find(|old| old.id == entry.id);
@@ -536,7 +541,12 @@ impl ProjectMemory {
             entry: entry.clone(),
             actor,
             restored_from,
-            proposal,
+            proposal: if proposals.len() == 1 {
+                proposals.pop()
+            } else {
+                None
+            },
+            proposals,
         };
         fs::create_dir_all(self.home.join("versions"))?;
         let mut file = fs::OpenOptions::new()
@@ -660,7 +670,7 @@ impl ProjectMemory {
             source: actor.kind.clone(),
             updated_at: Utc::now(),
         };
-        self.commit_revision(&mut state, entry, actor, action, None, None)
+        self.commit_revision(&mut state, entry, actor, action, None, vec![])
     }
 
     pub fn delete_as(&self, id: &str, updated_at: &str, actor: Actor) -> Result<()> {
@@ -670,7 +680,7 @@ impl ProjectMemory {
         // Removing a note withdraws its standing review approval, including
         // if the content is later restored from an old revision.
         crate::memory_sync::forget_locked(self, id)?;
-        self.commit_revision(&mut state, entry, actor, "deleted", None, None)?;
+        self.commit_revision(&mut state, entry, actor, "deleted", None, vec![])?;
         Ok(())
     }
 
@@ -701,7 +711,7 @@ impl ProjectMemory {
         // A rollback is an explicit user choice, including when the original
         // revision came from an automatic worker. Never restore write privileges.
         entry.source = "user".into();
-        self.commit_revision(&mut state, entry, actor, "rollback", Some(target), None)
+        self.commit_revision(&mut state, entry, actor, "rollback", Some(target), vec![])
     }
 
     pub fn purge(&self, id: &str, updated_at: &str) -> Result<()> {

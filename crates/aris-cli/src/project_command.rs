@@ -15,6 +15,7 @@ use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod combine;
 mod inbox;
 mod proposals;
 mod sync;
@@ -186,6 +187,8 @@ pub enum MemoryCmd {
     Propose(proposals::Submit),
     /// 预演合并。核对结果后加 --yes 才会写入正式记忆
     MergeProposal(proposals::Merge),
+    /// 合并同一条记忆的多份方案。默认只预演，确认后合为一个正式版本
+    MergeProposals(combine::Merge),
     /// 丢弃指定方案及其全部提交，保留正式记忆和其他方案
     DiscardProposal {
         id: String,
@@ -324,7 +327,8 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             v.version
         )?;
         writeln!(out, "{}", actor_line(&v.actor))?;
-        if let Some(origin) = &v.proposal {
+        let mut show_submissions = false;
+        for origin in v.proposal.iter().chain(&v.proposals) {
             let adjustment = if origin.adjusted {
                 "合并结果与最新提交有差异"
             } else {
@@ -337,13 +341,14 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             )?;
             writeln!(out, "方案创建  {}", actor_line(&origin.creator))?;
             writeln!(out, "本次提交  {}", actor_line(&origin.author))?;
-            if origin.versions.len() > 1 || origin.adjusted {
-                writeln!(
-                    out,
-                    "查看方案各次原文  aris memory history {} --json",
-                    note.id
-                )?;
-            }
+            show_submissions |= origin.versions.len() > 1 || origin.adjusted;
+        }
+        if show_submissions || !v.proposals.is_empty() {
+            writeln!(
+                out,
+                "查看方案各次原文  aris memory history {} --json",
+                note.id
+            )?;
         }
         let previous = by_version.get(&(note.id.as_str(), v.version.saturating_sub(1)));
         if let Some(prev) = previous.filter(|p| p.entry.title != note.title) {
@@ -551,6 +556,7 @@ fn run_memory(
         }
         MemoryCmd::Propose(args) => args.run(&store, revision)?,
         MemoryCmd::MergeProposal(args) => args.run(&store)?,
+        MemoryCmd::MergeProposals(args) => args.run(&store, std::io::stdout().lock())?,
         MemoryCmd::DiscardProposal {
             id,
             proposal_id,

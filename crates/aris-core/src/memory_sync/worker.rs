@@ -314,6 +314,18 @@ pub(super) fn settle(rt: &Runtime, claim: Arc<Claim>, outcome: model::Outcome) -
         return Ok(());
     };
     let review = record.result.as_mut().context("缺少复核预留记录")?;
+    // Only the transport's explicit local rejection proves that no request
+    // left this machine. Timeouts and missing receipts retain the reservation.
+    if outcome.not_dispatched {
+        if state.day == day {
+            state.spent_usd = (state.spent_usd - review.estimated_usd).max(0.0);
+        }
+        record.result = None;
+        record.status = Status::Blocked;
+        record.reason = Some("本地请求构建失败，未发送至 KEI，稍后重新检查".into());
+        record.retry_after = Some(Utc::now() + chrono::Duration::minutes(1));
+        return state.write(memory);
+    }
     if let Some(price) = outcome.estimated_usd.filter(|v| v.is_finite() && *v >= 0.0) {
         if state.day == day {
             state.spent_usd = (state.spent_usd - review.estimated_usd).max(0.0) + price;

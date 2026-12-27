@@ -1,6 +1,7 @@
 //! A preview only. If the edits cannot be placed unambiguously the caller
 //! keeps all three original documents for manual resolution.
 use std::collections::HashMap;
+pub(super) mod joint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line<'a> {

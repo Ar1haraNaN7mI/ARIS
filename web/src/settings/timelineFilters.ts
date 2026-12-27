@@ -1,4 +1,4 @@
-import type { Actor, Revision } from "./memoryOrigins";
+import { proposalSources, type Actor, type Revision } from "./memoryOrigins";
 
 export type HistoryFilters = { writer: string; action: string };
 export const allChanges: HistoryFilters = { writer: "", action: "" };
@@ -23,7 +23,7 @@ function writerName(actor: Actor) {
   return [who, where, actor.kind === "user" && actor.agent_name].filter(Boolean).join(" · ");
 }
 
-const change = (row: Revision) => row.proposal ? "merged" : row.action;
+const change = (row: Revision) => proposalSources(row).length ? "merged" : row.action;
 
 export function matchesChange(row: Revision, selected: HistoryFilters) {
   return (!selected.writer || writerKey(row.actor) === selected.writer)

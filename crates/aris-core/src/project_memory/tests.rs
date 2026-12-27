@@ -364,6 +364,25 @@ async fn drafts_are_scoped_to_the_writer_and_obey_project_switches() {
     input["version"] = json!(1);
     input["content"] = json!("修订");
     assert!(propose.call(input.clone(), &stranger).await.is_err());
+    let mut pinned = read.clone();
+    pinned["version"] = json!(1);
+    assert!(search
+        .call(pinned.clone(), &author)
+        .await
+        .unwrap()
+        .contains("起草内容"));
+    propose.call(input.clone(), &author).await.unwrap();
+    assert!(search.call(pinned.clone(), &author).await.is_err());
+    pinned["version"] = json!(2);
+    assert!(search
+        .call(pinned.clone(), &author)
+        .await
+        .unwrap()
+        .contains("修订"));
+    pinned["version"] = json!("2");
+    assert!(search.call(pinned, &author).await.is_err());
+    input["version"] = json!(2);
+    input["content"] = json!("再修订");
     *rt.permissions.write() = PermissionMode::ReadOnly;
     assert!(propose.call(input.clone(), &author).await.is_err());
     *rt.permissions.write() = PermissionMode::Auto;

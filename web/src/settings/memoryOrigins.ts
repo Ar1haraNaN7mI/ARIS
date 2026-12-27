@@ -20,7 +20,7 @@ export type Actor = {
   };
 };
 export type ProposalVersion = Pick<Entry, "title" | "content" | "updated_at"> & { version: number; actor: Actor };
-type MergedProposal = {
+export type MergedProposal = {
   id: string; name: string; base_version: number; version: number; creator: Actor; author: Actor;
   adjusted: boolean; versions?: ProposalVersion[];
 };
@@ -31,7 +31,15 @@ export type Revision = {
   actor: Actor;
   restored_from?: number;
   proposal?: MergedProposal;
+  proposals?: MergedProposal[];
 };
+
+// The original single-proposal receipt and a joint merge carry the same
+// author/draft information. Never pick a representative author for a merge.
+export function proposalSources(row: Revision): MergedProposal[] {
+  if (row.proposals?.length) return row.proposals;
+  return row.proposal ? [row.proposal] : [];
+}
 
 const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
 
@@ -49,7 +57,7 @@ export function byline(actor: Actor) {
     .filter(Boolean).join(" · ");
 }
 
-export function sourceTarget(actor: Actor, revision?: Revision): Destination | undefined {
+export function sourceTarget(actor: Actor, revision?: Revision, proposal = revision?.proposal): Destination | undefined {
   if (actor.evidence) {
     if (!actor.team_id) return;
     const evidence = actor.evidence;
@@ -63,7 +71,7 @@ export function sourceTarget(actor: Actor, revision?: Revision): Destination | u
   const write = actor.kind === "agent" && actor.turn_id && actor.session_id && revision &&
     (revision.action === "created" || revision.action === "edited") ? {
       turn: actor.turn_id, id: revision.entry.id, updatedAt: revision.entry.updated_at,
-      ...(revision.proposal && { proposal: { id: revision.proposal.id, version: revision.proposal.version } }),
+      ...(proposal && { proposal: { id: proposal.id, version: proposal.version } }),
     } : undefined;
   const origin = { session: actor.session_id, ...(write && { write }) };
   if (actor.via === "team" && actor.team_id) {
@@ -130,10 +138,11 @@ export function filterRevisions(rows: Revision[], term: string) {
     note.set(row.version, row);
   }
   return rows.filter(row => {
-    const proposal = contentOrigin(row, records.get(row.entry.id)!).proposal;
+    const source = contentOrigin(row, records.get(row.entry.id)!);
     const fields = [row.entry.title, row.entry.content, ...actorKeywords(row.actor)];
-    if (proposal) fields.push(proposal.name, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator));
-    return fields.some(value => value?.toLocaleLowerCase().includes(term)) ||
-      proposal?.versions?.some(version => actorKeywords(version.actor).some(value => value?.toLocaleLowerCase().includes(term)));
+    const matches = (value?: string) => value?.toLocaleLowerCase().includes(term);
+    return fields.some(matches) || proposalSources(source).some(proposal =>
+      [proposal.name, proposal.id, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
+      proposal.versions?.some(version => actorKeywords(version.actor).some(matches)));
   });
 }

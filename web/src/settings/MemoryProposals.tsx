@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeftIcon, Pencil1Icon, PlusIcon, ReloadIcon } from "@radix-ui/react-icons";
+import { ArrowLeftIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { ProposalComparison, ProposalHistory, Submission } from "./ProposalComparison";
 import { ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
+import { JointProposalMerge } from "./JointProposalMerge";
 import type { Entry, Snapshot } from "./ProjectMemory";
 
 export type ProposalTarget = {
@@ -74,7 +75,8 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
   const [view, setView] = useState<Proposals>();
   const [selected, setSelected] = useState(target?.id ?? "");
   const [draft, setDraft] = useState<Draft>();
-  const [pending, setPending] = useState<"read" | "save">();
+  const [joint, setJoint] = useState(false);
+  const [pending, setPending] = useState<"read" | "preview" | "save">();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const active = view?.proposals.find(item => item.id === selected) ?? (target ? undefined : view?.proposals[0]);
@@ -144,7 +146,7 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
   return <section className="sc-section pm-section mp-panel" aria-label="备选方案" aria-busy={busy}>
     <div className="pm-heading">
       <button type="button" className="sc-icon-button" aria-label={target ? "返回待审中心" : "返回项目记忆"}
-        title={target ? "返回待审中心" : "返回项目记忆"} disabled={pending === "save" || !!draft}
+        title={target ? "返回待审中心" : "返回项目记忆"} disabled={pending === "save" || !!draft || joint}
         onClick={onBack}><ArrowLeftIcon /></button>
       <div><h3>备选方案</h3>
         {view && <span>{view.current.title} · 正式版 v{view.current_version} · {view.proposals.length} 个未合并</span>}
@@ -153,13 +155,15 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
         onClick={() => void sync()}><ReloadIcon /></button>
     </div>
     <p className="sc-description">备选方案单独保存。确认合并后，其他会话和智能体才能按新版工作。</p>
-    {pending && <span role="status">{pending === "read" ? "正在读取方案…" : "正在保存…"}</span>}
+    {pending && <span role="status">{pending === "read" ? "正在读取方案…" : pending === "preview" ? "正在对照所选方案…" : "正在保存…"}</span>}
     {error && <div className="pm-error" role="alert">
-      <span>{error}{draft && " 已保留草稿。"}</span>
+      <span>{error}{draft && " 已保留草稿。"}{joint && " 已保留你的选择和编辑。"}</span>
       <button type="button" className="sc-button" disabled={busy} onClick={() => void sync()}>刷新并核对</button>
     </div>}
     {notice && <p className="pm-notice" role="status">{notice}</p>}
-    {view && (draft ? <ProposalDraft view={view} draft={draft} busy={busy} retryRequired={!!error}
+    {view && (joint && !target ? <JointProposalMerge token={token} view={view} busy={busy} retryRequired={!!error}
+      onPending={setPending} onError={setError} onExit={() => setJoint(false)} onMerged={onMerged} />
+      : draft ? <ProposalDraft view={view} draft={draft} busy={busy} retryRequired={!!error}
       change={edit} submit={() => void sync(draft)} /> : <>
       {!target && <div className="mp-tools">
         {active && <select className="sc-input" aria-label="选择备选方案" disabled={busy} value={active.id}
@@ -168,6 +172,8 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
         </select>}
         <button type="button" className="sc-button" disabled={busy || !!error}
           onClick={() => edit(startDraft(view))}><PlusIcon />新建方案</button>
+        {view.proposals.length >= 2 && <button type="button" className="sc-button" disabled={busy || !!error}
+          onClick={() => { setJoint(true); setNotice(""); }}><MixIcon aria-hidden="true" />合并多个方案</button>}
       </div>}
       {active ? <Review key={active.id + ":" + active.versions[0].version} view={view} token={token} workspace={workspace}
         proposal={active} busy={busy || !!error} edit={edit} />

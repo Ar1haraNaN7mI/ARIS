@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+mod joint;
 mod merge;
+pub use joint::{JointPreview, JointSelection, MergeChoice, MergePart, ProposalPick};
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -400,55 +402,19 @@ impl ProjectMemory {
             title,
             content,
         } = request;
-        let title = title.trim();
-        validate(title, &content)?;
-        let (_lock, mut state) = self.locked_catalog()?;
-        let mut note = state.entries[current(&state.entries, &id, &updated_at)?].clone();
-        ensure!(
-            note.title != title || note.content != content,
-            "合并结果与当前正式记忆相同，可选择放弃方案"
-        );
-        ensure!(
-            state
-                .entries
-                .iter()
-                .all(|e| e.id == id || e.title.to_lowercase() != title.to_lowercase()),
-            "已有同名记忆，请更改标题"
-        );
-        let head = retire(&mut state, &id, &proposal_id, version)?;
-        // Check the whole committed prefix before changing it. File length
-        // alone cannot detect corruption, and sibling drafts are irrelevant.
-        let history = self
-            .selected_revisions(&id, state.heads.get(&id), Some(&note), |row| {
-                row.version == head.base_version
-            })
-            .map_err(|_| anyhow::anyhow!("正式记忆的版本记录无法读取，已停止合并"))?;
-        ensure!(
-            history
-                .iter()
-                .any(|r| r.version == head.base_version && r.action != "deleted"),
-            "起草时的记忆版本不存在，已停止合并"
-        );
-        let versions = self.read_draft(&id, &proposal_id, &head)?;
-        let latest = &versions[0];
-        let origin = ProposalOrigin {
-            id: proposal_id,
-            name: head.name,
-            base_version: head.base_version,
-            version,
-            creator: versions.last().unwrap().actor.clone(),
-            author: latest.actor.clone(),
-            adjusted: latest.title != title || latest.content != content,
-            versions,
-        };
-        note.title = title.into();
-        note.content = content;
-        note.source = "user".into();
-        // Removing the draft and publishing the new official revision share
-        // the same rename. Crash recovery can only see one of the two states.
-        let result = self.commit_revision(&mut state, note, actor, "edited", None, Some(origin))?;
-        self.cleanup_after_commit(&mut state);
-        Ok(result)
+        self.publish_proposals(
+            JointSelection {
+                id,
+                updated_at,
+                picks: vec![ProposalPick {
+                    proposal_id,
+                    version,
+                }],
+            },
+            title,
+            content,
+            actor,
+        )
     }
 }
 

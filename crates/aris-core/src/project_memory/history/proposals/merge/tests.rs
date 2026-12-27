@@ -145,3 +145,67 @@ fn sparse_alignment_agrees_with_exhaustive_matching_for_short_repeated_texts() {
         }
     }
 }
+
+#[test]
+fn joint_merges_same_gap_insertions_once_and_keeps_disputes_separate() {
+    let base = "a\nb\nc\n";
+    let same = [
+        ("aa", "a\nadd\nb\nc\n"),
+        ("bb", "a\nadd\nb\nc\n"),
+        ("cc", "a\nadd\nb\nc\n"),
+    ];
+    let parts = super::joint::compose(base, base, same.into_iter()).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert!(parts[0].choices.is_empty());
+    assert_eq!(parts[0].text, "a\nadd\nb\nc\n");
+    let disputed = [
+        ("aa", "a\n1\nb\nCA\n"),
+        ("bb", "a\n2\nb\nCB\n"),
+        ("cc", "a\n1\nb\nCA\n"),
+    ];
+    let parts = super::joint::compose(base, base, disputed.into_iter()).unwrap();
+    assert_eq!(parts.len(), 4);
+    assert_eq!(parts[0].text, "a\n");
+    assert_eq!(parts[1].text, "");
+    assert_eq!(parts[1].choices[0].text, "1\n");
+    assert_eq!(parts[1].choices[0].proposal_ids, ["aa", "cc"]);
+    assert_eq!(parts[1].choices[1].text, "2\n");
+    assert_eq!(parts[2].text, "b\n");
+    assert_eq!(parts[3].text, "c\n");
+    assert_eq!(parts[3].choices.len(), 2);
+}
+
+#[test]
+fn joint_deletion_overlapping_an_insertion_preserves_both_full_alternatives() {
+    let base = "a\nb\nc\nd";
+    let parts = super::joint::compose(
+        base,
+        base,
+        [("remove", "a\nd"), ("insert", "a\nb\nX\nc\nd")].into_iter(),
+    )
+    .unwrap();
+    assert_eq!(parts[1].text, "b\nc\n");
+    assert_eq!(parts[1].choices[0].text, "");
+    assert_eq!(parts[1].choices[1].text, "b\nX\nc\n");
+    assert!(super::joint::compose("a\nb\n", "a\nb", [("more", "a\nb\nc\n")].into_iter()).is_none());
+    assert!(super::joint::compose(
+        "a\nx\nx\nz",
+        "a\nx\nx\nz",
+        [("one", "a\nx\nz"), ("two", "a\nX\nx\nz")].into_iter()
+    )
+    .is_none());
+}
+
+#[test]
+fn concurrent_edits_to_the_same_lines_as_the_official_version_need_a_decision() {
+    let parts = super::joint::compose(
+        "a\nb\nc",
+        "A\nb\nC",
+        [("one", "X\nb\nc"), ("two", "a\nB\nc")].into_iter(),
+    )
+    .unwrap();
+    assert_eq!(parts[0].text, "A\n");
+    assert_eq!(parts[0].choices[0].text, "X\n");
+    assert_eq!(parts[1].text, "B\nC");
+    assert!(parts[1].choices.is_empty());
+}

@@ -142,6 +142,47 @@ it("traces nested rollbacks to a confirmed decision, verifies both participants 
   expect(rpc).toHaveBeenCalledTimes(7);
 });
 
+it("shows every merged proposal after a rollback and follows its own draft even with matching role names", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  const proposals = ["华南", "华北"].map((name, i) => {
+    const author = { kind: "agent", via: "team", team_id: "team-" + i, team_name: "统计",
+      agent_id: "analysis", agent_name: "分析员", session_id: "session-" + i, turn_id: "submission-" + i };
+    return { id: "p-" + i, name, version: 1, base_version: 1, author, creator: author, adjusted: true,
+      versions: [{ version: 1, actor: author, title: name + "报表", content: name + "范围", updated_at: created.entry.updated_at }] };
+  });
+  const joint = { ...edited, entry: { ...entry, updated_at: edited.entry.updated_at }, proposals };
+  const versions = [current, { ...restored, restored_from: 2 }, joint, created];
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ workspace, versions }).mockResolvedValueOnce(impact)
+    .mockResolvedValueOnce({ conversations: [{ kind: "team", id: "team-1" }] });
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>
+    <ProjectMemory token="token" workspace={workspace} />
+  </MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText(entry.title));
+  fireEvent.click(screen.getByRole("button", { name: "关系图" }));
+  const south = within(await screen.findByRole("group", { name: "方案来源 · 华南" }));
+  const north = within(screen.getByRole("group", { name: "方案来源 · 华北" }));
+  expect(south.getByText("合并时有调整")).toBeTruthy();
+  expect(north.getByText("合并时有调整")).toBeTruthy();
+  expect(screen.getByText(/合并人 · 用户/)).toBeTruthy();
+  fireEvent.click(south.getByText("查看稿次和回执"));
+  const details = within(screen.getByRole("group", { name: "合并来源 · 华南" }));
+  fireEvent.click(details.getByText("查看方案修改记录"));
+  expect(details.getByText("标题 · 第 1 稿").nextElementSibling?.textContent).toBe("华南报表");
+  expect(details.getByText("方案提交当轮模型回执")).toBeTruthy();
+  fireEvent.click(north.getByText("查看稿次和回执"));
+  expect(screen.queryByRole("group", { name: "合并来源 · 华南" })).toBeNull();
+  expect(screen.getByRole("group", { name: "合并来源 · 华北" }).textContent).toContain("session-1");
+  expect(rpc).toHaveBeenCalledTimes(3);
+  fireEvent.click(north.getByText("打开方案提交会话"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", workspace, {
+    kind: "team", id: "team-1", origin: { session: "session-1", agent: "analysis",
+      write: { turn: "submission-1", id: "note", updatedAt: joint.entry.updated_at, proposal: { id: "p-1", version: 1 } } },
+  }, undefined, expect.any(AbortSignal)));
+  changeVersion(1);
+  expect(screen.queryByRole("group", { name: "方案来源 · 华北" })).toBeNull();
+  expect(screen.getByText("运营 ⇄ 核验")).toBeTruthy();
+});
+
 it("opens a retained publication even when its answer has been compacted", async () => {
   await start({ ...impact, rows: [{ ...delivery, assistant_id: undefined }] });
   const pointer = { id: entry.id, version: 4, team_id: "sales", agent_id: "writer", session_id: "s1", turn_id: "turn" };

@@ -42,6 +42,7 @@ pub(super) struct Prepared {
 
 #[derive(Default)]
 pub(super) struct Outcome {
+    pub not_dispatched: bool,
     pub report: Option<String>,
     pub error: Option<String>,
     pub returned_model: Option<String>,
@@ -194,11 +195,14 @@ struct SingleRequest {
     model: String,
     used: AtomicBool,
     authorize: Box<dyn Fn() -> bool + Send + Sync>,
+    not_dispatched: Arc<AtomicBool>,
 }
-struct Permit;
+struct Permit(Arc<AtomicBool>);
 impl AttemptPermit for Permit {
     fn finish(&mut self, _: &AttemptReceipt) {}
-    fn not_dispatched(&mut self) {}
+    fn not_dispatched(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 impl AttemptGate for SingleRequest {
     fn acquire(&self, model: &str, kei_gateway: bool) -> Result<Box<dyn AttemptPermit>, String> {
@@ -208,7 +212,7 @@ impl AttemptGate for SingleRequest {
         if !(self.authorize)() {
             return Err("复核依据、权限或预算已变化，未发送请求".into());
         }
-        Ok(Box::new(Permit))
+        Ok(Box::new(Permit(self.not_dispatched.clone())))
     }
 }
 
@@ -217,6 +221,7 @@ pub(super) async fn review(
     prepared: Prepared,
     authorize: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Outcome {
+    let not_dispatched = Arc::new(AtomicBool::new(false));
     let connect = || -> Result<_> {
         let (config, rate, cost) = prepared.quote(runtime)?;
         ensure!(
@@ -227,6 +232,7 @@ pub(super) async fn review(
             model: config.model.clone(),
             used: AtomicBool::new(false),
             authorize: Box::new(authorize),
+            not_dispatched: not_dispatched.clone(),
         };
         let client = OpenAiCompatibleClient::new(config)
             .map_err(|_| anyhow!("无法初始化 KEI 客户端，请检查本地设置"))?
@@ -234,7 +240,11 @@ pub(super) async fn review(
         Ok((client, rate))
     };
     match connect() {
-        Ok((client, rate)) => execute(runtime, &prepared, client, rate).await,
+        Ok((client, rate)) => {
+            let mut result = execute(runtime, &prepared, client, rate).await;
+            result.not_dispatched = not_dispatched.load(Ordering::Acquire);
+            result
+        }
         Err(e) => Outcome {
             error: Some(e.to_string()),
             estimated_usd: Some(0.),

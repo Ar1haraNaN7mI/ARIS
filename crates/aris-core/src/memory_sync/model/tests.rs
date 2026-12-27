@@ -157,10 +157,14 @@ fn permit_is_single_use_and_only_for_the_selected_model_on_kei() {
         model: MODEL.into(),
         used: AtomicBool::new(false),
         authorize: Box::new(|| true),
+        not_dispatched: Arc::new(AtomicBool::new(false)),
     };
     assert!(gate.acquire("other", true).is_err());
     assert!(gate.acquire(MODEL, false).is_err());
-    assert!(gate.acquire(MODEL, true).is_ok());
+    let mut permit = gate.acquire(MODEL, true).unwrap();
+    assert!(!gate.not_dispatched.load(Ordering::Acquire));
+    permit.not_dispatched();
+    assert!(gate.not_dispatched.load(Ordering::Acquire));
     assert!(gate.acquire(MODEL, true).is_err());
 }
 

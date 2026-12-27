@@ -112,6 +112,79 @@ const merged = { ...edited, actor: user, proposal: {
   ],
 } };
 
+const secondAuthor = { ...save.actor, team_id: "team-8", session_id: "chat-3", turn_id: "other-turn" };
+const joint = { ...edited, proposals: [merged.proposal, {
+  name: "夜间方案", id: "night", base_version: 1, version: 3, adjusted: true,
+  author: secondAuthor, creator: { ...user, via: "cli" },
+  versions: [
+    { ...edited.entry, version: 3, actor: secondAuthor, title: "夜间定稿" },
+    { ...edited.entry, version: 2, actor: { ...agent, agent_name: "夜间校对" }, title: "夜间修订" },
+    { ...edited.entry, version: 1, actor: { ...user, via: "cli" }, title: "夜间原稿" },
+  ],
+}] };
+
+it("keeps joint sources separate across nested rollbacks, search and exact contributor sessions", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  const rollback = (version: number) => ({ ...edited, version, action: "rollback", restored_from: version - 1,
+    entry: { ...edited.entry, updated_at: "2026-10-09T00:00:0" + version + "Z" } });
+  const directory = { conversations: [agent, secondAuthor].map(actor => ({ kind: "team", id: actor.team_id })) };
+  const session = { id: secondAuthor.session_id, cwd: workspace, events: [save.actor, secondAuthor].map(a => ({
+    type: "model_receipt", at: created.entry.updated_at, id: a.turn_id, turn_id: a.turn_id,
+    receipt: { call_id: a.turn_id, attempt: 1, elapsed_ms: 8,
+      usage: { protocol: "responses", request_id: "request-" + a.turn_id } },
+  })) };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [rollback(4), rollback(3), joint, created] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ session })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce(directory);
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{detail()}</MemoryNavigation.Provider>);
+  const search = await screen.findByLabelText("搜索记忆历史");
+  for (const value of ["晴天方案", "初稿作者", "夜间方案", "夜间校对", "chat-3"]) {
+    fireEvent.change(search, { target: { value } });
+    expect(screen.getByText("合并方案「晴天方案」、「夜间方案」")).toBeTruthy();
+    expect(screen.getByText("回滚至 v2")).toBeTruthy();
+    expect(screen.getByText("回滚至 v3")).toBeTruthy();
+  }
+  expect(screen.getByText(/内容来自 v2 · 用户/)).toBeTruthy();
+  const day = within(screen.getByRole("group", { name: "合并来源 · 晴天方案" }));
+  const night = within(screen.getByRole("group", { name: "合并来源 · 夜间方案" }));
+  expect(day.getByText("合并时有调整")).toBeTruthy();
+  expect(night.getByText(/起草人 · 用户 · 命令行/)).toBeTruthy();
+  fireEvent.click(day.getByText("查看方案修改记录"));
+  fireEvent.click(night.getByText("查看方案修改记录"));
+  fireEvent.change(night.getByLabelText("选择方案稿次"), { target: { value: "1" } });
+  expect(night.getByText("标题 · 第 2 稿").nextElementSibling?.textContent).toBe("夜间修订");
+  expect(day.getByText("标题 · 第 2 稿").nextElementSibling?.textContent).toBe("最后投稿");
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(night.getByText("方案提交当轮模型回执"));
+  expect(await night.findByText("request-other-turn")).toBeTruthy();
+  expect(screen.queryByText("request-writer-turn")).toBeNull();
+  expect(rpc).toHaveBeenLastCalledWith("current", "sessions/get", { id: "chat-3" }, expect.any(AbortSignal));
+  fireEvent.click(night.getByText("打开方案提交会话"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace, {
+    kind: "team", id: "team-8", origin: { session: "chat-3", agent: agent.agent_id,
+      write: { turn: "other-turn", id: "colour", updatedAt: edited.entry.updated_at, proposal: { id: "night", version: 3 } } },
+  }, undefined, expect.any(AbortSignal)));
+  fireEvent.click(day.getByText("打开方案提交会话"));
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith("current", workspace, {
+    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id,
+      write: { turn: "writer-turn", id: "colour", updatedAt: edited.entry.updated_at, proposal: { id: "draft", version: 2 } } },
+  }, undefined, expect.any(AbortSignal)));
+  fireEvent.change(screen.getByLabelText("按操作筛选历史"), { target: { value: "merged" } });
+  expect(screen.getByRole("listitem").textContent).toContain("合并方案「晴天方案」、「夜间方案」");
+  expect(screen.getByRole("listitem").textContent).toContain("用户 · 项目记忆面板");
+});
+
+it("never exposes joint draft histories or receipt links in a read-only answer reference", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [joint, created] });
+  render(<MemoryTimeline token="current" workspace={workspace} id={joint.entry.id} onBack={vi.fn()}
+    reference={{ version: 2, updated_at: joint.entry.updated_at, onUnavailable: vi.fn() }} />);
+  await screen.findByText("回答时的版本");
+  expect(screen.queryByText("查看方案修改记录")).toBeNull();
+  expect(screen.queryByText("方案提交当轮模型回执")).toBeNull();
+  expect(screen.queryByText("打开方案提交会话")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("separates a user's merge from all original submissions and follows the final author through rollback", async () => {
   const open = vi.fn().mockResolvedValue(undefined);
   const restored = { ...edited, action: "rollback", restored_from: 2, version: 3 };

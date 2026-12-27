@@ -43,6 +43,17 @@
   padding: 10px 11px;
 }
 .mg-source { background: var(--sc-nav); }
+.mg-contributor {
+  display: grid;
+  gap: 3px;
+  padding-top: 7px;
+  margin-top: 3px;
+  border-top: 1px solid var(--sc-line);
+  overflow-wrap: anywhere;
+}
+.mg-contributor > span { font-size: 11px; }
+.mg-contributor .mg-link[aria-expanded="true"] { font-weight: 600; }
+.mg .mg-submissions { margin: 0 0 12px; padding: 0; }
 .mg-version {
   border: 1px solid var(--mg-line);
   background: color-mix(in srgb, var(--pm-accent) 7%, var(--sc-bg));
