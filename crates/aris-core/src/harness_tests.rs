@@ -3836,6 +3836,184 @@ async fn memory_updates_discard_an_unexecuted_write_then_run_the_corrected_actio
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_memory_proposals_link_worker_turns_and_require_explicit_team_lookup() {
+    use crate::project_memory::{PROPOSE, SEARCH};
+
+    fn result(req: &Request, id: &str) -> Value {
+        let reply = req.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+            .unwrap();
+        serde_json::from_str(reply["content"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("{id}: {e}: {reply}"))
+    }
+
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.settings.write().approval = crate::ApprovalPolicy::Never;
+    let note = rt.project_memory.save("主色", "天青色", None).unwrap();
+    let create = |name: &str| {
+        rt.teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: name.into(),
+                    goal: "分别提出主色方案，保留正式记忆".into(),
+                    agents: ["web", "mobile"]
+                        .into_iter()
+                        .map(|id| {
+                            let mut agent = worker(id, &[]);
+                            agent.delivery = Some(crate::synthesis::DeliveryKind::Independent);
+                            agent
+                        })
+                        .collect(),
+                    files: vec![],
+                },
+            )
+            .unwrap()
+    };
+    let team = create("品牌设计");
+    rt.teams.start(rt.clone(), &team.id).unwrap();
+    // Neither worker can advance until both are in flight. Both fetch the
+    // exact same official version before either is allowed to propose.
+    let first = [request(&mut rx).await, request(&mut rx).await];
+    assert_ne!(
+        worker_packet(&first[0])["agent_id"],
+        worker_packet(&first[1])["agent_id"]
+    );
+    for req in first {
+        assert!(req.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == PROPOSE));
+        worker_tool_reply(req, "baseline", SEARCH, json!({"query":""}));
+    }
+    for req in [request(&mut rx).await, request(&mut rx).await] {
+        let baseline = result(&req, "baseline");
+        let base = &baseline["entries"][0];
+        assert_eq!(base, &json!(note));
+        let packet = worker_packet(&req);
+        let id = packet["agent_id"].as_str().unwrap();
+        worker_tool_reply(
+            req,
+            "draft",
+            PROPOSE,
+            json!({
+                "id":base["id"],"updated_at":base["updated_at"],"name":id,
+                "title":base["title"],"content":format!("备选色-{id}")
+            }),
+        );
+    }
+    let a = request(&mut rx).await;
+    let b = request(&mut rx).await;
+    let (web, mobile) = if worker_packet(&a)["agent_id"] == "web" {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let view = rt.project_memory.proposals(&note.id).unwrap();
+    assert_eq!(view.current, note);
+    assert_eq!(view.current_version, 1);
+    assert_eq!(view.proposals.len(), 2);
+    let mut turns = std::collections::HashSet::new();
+    for (id, req) in [("web", &web), ("mobile", &mobile)] {
+        let receipt = result(req, "draft");
+        assert_eq!(receipt["status"], "pending_user_review");
+        assert_eq!(receipt["official_changed"], false);
+        let draft = view.proposals.iter().find(|p| p.name == id).unwrap();
+        assert_eq!(receipt["proposal_id"], draft.id);
+        assert_eq!(draft.base_version, 1);
+        assert_eq!(draft.versions.len(), 1);
+        assert_eq!(draft.versions[0].content, format!("备选色-{id}"));
+        let actor = &draft.versions[0].actor;
+        let agent = team.agents.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(actor.kind, "agent");
+        assert_eq!(actor.team_id.as_deref(), Some(team.id.as_str()));
+        assert_eq!(actor.agent_id.as_deref(), Some(id));
+        assert_eq!(actor.session_id.as_deref(), Some(agent.session_id.as_str()));
+        assert_eq!(
+            actor.model.as_deref(),
+            Some(req.body["model"].as_str().unwrap())
+        );
+        let turn = actor.turn_id.as_deref().unwrap();
+        assert!(turns.insert(turn));
+        let rows = crate::model_usage::attempts(
+            &rt.outer_home,
+            &rt.workspace_root,
+            Some(&agent.session_id),
+            Some(turn),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2); // lookup and proposal, before the next response
+        assert!(rows
+            .iter()
+            .all(|r| r.payload.stage.as_deref() == Some("worker")
+                && r.payload.usage.requested_model.as_deref() == req.body["model"].as_str()
+                && r.payload.transport.as_ref().unwrap().status
+                    == aris_llm::AttemptStatus::Success));
+    }
+
+    let peer = result(&mobile, "draft");
+    let lookup = json!({"query":"", "id":note.id, "proposal_id":peer["proposal_id"]});
+    assert!(!web.body["messages"].to_string().contains("备选色-mobile"));
+    worker_tool_reply(web, "ordinary", SEARCH, json!({"query":""}));
+    let web = request(&mut rx).await;
+    let ordinary = result(&web, "ordinary");
+    assert_eq!(ordinary["entries"], json!([note]));
+    assert!(!ordinary.to_string().contains("备选色"));
+    worker_tool_reply(web, "peer", SEARCH, lookup.clone());
+    let web = request(&mut rx).await;
+    let read = result(&web, "peer");
+    assert_eq!(read["proposal"]["proposal_id"], peer["proposal_id"]);
+    assert_eq!(read["proposal"]["status"], "pending_user_review");
+    assert_eq!(read["proposal"]["content"], "备选色-mobile");
+
+    // Same project and same agent name, but another team. An exact ID alone
+    // does not grant access even though the official note is visible.
+    let other = create("其他团队");
+    assert_ne!(team.id, other.id);
+    let ctx = aris_tools::ToolContext {
+        agent_id: other.agents[0].session_id.clone(),
+        cwd: rt.workspace_root.clone(),
+        workspace_outer: rt.workspace_outer.clone(),
+        outer_home: rt.outer_home.clone(),
+        cancel: tokio::sync::watch::channel(false).1,
+    };
+    let search = rt.tools.get(SEARCH).unwrap();
+    let visible = search.call(json!({"query":""}), &ctx).await.unwrap();
+    assert!(visible.contains("天青色") && !visible.contains("备选色"));
+    assert!(search.call(lookup, &ctx).await.is_err());
+    web.reply
+        .send("交叉审阅完成，等待用户选择。".into())
+        .unwrap();
+    mobile.reply.send("方案已提交。".into()).unwrap();
+    let done = settled(rt, &team.id).await;
+    assert_eq!(done.status, "completed", "{:?}", done.events);
+    request(&mut rx)
+        .await
+        .reply
+        .send(json!({"summary":"保留用户当前选择","findings":[],"memory_checks":[]}).to_string())
+        .unwrap();
+    crate::workflow_reviewer::wait_for_team(rt, &done)
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.project_memory
+            .proposals(&note.id)
+            .unwrap()
+            .proposals
+            .len(),
+        2
+    );
+    assert_eq!(rt.project_memory.history(Some(&note.id)).unwrap().len(), 1);
+    assert_eq!(rt.project_memory.list().unwrap(), vec![note]);
+    server.abort();
+}
+
 #[tokio::test]
 async fn project_memory_search_and_injection_trace_the_same_answer_without_an_extra_round() {
     let (fixture, mut rx, server) = fixture_with_learning(true).await;

@@ -37,7 +37,7 @@ function branches(groups: Group[]) {
 
 function Source({ history, selected, onSource, sourceError, busy }: Props) {
   const source = useMemo(() => contentOrigin(selected, history), [selected, history]);
-  const { actor } = source;
+  const actor = source.proposal?.author ?? source.actor;
   const target = sourceTarget(actor);
   const evidence = actor.evidence;
   const savedBy = actor.kind === "user" ? "用户保存" : actor.kind === "agent"
@@ -46,11 +46,12 @@ function Source({ history, selected, onSource, sourceError, busy }: Props) {
   return <div className="mg-source">
     <div className="mg-label"><Icon />{evidence ? evidence.kind === "decision" ? "双方确认的决定" : "协作交付" : "内容来源"}
       {source !== selected && <b>v{source.version}</b>}</div>
+    {source.proposal && <strong>用户合并「{source.proposal.name}」 · 方案提交者</strong>}
     {evidence && <><strong>{evidence.topic}</strong>
       <span>{evidence.from_name} {evidence.kind === "decision" ? "⇄" : "→"} {evidence.to_name}</span></>}
     <span>{evidence ? [savedBy, actor.team_name || actor.team_id, actor.model].filter(Boolean).join(" · ") : byline(actor)}</span>
     {target && onSource && <button type="button" className="mg-link" disabled={busy}
-      onClick={() => onSource(target)}>{evidence ? "查看协作原文" : "打开来源会话"}<ArrowTopRightIcon /></button>}
+      onClick={() => onSource(target)}>{source.proposal ? "打开方案提交会话" : evidence ? "查看协作原文" : "打开来源会话"}<ArrowTopRightIcon /></button>}
     {sourceError && <div role="alert" className="pm-error">{sourceError}</div>}
   </div>;
 }

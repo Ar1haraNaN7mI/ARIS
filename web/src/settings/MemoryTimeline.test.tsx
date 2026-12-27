@@ -30,6 +30,62 @@ const writeLabel = "写入当轮模型回执";
 const detail = (path = workspace) => <MemoryTimeline token="current" workspace={path}
   id={created.entry.id} onBack={vi.fn()} onUpdate={vi.fn()} />;
 
+const merged = { ...edited, actor: user, proposal: {
+  name: "晴天方案", id: "draft", base_version: 1, version: 2, adjusted: true,
+  author: save.actor, creator: { ...agent, agent_name: "初稿作者" },
+  versions: [
+    { ...created.entry, title: "最后投稿", version: 2, actor: save.actor },
+    { ...created.entry, title: "最初投稿", version: 1, actor: { ...agent, agent_name: "初稿作者" } },
+  ],
+} };
+
+it("separates a user's merge from all original submissions and follows the final author through rollback", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  const restored = { ...edited, action: "rollback", restored_from: 2, version: 3 };
+  const session = { id: agent.session_id, cwd: workspace, events: [{
+    type: "model_receipt", at: created.entry.updated_at, id: "receipt", turn_id: save.actor.turn_id,
+    receipt: { call_id: "m", attempt: 1, elapsed_ms: 8, usage: { protocol: "responses", request_id: "submission-request" } },
+  }] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restored, merged, created] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ session }).mockResolvedValueOnce(directory);
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{detail()}</MemoryNavigation.Provider>);
+  const search = await screen.findByLabelText("搜索记忆历史");
+  for (const keyword of ["晴天方案", "初稿作者", agent.agent_name]) {
+    fireEvent.change(search, { target: { value: keyword } });
+    expect(screen.getByText("合并方案「晴天方案」")).toBeTruthy();
+    expect(screen.getByText("回滚至 v2")).toBeTruthy();
+  }
+  expect(screen.getByText(/内容来自 v2 · 用户/)).toBeTruthy();
+  expect(screen.getByText(/基于正式版 v1 · 第 2 稿/)).toBeTruthy();
+  expect(screen.getByText(/起草人 · 初稿作者/)).toBeTruthy();
+  expect(screen.getByText(/最后提交者 · 视觉设计/)).toBeTruthy();
+  expect(screen.getByText("合并时有调整")).toBeTruthy();
+  fireEvent.click(screen.getByText("查看方案修改记录"));
+  expect(screen.getByText("标题 · 正式合并版 v2").nextElementSibling?.textContent).toBe(merged.entry.title);
+  fireEvent.change(screen.getByLabelText("选择方案稿次"), { target: { value: "1" } });
+  expect(screen.getByText("标题 · 第 1 稿").nextElementSibling?.textContent).toBe("最初投稿");
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(writeLabel)).toBeNull();
+  fireEvent.click(screen.getByText("方案提交当轮模型回执"));
+  await screen.findByText("submission-request");
+  expect(screen.getByText(/合并操作由用户完成/)).toBeTruthy();
+  fireEvent.click(screen.getByText("打开方案提交会话"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace, {
+    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id },
+  }, undefined, expect.any(AbortSignal)));
+});
+
+it("keeps private proposal versions out of answer and update references", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [merged, created] });
+  render(<MemoryTimeline token="current" workspace={workspace} id={merged.entry.id} onBack={vi.fn()}
+    reference={{ version: 2, updated_at: merged.entry.updated_at, onUnavailable: vi.fn() }} />);
+  await screen.findByText("回答时的版本");
+  expect(screen.queryByText("查看方案修改记录")).toBeNull();
+  expect(screen.queryByText("方案提交当轮模型回执")).toBeNull();
+  expect(screen.queryByText("打开方案提交会话")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("traces a rollback through earlier rollbacks to the actual writing turn, on demand", async () => {
   const restore = (version: number, restored_from: number) => ({
     version, restored_from, action: "rollback", actor: user,

@@ -17,6 +17,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
         "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
@@ -92,11 +93,50 @@ fn internal(error: impl std::fmt::Display) -> RpcFailure {
 
 fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
     let (entries, review) = runtime.project_memory.review_snapshot().map_err(internal)?;
+    let counts = runtime.project_memory.proposal_counts().map_err(internal)?;
     let (inject, generate) = runtime.memory_access();
     Ok(
         json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
-        "inject":inject,"generate":generate}),
+        "inject":inject,"generate":generate,"proposal_counts":counts}),
     )
+}
+
+fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
+    use aris_core::project_memory::Actor;
+    let store = &runtime.project_memory;
+    let actor = Actor::user("panel");
+    let id = required_string(params, "id")?;
+    let view = match method {
+        "projectMemory/proposals" => store.proposals(id),
+        "projectMemory/propose" => {
+            let input = serde_json::from_value(params.clone())
+                .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、方案名、标题和正文"))?;
+            store.propose(input, actor)
+        }
+        "projectMemory/discardProposal" if params["confirm"] == true => {
+            let version = params["version"]
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| RpcFailure::invalid_params("请选择要放弃的方案版本"))?;
+            store.discard_proposal(id, required_string(params, "proposal_id")?, version, actor)
+        }
+        "projectMemory/mergeProposal" if params["confirm"] == true => {
+            let mut input = params.clone();
+            input.as_object_mut().unwrap().remove("confirm");
+            let input = serde_json::from_value(input).map_err(|_| {
+                RpcFailure::invalid_params("请提供记忆和方案版本、合并后的标题和正文")
+            })?;
+            let entry = store.merge_proposal(input, actor).map_err(internal)?;
+            let mut snapshot = project_memory_snapshot(runtime)?;
+            snapshot["entry"] = json!(entry);
+            return Ok(snapshot);
+        }
+        _ => return Err(RpcFailure::invalid_params("请先确认合并或放弃方案")),
+    }
+    .map_err(internal)?;
+    let mut result = serde_json::to_value(view).map_err(internal)?;
+    result["workspace"] = json!(runtime.workspace_root);
+    Ok(result)
 }
 
 fn memory_references(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -896,6 +936,64 @@ mod tests {
             .purge(&latest.id, &deletion.entry.updated_at.to_rfc3339())
             .unwrap();
         assert_eq!(resolve(&f)["references"][0]["unavailable"], true);
+    }
+
+    #[tokio::test]
+    async fn project_memory_proposals_require_a_current_review_and_explicit_user_choice() {
+        let f = Fixture::new();
+        let note = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"配色","content":"天青色"}),
+            )
+            .unwrap()["entry"]
+            .clone();
+        let id = note["id"].as_str().unwrap();
+        let submit = json!({"id":id,"updated_at":note["updated_at"],"name":"移动端","title":"主题配色","content":"暗青色"});
+        let mut forged = submit.clone();
+        forged["actor"] = json!({"kind":"agent"});
+        assert!(f.call("projectMemory/propose", forged).is_err());
+        let proposal = f.call("projectMemory/propose", submit).unwrap();
+        let row = &proposal["proposals"][0];
+        assert_eq!(row["versions"][0]["actor"]["via"], "panel");
+        assert_eq!(proposal["current"], note);
+        assert_eq!(proposal["current_version"], 1);
+        let list = f.call("projectMemory/list", json!({})).unwrap();
+        assert_eq!(list["proposal_counts"][id], 1);
+        assert!(!list.to_string().contains("暗青色"));
+        assert_eq!(
+            f.call("projectMemory/proposals", json!({"id":id})).unwrap(),
+            proposal
+        );
+        let mut input = json!({"id":id,"proposal_id":row["id"],"version":1,"title":"主题配色","content":"暗青色","updated_at":note["updated_at"]});
+        assert!(f
+            .call("projectMemory/mergeProposal", input.clone())
+            .is_err());
+        assert!(f
+            .call("projectMemory/discardProposal", input.clone())
+            .is_err());
+        input["confirm"] = json!(true);
+        let merged = f
+            .call("projectMemory/mergeProposal", input.clone())
+            .unwrap();
+        assert_eq!(merged["entry"]["source"], "user");
+        assert_eq!(merged["entry"]["id"], id);
+        assert_eq!(merged["entries"][0]["content"], "暗青色");
+        assert_eq!(merged["proposal_counts"], json!({}));
+        assert!(f.call("projectMemory/mergeProposal", input).is_err());
+        let log = f.call("projectMemory/history", json!({"id":id})).unwrap();
+        assert_eq!(log["versions"][0]["proposal"]["name"], "移动端");
+        assert_eq!(log["versions"][0]["version"], 2);
+        let rejected = f
+            .call(
+                "projectMemory/propose",
+                json!({"id":id,"updated_at":merged["entry"]["updated_at"],
+            "name":"草案","title":"配色","content":"青绿"}),
+            )
+            .unwrap();
+        let discarded=f.call("projectMemory/discardProposal",json!({"id":id,"proposal_id":rejected["proposals"][0]["id"],"version":1,"confirm":true})).unwrap();
+        assert_eq!(discarded["proposals"], json!([]));
+        assert_eq!(discarded["current_version"], 2);
     }
 
     #[tokio::test]

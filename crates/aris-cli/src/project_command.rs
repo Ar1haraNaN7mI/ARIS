@@ -12,6 +12,8 @@ use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod proposals;
+
 pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
     runtime
         .teams
@@ -145,6 +147,27 @@ pub enum MemoryCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 对比未合并方案、历次提交、当前记忆和合并预览
+    Proposals {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 新建备选方案，或在指定方案上继续修改。正式记忆保持不变
+    Propose(proposals::Submit),
+    /// 预演合并。核对结果后加 --yes 才会写入正式记忆
+    MergeProposal(proposals::Merge),
+    /// 丢弃指定方案及其全部提交，保留正式记忆和其他方案
+    DiscardProposal {
+        id: String,
+        proposal_id: String,
+        /// 方案最新版本号，见 aris memory proposals <ID>
+        #[arg(value_parser = clap::value_parser!(u64).range(1..))]
+        version: u64,
+        /// 确认丢弃
+        #[arg(long)]
+        yes: bool,
+    },
     /// Restore a historical version as a new user-owned revision
     Rollback {
         id: String,
@@ -263,6 +286,27 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             v.version
         )?;
         writeln!(out, "{}", actor_line(&v.actor))?;
+        if let Some(origin) = &v.proposal {
+            let adjustment = if origin.adjusted {
+                "合并结果与最新提交有差异"
+            } else {
+                "与最新提交一致"
+            };
+            writeln!(
+                out,
+                "合并方案  {} ({}) · 方案 v{} · 基线 v{} · {adjustment}",
+                origin.name, origin.id, origin.version, origin.base_version
+            )?;
+            writeln!(out, "方案创建  {}", actor_line(&origin.creator))?;
+            writeln!(out, "本次提交  {}", actor_line(&origin.author))?;
+            if origin.versions.len() > 1 || origin.adjusted {
+                writeln!(
+                    out,
+                    "查看方案各次原文  aris memory history {} --json",
+                    note.id
+                )?;
+            }
+        }
         let previous = by_version.get(&(note.id.as_str(), v.version.saturating_sub(1)));
         if let Some(prev) = previous.filter(|p| p.entry.title != note.title) {
             writeln!(out, "原标题  {}", prev.entry.title)?;
@@ -415,6 +459,22 @@ fn run_memory(
                 write_history(out, &versions)?;
             }
         }
+        MemoryCmd::Proposals { id, json } => {
+            let view = store.proposals(&id)?;
+            proposals::write_view(std::io::stdout().lock(), &view, json)?;
+        }
+        MemoryCmd::Propose(args) => args.run(&store, revision)?,
+        MemoryCmd::MergeProposal(args) => args.run(&store)?,
+        MemoryCmd::DiscardProposal {
+            id,
+            proposal_id,
+            version,
+            yes,
+        } => {
+            anyhow::ensure!(yes, "将丢弃该方案的全部提交，请添加 --yes 确认。");
+            store.discard_proposal(&id, &proposal_id, version, Actor::user("cli"))?;
+            println!("已丢弃方案 {proposal_id}，正式记忆未变。");
+        }
         MemoryCmd::Rollback { id, version } => {
             let entry = store.rollback(&id, version, &latest(&id)?, Actor::user("cli"))?;
             println!("已将 {} 回滚至 v{version}，历史版本已保留。", entry.title);
@@ -471,11 +531,13 @@ fn run_memory(
             if json {
                 println!("{}", serde_json::to_string(&entries)?);
             } else {
+                let counts = store.proposal_counts()?;
                 for entry in entries {
-                    println!(
-                        "{}\t{}\t{}\n{}\n",
-                        entry.id, entry.title, entry.updated_at, entry.content
-                    );
+                    println!("{}\t{}\t{}", entry.id, entry.title, entry.updated_at);
+                    if let Some(count) = counts.get(&entry.id) {
+                        println!("待合并方案 {count}  ·  aris memory proposals {}", entry.id);
+                    }
+                    println!("{}\n", entry.content);
                 }
             }
         }

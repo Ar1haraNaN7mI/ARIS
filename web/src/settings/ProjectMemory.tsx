@@ -7,6 +7,7 @@ import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { MemoryProposals } from "./MemoryProposals";
 import { ProjectQueue } from "./RefreshQueue";
 import "./project-memory.css";
 
@@ -25,7 +26,10 @@ type Issue = {
   reason: string;
 };
 type Review = { reviewed_at?: string | null; issues: Issue[] };
-export type Snapshot = { entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null };
+export type Snapshot = {
+  entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null;
+  proposal_counts?: Record<string, number>;
+};
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
 type Props = { token: string; workspace: string; inject?: boolean; generate?: boolean };
 type Operation = "read" | "save" | "delete" | "dismiss";
@@ -114,6 +118,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
   const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean }>();
+  const [proposals, setProposals] = useState<string>();
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
@@ -212,6 +217,24 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     setRemove(undefined);
     setTimeline({ id, graph });
   }
+
+  if (proposals) return <MemoryProposals token={token} workspace={workspace} id={proposals}
+    onBack={() => setProposals(undefined)}
+    onChange={(current, count) => setSnapshot(previous => {
+      if (!previous) return;
+      const same = previous.entries.some(item => item.id === current.id && item.updated_at === current.updated_at);
+      return { ...(same ? previous : revise(previous, current.id, current)),
+        proposal_counts: { ...previous.proposal_counts, [current.id]: count } };
+    })}
+    onMerged={(result, entry, name) => {
+      setSnapshot(result);
+      setExpanded(entry.id);
+      setQuery("");
+      setFilter("all");
+      setRevised(entry);
+      setNotice("已将「" + name + "」合并到正式记忆。");
+      setProposals(undefined);
+    }} />;
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     onBack={() => setTimeline(undefined)}
@@ -317,12 +340,14 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           </p>}
           {visible.map(({ entry: row, notices }) => {
             const open = expanded === row.id;
+            const count = snapshot.proposal_counts?.[row.id] ?? 0;
             return <article key={row.id} className="pm-item">
               <button className="pm-summary" type="button" aria-expanded={open} disabled={!!pending}
                 onClick={() => { setExpanded(open ? "" : row.id); setRemove(undefined); clearStatus(); }}>
                 <ChevronRightIcon />
                 <span>{row.title}
                   <small>{sourceLabels.get(row.source) ?? row.source} · <time dateTime={row.updated_at}>{formatTime(row.updated_at)}</time>
+                    {count > 0 && <span className="pm-kind">{count} 个待合并方案</span>}
                     {[...new Set(notices.map(({ issue }) => issue.kind))].map(kind =>
                       <span className="pm-kind" key={kind} data-kind={kind}>{types[kind].title}</span>)}
                   </small>
@@ -346,6 +371,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                   </div>
                 ) : (
                   <div className="pm-actions">
+                    <button className="sc-button" type="button" disabled={!!pending}
+                      onClick={() => { clearStatus(); setProposals(row.id); }}><CopyIcon />备选方案</button>
                     <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => openTimeline(row.id)}><CounterClockwiseClockIcon />版本历史</button>
                     <button className="sc-button pm-history" type="button" disabled={!!pending}

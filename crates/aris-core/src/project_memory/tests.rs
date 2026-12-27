@@ -341,6 +341,43 @@ fn cross_process_updates_are_atomic_and_stale_edit_or_delete_is_rejected() {
 }
 
 #[tokio::test]
+async fn drafts_are_scoped_to_the_writer_and_obey_project_switches() {
+    let f = RuntimeFixture::new(SessionSettings::default(), true);
+    let rt = &f.runtime;
+    let author = ctx(rt);
+    let stranger = ctx(rt);
+    let note = rt.project_memory.save("文档", "原方案", None).unwrap();
+    let mut input = json!({"id":note.id,"updated_at":note.updated_at,"name":"为首页起草","title":"文档","content":"起草内容"});
+    let propose = rt.tools.get(PROPOSE).unwrap();
+    let search = rt.tools.get(SEARCH).unwrap();
+    let receipt: Value =
+        serde_json::from_str(&propose.call(input.clone(), &author).await.unwrap()).unwrap();
+    let read = json!({"query":"","id":note.id,"proposal_id":receipt["proposal_id"]});
+    assert_eq!(receipt["official_changed"], false);
+    assert!(search
+        .call(read.clone(), &author)
+        .await
+        .unwrap()
+        .contains("起草内容"));
+    assert!(search.call(read.clone(), &stranger).await.is_err());
+    input["proposal_id"] = receipt["proposal_id"].clone();
+    input["version"] = json!(1);
+    input["content"] = json!("修订");
+    assert!(propose.call(input.clone(), &stranger).await.is_err());
+    *rt.permissions.write() = PermissionMode::ReadOnly;
+    assert!(propose.call(input.clone(), &author).await.is_err());
+    *rt.permissions.write() = PermissionMode::Auto;
+    rt.update_settings(crate::SettingsPatch {
+        memory_inject: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(propose.call(input, &author).await.is_err());
+    assert!(search.call(read, &author).await.is_err());
+    assert_eq!(rt.project_memory.list().unwrap(), [note]);
+}
+
+#[tokio::test]
 async fn explicit_notes_and_settings_apply_to_context_and_tool_calls() {
     let fixture = RuntimeFixture::new(SessionSettings::default(), true);
     let rt = &fixture.runtime;

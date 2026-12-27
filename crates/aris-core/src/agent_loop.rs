@@ -1149,6 +1149,7 @@ async fn run_turn_inner(
                     crate::project_memory::SEARCH => access.0,
                     crate::project_results::NAME => policy.1,
                     crate::project_memory::SAVE => access.1 && policy.2,
+                    crate::project_memory::PROPOSE => access.0 && access.1 && policy.2,
                     _ => true,
                 })
                 .collect();
@@ -1164,6 +1165,7 @@ async fn run_turn_inner(
                             definition.name.as_str(),
                             crate::project_memory::SEARCH
                                 | crate::project_memory::SAVE
+                                | crate::project_memory::PROPOSE
                                 | crate::project_results::NAME
                         )
                         || definition.name == crate::mcp_continuation::REQUEST

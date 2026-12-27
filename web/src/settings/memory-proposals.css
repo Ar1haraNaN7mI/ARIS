@@ -1,0 +1,24 @@
+.mp-panel, .mp-history { min-width: 0; font-size: 12px; color: var(--sc-text); line-height: 1.65; overflow-wrap: anywhere; }
+.mp-panel .pm-heading { gap: 7px; }
+.mp-panel .pm-heading span, .mp-credit, .mp-comparison small, .mp-field small { color: var(--sc-muted); font-size: 11px; }
+.mp-panel .pm-heading span, .mp-credit { display: block; }
+.mp-tools { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; margin: 5px 0; }
+.mp-tools .sc-input { width: auto; flex: 1 1 125px; min-width: 0; max-width: 100%; font-size: 12px; }
+.mp-tools .sc-button { font-size: 12px; padding: 5px 9px; min-height: 28px; }
+.mp-review { margin-top: 12px; border-top: 1px solid var(--sc-line); padding-top: 6px; }
+.mp-review > .mp-tools strong { color: var(--pm-accent); }
+.mp-review > .pm-actions { margin-top: 10px; }
+.mp-review > .pm-actions .sc-danger { margin-right: auto; }
+.mp-history .mi-toggle { padding-left: 0; }
+.mp-warning, .mp-field > strong { color: var(--pm-alert); }
+.mp-editor details summary { cursor: pointer; color: var(--pm-accent); }
+.mp-field { min-width: 0; }
+.mp-comparison, .mp-field > .mt-difference { border-radius: 7px; background: var(--sc-nav); padding: 9px 11px; margin: 7px 0; }
+.mp-editor .mp-comparison, .mp-field > .mt-difference { background: var(--sc-bg); }
+.mp-comparison p, .mp-field p { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px 0 7px; }
+.mp-comparison .mt-difference, .mp-field .mt-difference {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 6px 14px;
+}
+.mp-comparison .mt-difference > div, .mp-field .mt-difference > div { min-width: 0; }

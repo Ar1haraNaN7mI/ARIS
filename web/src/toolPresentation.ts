@@ -33,7 +33,12 @@ const browserActions = {
   select_page: ["tabs", "切换标签页"], screenshot: ["screenshot", "截取页面"],
 } as const;
 const resultActions = { search: ["resultSearch", "查找项目成果"], read: ["resultRead", "读取项目成果"] } as const;
+const draftActions = {
+  create: ["memoryDraft", "起草记忆方案"], edit: ["memoryRevise", "修改记忆方案"],
+  read: ["memoryCompare", "查阅记忆方案"],
+} as const;
 export type ToolKind = typeof tools[keyof typeof tools][0] | typeof browserActions[keyof typeof browserActions][0]
+  | typeof draftActions[keyof typeof draftActions][0]
   | typeof resultActions[keyof typeof resultActions][0] | "pluginRun" | "mcpRun" | "tool";
 export type ToolView = { kind: ToolKind; glyph?: ToolKind; name: string; label: string; title: string };
 export type ToolState = "running" | "success" | "failed" | "returned" | "unconfirmed";
@@ -53,7 +58,9 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
     ? browserActions[fields.action as keyof typeof browserActions] : undefined;
   const resultAction = name === "project_results" && (fields.action === "search" || fields.action === "read")
     ? resultActions[fields.action] : undefined;
-  const builtIn = browserAction ?? resultAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
+  const draftAction = name === "project_memory_propose" ? (fields.proposal_id ? draftActions.edit : draftActions.create)
+    : name === "project_memory_search" && fields.proposal_id ? draftActions.read : undefined;
+  const builtIn = draftAction ?? browserAction ?? resultAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
   // Native plugin names use dots. Some OpenAI-compatible clients encode
   // namespace separators as underscores. Catalog commands take precedence.
   const plugin = !builtIn && /^plugin(?:\.|__?)(.+?)(?:\.|__?)(.+)$/.test(name);
@@ -62,6 +69,7 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
     mcp ? ["mcpRun", "MCP"] :
     name.startsWith("browser_") ? ["browser", "操作浏览器"] : ["tool", name || "工具调用"]);
   const target = kind === "skillLoad" && typeof fields.name === "string" ? fields.name :
+    draftAction && typeof fields.name === "string" ? fields.name :
     kind === "memorySave" && typeof fields.title === "string" ? fields.title :
     mcp ? `${mcp[1]}.${mcp[2]}` : kind === "mcpSearch" && typeof fields.query === "string" ? fields.query :
     plugin ? name.replace(/^plugin(?:\.|__?)/, "") : kind === "browser" ? name : "";

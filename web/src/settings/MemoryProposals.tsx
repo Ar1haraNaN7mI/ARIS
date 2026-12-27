@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeftIcon, Pencil1Icon, PlusIcon, ReloadIcon } from "@radix-ui/react-icons";
+import { errorText, rpc } from "../api";
+import { ProposalComparison, ProposalHistory, Submission } from "./ProposalComparison";
+import { ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
+import type { Entry, Snapshot } from "./ProjectMemory";
+
+type Props = {
+  token: string; workspace: string; id: string;
+  onChange: (current: Entry, count: number) => void;
+  onMerged: (snapshot: Snapshot, entry: Entry, name: string) => void;
+  onBack: () => void;
+};
+
+function Review({ view, proposal, busy, edit, token, workspace }: {
+  token: string; workspace: string;
+  view: Proposals; proposal: Proposal; busy: boolean; edit: (draft: Draft) => void;
+}) {
+  const [against, setAgainst] = useState("current");
+  const latest = proposal.versions[0];
+  const scope = { token, workspace, memoryId: view.current.id, disabled: busy };
+  const options = [
+    { key: "current", label: "当前正式版 v" + view.current_version, text: view.current },
+    { key: "base", label: "起草时原版 v" + proposal.base_version, text: proposal.base },
+    ...view.proposals.filter(item => item !== proposal).map(item => ({
+      key: "other:" + item.id, label: item.name + " · 第 " + item.versions[0].version + " 稿", text: item.versions[0],
+    })),
+  ];
+  const compared = options.find(item => item.key === against) ?? options[0];
+  return <div className="mp-review">
+    <div className="mp-tools">
+      <strong>{proposal.name} · 第 {latest.version} 稿</strong>
+      <span>起草于 v{proposal.base_version}</span>
+      {!!proposal.preview.conflicts.length && <span className="mp-warning">合并时需处理冲突</span>}
+    </div>
+    <Submission version={latest} scope={scope} />
+    <label className="mp-tools">对照
+      <select className="sc-input" aria-label="选择对照版本" value={compared.key} onChange={e => setAgainst(e.target.value)}>
+        {options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+      </select>
+    </label>
+    <ProposalComparison before={compared.text} after={latest} labels={[compared.label, proposal.name]} />
+    <ProposalHistory versions={proposal.versions} baseline={proposal.base} label={"起草时原版 v" + proposal.base_version} scope={scope} />
+    <div className="pm-actions">
+      <button type="button" className="sc-button sc-danger" disabled={busy}
+        onClick={() => edit(startDraft(view, proposal, "discardProposal"))}>放弃方案</button>
+      <button type="button" className="sc-button" disabled={busy}
+        onClick={() => edit(startDraft(view, proposal))}><Pencil1Icon />编辑方案</button>
+      <button type="button" className="sc-button sc-primary" disabled={busy}
+        onClick={() => edit(startDraft(view, proposal, "mergeProposal"))}>预览合并</button>
+    </div>
+  </div>;
+}
+
+function payload(id: string, draft: Draft) {
+  const { proposal_id, version, updated_at, action, name, title, content } = draft;
+  const identity = proposal_id ? { id, proposal_id, version } : { id };
+  if (action === "discardProposal") return { ...identity, confirm: true };
+  const text = { ...identity, updated_at, title: title.trim(), content };
+  return action === "mergeProposal" ? { ...text, confirm: true } : { ...text, name: name.trim() };
+}
+
+export function MemoryProposals(props: Props) {
+  return <ProposalPanel key={JSON.stringify([props.token, props.workspace, props.id])} {...props} />;
+}
+
+function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange }: Props) {
+  const [view, setView] = useState<Proposals>();
+  const [selected, setSelected] = useState("");
+  const [draft, setDraft] = useState<Draft>();
+  const [pending, setPending] = useState<"read" | "save">();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const active = view?.proposals.find(item => item.id === selected) ?? view?.proposals[0];
+  const request = useRef<AbortController | null>(null);
+  const busy = !!pending;
+
+  async function sync(write?: Draft) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setPending(write ? "save" : "read");
+    setError("");
+    setNotice("");
+    try {
+      const mismatch = "项目或记忆已变化，请重新打开备选方案。";
+      if (write?.action === "mergeProposal") {
+        const result = await rpc<Snapshot & { entry: Entry }>(token, "projectMemory/mergeProposal", payload(id, write), signal);
+        if (signal.aborted) return;
+        if (result.workspace !== workspace || result.entry?.id !== id ||
+          !result.entries?.some(item => item.id === id && item.updated_at === result.entry.updated_at)) throw new Error(mismatch);
+        onMerged(result, result.entry, write.name);
+        return;
+      }
+      const result = await rpc<Proposals>(token, "projectMemory/" + (write?.action ?? "proposals"),
+        write ? payload(id, write) : { id }, signal);
+      if (signal.aborted) return;
+      if (result.workspace !== workspace || result.current?.id !== id || !result.current.updated_at ||
+        !Array.isArray(result.proposals) || result.proposals.some(item => !item.id || !item.versions?.[0]?.version ||
+          !item.base || !Array.isArray(item.preview?.conflicts))) throw new Error(mismatch);
+      setView(result);
+      onChange(result.current, result.proposals.length);
+      // A read may advance either revision. Keep the draft and its original
+      // guards until the user has reviewed both sides of the update.
+      if (write) {
+        setDraft(undefined);
+        const discarded = write.action === "discardProposal";
+        const saved = result.proposals.find(item => write.proposal_id
+          ? item.id === write.proposal_id : item.name === write.name.trim());
+        setSelected(saved?.id ?? "");
+        setNotice(discarded ? "已放弃「" + write.name + "」。" : "已保存方案，正式记忆保持原样。");
+      }
+    } catch (failure) {
+      if (!signal.aborted) setError(errorText(failure) || "读取或保存失败，请刷新后重试。");
+    } finally {
+      if (request.current === controller) { request.current = null; setPending(undefined); }
+    }
+  }
+
+  useEffect(() => {
+    void sync();
+    return () => { request.current?.abort(); request.current = null; };
+  }, []); // Mounted only after clicking the specific memory's proposal control.
+
+  function edit(value?: Draft) {
+    setDraft(value);
+    setNotice("");
+  }
+
+  return <section className="sc-section pm-section mp-panel" aria-label="备选方案" aria-busy={busy}>
+    <div className="pm-heading">
+      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" disabled={pending === "save" || !!draft}
+        onClick={onBack}><ArrowLeftIcon /></button>
+      <div><h3>备选方案</h3>
+        {view && <span>{view.current.title} · 正式版 v{view.current_version} · {view.proposals.length} 个未合并</span>}
+      </div>
+      <button type="button" className="sc-icon-button" aria-label="刷新备选方案" disabled={busy}
+        onClick={() => void sync()}><ReloadIcon /></button>
+    </div>
+    <p className="sc-description">备选方案单独保存。确认合并后，其他会话和智能体才能按新版工作。</p>
+    {pending && <span role="status">{pending === "read" ? "正在读取方案…" : "正在保存…"}</span>}
+    {error && <div className="pm-error" role="alert">
+      <span>{error}{draft && " 已保留草稿。"}</span>
+      <button type="button" className="sc-button" disabled={busy} onClick={() => void sync()}>刷新并核对</button>
+    </div>}
+    {notice && <p className="pm-notice" role="status">{notice}</p>}
+    {view && (draft ? <ProposalDraft view={view} draft={draft} busy={busy} retryRequired={!!error}
+      change={edit} submit={() => void sync(draft)} /> : <>
+      <div className="mp-tools">
+        {active && <select className="sc-input" aria-label="选择备选方案" disabled={busy} value={active.id}
+          onChange={event => { setSelected(event.target.value); setNotice(""); }}>
+          {view.proposals.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>}
+        <button type="button" className="sc-button" disabled={busy || !!error}
+          onClick={() => edit(startDraft(view))}><PlusIcon />新建方案</button>
+      </div>
+      {active ? <Review key={active.id + ":" + active.versions[0].version} view={view} token={token} workspace={workspace}
+        proposal={active} busy={busy || !!error} edit={edit} />
+        : <p className="pm-empty">暂无待合并的方案。可从当前正式版起草多份备选。</p>}
+    </>)}
+  </section>;
+}

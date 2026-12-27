@@ -2,7 +2,7 @@ import { rpc } from "../api";
 import type { Destination } from "../ProjectSidebar";
 import type { Entry } from "./ProjectMemory";
 
-type Actor = {
+export type Actor = {
   kind: "user" | "agent" | "unknown";
   via: "panel" | "cli" | "chat" | "team" | "legacy";
   session_id?: string;
@@ -19,12 +19,18 @@ type Actor = {
     topic: string; from_name: string; to_name: string; at: string;
   };
 };
+export type ProposalVersion = Pick<Entry, "title" | "content" | "updated_at"> & { version: number; actor: Actor };
+type MergedProposal = {
+  id: string; name: string; base_version: number; version: number; creator: Actor; author: Actor;
+  adjusted: boolean; versions?: ProposalVersion[];
+};
 export type Revision = {
   entry: Entry;
   version: number;
   action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
   actor: Actor;
   restored_from?: number;
+  proposal?: MergedProposal;
 };
 
 const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
@@ -71,27 +77,55 @@ export async function checkMemorySource(token: string, workspace: string, target
   if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
 }
 
-export type WritingSource = { target: { kind: Destination["kind"]; id: string }; model?: string };
+export type WritingSource = { target: { kind: Destination["kind"]; id: string }; model?: string; proposal?: boolean };
 
-export function writingTurn({ actor, action }: Revision) {
-  if ((action !== "created" && action !== "edited") || actor.kind !== "agent" ||
+export function writingTurn({ actor: owner, action, proposal }: Revision) {
+  if (action !== "created" && action !== "edited") return;
+  return authorTurn(proposal?.author ?? owner, !!proposal);
+}
+
+export function authorTurn(actor: Actor, proposal: boolean) {
+  if (actor.kind !== "agent" ||
     (actor.via !== "team" && actor.via !== "chat") || !actor.session_id?.trim() || !actor.turn_id?.trim()) return;
   const target = sourceTarget(actor);
   if (!target?.id) return;
   return { sessionId: actor.session_id, turnId: actor.turn_id,
-    writing: { target: { kind: target.kind, id: target.id }, model: actor.model } };
+    writing: { target: { kind: target.kind, id: target.id }, model: actor.model, proposal } };
 }
 
 // Follow only earlier revisions of this note. The rollback itself belongs
 // to the user, while its verbatim text may originate in an agent exchange.
-export function contentOrigin(row: Revision, earlier: Revision[]) {
+export function contentOrigin(row: Revision, earlier: Revision[] | Map<number, Revision>) {
   if (row.action !== "rollback") return row;
-  const byVersion = new Map(earlier.map(item => [item.version, item]));
+  const byVersion = earlier instanceof Map ? earlier : new Map(earlier.map(item => [item.version, item]));
   let source = row;
   while (source.action === "rollback" && source.restored_from && source.restored_from < source.version) {
     const target = byVersion.get(source.restored_from);
-    if (!target || target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
+    if (!target || target.action === "deleted" || target.entry.id !== row.entry.id ||
+      target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
     source = target;
   }
   return source;
+}
+
+function actorKeywords(actor: Actor) {
+  return [byline(actor), actor.session_id, actor.session_name, actor.agent_id, actor.agent_name,
+    actor.team_id, actor.team_name, actor.evidence?.from_name, actor.evidence?.to_name,
+    actor.evidence?.tunnel_id, actor.evidence?.message_id, actor.evidence?.related_id];
+}
+
+export function filterRevisions(rows: Revision[], term: string) {
+  const records = new Map<string, Map<number, Revision>>();
+  for (const row of rows) {
+    let note = records.get(row.entry.id);
+    if (!note) records.set(row.entry.id, note = new Map());
+    note.set(row.version, row);
+  }
+  return rows.filter(row => {
+    const proposal = contentOrigin(row, records.get(row.entry.id)!).proposal;
+    const fields = [row.entry.title, row.entry.content, ...actorKeywords(row.actor)];
+    if (proposal) fields.push(proposal.name, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator));
+    return fields.some(value => value?.toLocaleLowerCase().includes(term)) ||
+      proposal?.versions?.some(version => actorKeywords(version.actor).some(value => value?.toLocaleLowerCase().includes(term)));
+  });
 }

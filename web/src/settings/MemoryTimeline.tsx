@@ -1,11 +1,12 @@
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { diffChars } from "diff";
+import { Difference } from "./MemoryDifference";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
   ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { byline, checkMemorySource, contentOrigin, sourceTarget, writingTurn, type Revision } from "./memoryOrigins";
+import { byline, checkMemorySource, contentOrigin, filterRevisions, sourceTarget, writingTurn, type Revision } from "./memoryOrigins";
+import { ProposalHistory } from "./ProposalComparison";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import { MemoryDeliveries } from "./MemoryDeliveries";
@@ -51,6 +52,7 @@ function Timestamp({ value }: { value: string }) {
 }
 
 function changes(row: Revision, before?: Revision) {
+  if (row.proposal) return "合并方案「" + row.proposal.name + "」";
   if (row.action === "rollback") return "回滚至 v" + row.restored_from;
   if (row.action !== "edited" || !before) return actions[row.action].label;
   const fields = [];
@@ -58,41 +60,6 @@ function changes(row: Revision, before?: Revision) {
   if (row.entry.content !== before.entry.content) fields.push("内容");
   if (row.entry.source !== before.entry.source) fields.push("归属");
   return fields.length ? "修改" + fields.join("、") : "修改";
-}
-
-// Bound the work of aligning scattered edits, never the text displayed.
-// A wholesale rewrite still gets both complete texts and their common ends.
-function highlightEdits(before: string, after: string) {
-  const edits = diffChars(before, after, { maxEditLength: 512, timeout: 48 });
-  if (edits) {
-    return {
-      oldText: edits.map(({ added, removed, value }, index) =>
-        added ? null : removed ? <mark key={index}>{value}</mark> : value),
-      newText: edits.map(({ added, removed, value }, index) =>
-        removed ? null : added ? <mark key={index}>{value}</mark> : value),
-    };
-  }
-  const a = Array.from(before);
-  const b = Array.from(after);
-  let start = 0, end = 0;
-  const limit = Math.min(a.length, b.length);
-  while (start < limit && a[start] === b[start]) start++;
-  while (end < limit - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  const highlight = (chars: string[]) => <>
-    {chars.slice(0, start).join("")}<mark>{chars.slice(start, chars.length - end).join("")}</mark>
-    {chars.slice(chars.length - end).join("")}
-  </>;
-  return { oldText: highlight(a), newText: highlight(b) };
-}
-
-function Difference({ field, before, after, versions }: {
-  field: string; before: string; after: string; versions?: [number, number];
-}) {
-  const { oldText, newText } = useMemo(() => highlightEdits(before, after), [before, after]);
-  return <div className="mt-difference">
-    <div><small>{field} · {versions ? "v" + versions[0] : "修改前"}</small><p>{oldText}</p></div>
-    <div><small>{field} · {versions ? "v" + versions[1] : "修改后"}</small><p>{newText}</p></div>
-  </div>;
 }
 
 function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts }: {
@@ -106,7 +73,8 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
     item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
   const source = useMemo(() => contentOrigin(row, earlier), [row, earlier]);
-  const { actor } = source;
+  const { proposal } = source;
+  const actor = proposal?.author ?? source.actor;
   const { evidence } = actor;
   const target = sourceTarget(actor);
   const turn = receipts && writingTurn(source);
@@ -119,7 +87,16 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const versions: [number, number] | undefined = compared ? [row.version, compared.version]
     : base && base !== before ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
-    {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(actor)}</p>}
+    {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
+    {proposal && <div className="mt-evidence">
+      <strong>「{proposal.name}」 · 基于正式版 v{proposal.base_version} · 第 {proposal.version} 稿</strong>
+      <span>起草人 · {byline(proposal.creator)}</span>
+      <span>最后提交者 · {byline(proposal.author)}</span>
+      <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>
+      {receipts && !!proposal.versions?.length && <ProposalHistory versions={proposal.versions}
+        scope={{ ...receipts, memoryId: entry.id, disabled: busy }}
+        baseline={source.entry} label={"正式合并版 v" + source.version} />}
+    </div>}
     {current && <button type="button" className="sc-button mt-compare-current" disabled={busy}
       aria-pressed={!!compared} onClick={() => setCompareCurrent(!compared)}>
       {compared ? "返回 v" + row.version + " 详情" : "与当前版本 v" + current.version + " 对比"}
@@ -157,7 +134,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
       updatedAt={entry.updated_at} disabled={busy} />}
     {target && onSource && <button type="button" className="sc-button mt-open-source"
       disabled={busy} onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
-      {evidence ? "查看协作原文" : "打开来源会话"}</button>}
+      {proposal ? "打开方案提交会话" : evidence ? "查看协作原文" : "打开来源会话"}</button>}
     {sourceError && <p className="pm-error" role="alert">{sourceError}</p>}
   </div>;
 }
@@ -210,13 +187,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     const rows = scope ? versions?.filter(row => row.entry.id === scope.id) : versions;
-    if (!term) return rows;
-    // A team byline can omit the session name and the recipient of a user save.
-    return rows?.filter(row => [row.entry.title, row.entry.content, byline(row.actor),
-      row.actor.session_id, row.actor.session_name, row.actor.agent_id, row.actor.agent_name,
-      row.actor.team_id, row.actor.team_name, row.actor.evidence?.from_name, row.actor.evidence?.to_name,
-      row.actor.evidence?.tunnel_id, row.actor.evidence?.message_id, row.actor.evidence?.related_id]
-      .some(value => value?.toLocaleLowerCase().includes(term)));
+    return rows && term ? filterRevisions(rows, term) : rows;
   }, [versions, query, scope]);
 
   async function openSource(target: Destination) {

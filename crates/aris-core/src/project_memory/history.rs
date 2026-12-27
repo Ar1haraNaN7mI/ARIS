@@ -15,6 +15,9 @@ use std::{
     path::PathBuf,
 };
 
+pub(super) mod proposals;
+use proposals::{DraftHead, ProposalOrigin};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Revision {
     pub version: u64,
@@ -23,6 +26,8 @@ pub struct Revision {
     pub actor: Actor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ProposalOrigin>,
 }
 
 impl Revision {
@@ -33,6 +38,7 @@ impl Revision {
             entry: entry.clone(),
             actor: Actor::legacy(),
             restored_from: None,
+            proposal: None,
         }
     }
 }
@@ -52,6 +58,12 @@ struct Catalog {
     heads: BTreeMap<String, Head>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_purge: Option<String>,
+    // Only small pointers participate in a normal recall. Unapproved text
+    // lives in separate files and is never part of a live note.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    drafts: BTreeMap<String, BTreeMap<String, DraftHead>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired_drafts: Vec<String>,
 }
 
 /// Version identities only. Old titles and bodies stay inside the locked
@@ -71,6 +83,8 @@ impl Catalog {
             entries,
             heads: BTreeMap::new(),
             pending_purge: None,
+            drafts: BTreeMap::new(),
+            retired_drafts: Vec::new(),
         }
     }
 }
@@ -314,6 +328,7 @@ impl ProjectMemory {
     // The purge marker lets a subsequent locked operation finish an interrupted
     // permanent deletion without re-exposing the old log or trusting a path.
     fn finish_purge(&self, state: &mut Catalog) -> Result<()> {
+        self.cleanup_drafts(state)?;
         if let Some(id) = state.pending_purge.take() {
             ensure!(
                 !state.heads.contains_key(&id) && !state.entries.iter().any(|e| e.id == id),
@@ -399,6 +414,7 @@ impl ProjectMemory {
         actor: Actor,
         action: &str,
         restored_from: Option<u64>,
+        proposal: Option<ProposalOrigin>,
     ) -> Result<Entry> {
         let head = state.heads.get(&entry.id);
         let previous = state.entries.iter().find(|old| old.id == entry.id);
@@ -418,6 +434,7 @@ impl ProjectMemory {
             entry: entry.clone(),
             actor,
             restored_from,
+            proposal,
         };
         fs::create_dir_all(self.home.join("versions"))?;
         let mut file = fs::OpenOptions::new()
@@ -541,14 +558,14 @@ impl ProjectMemory {
             source: actor.kind.clone(),
             updated_at: Utc::now(),
         };
-        self.commit_revision(&mut state, entry, actor, action, None)
+        self.commit_revision(&mut state, entry, actor, action, None, None)
     }
 
     pub fn delete_as(&self, id: &str, updated_at: &str, actor: Actor) -> Result<()> {
         ensure!(actor.kind == "user", "仅用户可删除项目记忆");
         let (_lock, mut state) = self.locked_catalog()?;
         let entry = state.entries[current(&state.entries, id, updated_at)?].clone();
-        self.commit_revision(&mut state, entry, actor, "deleted", None)?;
+        self.commit_revision(&mut state, entry, actor, "deleted", None, None)?;
         Ok(())
     }
 
@@ -579,7 +596,7 @@ impl ProjectMemory {
         // A rollback is an explicit user choice, including when the original
         // revision came from an automatic worker. Never restore write privileges.
         entry.source = "user".into();
-        self.commit_revision(&mut state, entry, actor, "rollback", Some(target))
+        self.commit_revision(&mut state, entry, actor, "rollback", Some(target), None)
     }
 
     pub fn purge(&self, id: &str, updated_at: &str) -> Result<()> {
@@ -594,6 +611,9 @@ impl ProjectMemory {
             "记忆已更新，请刷新时间线"
         );
         state.heads.remove(id);
+        if let Some(drafts) = state.drafts.remove(id) {
+            state.retired_drafts.extend(drafts.into_keys());
+        }
         state.pending_purge = Some(id.into());
         self.publish(&state)?;
         self.finish_purge(&mut state)

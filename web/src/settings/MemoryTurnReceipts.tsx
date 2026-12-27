@@ -13,6 +13,7 @@ type Props = {
   token: string; workspace: string; sessionId: string; turnId: string;
   assistantId?: string; memoryId?: string; updatedAt?: string; disabled: boolean;
   writing?: WritingSource;
+  draftNumber?: number;
 };
 
 function extract(session: Session & { archived?: boolean }, { sessionId, workspace, turnId, assistantId, memoryId, updatedAt, writing }: Props) {
@@ -35,7 +36,7 @@ function extract(session: Session & { archived?: boolean }, { sessionId, workspa
 
 export function MemoryTurnReceipts(props: Props) {
   const { token, workspace, sessionId, turnId, assistantId, memoryId, writing } = props;
-  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id];
+  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id, writing?.proposal];
   return <Disclosure key={JSON.stringify(identity)} {...props} />;
 }
 
@@ -44,7 +45,8 @@ function Disclosure(props: Props) {
   return <div className="mi-turn">
     <button type="button" className="mi-toggle" aria-expanded={open} disabled={props.disabled}
       onClick={() => setOpen(!open)}>
-      <StopwatchIcon aria-hidden="true" />{props.writing ? "写入当轮模型回执" : "本轮模型回执"}<ChevronRightIcon aria-hidden="true" />
+      <StopwatchIcon aria-hidden="true" />{props.draftNumber ? "第 " + props.draftNumber + " 稿模型回执"
+        : props.writing?.proposal ? "方案提交当轮模型回执" : props.writing ? "写入当轮模型回执" : "本轮模型回执"}<ChevronRightIcon aria-hidden="true" />
     </button>
     {open && <TurnDetails {...props} />}
   </div>;
@@ -90,7 +92,11 @@ function TurnDetails(props: Props) {
       </button>
     </div>
     {!!events?.length && <>
-      <div className="mi-note">{props.writing
+      <div className="mi-note">{props.draftNumber
+        ? "用量与费用包含提交第 " + props.draftNumber + " 稿当轮的所有请求。"
+        : props.writing?.proposal
+        ? "包含最后一次提交方案当轮的所有请求。用量与费用涵盖该轮工作，合并操作由用户完成。"
+        : props.writing
         ? "包含该轮所有请求。用量与费用涵盖整轮工作，单次记忆写入的成本未单独统计。"
         : "包含该轮所有请求。记忆引用按回答记录。"}</div>
       <Suspense fallback={<span role="status">正在加载请求明细…</span>}><ReceiptDetails events={events} /></Suspense>
