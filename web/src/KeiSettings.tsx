@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeiImport } from "./KeiImport";
 import { fallbackOptions, KeiFallbacks } from "./KeiFallbacks";
+import { HealthSummary, KeiRouteHealth, ProfileHealth } from "./KeiRouteHealth";
 import { keiChanged, readKei, watchKei } from "./keiSync";
 import { CheckCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, Pencil1Icon, PlusIcon, TrashIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
@@ -107,6 +108,12 @@ function KeiPanel({ token, onChanged }: Props) {
   async function read(signal: AbortSignal, imported?: string) {
     const loaded = await readKei(token);
     if (signal.aborted || !loaded) return;
+    // A shared feed can supply a cached config before this panel's first read.
+    // Same-revision reads intentionally do not broadcast changes to drafts.
+    if (loaded.revision && stored.current?.revision === loaded.revision && stored.current !== loaded && !mutation.current) {
+      stored.current = loaded;
+      setEditor(current => current && { ...current, saved: loaded });
+    }
     if (imported) {
       setModels([]);
       setError("");
@@ -198,15 +205,18 @@ function KeiPanel({ token, onChanged }: Props) {
         setModels(result.models.map((model) => model.id));
         setNotice(`已读取 ${result.models.length} 个模型，可在模型 ID 中选择。`);
       })}><ReloadIcon />从网关获取模型</button></div>
+      <KeiRouteHealth token={token} saved={editor.saved} draft={config} keyDraft={!!key.trim()} busy={locked}>
       {!!indicators.length && <div className="kei-status-summary">
         {config.profile_status && <strong>本地就绪 {ready}/{indicators.length}</strong>}
         {!!drafts && <span>{drafts} 项待保存</span>}
         <span>仅检查本地配置，未测试模型连接。</span>
+        <HealthSummary />
       </div>}
       <datalist id="kei-model-catalog">{models.map((id) => <option key={id} value={id} />)}</datalist>
       <div className="kei-profile-list">{config.profiles.map((profile, index) => <fieldset className="kei-profile" key={profile.id}>
         <legend>{profile.name.trim() || profile.id}</legend>
         <ProfileIndicator {...indicators[index]} />
+        <ProfileHealth id={profile.id} label={profile.name.trim() || profile.id} />
         <div className="kei-profile-grid">
           <label className="aris-field">名称<input value={profile.name} onChange={(e) => patchProfile(index, { name: e.target.value })} /></label>
           <label className="aris-field">模型家族<select value={profile.family} onChange={(e) => patchProfile(index, { family: e.target.value as ModelFamily })}>{Object.entries(familyLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
@@ -217,6 +227,7 @@ function KeiPanel({ token, onChanged }: Props) {
         <KeiFallbacks plan={fallbacks[index]} onChange={fallback_profile_ids => patchProfile(index, { fallback_profile_ids })} />
         <div className="kei-profile-footer"><code>{profile.id}</code><button className="icon-button" aria-label={`删除模型 ${profile.name.trim() || profile.id}`} onClick={() => removeProfile(profile.id)}><TrashIcon /></button></div>
       </fieldset>)}</div>
+      </KeiRouteHealth>
       <div className="inline-actions"><button className="outline-button" onClick={() => setConfig({ ...config, profiles: [...config.profiles, { id: `model-${crypto.randomUUID().slice(0, 8)}`, name: "新模型", family: "gpt", model: "" }] })}><PlusIcon />添加模型</button>
       <button className="solid-button" disabled={locked || invalidFallback || !config.base_url.trim()} onClick={() => void perform(async signal => {
         const saved = await rpc<KeiConfig>(token, "kei/update", { base_url: config.base_url, profiles: config.profiles, revision: config.revision }, signal);

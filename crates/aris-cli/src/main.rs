@@ -218,7 +218,7 @@ enum Commands {
     },
     /// Discover the exact model IDs currently available through KEI
     Models,
-    /// 查看或设置每个 KEI 主模型的备用顺序
+    /// 查看 KEI 线路状态，设置备用顺序或手动解除冷却
     Failover(kei_failover::Args),
     /// Isolated browser contexts and page mice shared with web and desktop (opt-in)
     Computer {
@@ -986,17 +986,7 @@ async fn run(cli: Cli) -> Result<()> {
             } else if detailed {
                 model_receipts::write_attempts(std::io::stdout().lock(), &rows)?;
             } else {
-                println!("时间\t请求模型\t返回模型\t请求 ID");
-                for row in rows {
-                    let usage = row.payload.usage;
-                    println!(
-                        "{}\t{}\t{}\t{}",
-                        row.occurred_at.as_deref().unwrap_or("—"),
-                        usage.requested_model.as_deref().unwrap_or("未记录"),
-                        usage.reported_model.as_deref().unwrap_or("未报告"),
-                        usage.request_id.as_deref().unwrap_or("—")
-                    );
-                }
+                model_receipts::write_summary(std::io::stdout().lock(), &rows)?;
             }
         }
         Some(Commands::CacheStats { session, json }) => {
@@ -1060,8 +1050,8 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Some(Commands::Failover(args)) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
-            kei_failover::run(boot.runtime, args).await?;
+            let config = load_app_config(&workspace, config_path.as_ref())?;
+            kei_failover::run(&config.resolve_outer_home()?, &config.kei, args)?;
         }
         Some(Commands::Team { action }) => {
             let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;

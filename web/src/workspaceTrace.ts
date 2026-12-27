@@ -62,10 +62,11 @@ function toolFile(argumentsValue: unknown): string | undefined {
 function receiptNode(team: Team, agent: TeamAgent, receipts: ReceiptEvent[]): TraceNode {
   const last = receipts[receipts.length - 1];
   const { receipt, turn_id: turnId } = last;
-  const { total, elapsedMs, mismatched, failed, cancelled, truncated, unknown, fallbacks } = receiptSummary(receipts);
+  const { total, elapsedMs, mismatched, failed, cancelled, truncated, unknown, fallbacks, skipped } = receiptSummary(receipts);
   const id = nodeId(team.id, "receipt", agent.id, agent.session_id!, turnId);
   const issues = [
     fallbacks && `${fallbacks} 次切换备用`,
+    skipped && `跳过 ${skipped} 条线路`,
     mismatched && `${mismatched} 次模型名有差异`, failed && `${failed} 次失败`, truncated && `${truncated} 次截断`,
     cancelled && `${cancelled} 次取消`, unknown && `${unknown} 次未返回模型名`,
   ].filter(Boolean);

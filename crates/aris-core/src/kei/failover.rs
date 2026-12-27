@@ -94,11 +94,39 @@ impl ModelProfileConfig {
                 primary.fallbacks.push(LlmEndpoint::from_kei_profile(route));
             }
         }
-        Ok(primary)
+        Ok(primary.with_kei_health_home(outer_home))
     }
 }
 
 impl KeiConfig {
+    /// Read one coherent set of local incidents, ignoring removed, unconfigured
+    /// and rotated credentials. A family shortcut and its import can share one.
+    pub fn health(
+        &self,
+        outer_home: &Path,
+    ) -> std::collections::BTreeMap<String, aris_llm::KeiHealth> {
+        let snapshot = aris_llm::KeiHealthSnapshot::read(outer_home);
+        if snapshot.is_empty() {
+            return Default::default();
+        }
+        let defaults = LlmConfig::default();
+        self.profiles
+            .iter()
+            .filter_map(|p| {
+                let route = p.resolve_single(self, &defaults, outer_home).ok()?;
+                Some((p.id.clone(), snapshot.lookup(&route)?))
+            })
+            .collect()
+    }
+
+    pub fn reset_health(&self, id: &str, outer_home: &Path) -> Result<()> {
+        let route = self
+            .profile(id)?
+            .resolve_single(self, &LlmConfig::default(), outer_home)?;
+        aris_llm::reset_kei_health(outer_home, &route)?;
+        Ok(())
+    }
+
     /// Used only in local preview hashes. Never load credentials when
     /// checking for changes to the ordered set of possible dispatches.
     pub(crate) fn route_snapshot(

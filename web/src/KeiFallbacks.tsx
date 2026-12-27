@@ -1,5 +1,6 @@
 import { ArrowDownIcon, ArrowUpIcon, Cross1Icon } from "@radix-ui/react-icons";
 import { useState } from "react";
+import { BackupHealth, ProfileHealth } from "./KeiRouteHealth";
 import type { KeiConfig, ModelProfile } from "./teamTypes";
 
 function gateway(value: string) {
@@ -76,6 +77,7 @@ export function KeiFallbacks({ plan, onChange }: {
   return <details className="kei-fallbacks" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>备用模型 · {ids.length ? ids.length + " 个" : "未启用"}
       {invalid ? <b>请修正或移除无效项后保存</b> : rows.some(row => !row.ready) && <b>含未就绪档案</b>}
+      {!expanded && <BackupHealth ids={ids} />}
     </summary>
     {expanded && <>
     <div>主模型保持固定。首包前遇到连接故障、超时、HTTP 408、429 或部分 5xx 时，按下列顺序尝试。鉴权失败、余额不足、参数错误或明确禁止重试时不切换。只用这一层备用，重试可能额外计费。</div>
@@ -83,6 +85,7 @@ export function KeiFallbacks({ plan, onChange }: {
       <div>
         <span>{index + 1}. {row.label}</span>
         {(row.problem || !row.ready) && <b>{row.problem || "未就绪，运行时会跳过"}</b>}
+        {!row.problem && <ProfileHealth id={row.id} label={"备用 " + row.label} />}
       </div>
       <button type="button" className="icon-button" aria-label={"上移备用模型 " + row.label}
         disabled={index === 0} onClick={() => move(index, index - 1)}><ArrowUpIcon /></button>

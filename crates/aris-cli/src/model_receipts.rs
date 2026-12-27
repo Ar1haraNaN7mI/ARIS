@@ -53,6 +53,48 @@ pub(crate) fn mismatch(row: &TimedReceipt) -> bool {
             .is_some_and(|r| r != request)
 }
 
+fn skipped(row: &TimedReceipt) -> &[aris_llm::SkippedRoute] {
+    row.payload
+        .transport
+        .as_ref()
+        .map_or(&[], |t| t.skipped_routes.as_slice())
+}
+
+pub(crate) fn write_summary(mut out: impl Write, rows: &[TimedReceipt]) -> Result<()> {
+    let show_skips = rows.iter().any(|row| !skipped(row).is_empty());
+    let title = if show_skips {
+        "\t跳过的线路（未请求）"
+    } else {
+        ""
+    };
+    writeln!(out, "时间\t请求模型\t返回模型\t请求 ID{title}")?;
+    for row in rows {
+        let usage = &row.payload.usage;
+        write!(
+            out,
+            "{}\t{}\t{}\t{}",
+            row.occurred_at.as_deref().unwrap_or("—"),
+            usage.requested_model.as_deref().unwrap_or("未记录"),
+            usage.reported_model.as_deref().unwrap_or("未报告"),
+            usage.request_id.as_deref().unwrap_or("—")
+        )?;
+        if show_skips {
+            let routes = skipped(row);
+            if routes.is_empty() {
+                write!(out, "\t—")?;
+            } else {
+                let names = routes
+                    .iter()
+                    .map(|route| route.model.as_str())
+                    .collect::<Vec<_>>();
+                write!(out, "\t{}", names.join("、"))?;
+            }
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn write_attempts(mut out: impl Write, rows: &[TimedReceipt]) -> Result<()> {
     for row in rows {
         let payload = &row.payload;
@@ -109,6 +151,11 @@ pub(crate) fn write_attempts(mut out: impl Write, rows: &[TimedReceipt]) -> Resu
                 ""
             }
         )?;
+        for route in &detail.skipped_routes {
+            let health =
+                crate::kei_failover::health_summary(&serde_json::json!(route.health), true);
+            writeln!(out, "  跳过 {}（未发出请求） · {health}", route.model)?;
+        }
         let count = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
         writeln!(
             out,
@@ -143,6 +190,43 @@ mod tests {
     use super::*;
     use clap::Parser;
     use serde_json::json;
+
+    #[test]
+    fn skipped_routes_stay_on_one_actual_receipt_and_keep_the_historical_interval() {
+        let row:TimedReceipt=serde_json::from_value(json!({
+            "occurred_at":"2023-11-14T22:13:30Z",
+            "payload":{"workspace":".","stage":"admin",
+            "transport":{"call_id":"call","attempt":1,"elapsed_ms":52,"route":"fallback",
+                "assigned_model":"primary","status":"success","http_status":200,"metered":true,
+                "skipped_routes":[
+                    {"model":"primary","state":"cooldown","reason":"server_error","http_status":503,"retry_after_secs":50,"failures":1,"last_failure_at_ms":1700000000000i64},
+                    {"model":"alternative","state":"cooldown","reason":"timeout","retry_after_secs":10,"failures":2,"last_failure_at_ms":1700000000000i64}
+                ]},
+            "usage":{"model":"final","requested_model":"final","protocol":"chat_completions","input_tokens":3}}
+        })).unwrap();
+        let rows = [row];
+        let mut compact = vec![];
+        write_summary(&mut compact, &rows).unwrap();
+        let compact = String::from_utf8(compact).unwrap();
+        assert_eq!(compact.lines().count(), 2);
+        assert!(compact.contains("primary、alternative"));
+        let mut detail = vec![];
+        write_attempts(&mut detail, &rows).unwrap();
+        let detail = String::from_utf8(detail).unwrap();
+        assert_eq!(detail.matches("调用 ID").count(), 1);
+        assert_eq!(detail.matches("Token  输入").count(), 1);
+        for text in [
+            "备用线路 #1",
+            "跳过 primary（未发出请求）",
+            "当时冷却剩余 50 秒",
+            "服务端异常 HTTP 503",
+            "2023-11-14T22:13:20Z",
+            "请求超时",
+            "失败 2 次",
+        ] {
+            assert!(detail.contains(text), "{text}");
+        }
+    }
 
     #[test]
     fn compares_only_verified_models_and_distinguishes_zero_from_unknown() {

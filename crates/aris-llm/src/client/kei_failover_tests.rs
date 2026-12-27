@@ -215,6 +215,8 @@ async fn hard_errors_and_broken_success_responses_never_replay() {
         (200, "{incomplete"),
     ] {
         let (client, listener) = fixture(Some(LlmProtocol::ChatCompletions)).await;
+        let home = tempfile::tempdir().unwrap();
+        client.replace_config(client.config().with_kei_health_home(home.path()));
         let server = tokio::spawn(async move {
             let (socket, _, _) = receive_json_with_auth(&listener, CHAT).await;
             reply(socket, status, "first", body).await;
@@ -238,6 +240,7 @@ async fn hard_errors_and_broken_success_responses_never_replay() {
         assert_eq!(rows[0].http_status, Some(status));
         assert_eq!(rows[0].usage.request_id.as_deref(), Some("first"));
         assert_eq!(rows[0].status, AttemptStatus::Failed);
+        assert!(crate::health::acquire(home.path(), &client.config()).is_ok());
     }
 }
 
@@ -259,6 +262,8 @@ async fn timeout_rate_limit_and_connection_failure_fail_over_but_cancellation_do
             config.base_url = format!("http://{}/v1", closed.local_addr().unwrap());
             client.replace_config(config);
         }
+        let home = tempfile::tempdir().unwrap();
+        client.replace_config(client.config().with_kei_health_home(home.path()));
         let server = tokio::spawn(async move {
             let mut held = None;
             if cause != "connect" {
@@ -295,6 +300,11 @@ async fn timeout_rate_limit_and_connection_failure_fail_over_but_cancellation_do
             .unwrap()
             .unwrap();
         let rows = receipts.into_inner();
+        assert_eq!(
+            crate::health::acquire(home.path(), &client.config()).is_ok(),
+            cause == "cancel",
+            "{cause}"
+        );
         if cause == "cancel" {
             assert!(matches!(result, Err(LlmError::Api(reason)) if reason == "cancelled"));
             assert_eq!(rows.len(), 1);
@@ -316,6 +326,175 @@ async fn timeout_rate_limit_and_connection_failure_fail_over_but_cancellation_do
             assert_eq!(rows[1].status, AttemptStatus::Success);
         }
     }
+}
+
+async fn observed_call(
+    client: &DeepSeekClient,
+) -> (
+    Result<crate::AssembledResponse, LlmError>,
+    Vec<crate::AttemptReceipt>,
+) {
+    let (tx, _rx) = mpsc::channel(8);
+    let receipts = Mutex::new(vec![]);
+    let result = client
+        .stream_chat_cancellable_with_receipts(
+            &[ChatMessage::user("test")],
+            &[],
+            tx,
+            None,
+            None,
+            |r| receipts.lock().push(r),
+        )
+        .await;
+    (result, receipts.into_inner())
+}
+
+async fn limited(mut socket: impl AsyncWriteExt + Unpin, seconds: u64) {
+    let response = format!("HTTP/1.1 429 Limited\r\nRetry-After: {seconds}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn cooldown_survives_reopening_and_reset_restores_the_primary() {
+    let home = tempfile::tempdir().unwrap();
+    let (client, listener) = fixture(Some(LlmProtocol::ChatCompletions)).await;
+    let config = client.config().with_kei_health_home(home.path());
+    client.replace_config(config.clone());
+    let server = tokio::spawn(async move {
+        let (socket, body, _) = receive_json_with_auth(&listener, CHAT).await;
+        assert_eq!(body["model"], "opaque-first");
+        limited(socket, 120).await;
+        for (model, id) in [
+            ("opaque-next", "fallback"),
+            ("opaque-next", "reopened"),
+            ("opaque-first", "reset"),
+        ] {
+            let (socket, body, _) = receive_json_with_auth(&listener, CHAT).await;
+            assert_eq!(body["model"], model);
+            reply(socket, 200, id, SUCCESS).await;
+        }
+    });
+    let (result, rows) = observed_call(&client).await;
+    assert!(result.is_ok());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.skipped_routes.is_empty()));
+    assert!(serde_json::to_value(&rows[0])
+        .unwrap()
+        .get("skipped_routes")
+        .is_none());
+    drop(client);
+    let reopened = DeepSeekClient::new(config.clone()).unwrap();
+    let (result, rows) = observed_call(&reopened).await;
+    assert!(result.is_ok());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].attempt, 1);
+    assert_eq!(rows[0].route, AttemptRoute::Fallback);
+    assert_eq!(rows[0].usage.request_id.as_deref(), Some("reopened"));
+    assert_eq!(rows[0].skipped_routes.len(), 1);
+    let skip = &rows[0].skipped_routes[0];
+    assert_eq!(skip.model, "opaque-first");
+    assert!(skip.health.retry_after_secs > 30);
+    let wire = serde_json::to_string(&rows[0]).unwrap();
+    assert!(!wire.contains("fixture-main") && !wire.contains("fixture-backup"));
+
+    crate::reset_kei_health(home.path(), &config).unwrap();
+    let (result, rows) = observed_call(&reopened).await;
+    assert!(result.is_ok());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].route, AttemptRoute::Primary);
+    assert_eq!(rows[0].usage.request_id.as_deref(), Some("reset"));
+    assert!(rows[0].skipped_routes.is_empty());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn every_route_limited_reports_shortest_wait_without_counting_an_http_attempt() {
+    let home = tempfile::tempdir().unwrap();
+    let (client, listener) = fixture(Some(LlmProtocol::ChatCompletions)).await;
+    let mut config = client.config().with_kei_health_home(home.path());
+    client.replace_config(config.clone());
+    let server = tokio::spawn(async move {
+        for (model, delay) in [("opaque-first", 120), ("opaque-next", 45)] {
+            let (socket, body, _) = receive_json_with_auth(&listener, CHAT).await;
+            assert_eq!(body["model"], model);
+            limited(socket, delay).await;
+        }
+        listener
+    });
+    let (result, rows) = observed_call(&client).await;
+    assert!(result.is_err());
+    assert_eq!(rows.len(), 2);
+    let listener = server.await.unwrap();
+    let (result, rows) = timeout(Duration::from_secs(2), observed_call(&client))
+        .await
+        .unwrap();
+    let message = result.err().unwrap().to_string();
+    let seconds: u64 = message
+        .split_whitespace()
+        .find_map(|word| word.parse().ok())
+        .unwrap();
+    assert!((1..=45).contains(&seconds), "{message}");
+    assert!(message.contains("冷却") && message.contains("手动解除"));
+    assert!(rows.is_empty());
+
+    // Pinning one profile explicitly must still allow a direct call.
+    config.fallbacks.clear();
+    client.replace_config(config);
+    let server = tokio::spawn(async move {
+        let (socket, body, _) = receive_json_with_auth(&listener, CHAT).await;
+        assert_eq!(body["model"], "opaque-first");
+        reply(socket, 200, "fixed", SUCCESS).await;
+    });
+    let (result, rows) = observed_call(&client).await;
+    assert!(result.is_ok());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].usage.request_id.as_deref(), Some("fixed"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_protocol_probe_shares_route_health_and_consumes_skips_only_once() {
+    let home = tempfile::tempdir().unwrap();
+    let (client, listener) = fixture(None).await;
+    client.replace_config(client.config().with_kei_health_home(home.path()));
+    let server = tokio::spawn(async move {
+        for (path, model, code) in [
+            ("responses", "opaque-first", 404),
+            (CHAT, "opaque-first", 503),
+            ("responses", "opaque-next", 404),
+            (CHAT, "opaque-next", 200),
+            ("responses", "opaque-next", 404),
+            (CHAT, "opaque-next", 200),
+        ] {
+            let (socket, body, _) = receive_json_with_auth(&listener, path).await;
+            assert_eq!(body["model"], model);
+            reply(
+                socket,
+                code,
+                model,
+                if code == 200 { SUCCESS } else { "{}" },
+            )
+            .await;
+        }
+    });
+    let (result, first) = observed_call(&client).await;
+    assert!(result.is_ok());
+    assert_eq!(first.len(), 4);
+    let (result, second) = observed_call(&client).await;
+    assert!(result.is_ok());
+    assert_eq!(second.len(), 2);
+    assert_eq!(
+        (second[0].attempt, second[0].route),
+        (1, AttemptRoute::Fallback)
+    );
+    assert_eq!(second[0].skipped_routes.len(), 1);
+    assert_eq!(second[0].skipped_routes[0].model, "opaque-first");
+    assert_eq!(
+        (second[1].attempt, second[1].route),
+        (2, AttemptRoute::ProtocolRetry)
+    );
+    assert!(second[1].skipped_routes.is_empty());
+    server.await.unwrap();
 }
 
 #[tokio::test]

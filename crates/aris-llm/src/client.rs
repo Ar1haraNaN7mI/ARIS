@@ -278,6 +278,7 @@ impl DeepSeekClient {
         let messages = history.as_ref();
         let tools = names.specs.as_ref();
         let config = self.config();
+        let health_home = config.kei_health_home().map(std::path::Path::to_owned);
         if config.base_url.trim().is_empty() {
             return Err(LlmError::Api(
                 "Model endpoint is missing; configure KEI_BASE_URL".into(),
@@ -295,6 +296,15 @@ impl DeepSeekClient {
         }
         let routes = std::mem::take(&mut primary.fallbacks);
         let guarded = routes.iter().any(|r| r.kei_profile.is_some());
+        let health_home = health_home.filter(|_| {
+            guarded
+                && routes.iter().any(|route| {
+                    route.kei_profile.is_some()
+                        && !route.base_url.trim().is_empty()
+                        && route.model.as_ref().is_some_and(|m| !m.trim().is_empty())
+                        && route.api_key.as_ref().is_some_and(|k| !k.trim().is_empty())
+                })
+        });
         let fallbacks: Vec<_> = routes
             .iter()
             .map(|route| {
@@ -314,6 +324,8 @@ impl DeepSeekClient {
         let mut last_error = None;
         let mut request_count: u32 = 0;
         let mut protocol_retry = false;
+        let mut probe_permit = None;
+        let mut skipped_routes = Vec::new();
         let mut routes: std::collections::VecDeque<_> = std::iter::once((primary, true, false))
             .chain(fallbacks)
             .enumerate()
@@ -361,6 +373,21 @@ impl DeepSeekClient {
             {
                 return Err(LlmError::Api("Incomplete KEI fallback profile".into()));
             }
+            let permit = if route == AttemptRoute::ProtocolRetry {
+                // A protocol probe belongs to the same route. Reacquiring its
+                // half-open slot would exclude our own second request.
+                probe_permit.take()
+            } else if let Some(home) = health_home.as_deref().filter(|_| attempt == 0 || isolated) {
+                match crate::health::acquire(home, &endpoint) {
+                    Ok(permit) => Some(permit),
+                    Err(skipped) => {
+                        skipped_routes.push(skipped);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let portable = isolated.then(|| kei_failover::history(&endpoint, messages));
             let messages = portable.as_deref().unwrap_or(messages);
             let base_url = if endpoint.base_url.trim().is_empty() {
@@ -433,7 +460,7 @@ impl DeepSeekClient {
                 _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
                 result = async {
                     request_count = request_count.saturating_add(1);
-                    let record = Attempt::start(
+                    let mut record = Attempt::start(
                         on_receipt,
                         &endpoint.api_key,
                         body["model"].as_str().unwrap_or(&endpoint.model),
@@ -442,6 +469,7 @@ impl DeepSeekClient {
                         request_count,
                         crate::attempt::kei_target(&url, request.url()),
                     );
+                    record.skipped_routes = std::mem::take(&mut skipped_routes);
                     (self.http.execute(request).await,record)
                 } => result,
             };
@@ -475,11 +503,21 @@ impl DeepSeekClient {
                                 .await
                         }
                     };
+                    if result.is_ok() {
+                        if let Some(permit) = permit {
+                            permit.success();
+                        }
+                    }
                     record.complete(&result);
                     return result.map(|r| r.bind_reasoning(replay_route));
                 }
                 Ok(candidate) => {
                     let status = candidate.status();
+                    let retry_after = candidate
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
                     let probe = matches!(status.as_u16(), 404 | 405 | 501)
                         && endpoint.auto_protocol
                         && endpoint.protocol == LlmProtocol::Responses
@@ -488,7 +526,7 @@ impl DeepSeekClient {
                     // A gateway can return a hard billing/auth error under 429
                     // or 5xx. Inspect it before either kind of new dispatch.
                     let (retry, description) = if guarded {
-                        let retry = (probe || !routes.is_empty())
+                        let retry = (probe || !routes.is_empty() || permit.is_some())
                             && tokio::select! {
                                 biased;
                                 _ = cancelled(&mut cancel) => return Err(LlmError::Api("cancelled".into())),
@@ -518,7 +556,17 @@ impl DeepSeekClient {
                             .and_then(crate::cache::compatible_chat_fields);
                         routes.push_front((attempt, (endpoint, own_credential, isolated)));
                         protocol_retry = true;
+                        probe_permit = permit;
                         continue;
+                    }
+                    if retry {
+                        if let Some(permit) = permit {
+                            permit.failure(
+                                Some(status.as_u16()),
+                                matches!(status.as_u16(), 408 | 504),
+                                retry_after.as_deref(),
+                            );
+                        }
                     }
                     record.finish(match status.as_u16() {
                         408 | 504 => AttemptStatus::Timeout,
@@ -546,12 +594,18 @@ impl DeepSeekClient {
                     last_error = Some(http_error(error, "building request"));
                 }
                 Err(error) => {
+                    let transient = guarded && kei_failover::connection_failure(&error);
+                    if transient {
+                        if let Some(permit) = permit {
+                            permit.failure(None, error.is_timeout(), None);
+                        }
+                    }
                     record.finish(if error.is_timeout() {
                         AttemptStatus::Timeout
                     } else {
                         AttemptStatus::Failed
                     });
-                    if guarded && !kei_failover::connection_failure(&error) {
+                    if guarded && !transient {
                         return Err(http_error(error, "waiting for response headers"));
                     }
                     if !routes.is_empty() {
@@ -563,6 +617,20 @@ impl DeepSeekClient {
                     }
                     last_error = Some(http_error(error, "waiting for response headers"));
                 }
+            }
+        }
+        if request_count == 0 {
+            if let Some(seconds) = skipped_routes
+                .iter()
+                .map(|s| s.health.retry_after_secs)
+                .min()
+            {
+                if seconds == 0 {
+                    return Err(LlmError::Api("已有任务正在尝试恢复，请稍后再试。".into()));
+                }
+                return Err(LlmError::Api(format!(
+                    "所有 KEI 线路都在冷却中，最早可在 {seconds} 秒后重试，也可手动解除冷却。"
+                )));
             }
         }
         Err(last_error.unwrap_or_else(|| LlmError::Http("no LLM endpoint configured".into())))

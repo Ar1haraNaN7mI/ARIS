@@ -40,6 +40,10 @@ pub struct AttemptReceipt {
     /// Searchable in KEI's request logs; never sourced from x-request-id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kei_request_id: Option<String>,
+    /// Cooling routes bypassed immediately before this HTTP attempt.
+    /// They have no request ID, metering data or attempt number of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_routes: Vec<crate::SkippedRoute>,
 }
 
 pub(crate) type Reporter<'a> = dyn Fn(AttemptReceipt) + Send + Sync + 'a;
@@ -66,6 +70,7 @@ pub(crate) struct Attempt<'a> {
     attempt: u32,
     kei_gateway: bool,
     explicit_oneapi_id: bool,
+    pub skipped_routes: Vec<crate::SkippedRoute>,
     pub usage: ModelUsage,
 }
 
@@ -88,6 +93,7 @@ impl<'a> Attempt<'a> {
             attempt,
             kei_gateway,
             explicit_oneapi_id: false,
+            skipped_routes: Vec::new(),
             usage: ModelUsage::new(model, protocol),
         }
     }
@@ -184,6 +190,7 @@ impl<'a> Attempt<'a> {
             .or_else(|| usage.requested_model.clone())
             .unwrap_or_default();
         report(AttemptReceipt {
+            skipped_routes: std::mem::take(&mut self.skipped_routes),
             kei_request_id: if self.kei_gateway && self.explicit_oneapi_id {
                 usage.request_id.clone()
             } else {

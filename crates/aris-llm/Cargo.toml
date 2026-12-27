@@ -9,7 +9,9 @@ description = "OpenAI-compatible streaming LLM client for hosted and local open-
 anyhow.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 eventsource-stream.workspace = true
+fs2 = "0.4"
 futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -20,3 +22,6 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -217,6 +217,7 @@ mod tests {
             metered: true,
             kei_gateway: true,
             kei_request_id: Some(format!("kei-{n}")),
+            skipped_routes: Vec::new(),
         }
     }
 

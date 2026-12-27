@@ -15,6 +15,7 @@ export type KeiProfileStatus = {
 export type KeiConfig = {
   base_url: string; profiles: ModelProfile[]; configured: boolean;
   profile_status?: Record<string, KeiProfileStatus>;
+  health?: Record<string, import("./types").KeiHealth>;
   revision?: string; effective_model?: import("./types").Bootstrap["model"];
 };
 export type TunnelMessage = {

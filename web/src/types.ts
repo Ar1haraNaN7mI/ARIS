@@ -52,6 +52,12 @@ export type MemoryChange = {
   previous: MemoryPointer;
   current?: MemoryPointer;
 };
+export type KeiHealth = {
+  state: "cooldown" | "probe_ready" | "probing";
+  reason: "rate_limit" | "timeout" | "connection" | "server_error";
+  http_status?: number | null;
+  failures: number; retry_after_secs: number; last_failure_at_ms: number;
+};
 export type ModelReceipt = {
   stage: "admin" | "chat" | "worker";
   assigned_model?: string | null;
@@ -64,6 +70,7 @@ export type ModelReceipt = {
   metered?: boolean;
   kei_gateway?: boolean;
   kei_request_id?: string | null;
+  skipped_routes?: (KeiHealth & { model: string })[];
   usage: {
     model: string;
     protocol: "chat_completions" | "responses";

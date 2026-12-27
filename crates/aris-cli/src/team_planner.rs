@@ -2918,17 +2918,23 @@ mod tests {
         );
         let mut gateway = rt.config.kei.clone();
         let mut backup = gateway.profiles[0].clone();
+        let mut alias = gateway.profiles[0].clone();
+        alias.id = "writer-copy".into();
         backup.id = "backup".into();
         backup.model = "backup-model".into();
         gateway.profiles[0].fallback_profile_ids = vec![backup.id.clone()];
         gateway.profiles.push(backup);
+        gateway.profiles.push(alias);
         aris_core::kei::save_kei_config(&rt.outer_home, &gateway).unwrap();
+        let saved = std::fs::read(rt.outer_home.join("kei.json")).unwrap();
+        let before = crate::team_service::kei_status(&rt).unwrap();
+        assert!(before.get("health").is_none());
         let team = admin(rt.clone(), &json!({"message":"你好","profile_id":"writer"})).unwrap();
         let (mut first, main) = pending_admin_request(&listener).await;
         assert_eq!(main["model"], "exact-writer-model");
         first
             .write_all(
-                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 503 Unavailable\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             )
             .await
             .unwrap();
@@ -2945,6 +2951,45 @@ mod tests {
         let controller = finished.admin.unwrap();
         assert_eq!(controller.phase, "answered");
         assert_eq!(controller.profile_id, "writer");
+        let after = crate::team_service::kei_status(&rt).unwrap();
+        assert_eq!(after["revision"], before["revision"]);
+        assert_eq!(after["health"]["writer"]["state"], "cooldown");
+        assert_eq!(after["health"]["writer"]["reason"], "server_error");
+        assert_eq!(after["health"]["writer"]["http_status"], 503);
+        assert_eq!(after["health"]["writer-copy"], after["health"]["writer"]);
+        assert!(after["health"].get("backup").is_none());
+        let read = crate::team_service::dispatch(rt.clone(), "kei/health", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.as_object().unwrap().len(), 1);
+        assert_eq!(read["health"]["writer"]["state"], "cooldown");
+        assert!(!read.to_string().contains("local-test-key"));
+        let reset = "kei/health/reset";
+        for bad in [
+            json!({"profile_id":"writer"}),
+            json!({"profile_id":"writer","revision":"stale"}),
+            json!({"profile_id":"missing","revision":after["revision"]}),
+        ] {
+            assert!(crate::team_service::dispatch(rt.clone(), reset, &bad)
+                .await
+                .unwrap()
+                .is_err());
+        }
+        let reset_alias = json!({"profile_id":"writer-copy","revision":before["revision"]});
+        let cleared = crate::team_service::dispatch(rt.clone(), reset, &reset_alias)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared, json!({"health":{}}));
+        assert_eq!(
+            std::fs::read(rt.outer_home.join("kei.json")).unwrap(),
+            saved
+        );
+        assert_eq!(
+            crate::team_service::kei_status(&rt).unwrap()["revision"],
+            before["revision"]
+        );
         let chat = rt.sessions.get_or_load(&controller.session_id).unwrap();
         let chat = chat.read();
         let receipts: Vec<_> = chat

@@ -1,0 +1,29 @@
+.kei-settings .kh-refresh { width: 25px; height: 25px; }
+.kh-info { flex-basis: 100%; }
+.kh-info summary { cursor: pointer; color: var(--aris-accent, #0c728b); }
+.kh-line, .kh-error { color: #945314; }
+:root[data-theme="dark"] :is(.kh-line, .kh-error) { color: #f4c486; }
+.kh-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.kei-profile > .kh-line { margin: -5px 0 12px; }
+.kei-fallbacks li .kh-line span { color: inherit; }
+.kh-line strong { font-weight: 550; }
+.kh-line svg { width: 14px; height: 14px; flex: none; }
+.kh-line button {
+  color: inherit;
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: transparent;
+  font: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  cursor: pointer;
+}
+.kh-line button:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.kh-line button:disabled { opacity: .55; cursor: wait; }

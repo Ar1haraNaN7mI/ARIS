@@ -236,6 +236,7 @@ pub struct LlmEndpoint {
 
 #[derive(Clone)]
 pub(crate) struct KeiProfile {
+    health_home: Option<std::path::PathBuf>,
     family: Option<crate::ModelFamily>,
     thinking: bool,
     max_tokens: u32,
@@ -283,6 +284,7 @@ impl LlmEndpoint {
             api_key_env: None,
             extra_body: None,
             kei_profile: Some(KeiProfile {
+                health_home: None,
                 family: config.model_family,
                 thinking: config.thinking,
                 max_tokens: config.max_tokens,
@@ -364,6 +366,25 @@ impl Default for LlmConfig {
 }
 
 impl LlmConfig {
+    /// Runtime-only scope for a group of explicitly configured KEI backups.
+    /// Generic endpoints and single-model connections remain direct.
+    pub fn with_kei_health_home(mut self, home: &std::path::Path) -> Self {
+        for profile in self
+            .fallbacks
+            .iter_mut()
+            .filter_map(|r| r.kei_profile.as_mut())
+        {
+            profile.health_home = Some(home.to_owned());
+        }
+        self
+    }
+
+    pub(crate) fn kei_health_home(&self) -> Option<&std::path::Path> {
+        self.fallbacks
+            .iter()
+            .find_map(|r| r.kei_profile.as_ref()?.health_home.as_deref())
+    }
+
     /// An execution budget applies to every route, even though each resolved
     /// KEI profile has its own independent generation settings.
     pub fn cap_output_tokens(&mut self, limit: u32) {

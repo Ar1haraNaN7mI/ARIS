@@ -19,6 +19,8 @@ pub struct Transport {
     pub assigned_model: Option<String>,
     pub attempt: u32,
     pub route: AttemptRoute,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_routes: Vec<aris_llm::SkippedRoute>,
     pub status: AttemptStatus,
     pub elapsed_ms: u64,
     pub http_status: Option<u16>,
@@ -84,6 +86,7 @@ impl Runtime {
                 assigned_model: assigned_model.clone(),
                 attempt: attempt.attempt,
                 route: attempt.route,
+                skipped_routes: attempt.skipped_routes,
                 status: attempt.status,
                 elapsed_ms: attempt.elapsed_ms,
                 http_status: attempt.http_status,
@@ -362,6 +365,7 @@ mod tests {
             metered: ok,
             kei_gateway: true,
             kei_request_id: Some(id),
+            skipped_routes: Vec::new(),
         }
     }
 

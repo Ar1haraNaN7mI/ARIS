@@ -61,11 +61,30 @@ it("keeps one receipt per physical request in log order, including compacted and
   expect(groups.get("t")![0]).toBe(first);
   expect(groups.get("t")![1]).toBe(retry);
   expect(receiptSummary(groups.get("t")!)).toEqual({
-    total: 3, elapsedMs: 1099, mismatched: 2, unknown: 1, failed: 1, truncated: 0, cancelled: 0, fallbacks: 1,
+    total: 3, elapsedMs: 1099, mismatched: 2, unknown: 1, failed: 1, truncated: 0, cancelled: 0, fallbacks: 1, skipped: 0,
   });
   expect(receiptSummary([next, attempt("cancelled", { status: "cancelled" }), attempt("truncated", { status: "truncated" })]))
     .toMatchObject({ total: 3, failed: 1, cancelled: 1, truncated: 1 });
   expect(sessionTimeline([first, begin, next, end]).filter(item => item.kind === "receipts")).toHaveLength(2);
+});
+
+it("explains cooldown skips from the recorded time without creating phantom requests or missing-attempt warnings", async () => {
+  const switched = attempt("next", {
+    route: "fallback", usage: { model: "current", requested_model: "current", protocol: "responses" },
+    skipped_routes: [
+      { model: "assigned", reason: "rate_limit", state: "cooldown", failures: 2, http_status: 429, retry_after_secs: 47, last_failure_at_ms: 1 },
+      { model: "other", reason: "connection", state: "probing", failures: 1, retry_after_secs: 0, last_failure_at_ms: 2 },
+    ],
+  });
+  expect(receiptSummary([switched])).toMatchObject({ total: 1, failed: 0, fallbacks: 1, elapsedMs: 250, skipped: 2 });
+  render(<ModelReceipts events={[switched]} expanded />);
+  expect(screen.getByText("跳过 2 条线路")).toBeTruthy();
+  await screen.findByText("提前跳过 · assigned");
+  expect(screen.getByText("HTTP 429 · 请求限流 · 冷却剩余 47 秒")).toBeTruthy();
+  expect(screen.getByText("连接失败 · 正在验证恢复情况")).toBeTruthy();
+  expect(screen.getByText("切换备用 · assigned → current")).toBeTruthy();
+  expect(screen.queryByText("上次尝试未记录")).toBeNull();
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
 });
 
 it("attributes each switch to the preceding attempt in the same call and keeps the reason when filtering", async () => {

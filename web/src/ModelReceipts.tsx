@@ -19,6 +19,7 @@ export function ModelReceipts({ events, expanded = false, owner }: {
       {owner && <span className="rc-owner">{owner}</span>}
       <span>{counts.total} 次请求 · 累计 {receiptDuration(counts.elapsedMs)}</span>
       {!!counts.fallbacks && <b className="rc-owner">{counts.fallbacks} 次切换备用</b>}
+      {!!counts.skipped && <b className="rc-warning">跳过 {counts.skipped} 条线路</b>}
       {!!counts.mismatched && <b className="rc-warning">{counts.mismatched} 次模型名有差异</b>}
       {!!counts.failed && <b className="rc-failure">{counts.failed} 次失败</b>}
       {!!counts.truncated && <b className="rc-warning">{counts.truncated} 次截断</b>}

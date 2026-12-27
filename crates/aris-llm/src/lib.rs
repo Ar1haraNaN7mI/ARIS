@@ -5,6 +5,10 @@ mod attempt;
 mod cache;
 pub use attempt::{AttemptReceipt, AttemptRoute, AttemptStatus};
 mod client;
+mod health;
+pub use health::{
+    reset_kei_health, KeiFailure, KeiHealth, KeiHealthSnapshot, KeiHealthState, SkippedRoute,
+};
 mod responses;
 mod tool_names;
 pub use tool_names::provider_tool_alias;

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, ShuffleIcon } from "@radix-ui/react-icons";
 import type { SessionEvent } from "./types";
 import { receiptDifferences, receiptDuration, receiptGroups, type ReceiptEvent } from "./receiptSummary";
+import { routeReason, routeState } from "./keiHealthLabels";
 import "./receipt-details.css";
 
 const routes = { primary: "首选线路", protocol_retry: "切换协议重试", fallback: "备用线路" };
@@ -73,6 +74,8 @@ function fallbackReason(previous?: ReceiptEvent) {
 function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: number; previous?: ReceiptEvent }) {
   const receipt = event.receipt;
   const { usage, status } = receipt;
+  const skipped = receipt.skipped_routes ?? [];
+  const from = previous?.receipt.usage.requested_model || skipped[0]?.model;
   const diff = receiptDifferences(receipt);
   const at = new Date(event.at);
   const log = keiLog(event);
@@ -86,11 +89,15 @@ function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: n
       <span title={receipt.elapsed_ms + " ms"}>{receiptDuration(receipt.elapsed_ms)}</span>
       {Number.isFinite(at.getTime()) && <time dateTime={event.at} title={at.toLocaleString()}>{clock.format(at)}</time>}
     </div>
+    {skipped.map((row, index) => <div key={index} className="rc-line rc-warning">
+      <b>提前跳过 · {row.model}</b>
+      <span>{routeReason(row)} · {routeState(row)}</span>
+    </div>)}
     {receipt.route === "fallback" && <div className="rc-line rc-owner">
       <ShuffleIcon aria-hidden="true" />
-      <b>切换备用 · {previous?.receipt.usage.requested_model && previous.receipt.usage.requested_model + " → "}
+      <b>切换备用 · {from && from + " → "}
         {usage.requested_model || "请求模型未记录"}</b>
-      <span>{fallbackReason(previous)}</span>
+      {(previous || !skipped.length) && <span>{fallbackReason(previous)}</span>}
     </div>}
     <dl className="rc-models">
       <div><dt>指派模型</dt><dd>{receipt.assigned_model?.trim() || "未记录"}</dd></div>
@@ -115,7 +122,7 @@ function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: n
   </li>;
 }
 
-const filters = { all: "全部请求", fallback: "切换备用", mismatch: "模型名有差异", unsuccessful: "未成功", unknown: "未回传模型名" };
+const filters = { all: "全部请求", fallback: "切换备用", skipped: "提前跳过线路", mismatch: "模型名有差异", unsuccessful: "未成功", unknown: "未回传模型名" };
 type Filter = keyof typeof filters;
 
 export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
@@ -138,6 +145,7 @@ export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
   const visible = attempts.filter(({ event }) => {
     const diff = receiptDifferences(event.receipt);
     if (filter === "fallback") return event.receipt.route === "fallback";
+    if (filter === "skipped") return !!event.receipt.skipped_routes?.length;
     if (filter === "mismatch") return diff.request || diff.response;
     if (filter === "unsuccessful") return event.receipt.status !== "success";
     if (filter === "unknown") return diff.unknown;

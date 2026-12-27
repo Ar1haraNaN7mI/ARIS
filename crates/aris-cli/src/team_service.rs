@@ -6,7 +6,7 @@ use aris_core::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 static KEI_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -18,14 +18,18 @@ pub(crate) struct KeiWrite {
 }
 
 pub(crate) fn lock_kei_write(runtime: &Runtime) -> Result<KeiWrite> {
+    lock_kei_home(&runtime.outer_home)
+}
+
+pub(crate) fn lock_kei_home(home: &Path) -> Result<KeiWrite> {
     let local = KEI_WRITE.lock();
-    std::fs::create_dir_all(&runtime.outer_home)?;
+    std::fs::create_dir_all(home)?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(runtime.outer_home.join(".kei-settings.lock"))?;
+        .open(home.join(".kei-settings.lock"))?;
     fs2::FileExt::lock_exclusive(&file)?;
     Ok(KeiWrite {
         _file: file,
@@ -229,14 +233,25 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             json!({"accepted":true,"team":runtime.teams.start(runtime.clone(),id)?})
         }
         "kei/config" => kei_status(&runtime)?,
+        "kei/health" | "kei/health/reset" => {
+            let reset = if method == "kei/health/reset" {
+                Some((
+                    string(params, "profile_id")?.to_owned(),
+                    string(params, "revision")?.to_owned(),
+                ))
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || {
+                kei_health(&runtime.outer_home, &runtime.config.kei, reset)
+            })
+            .await??
+        }
         "kei/update" | "kei/credential" | "kei/failover" => {
             let _guard = lock_kei_write(&runtime)?;
             let mut config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-            if let Some(revision) = params.get("revision") {
-                anyhow::ensure!(
-                    revision == &config_snapshot(&runtime, &config)?["revision"],
-                    "KEI 配置已被其他窗口更新，请刷新后重试"
-                );
+            if params.get("revision").is_some() {
+                check_revision(&runtime.outer_home, &config, string(params, "revision")?)?;
             }
             if method == "kei/credential" {
                 config.api_key_env = new_credential_name();
@@ -372,7 +387,7 @@ fn public_profiles(config: &KeiConfig) -> Result<Value> {
 
 /// Inspect local bindings only. A working gateway key says nothing about
 /// profiles that specify their own key (and vice versa).
-fn profile_status(runtime: &Runtime, config: &KeiConfig) -> (bool, Value) {
+fn profile_status(home: &Path, config: &KeiConfig) -> (bool, Value) {
     let mut statuses = serde_json::Map::new();
     let mut credentials = HashMap::new();
     let gateway_url = config.resolved_base_url();
@@ -402,11 +417,7 @@ fn profile_status(runtime: &Runtime, config: &KeiConfig) -> (bool, Value) {
             // distinct credential once, keeping only a boolean in this snapshot.
             let ready = credentials
                 .entry(own_key.or(gateway_key))
-                .or_insert_with(|| {
-                    profile
-                        .resolve(config, &defaults, &runtime.outer_home)
-                        .is_ok()
-                });
+                .or_insert_with(|| profile.resolve(config, &defaults, home).is_ok());
             if *ready {
                 let route = aris_llm::LlmConfig {
                     backend: aris_llm::LlmBackend::Kei,
@@ -429,12 +440,12 @@ fn profile_status(runtime: &Runtime, config: &KeiConfig) -> (bool, Value) {
     let configured = credentials
         .get(&gateway_key)
         .copied()
-        .unwrap_or_else(|| config.key(&runtime.outer_home).is_some());
+        .unwrap_or_else(|| config.key(home).is_some());
     (configured, Value::Object(statuses))
 }
 
 fn config_revision(
-    runtime: &Runtime,
+    home: &Path,
     config: &KeiConfig,
     profiles: &Value,
     status: &Value,
@@ -458,16 +469,14 @@ fn config_revision(
         .collect();
     let files = refs.into_iter().filter_map(|name| {
         if name == "KEI_API_KEY" {
-            Some(aris_core::credentials::credentials_path(
-                &runtime.outer_home,
-            ))
+            Some(aris_core::credentials::credentials_path(home))
         } else if name.starts_with("ARIS_KEY_") {
-            Some(runtime.outer_home.join("credentials.d").join(name))
+            Some(home.join("credentials.d").join(name))
         } else {
             None
         }
     });
-    for path in files.chain(std::iter::once(runtime.outer_home.join("kei.json"))) {
+    for path in files.chain(std::iter::once(home.join("kei.json"))) {
         let stamp = std::fs::metadata(path)
             .and_then(|m| m.modified())
             .ok()
@@ -479,15 +488,51 @@ fn config_revision(
     Ok(hex::encode(digest.finalize()))
 }
 
-fn config_snapshot(runtime: &Runtime, config: &KeiConfig) -> Result<Value> {
-    let model = runtime.llm.config();
+fn check_revision(home: &Path, config: &KeiConfig, expected: &str) -> Result<()> {
     let profiles = public_profiles(config)?;
-    let (configured, status) = profile_status(runtime, config);
-    let revision = config_revision(runtime, config, &profiles, &status, configured)?;
-    Ok(json!({"base_url":config.base_url,"profiles":profiles,
-        "configured":configured,"profile_status":status,"revision":revision,
-        "effective_model":{"name":model.model,"backend":model.backend.label(),
-        "ready":runtime.llm.is_ready(),"local":model.backend.is_local()}}))
+    let (configured, status) = profile_status(home, config);
+    anyhow::ensure!(
+        config_revision(home, config, &profiles, &status, configured)? == expected,
+        "KEI 配置已被其他窗口更新，请刷新后重试"
+    );
+    Ok(())
+}
+
+pub(crate) fn kei_health(
+    home: &Path,
+    fallback: &KeiConfig,
+    reset: Option<(String, String)>,
+) -> Result<Value> {
+    // Reset only the saved route under the same lock as edits and rotations.
+    let _guard = reset.as_ref().map(|_| lock_kei_home(home)).transpose()?;
+    let config = load_kei_config(home, fallback)?;
+    if let Some((id, revision)) = reset {
+        check_revision(home, &config, &revision)?;
+        config.reset_health(&id, home)?;
+    }
+    Ok(json!({"health":config.health(home)}))
+}
+
+pub(crate) fn local_snapshot(home: &Path, config: &KeiConfig) -> Result<Value> {
+    let profiles = public_profiles(config)?;
+    let (configured, status) = profile_status(home, config);
+    let revision = config_revision(home, config, &profiles, &status, configured)?;
+    let mut snapshot = json!({"base_url":config.base_url,"profiles":profiles,
+        "configured":configured,"profile_status":status,"revision":revision});
+    // Cooldown countdowns and probe leases are live observations, not edits.
+    let health = config.health(home);
+    if !health.is_empty() {
+        snapshot["health"] = serde_json::to_value(health)?;
+    }
+    Ok(snapshot)
+}
+
+fn config_snapshot(runtime: &Runtime, config: &KeiConfig) -> Result<Value> {
+    let mut snapshot = local_snapshot(&runtime.outer_home, config)?;
+    let model = runtime.llm.config();
+    snapshot["effective_model"] = json!({"name":model.model,"backend":model.backend.label(),
+        "ready":runtime.llm.is_ready(),"local":model.backend.is_local()});
+    Ok(snapshot)
 }
 
 pub fn kei_status(runtime: &Runtime) -> Result<Value> {

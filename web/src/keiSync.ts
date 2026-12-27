@@ -67,7 +67,12 @@ export function watchKei(token: string, listener: Subscriber, workspace = false)
 function accept(feed: Feed, next: KeiConfig) {
   const prior = feed.value;
   if (prior && next.revision && prior.revision === next.revision &&
-    JSON.stringify(prior.effective_model) === JSON.stringify(next.effective_model)) return;
+    JSON.stringify(prior.effective_model) === JSON.stringify(next.effective_model)) {
+    // Health changes do not create a configuration revision. Cache the latest
+    // snapshot for a newly mounted panel without restarting chat observers.
+    feed.value = next;
+    return;
+  }
   feed.value = next;
   for (const listener of feed.listeners) listener(next);
 }
