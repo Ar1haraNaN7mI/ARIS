@@ -10,6 +10,7 @@ import { useTeams } from "./useTeams";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
+import type { AnswerJump } from "./useTranscriptScroll";
 import { BudgetNotice, TaskBudget } from "./TaskBudget";
 import type { BudgetLimits } from "./teamTypes";
 import { teamMeter } from "./liveUsage";
@@ -68,7 +69,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   // never migrate to another project or overwrite a later edit to the draft.
   useEffect(() => { if (reviewDraft) setReviewDraft(undefined); }, [reviewDraft]);
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
-  const [answerOrigin, setAnswerOrigin] = useState<Destination["origin"]>();
+  const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"]>();
+  const originTeam = answerOrigin?.receipt?.team ?? initialTeam;
+  const originProject = answerOrigin?.receipt?.workspace ?? project;
   const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
   const [mobileNav, setMobileNav] = useState(false);
   const [details, setDetails] = useState(false);
@@ -126,8 +129,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     ? profileProblem(config.profile_status?.[reelProfile]) || "档案未就绪" : "";
   const selectedTemplate = templates.find((item) => item.id === templateId);
   useEffect(() => {
-    if (view !== "chat" || mode !== "team" || team?.id !== initialTeam) setAnswerOrigin(undefined);
-  }, [view, mode, team?.id, initialTeam]);
+    if (view !== "chat" || mode !== "team" || team?.id !== originTeam || project !== originProject) setAnswerOrigin(undefined);
+  }, [view, mode, team?.id, originTeam, project, originProject]);
   useEffect(() => {
     if (!data?.token) return;
     const abort = new AbortController();
@@ -291,6 +294,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         </header>
         {activeTeam && data && <ConversationUsage token={data.token} workspace={data.workspace}
           target={{ team_id: activeTeam.id }} selected={conversation?.session_id ?? undefined}
+          navigation={{ team: activeTeam, open: ({ agent, session, turn, kind }) => {
+            selectAgent(agent);
+            setAnswerOrigin({ agent, session, receipt: { kind, turn, team: activeTeam.id, workspace: data.workspace } });
+          } }}
           toolbar={<TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
             team={activeTeam} save={state.setBudget} />}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
@@ -326,7 +333,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                     selectAgent(actor.id);
                     setReviewDraft({ project, team: activeTeam.id, session: actor.session_id, text });
                   } : undefined}
-                jump={answerOrigin && activeTeam.id === initialTeam ? { origin: answerOrigin, clear: () => setAnswerOrigin(undefined) } : undefined}
+                jump={answerOrigin && activeTeam.id === originTeam && project === originProject
+                  ? { origin: answerOrigin, clear: () => setAnswerOrigin(undefined) } : undefined}
                 profiles={config?.profiles || []} agentId={conversation?.id} onSelectAgent={selectAgent} onOpenTunnel={(id, message) => openTunnel(activeTeam.id, id, message)} />}
           </Suspense>
           {activity.approvals.length > 0 && <section className="aw-approvals" aria-label="待确认的操作">

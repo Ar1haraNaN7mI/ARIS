@@ -980,7 +980,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let mut delivery_correction:Option<String> = None;
             let gate = runtime.team_attempt_gate(&reserved);
             let (response, additions, assignments, late, baseline) = loop {
-                let snapshot = prior::load(&runtime,&reserved).await?;
+                let (snapshot,prices) = prior::load(&runtime,&reserved,true).await?;
                 let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
                     memory.refresh(&runtime)
@@ -1002,7 +1002,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     refresh_admin_request(&mut messages, request_index,
                         update.as_ref().map(|change| &change.context), can_read, rewriting_answer)?;
                 }
-                prior::attach(&mut messages[request_index],snapshot.as_ref(),delivery_correction.as_deref())?;
+                prior::attach(&mut messages[request_index],snapshot.as_ref(),prices,delivery_correction.as_deref())?;
                 if let Some(budget) = spending::snapshot(&runtime, &reserved)? {
                     spending::apply(&budget, &reserved, &mut messages[request_index], &mut tools,
                         request.allow_new_roles, budget_replanned)?;
@@ -1074,7 +1074,7 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 // superseded tool call should appear as executed in history.
                 if decision.as_ref().is_ok_and(|(_,_,assignments)|!assignments.is_empty()) {
                     if let (Some(before), Ok((_,additions,assignments)))=(&snapshot,&decision) {
-                        let latest=prior::load(&runtime,&reserved).await?.context("找不到本轮交付依据")?;
+                        let latest=prior::load(&runtime,&reserved,false).await?.0.context("找不到本轮交付依据")?;
                         if let Some(reason)=prior::correction(&reserved,before,&latest,additions,assignments) {
                             ensure!(delivery_correction.is_none() && attempt==1 && !rewriting_answer
                                 && settled.as_ref().is_none_or(|b|b.blocked.is_none() && b.remaining_requests()!=Some(0))
@@ -1160,7 +1160,10 @@ pub fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
-            let team = runtime.teams.finish_admin_checked(&runtime, &id, &request_id, &response, additions, assignments,baseline.as_ref())?;
+            let team = runtime.teams.finish_admin_checked(
+                &runtime, &id, &request_id, &response, additions, assignments,
+                baseline.as_ref().map(|prior| (prior, turn_id.as_str())),
+            )?;
             if matches!(calls.as_slice(), [c] if c.name == "create_sub_agents") {
                 runtime.learn.observe_dispatch(&trial, &turn_id, attempt, DispatchOutcome::Created);
             }

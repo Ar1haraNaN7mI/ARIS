@@ -3,7 +3,7 @@
 use crate::team_estimate::{count, range, usd};
 use anyhow::{ensure, Context, Result};
 use aris_core::{
-    synthesis::impact::estimate::conversation::{self, Report, Summary, Target},
+    synthesis::impact::estimate::conversation::{self, Basis, Followup, Report, Summary, Target},
     Runtime,
 };
 use serde_json::Value;
@@ -22,6 +22,9 @@ pub(crate) struct Args {
     /// 输出结构化报告，含各会话和角色的覆盖情况
     #[arg(long)]
     json: bool,
+    /// 展开全部续办对比及逐角色明细，JSON 默认包含完整记录
+    #[arg(long, requires = "team_id", conflicts_with_all = ["session_id", "turn_id"])]
+    followups: bool,
 }
 
 fn identifier(raw: &str) -> Result<String, String> {
@@ -114,6 +117,8 @@ impl Args {
         let report = self.query.report(runtime).await?;
         if self.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
+        } else if self.followups {
+            println!("{}", render_history(&report, true));
         } else {
             println!("{}", render(&report));
         }
@@ -166,7 +171,77 @@ fn summary(lines: &mut Vec<String>, value: &Summary, billing: bool) {
     }
 }
 
+fn basis(value: &Basis) -> String {
+    if value.roles == 0 {
+        return "无角色".into();
+    }
+    let mut s = format!(
+        "{} 个角色 · 交付用量覆盖 {}/{} · 已计价 {}/{}",
+        value.roles, value.usage_roles, value.roles, value.priced_roles, value.roles
+    );
+    if value.usage_roles > 0 {
+        s.push_str(&format!(" · 上次已知 {} 次请求", value.attempts));
+    }
+    if value.priced_roles == value.roles {
+        s.push_str(&format!(" · {}", range(value.low_usd, value.high_usd)));
+    } else {
+        s.push_str(" · 未完整计价");
+    }
+    s
+}
+
+fn compare(lines: &mut Vec<String>, plan: &Followup, detail: bool, billing: bool) {
+    lines.push(format!(
+        "\n续办对比 · {} · 派工 {}/{} 个角色",
+        plan.at, plan.selected.roles, plan.all.roles
+    ));
+    for (label, value) in [
+        ("按需派工", &plan.selected),
+        ("全员重跑", &plan.all),
+        ("计划未派", &plan.skipped),
+    ] {
+        lines.push(format!("  {label} · {}", basis(value)));
+    }
+    lines.push("按各角色上次交付的工作量与派工时的主备模型重估。未派角色仍可参与临时协作。".into());
+    lines.push("本次续办实际回执 · Admin".into());
+    summary(lines, &plan.admin, billing);
+    lines.push("本次续办实际回执 · 工作角色".into());
+    summary(lines, &plan.workers, billing);
+    if detail {
+        for role in &plan.roles {
+            let dispatch = if role.selected {
+                "已派工"
+            } else if role.actual.attempts > 0 {
+                "计划外开工"
+            } else {
+                "计划未派"
+            };
+            let route = role
+                .model
+                .iter()
+                .chain(&role.fallback_models)
+                .cloned()
+                .collect::<Vec<_>>();
+            let model = if route.is_empty() {
+                "无可用计价路线".into()
+            } else {
+                route.join(" → ")
+            };
+            lines.push(format!(
+                "  {} ({}) · {dispatch} · {model}",
+                role.name, role.agent_id
+            ));
+            lines.push(format!("  重估 · {}", basis(&role.previous)));
+            summary(lines, &role.actual, billing);
+        }
+    }
+}
+
 fn render(report: &Report) -> String {
+    render_history(report, false)
+}
+
+fn render_history(report: &Report, detail: bool) -> String {
     let mut lines = vec![format!("用量报告 · {}", report.workspace)];
     if let Some(team) = &report.team_id {
         lines.push(format!("团队 {team}"));
@@ -189,6 +264,20 @@ fn render(report: &Report) -> String {
     }
     lines.push("\n合计".into());
     summary(&mut lines, &report.totals, report.with_billing);
+    if detail {
+        if report.followups.is_empty() {
+            lines.push("暂无可核对的 Admin 续办记录。".into());
+        }
+        for plan in &report.followups {
+            compare(&mut lines, plan, true, report.with_billing);
+        }
+    } else if let Some(latest) = report.followups.first() {
+        compare(&mut lines, latest, false, report.with_billing);
+        lines.push(format!(
+            "共 {} 轮续办，加 --followups 展开逐轮明细。",
+            report.followups.len()
+        ));
+    }
     for lane in &report.lanes {
         let stage = match lane.stage {
             "chat" => "聊天",

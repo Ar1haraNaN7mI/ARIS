@@ -63,6 +63,10 @@ export type TeamBudget = {
 };
 export type Team = {
   id: string; name: string; goal: string;
+  followups?: {
+    id: string; admin_session: string; admin_turn: string;
+    roles: { agent_id: string; session_id: string; previous_turn?: string | null; selected: boolean; turns: string[] }[];
+  }[];
   usage_budget?: TeamBudget | null;
   pinned?: boolean; archived?: boolean;
   status: "idle" | "planning" | "running" | "waiting_input" | "cancelling" | "completed" | "failed" | "cancelled";

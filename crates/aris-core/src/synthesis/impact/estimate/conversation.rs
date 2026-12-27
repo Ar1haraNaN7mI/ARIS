@@ -1,6 +1,8 @@
 //! Read-only usage snapshots. The same per-attempt counter feeds dispatch
 //! history and live sessions; estimates and exact charges have separate gates.
+mod comparison;
 mod history;
+pub use comparison::{planning_estimates, Basis, Followup};
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +13,7 @@ use super::{
     reference,
     usage::Usage,
 };
-use crate::Runtime;
+use crate::{harness::followup::Plan, Runtime};
 use anyhow::Result;
 use aris_llm::ModelUsage;
 use chrono::{DateTime, Utc};
@@ -37,6 +39,9 @@ pub struct Report {
     pub price_refresh_failed: bool,
     pub totals: Summary,
     pub lanes: Vec<Lane>,
+    /// Only delegated follow-ups with a recorded pre-dispatch plan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub followups: Vec<Followup>,
 }
 
 #[derive(Debug, Serialize)]
@@ -154,16 +159,11 @@ impl Quote {
     }
 }
 
-// Request identifiers and price inputs never cross the report boundary.
-#[derive(Default)]
-struct Evidence {
-    ids: Vec<String>,
-    attempts: Vec<ModelUsage>,
-}
-
 struct Prepared {
     report: Report,
-    evidence: Vec<Evidence>,
+    // Both views consume the exact same read, including recovered attempts.
+    rows: Vec<history::Row>,
+    plans: Vec<Plan>,
     refresh: Option<DateTime<Utc>>,
 }
 
@@ -173,7 +173,7 @@ fn prepare(
     refresh: bool,
     billing: bool,
 ) -> Result<(Prepared, gateway::Lookup)> {
-    let rows = history::collect(rt, &target, billing)?;
+    let (rows, plans) = history::collect(rt, &target, billing)?;
     let (team_id, session_id, turn_id) = match target {
         Target::Team(id) => (Some(id), None, None),
         Target::Session {
@@ -181,7 +181,7 @@ fn prepare(
             turn_id,
         } => (None, Some(session_id), turn_id),
     };
-    let mut report = Report {
+    let report = Report {
         workspace: rt.workspace_root.to_string_lossy().into_owned(),
         team_id,
         session_id,
@@ -191,39 +191,25 @@ fn prepare(
         price_refresh_failed: false,
         totals: Summary::default(),
         lanes: Vec::new(),
+        followups: Vec::new(),
     };
-    let mut accounts = Accounts::new(
-        rt,
-        billing
-            && rows
-                .iter()
-                .any(|row| row.turns.iter().any(|(_, u)| !u.request_ids.is_empty())),
-    );
     let mut lookup = gateway::Lookup::default();
     lookup.catalog = refresh;
-    let mut evidence = Vec::new();
-    for mut row in rows {
-        let mut ids = Vec::new();
-        for (profile, usage) in row.turns {
-            row.lane.totals.add(&usage);
-            report.totals.add(&usage);
-            if billing {
-                accounts.register(&mut lookup, profile.as_deref(), &usage);
-                ids.extend(usage.request_ids);
+    if billing {
+        let mut accounts = None;
+        for turn in rows.iter().flat_map(|row| row.turns.values()) {
+            if !turn.usage.request_ids.is_empty() {
+                accounts
+                    .get_or_insert_with(|| Accounts::new(rt, true))
+                    .register(&mut lookup, turn.profile.as_deref(), &turn.usage);
             }
-            append_models(&mut row.lane.models, usage.models);
         }
-        report.totals.incomplete |= row.lane.totals.incomplete;
-        evidence.push(Evidence {
-            ids,
-            attempts: row.attempts,
-        });
-        report.lanes.push(row.lane);
     }
     Ok((
         Prepared {
             report,
-            evidence,
+            rows,
+            plans,
             refresh: refresh.then(Utc::now),
         },
         lookup,
@@ -243,19 +229,34 @@ impl Prepared {
         // finished first, or the requested refresh failed.
         let cached = reference::cached_catalog(home);
         report.prices_at = cached.as_ref().map(|(at, _)| at.to_rfc3339());
+        let prices = cached.as_ref().map(|(_, catalog)| catalog);
+        report.followups =
+            comparison::compare(self.plans, &self.rows, prices, report.with_billing, &rates);
         let mut total = Quote::default();
         let mut ids = vec![];
-        for (lane, evidence) in report.lanes.iter_mut().zip(self.evidence) {
+        for row in self.rows {
+            let mut lane = row.lane;
             let mut quote = Quote::default();
-            if let Some((_, prices)) = &cached {
-                quote.observe(prices, &evidence.attempts);
+            let start = ids.len();
+            for turn in row.turns.into_values() {
+                let usage = turn.usage;
+                lane.totals.add(&usage);
+                report.totals.add(&usage);
+                if let Some(prices) = prices {
+                    quote.observe(prices, &turn.attempts);
+                }
+                if report.with_billing {
+                    ids.extend(usage.request_ids);
+                }
+                append_models(&mut lane.models, usage.models);
             }
+            report.totals.incomplete |= lane.totals.incomplete;
             total.count += quote.count;
             total.low += quote.low;
             total.high += quote.high;
             lane.totals
-                .finish(quote, report.with_billing, &rates, &evidence.ids);
-            ids.extend(evidence.ids);
+                .finish(quote, report.with_billing, &rates, &ids[start..]);
+            report.lanes.push(lane);
         }
         // Match the union once using integer quotas; a single incomplete lane
         // must not turn partial charges into a supposed project total.

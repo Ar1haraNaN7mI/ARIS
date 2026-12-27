@@ -8,6 +8,8 @@ use crate::{
 use aris_llm::{AttemptReceipt, AttemptRoute, AttemptStatus};
 use serde_json::json;
 
+mod followups;
+
 fn fixture() -> RuntimeFixture {
     let fixture = RuntimeFixture::new(Default::default(), false);
     let rt = &fixture.runtime;

@@ -106,6 +106,76 @@ fn publish(rt: &Runtime, t: &mut Team, context: Value) {
 }
 
 #[test]
+fn dollar_planning_prices_only_proven_work_without_exposing_saved_content_or_account_data() {
+    use crate::{
+        harness::budget::{Limits, TeamBudget},
+        kei::{save_kei_config, ModelFamily, ModelProfileConfig},
+        synthesis::impact::estimate::{conversation::planning_estimates, store_fixture_prices},
+        KeiConfig,
+    };
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let mut t = chain();
+    let mut primary = ModelProfileConfig::new(ModelFamily::Gpt, "text");
+    primary.id = "private-profile".into();
+    primary.base_url = Some("https://kei-code.com/v1".into());
+    let mut backup = primary.clone();
+    backup.model = "alt".into();
+    backup.id = "private-backup".into();
+    primary.fallback_profile_ids = vec![backup.id.clone()];
+    t.agents[0].profile_id = primary.id.clone();
+    save_kei_config(
+        &rt.outer_home,
+        &KeiConfig {
+            profiles: vec![primary, backup],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    publish(rt, &mut t, Value::Null);
+    let prior = inspect(rt, &t).unwrap();
+    let chat = rt.sessions.get(&t.agents[0].session_id).unwrap();
+    let receipt = SessionEvent::ModelReceipt{
+        id:"private-receipt".into(), turn_id:"published".into(), at:Utc::now(),
+        receipt:Box::new(serde_json::from_value(json!({
+            "stage":"worker","call_id":"private-call","attempt":1,"route":"primary",
+            "elapsed_ms":1,"status":"success","http_status":200,"metered":true,"kei_gateway":true,
+            "usage":{"protocol":"responses","model":"text","requested_model":"text",
+                "input_tokens":120,"output_tokens":10,"request_id":"private-id"}
+        })).unwrap()),
+    };
+    chat.write().events.insert(1, receipt);
+    let prices = json!({"success":true,"group_ratio":{"basic":1.0},"data":[
+        {"model_name":"text","quota_type":1,"model_price":0.25,"enable_groups":["basic"]},
+        {"model_name":"alt","quota_type":1,"model_price":0.50,"enable_groups":["basic"]}
+    ]});
+    store_fixture_prices(&rt.outer_home, Utc::now(), prices);
+    assert!(planning_estimates(rt, &t, &prior).is_none());
+    t.usage_budget = Some(
+        TeamBudget::new(Limits {
+            max_usd: Some(2.),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let hint = planning_estimates(rt, &t, &prior).unwrap();
+    assert_eq!(
+        hint["workers"],
+        json!([{"agent_id":"research","calls":1,"attempts":1,"low_usd":0.25,"high_usd":0.75}])
+    );
+    for secret in [
+        "private",
+        "内部交付",
+        "published",
+        "https://",
+        "private-report.md",
+    ] {
+        assert!(!hint.to_string().contains(secret));
+    }
+    assert_eq!(t.usage_budget.unwrap().requests, 0);
+}
+
+#[test]
 fn legacy_roles_allow_reuse_but_not_skipping_a_reassigned_bridge() {
     let fixture = RuntimeFixture::new(Default::default(), false);
     let rt = &fixture.runtime;

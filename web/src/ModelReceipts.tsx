@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useLayoutEffect, useState, type ReactNode } from "react";
 import { ChevronRightIcon, ReaderIcon } from "@radix-ui/react-icons";
 import type { SessionEvent } from "./types";
 import { receiptDuration, receiptSummary } from "./receiptSummary";
@@ -13,6 +13,8 @@ export function ModelReceipts({ events, expanded = false, owner, sessionId, toke
   sessionId?: string | null; token?: string; workspace?: string; marker?: ReactNode;
 }) {
   const [open, setOpen] = useState(expanded || !!marker);
+  const focused = !!marker;
+  useLayoutEffect(() => { if (focused) setOpen(true); }, [focused]);
   const counts = receiptSummary(events);
   if (!counts.total) return null;
   const turnId = events[0].turn_id;

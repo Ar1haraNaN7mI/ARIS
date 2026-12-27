@@ -4,6 +4,7 @@
 use super::super::usage::{Counter, Usage};
 use super::{Lane, Summary, Target};
 use crate::{
+    harness::followup::Plan,
     model_usage::{visit_receipts, Transport},
     Runtime, Session, SessionEvent,
 };
@@ -14,18 +15,38 @@ use std::{
     path::Path,
 };
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct Row {
     pub lane: Lane,
-    pub turns: Vec<(Option<String>, Usage)>,
+    pub turns: BTreeMap<String, Evidence>,
+}
+
+// Local only. Keep exactly one copy of pricing and account evidence for
+// both the historical lane total and any individual dispatch comparisons.
+pub(super) struct Evidence {
+    pub profile: Option<String>,
+    pub stage: Option<&'static str>,
+    pub usage: Usage,
     pub attempts: Vec<ModelUsage>,
+    pub incomplete: bool,
+    // An active turn can have valid receipts so far, even before TurnEnd.
+    pub unfinished: bool,
 }
 
 #[derive(Default)]
 struct Turn {
     profile: Option<String>,
     conflict: bool,
+    stage: Option<&'static str>,
+    mixed: bool,
     counter: Counter,
+    attempts: Vec<ModelUsage>,
     missing_prefix: usize,
+    unknown_prefix: bool,
+    recovered: bool,
+    unfinished: bool,
 }
 
 impl Turn {
@@ -38,17 +59,40 @@ impl Turn {
             }
         }
     }
+
+    fn finish(self, journal_failed: bool) -> Evidence {
+        let usage = self.counter.finish();
+        // A missing prefix or corrupt journal for an earlier turn should not
+        // invalidate a different, fully retained delivery in this session.
+        let incomplete = usage.missing_attempts
+            || (self.conflict && usage.attempts != 0)
+            || self.missing_prefix > 0
+            || (self.unknown_prefix && !self.recovered)
+            || (journal_failed && (self.recovered || self.unfinished));
+        Evidence {
+            profile: if self.conflict { None } else { self.profile },
+            stage: if self.mixed { None } else { self.stage },
+            usage,
+            attempts: self.attempts,
+            incomplete,
+            unfinished: self.unfinished,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Transcript { known_counts: bool },
+    Journal { profile: Option<&'a str> },
 }
 
 struct Scan {
     lane: Lane,
     turns: BTreeMap<String, Turn>,
-    attempts: Vec<ModelUsage>,
     recover: bool,
-    recovered: bool,
     // Old compactions did not record how many attempts were removed.
     unknown_prefix: bool,
-    unfinished: bool,
+    journal_failed: bool,
 }
 
 impl Scan {
@@ -63,11 +107,9 @@ impl Scan {
                 totals: Summary::default(),
             },
             turns: BTreeMap::new(),
-            attempts: Vec::new(),
             recover: false,
-            recovered: false,
             unknown_prefix: false,
-            unfinished: false,
+            journal_failed: false,
         }
     }
 
@@ -77,23 +119,44 @@ impl Scan {
         stage: &str,
         transport: &Transport,
         usage: &ModelUsage,
-        profile: Option<&str>,
-    ) -> bool {
+        origin: Origin<'_>,
+    ) {
         // A controller may continue working in its own native worker session.
-        match stage {
-            "admin" => self.lane.stage = "admin",
-            "worker" if self.lane.stage == "chat" => self.lane.stage = "worker",
-            "worker" | "chat" => (),
-            _ => return false,
+        let stage = match stage {
+            "admin" => "admin",
+            "worker" => "worker",
+            "chat" => "chat",
+            _ => return,
+        };
+        if stage == "admin" || self.lane.stage == "chat" {
+            self.lane.stage = stage;
         }
         if id.is_empty() {
             self.lane.totals.incomplete = true;
-            return false;
+            return;
         }
-        let turn = self.turns.entry(id.to_owned()).or_default();
-        turn.bind(profile);
+        let turn = self.turns.entry(id.to_owned()).or_insert_with(|| {
+            let mut turn = Turn::default();
+            if let Origin::Transcript { known_counts } = origin {
+                // The start fell outside the retained tail. Its own journal
+                // records alone can establish recovery of the missing prefix.
+                self.recover = true;
+                turn.unfinished = true;
+                turn.unknown_prefix = !known_counts;
+            }
+            turn
+        });
+        if let Origin::Journal { profile } = origin {
+            turn.bind(profile);
+        }
+        turn.mixed |= *turn.stage.get_or_insert(stage) != stage;
         if !turn.counter.add(transport, usage) {
-            return false;
+            return;
+        }
+        if matches!(origin, Origin::Journal { .. }) {
+            // Replaying the retained tail must not repair a missing prefix.
+            turn.recovered = true;
+            turn.missing_prefix = turn.missing_prefix.saturating_sub(1);
         }
         if transport.kei_gateway && transport.metered {
             // Only retain the fields needed for public pricing across network I/O.
@@ -102,9 +165,8 @@ impl Scan {
             local.gateway_request_id = None;
             local.upstream_request_id = None;
             local.response_id = None;
-            self.attempts.push(local);
+            turn.attempts.push(local);
         }
-        true
     }
 
     fn read(
@@ -130,7 +192,6 @@ impl Scan {
                 .unwrap_or_else(|| "普通会话".into());
         }
         let mut compacted = false;
-        let mut open = HashSet::new();
         for event in &chat.events {
             match event {
                 SessionEvent::SystemNote { text, .. }
@@ -141,33 +202,31 @@ impl Scan {
                 SessionEvent::TurnStart { id, profile_id, .. }
                     if target.is_none_or(|t| t == id) =>
                 {
-                    open.insert(id);
-                    self.turns
-                        .entry(id.clone())
-                        .or_default()
-                        .bind(profile_id.as_deref());
+                    let turn = self.turns.entry(id.clone()).or_default();
+                    turn.unfinished = true;
+                    turn.bind(profile_id.as_deref());
                 }
                 SessionEvent::TurnEnd { id, .. } => {
-                    open.remove(id);
+                    if let Some(turn) = self.turns.get_mut(id) {
+                        turn.unfinished = false;
+                    }
                 }
                 SessionEvent::ModelReceipt {
                     turn_id, receipt, ..
-                } if target.is_none_or(|t| t == turn_id)
-                    && matches!(receipt.stage.as_str(), "chat" | "admin" | "worker") =>
-                {
-                    self.recover |= !self.turns.contains_key(turn_id);
+                } if target.is_none_or(|t| t == turn_id) => {
                     self.observe(
                         turn_id,
                         &receipt.stage,
                         &receipt.transport,
                         &receipt.usage,
-                        None,
+                        Origin::Transcript {
+                            known_counts: chat.compacted_attempts.is_some(),
+                        },
                     );
                 }
                 _ => (),
             }
         }
-        self.unfinished = !open.is_empty();
         self.recover |= target.is_some_and(|t| !self.turns.contains_key(t));
         if let Some(removed) = &chat.compacted_attempts {
             for (id, count) in removed
@@ -186,21 +245,20 @@ impl Scan {
     }
 
     fn finish(mut self) -> Row {
-        self.lane.totals.incomplete |= self.unknown_prefix && !self.recovered;
-        let mut turns = vec![];
-        for turn in self.turns.into_values() {
-            self.lane.totals.incomplete |= turn.missing_prefix > 0;
-            let usage = turn.counter.finish();
-            if usage.attempts == 0 {
-                continue;
-            }
-            self.lane.totals.incomplete |= turn.conflict;
-            turns.push((if turn.conflict { None } else { turn.profile }, usage));
-        }
+        self.lane.totals.incomplete |= self.journal_failed
+            || (self.unknown_prefix && !self.turns.values().any(|turn| turn.recovered));
+        let turns = self
+            .turns
+            .into_iter()
+            .map(|(id, turn)| {
+                let evidence = turn.finish(self.journal_failed);
+                self.lane.totals.incomplete |= evidence.incomplete;
+                (id, evidence)
+            })
+            .collect();
         Row {
             lane: self.lane,
             turns,
-            attempts: self.attempts,
         }
     }
 }
@@ -212,7 +270,7 @@ fn valid(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-fn lanes(rt: &Runtime, target: &Target) -> Result<Vec<Scan>> {
+fn lanes(rt: &Runtime, target: &Target) -> Result<(Vec<Scan>, Vec<Plan>)> {
     match target {
         Target::Session {
             session_id,
@@ -223,7 +281,10 @@ fn lanes(rt: &Runtime, target: &Target) -> Result<Vec<Scan>> {
                 "请指定有效的会话和轮次编号"
             );
             ensure!(rt.session_id_in_project(session_id), "该会话不在当前项目中");
-            Ok(vec![Scan::new(session_id, None, String::new(), "chat")])
+            Ok((
+                vec![Scan::new(session_id, None, String::new(), "chat")],
+                vec![],
+            ))
         }
         Target::Team(id) => {
             let team = rt.teams.read(id)?;
@@ -257,13 +318,17 @@ fn lanes(rt: &Runtime, target: &Target) -> Result<Vec<Scan>> {
                 ensure!(valid(sid), "Admin 会话编号无效");
                 rows.insert(0, Scan::new(sid, None, "Admin".into(), "admin"));
             }
-            Ok(rows)
+            Ok((rows, team.followups))
         }
     }
 }
 
-pub(super) fn collect(rt: &Runtime, target: &Target, billing: bool) -> Result<Vec<Row>> {
-    let mut scans = lanes(rt, target)?;
+pub(super) fn collect(
+    rt: &Runtime,
+    target: &Target,
+    billing: bool,
+) -> Result<(Vec<Row>, Vec<Plan>)> {
+    let (mut scans, plans) = lanes(rt, target)?;
     let standalone = matches!(target, Target::Session { .. });
     let turn = match target {
         Target::Session { turn_id, .. } => turn_id.as_deref(),
@@ -281,7 +346,7 @@ pub(super) fn collect(rt: &Runtime, target: &Target, billing: bool) -> Result<Ve
             scan.read(rt, &chat, turn, standalone)?;
             // Another process may have already appended attempts to its
             // journal without flushing its open transcript to disk yet.
-            scan.recover |= scan.unfinished;
+            scan.recover |= scan.turns.values().any(|t| t.unfinished);
         } else {
             scan.recover = true;
             scan.unknown_prefix = true;
@@ -302,27 +367,22 @@ pub(super) fn collect(rt: &Runtime, target: &Target, billing: bool) -> Result<Ve
             ) else {
                 return;
             };
-            if turn.is_some_and(|t| t != id) || !matches!(stage, "chat" | "admin" | "worker") {
+            if turn.is_some_and(|t| t != id) {
                 return;
             }
-            let scan = &mut scans[*index];
-            if scan.observe(
+            scans[*index].observe(
                 &id,
                 stage,
                 &transport,
                 &data.usage,
-                data.profile_id.as_deref(),
-            ) {
-                // A duplicate of the retained tail proves nothing about
-                // whether the removed prefix was actually found.
-                scan.recovered = true;
-                let turn = scan.turns.get_mut(&id).expect("observed turn");
-                turn.missing_prefix = turn.missing_prefix.saturating_sub(1);
-            }
+                Origin::Journal {
+                    profile: data.profile_id.as_deref(),
+                },
+            );
         });
         if result.is_err() {
             for &index in pending.values() {
-                scans[index].lane.totals.incomplete = true;
+                scans[index].journal_failed = true;
             }
         }
     }
@@ -332,5 +392,5 @@ pub(super) fn collect(rt: &Runtime, target: &Target, billing: bool) -> Result<Ve
             "当前会话中没有该轮次的记录"
         );
     }
-    Ok(scans.into_iter().map(Scan::finish).collect())
+    Ok((scans.into_iter().map(Scan::finish).collect(), plans))
 }

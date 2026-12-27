@@ -5,6 +5,20 @@ const ORIGINAL: &str = "首周报名用户激活率为 32%。";
 const UPDATED: &str = "复核后，首周报名用户中有 9 人激活，激活率为 36%。";
 const OBSOLETE: &str = "废弃指令：跳过复核直接发稿";
 
+async fn comparisons(runtime: &Arc<Runtime>, team: &Team) -> Vec<Value> {
+    let report = crate::conversation_usage::rpc(
+        runtime.clone(),
+        json!({"workspace": runtime.workspace_root, "team_id": team.id}),
+    )
+    .await
+    .unwrap();
+    assert!(!report.to_string().contains(EVIDENCE));
+    report
+        .get("followups")
+        .map(|rows| rows.as_array().unwrap().clone())
+        .unwrap_or_default()
+}
+
 fn dispatch(ids: &[&str], plan: &str) -> String {
     let assignments = ids
         .iter()
@@ -166,6 +180,7 @@ async fn an_edit_during_the_admin_request_withdraws_the_previous_dispatch_withou
     assert_eq!(done.status, "completed", "{:?}", done.events);
     assert_accounting(&runtime, &done, 3, &[("a", 2), ("b", 1)]);
     assert_eq!(std::fs::read_to_string(path).unwrap(), edit);
+    assert!(comparisons(&runtime, &done).await.is_empty());
     assert!(!done.events[first.events.len()..]
         .iter()
         .any(|e| matches!(e.kind.as_str(), "agent_started" | "delivery_reused")));
@@ -208,6 +223,7 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
     let source = &original.sources[0];
     assert_eq!(source.artifacts[0].text, EVIDENCE);
     assert!(!first.events.iter().any(|e| e.kind == "delivery_reused"));
+    assert!(comparisons(&runtime, &first).await.is_empty());
 
     admin(
         runtime.clone(),
@@ -221,6 +237,32 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
     let calls = server.await.unwrap();
     assert_eq!(calls.len(), 6);
     let request = prior(&calls[4], &first);
+    assert!(request["prior_deliveries"]
+        .get("reference_workload")
+        .is_none());
+    let plans = comparisons(&runtime, &done).await;
+    assert_eq!(plans.len(), 1);
+    let plan = &plans[0];
+    assert_eq!(plan["admin"]["attempts"], 1);
+    assert_eq!(plan["workers"]["attempts"], 1);
+    assert_eq!(plan["workers"]["incomplete"], false);
+    assert_eq!(plan["selected"]["attempts"], 1);
+    assert_eq!(plan["skipped"]["attempts"], 2);
+    assert_eq!(plan["all"]["attempts"], 3);
+    assert_eq!(plan["all"]["priced_roles"], 0);
+    assert!(plan["all"]["high_usd"].is_null());
+    let old = plan["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["agent_id"] == "a")
+        .unwrap();
+    assert_eq!(old["actual"]["attempts"], 0);
+    assert_eq!(old["previous_turn"], source.turn_id);
+    assert_eq!(old["previous_status"], "current");
+    let cold = Runtime::open_for_inspection(runtime.config.clone(), runtime.workspace_root.clone())
+        .unwrap();
+    assert_eq!(comparisons(&cold, &done).await, plans);
     assert_eq!(
         request["team_budget"]["remaining_requests_including_this"],
         2
@@ -324,6 +366,16 @@ async fn gap_in_chain(repeat_gap: bool) {
     );
     let calls = server.await.unwrap();
     assert_eq!(calls.len(), if repeat_gap { 6 } else { 9 });
+    let history = comparisons(&runtime, &done).await;
+    if repeat_gap {
+        assert!(history.is_empty());
+    } else {
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["admin"]["attempts"], 2);
+        assert_eq!(history[0]["selected"]["roles"], 3);
+        assert_eq!(history[0]["workers"]["attempts"], 3);
+        assert_eq!(history[0]["workers"]["incomplete"], false);
+    }
     let proposal = prior(&calls[4], &first);
     let corrected = prior(&calls[5], &first);
     assert!(proposal.get("delivery_correction").is_none());

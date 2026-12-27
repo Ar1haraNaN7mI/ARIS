@@ -45,20 +45,33 @@ fn explanation(lane: &impact::Lane) -> String {
     labels.into_iter().collect::<Vec<_>>().join("、")
 }
 
+fn status(lane: &impact::Lane) -> &str {
+    match lane.status.as_str() {
+        "current" | "affected" | "unverified" => lane.status.as_str(),
+        _ => "unpublished",
+    }
+}
+
 impl Continuation {
+    pub(crate) fn previous(&self, agent: &TeamAgent) -> (&str, Option<&str>) {
+        self.0
+            .lanes
+            .iter()
+            .find(|lane| lane.agent_id == agent.id && lane.session_id == agent.session_id)
+            .map_or(("new", None), |lane| {
+                (status(lane), lane.published_turn.as_deref())
+            })
+    }
+
     pub fn packet(&self) -> Value {
         let roles = self
             .0
             .lanes
             .iter()
             .map(|lane| {
-                let status = match lane.status.as_str() {
-                    "current" | "affected" | "unverified" => lane.status.as_str(),
-                    _ => "unpublished",
-                };
                 json!({
                     "agent_id":lane.agent_id,
-                    "status":status,
+                    "status":status(lane),
                     "reasons":reasons(lane),
                     "depends_on":lane.depends_on
                 })

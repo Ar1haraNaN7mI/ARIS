@@ -35,7 +35,7 @@
 .cu-usage svg { width: 13px; height: 13px; flex: none; }
 .cu-toggle span, .cu-panel p { color: var(--cu-muted); font-size: 11px; font-weight: 400; }
 .cu-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
-.cu-toggle[aria-expanded="true"] svg:last-child, .cu-panel details[open] summary svg { transform: rotate(90deg); }
+.cu-toggle[aria-expanded="true"] svg:last-child, .cu-panel details[open] > summary svg { transform: rotate(90deg); }
 .cu-panel {
   margin-block: 2px 6px;
   max-height: min(35dvh, 360px);
@@ -58,3 +58,15 @@
 .cu-panel .cu-line { justify-content: space-between; }
 .cu-panel .cu-actions { align-items: center; border-top: 1px solid var(--cu-line); margin-top: 6px; }
 .cu-panel details .cu-breakdown { padding-inline-start: 9px; margin-block: 3px; border-left: 1px solid var(--cu-line); }
+.cu-followup-body { margin: 2px 0 8px; padding-inline-start: 9px; border-left: 2px solid var(--cu-line); }
+.cu-followup-body label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
+.cu-followup-body select { min-width: 0; max-width: 100%; font: inherit; color: inherit; background: var(--aw-surface, var(--bg, transparent)); border: 1px solid var(--cu-line); border-radius: 4px; padding: 3px 5px; }
+.cu-followup-body section { margin-top: 8px; }
+.cu-followup-body section > strong { display: block; margin-bottom: 3px; }
+.cu-followup-body summary strong { flex-basis: 140px; }
+.cu-followup-body time, .cu-reestimate { color: var(--cu-muted); }
+.cu-estimates .cu-line { padding-block: 2px; }
+.cu-estimates .cu-line > span:first-child { color: var(--cu-muted); }
+.cu-reestimate { padding-inline-start: 9px; border-left: 1px solid var(--cu-line); }
+.cu-receipt-links { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.cu-followup-body button { margin: 3px 0; }

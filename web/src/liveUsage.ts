@@ -17,7 +17,10 @@ export function chatReceipt(event: Envelope, workspace: string): SessionEvent | 
     receipt: { ...transport, stage, usage } as ModelReceipt };
 }
 
-export type Meter = { attempts: number; tokens: number | null; revision: string };
+export type Meter = {
+  attempts: number; tokens: number | null; revision: string;
+  closedTurn?: string; followup?: { selected: number; total: number };
+};
 const none: Meter = { attempts: 0, tokens: 0, revision: "" };
 const cache = new WeakMap<SessionEvent[], Meter>();
 
@@ -48,7 +51,12 @@ export function meter(events?: SessionEvent[]): Meter {
     for (const last of attempts.values()) expected += last;
     if (seen.size - before !== expected) tokens = null;
   }
-  const result = { attempts: seen.size, tokens, revision: [...seen].sort().join(",") };
+  const result: Meter = { attempts: seen.size, tokens, revision: [...seen].sort().join(",") };
+  // A final receipt often precedes TurnEnd. Remember the boundary without
+  // making text deltas or unrelated tool output invalidate an open report.
+  for (let i = events.length - 1; i >= 0; --i) {
+    if (events[i].type === "turn_end") { result.closedTurn = events[i].id; break; }
+  }
   cache.set(events, result);
   return result;
 }
@@ -73,7 +81,14 @@ export function teamMeter(team: Team, sessions: Record<string, SessionResult>, w
     tokens = tokens != null && reading.tokens != null ? tokens + reading.tokens : null;
   }
   const revision = [...readings].map(([id, item]) => JSON.stringify([id, item.revision])).sort().join(",");
-  return { attempts, tokens, revision };
+  const plan = team.followups?.at(-1);
+  if (!plan?.roles.length) return { attempts, tokens, revision };
+  const closed = [...readings].map(([id, item]) => [id, item.closedTurn]).sort();
+  return {
+    attempts, tokens,
+    followup: { selected: plan.roles.filter(role => role.selected).length, total: plan.roles.length },
+    revision: JSON.stringify([revision, plan.id, team.status, plan.roles.map(role => role.turns), closed]),
+  };
 }
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });

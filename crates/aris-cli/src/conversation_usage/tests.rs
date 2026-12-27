@@ -24,6 +24,8 @@ fn requires_one_scope_and_keeps_both_network_options_independent() {
         &["--turn", "t"],
         &["--session", "s", "--turn", "  "],
         &["--session", "s", "--team", "a"],
+        &["--session", "s", "--followups"],
+        &["--session", "s", "--turn", "t", "--followups"],
         &["--team", "a", "--turn", "t"],
         &["--team", "a", "--with-billing=false"],
         &["--session", "s", "--refresh-prices", "false"],
@@ -43,6 +45,8 @@ fn requires_one_scope_and_keeps_both_network_options_independent() {
         .unwrap()
         .query;
     assert!(both.refresh_prices && both.with_billing);
+    let args = parse(&["--team", "a", "--followups"]).unwrap();
+    assert!(args.followups && !args.query.with_billing && !args.query.refresh_prices);
 }
 
 fn add_turn(session: &mut Session, turn: &str, stage: &str, quantity: u64) {
@@ -213,6 +217,52 @@ async fn team_usage_keeps_running_team_intact_and_counts_shared_admin_session_on
     assert_eq!(serde_json::to_value(&report).unwrap(), *data);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), team);
     assert!(!directory.join("run.lock").exists());
+}
+
+#[test]
+fn followup_groups_keep_missing_prices_and_explicit_zero_separate() {
+    let mut group = Basis {
+        roles: 2,
+        usage_roles: 1,
+        priced_roles: 1,
+        calls: 1,
+        attempts: 2,
+        low_usd: None,
+        high_usd: None,
+    };
+    let partial = basis(&group);
+    assert!(partial.contains("1/2") && partial.contains("上次已知 2 次请求"));
+    assert!(partial.contains("未完整计价") && !partial.contains('$'));
+    group.roles = 1;
+    group.low_usd = Some(0.);
+    group.high_usd = Some(0.);
+    assert!(basis(&group).contains("$0.00"));
+    assert_eq!(basis(&Basis::default()), "无角色");
+    let plan = Followup {
+        id: "dispatch".into(),
+        at: "2026-05-01T00:00:00Z".into(),
+        selected: group,
+        skipped: Basis::default(),
+        all: Basis::default(),
+        admin: Summary {
+            attempts: 2,
+            calls: 2,
+            turns: 1,
+            ..Default::default()
+        },
+        workers: Summary {
+            attempts: 1,
+            calls: 1,
+            turns: 1,
+            ..Default::default()
+        },
+        roles: vec![],
+    };
+    let mut lines = vec![];
+    compare(&mut lines, &plan, false, false);
+    let s = lines.join("\n");
+    assert!(s.contains("本次续办实际回执 · Admin\n  1 轮 · 2 次调用 · 2 次请求"));
+    assert!(s.contains("本次续办实际回执 · 工作角色\n  1 轮 · 1 次调用 · 1 次请求"));
 }
 
 #[test]

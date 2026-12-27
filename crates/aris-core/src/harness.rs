@@ -3,6 +3,7 @@ pub(crate) mod brief;
 pub mod budget;
 pub mod continuation;
 mod dispatch;
+pub(crate) mod followup;
 mod research;
 mod retained;
 mod time_window;
@@ -310,6 +311,8 @@ pub struct AdminAssignment {
 pub struct Team {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) refresh_checkpoint: Option<checkpoint::Checkpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) followups: Vec<followup::Plan>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -391,6 +394,7 @@ struct ActiveTeam {
     handles: HashMap<String, AgentHandle>,
     refresh_notes: HashMap<String, Vec<crate::project_memory::ReferenceKey>>,
     refresh_turns: Option<Arc<Mutex<Vec<RefreshTurn>>>>,
+    followup: Option<followup::ActiveRun>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1119,6 +1123,7 @@ impl TeamStore {
         }
         let mut team = Team {
             refresh_checkpoint: None,
+            followups: vec![],
             id: new_id(),
             name: spec.name,
             pinned: false,
@@ -1543,7 +1548,7 @@ impl TeamStore {
         response: &str,
         mut additions: Vec<TeamAgent>,
         assignments: Vec<AdminAssignment>,
-        prior: Option<&continuation::Continuation>,
+        prior: Option<(&continuation::Continuation, &str)>,
     ) -> Result<Team> {
         self.mutate(id, |team| {
             ensure!(
@@ -1621,7 +1626,7 @@ impl TeamStore {
             {
                 let latest = continuation::inspect(runtime, team)?;
                 ensure!(
-                    prior.is_none_or(|expected| expected.unchanged(&latest)),
+                    prior.is_none_or(|(expected, _)| expected.unchanged(&latest)),
                     "保存分工前，原交付又发生了变化，请在本会话继续。"
                 );
                 latest.check(team, &additions, &assignments)?;
@@ -1668,6 +1673,9 @@ impl TeamStore {
             }
             team.agents.extend(additions);
             Self::register_workers(team);
+            if let Some((previous, turn)) = prior {
+                followup::record(team, previous, turn, &selected, &kei)?;
+            }
             for agent in &mut team.agents {
                 if agent.session_id == admin_session {
                     agent.status = "completed".into();
@@ -2008,6 +2016,7 @@ impl TeamStore {
                 .transpose()?;
             if let Some(prior) = prior {
                 active.refresh_notes = prior.notes(team);
+                active.followup = followup::ActiveRun::bind(team);
             }
             if refresh.is_none() {
                 team.refresh_checkpoint = None;
@@ -2576,13 +2585,13 @@ impl TeamStore {
             let handle = runner
                 .run_team_task(task.id.clone(), session, prompt, tx)
                 .await?;
-            let refresh_turns = {
+            let (refresh_turns, followup) = {
                 let mut active = self.active_runs.lock();
                 let run = active
                     .get_mut(id)
                     .context("team coordinator missing")?;
                 run.handles.insert(agent.id.clone(), handle.clone());
-                run.refresh_turns.clone()
+                (run.refresh_turns.clone(), run.followup.clone())
             };
             let mut error = None;
             match self.read(id) {
@@ -2646,6 +2655,9 @@ impl TeamStore {
                                 .find(|candidate| candidate.id == agent.id)
                                 .context("subagent missing")?;
                             current.run_id = run_id;
+                            if let Some(active) = &followup {
+                                active.started(team, &agent, &turn_id);
+                            }
                             if !reused.is_empty() {
                                 let event=serde_json::json!({"turn":turn_id,"session_id":agent.session_id,"sources":reused});
                                 Self::event(team,Some(&agent.id),"delivery_reused",&event.to_string());
@@ -3028,6 +3040,7 @@ mod tests {
     pub(super) fn team(agents: Vec<TeamAgent>) -> Team {
         Team {
             refresh_checkpoint: None,
+            followups: vec![],
             id: new_id(),
             name: "test".into(),
             pinned: false,

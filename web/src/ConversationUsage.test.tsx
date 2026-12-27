@@ -82,6 +82,37 @@ it("shows a local badge without loading, reads only when expanded and never repe
   expect(rpc).toHaveBeenCalledTimes(4);
 });
 
+it("reloads a follow-up on dispatch and close without waiting for another receipt or replaying a price refresh", async () => {
+  const agent: TeamAgent = { id: "w", name: "主笔", status: "running", session_id: "s", profile_id: "p",
+    role: "writer", prompt: "", files: [], depends_on: [] };
+  const team: Team = { id: "team", name: "简讯", status: "running", goal: "修订", created_at: at,
+    agents: [agent], files: [], handoffs: [], events: [], checkpoints: [] };
+  const plan = { id: "p", admin_session: "a", admin_turn: "dispatch",
+    roles: [{ agent_id: "w", session_id: "s", selected: true, turns: ["edit"] },
+      { agent_id: "source", session_id: "source-s", selected: false, turns: [] }] };
+  const view = (data: Team, events: SessionEvent[]) => {
+    const w: SessionResult = { task_id: null, state: null, session: { id: "s", name: null, cwd: scope.workspace, events } };
+    return <ConversationUsage {...scope} target={{ team_id: team.id }} reading={teamMeter(data, { w }, scope.workspace)} />;
+  };
+  const localReport = { ...report, team_id: team.id, session_id: null };
+  vi.mocked(rpc).mockResolvedValue(localReport);
+  const page = render(view(team, [first]));
+  click("团队用量");
+  fireEvent.click(await screen.findByRole("button", { name: prices }));
+  await act(async () => {});
+  const planned = { ...team, followups: [plan] };
+  page.rerender(view(planned, [first]));
+  await screen.findByText("最近续办派工 1/2");
+  page.rerender(view(planned, [first, text]));
+  expect(rpc).toHaveBeenCalledTimes(3);
+  page.rerender(view(planned, [first, text, { type: "turn_end", id: "edit", at }]));
+  await act(async () => {});
+  const body = { workspace: scope.workspace, team_id: team.id };
+  expect(vi.mocked(rpc).mock.calls.map(call => call[2])).toEqual([
+    body, { ...body, refresh_prices: true }, body, body,
+  ]);
+});
+
 it("summarizes distinct team sessions, including an admin who is also listed as a role, and opens per-role usage locally", async () => {
   const admin: Team["admin"] = { session_id: "a", profile_id: "p", model_id: "test", family: "gpt", phase: "delegated", response: "已派工" };
   const user: TeamAgent = { id: "w", name: "研究", status: "completed", session_id: "s", profile_id: "p",
