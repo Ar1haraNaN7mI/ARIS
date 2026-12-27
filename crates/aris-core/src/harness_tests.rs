@@ -2108,6 +2108,26 @@ mod memory_delivery_refresh {
         req
     }
 
+    async fn queue_chain(rx: &mut mpsc::Receiver<Request>, final_reply: &str) {
+        let source = queue_worker(rx, "a").await;
+        source.reply.send(REVISED.into()).unwrap();
+        let writer = queue_worker(rx, "b").await;
+        writer.reply.send(final_reply.into()).unwrap();
+    }
+
+    fn resume_request(plan: &queue::ResumePlan, team: &Team) -> queue::ResumeRequest {
+        let item = plan.items.iter().find(|i| i.team_id == team.id).unwrap();
+        queue::ResumeRequest {
+            id: plan.id.clone(),
+            revisions: vec![crate::synthesis::impact::estimate::Revision {
+                team_id: item.team_id.clone(),
+                revision: item.revision.clone().unwrap(),
+            }],
+            concurrency: 1,
+            budget_usd: None,
+        }
+    }
+
     #[tokio::test]
     async fn queue_dispatches_only_selected_teams_concurrently_and_excludes_a_second_queue() {
         let (fixture, mut rx, server) = fixture_with_learning(true).await;
@@ -2151,7 +2171,7 @@ mod memory_delivery_refresh {
     }
 
     #[tokio::test]
-    async fn queue_stop_cancels_pending_teams_but_finishes_the_running_dependency_chain() {
+    async fn queue_stop_finishes_the_active_chain_then_resumes_only_the_pending_team() {
         let (fixture, mut rx, server) = fixture_with_learning(true).await;
         let rt = &fixture.runtime;
         let (note, [first, next]) = queue_pair(rt, &mut rx).await;
@@ -2187,6 +2207,228 @@ mod memory_delivery_refresh {
             .waves
             .is_empty());
         assert_eq!(json!(next), json!(rt.teams.read(&next.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+
+        let completed = rt.teams.read(&first.id).unwrap();
+        let plan = queue::preview_resume(rt.clone(), done.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(plan.id, done.id);
+        let pending = plan.items.iter().find(|i| i.team_id == next.id).unwrap();
+        assert_eq!(pending.mode, "pending");
+        let mut remaining = pending.remaining.clone();
+        remaining.sort();
+        assert_eq!(remaining, ["a", "b"]);
+        let resumed = queue::resume(rt.clone(), resume_request(&plan, &next))
+            .await
+            .unwrap();
+        assert_ne!(resumed.id, done.id);
+        assert_eq!(resumed.resumed_from.as_deref(), Some(done.id.as_str()));
+        queue_chain(&mut rx, "第二组运费已更新。").await;
+        let finished = queue_done(rt, &resumed.id).await;
+        assert_queue(
+            &finished,
+            "completed",
+            [(&first, "completed"), (&next, "completed")],
+        );
+        assert!(!finished.items[0].selected && finished.items[1].selected);
+        assert_eq!(json!(completed), json!(rt.teams.read(&first.id).unwrap()));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_resume_retries_only_the_failed_writer_with_the_original_source_delivery() {
+        use crate::synthesis::{current_worker_delivery, deliverable};
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [first, next]) = queue_pair(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        let req = queue_request(rt, &edited, &[&first, &next], 1);
+        let q = queue::start(rt.clone(), req).await.unwrap();
+        queue_chain(&mut rx, "第一组运费已更新。").await;
+        // The loopback model returns malformed JSON for only the second writer.
+        queue_chain(&mut rx, "LOCAL_TOOL_FIXTURE:{invalid").await;
+        let partial = queue_done(rt, &q.id).await;
+        assert_queue(
+            &partial,
+            "partial",
+            [(&first, "completed"), (&next, "failed")],
+        );
+        let completed = rt.teams.read(&first.id).unwrap();
+        let published = deliverable(rt, &completed).unwrap().unwrap();
+        let failed = rt.teams.read(&next.id).unwrap();
+        let source = failed.agents.iter().find(|a| a.id == "a").unwrap();
+        let original = current_worker_delivery(rt, &failed, source)
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.text, REVISED);
+        let writer = failed.agents.iter().find(|a| a.id == "b").unwrap();
+        assert_eq!(writer.status, "failed");
+
+        let plan = queue::preview_resume(rt.clone(), partial.id.clone())
+            .await
+            .unwrap();
+        let kept = plan.items.iter().find(|i| i.team_id == first.id).unwrap();
+        assert_eq!(kept.mode, "completed");
+        assert!(kept.revision.is_none());
+        let retry = plan.items.iter().find(|i| i.team_id == next.id).unwrap();
+        assert_eq!(retry.mode, "retry");
+        assert_eq!(retry.remaining, ["b"]);
+        assert!(retry.retained.iter().any(|name| name == "a"));
+        assert!(rx.try_recv().is_err());
+        let resumed = queue::resume(rt.clone(), resume_request(&plan, &next))
+            .await
+            .unwrap();
+        assert_ne!(resumed.id, partial.id);
+        assert_eq!(resumed.resumed_from.as_deref(), Some(partial.id.as_str()));
+        let only = queue_worker(&mut rx, "b").await;
+        only.reply.send("第二组运费复核完成。".into()).unwrap();
+        let finished = queue_done(rt, &resumed.id).await;
+        assert_queue(
+            &finished,
+            "completed",
+            [(&first, "completed"), (&next, "completed")],
+        );
+        assert!(!finished.items[0].selected && finished.items[1].selected);
+        assert!(rx.try_recv().is_err());
+
+        let untouched = rt.teams.read(&first.id).unwrap();
+        assert_eq!(json!(untouched), json!(completed));
+        assert_eq!(
+            json!(deliverable(rt, &untouched).unwrap().unwrap()),
+            json!(published)
+        );
+        let retried = rt.teams.read(&next.id).unwrap();
+        let retained = retried.agents.iter().find(|a| a.id == "a").unwrap();
+        assert_eq!(
+            current_worker_delivery(rt, &retried, retained)
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        let updated = retried.agents.iter().find(|a| a.id == "b").unwrap();
+        assert_eq!(updated.session_id, writer.session_id);
+        assert_ne!(updated.run_id, writer.run_id);
+        let delivery = deliverable(rt, &retried).unwrap().unwrap();
+        assert!(!delivery.stale);
+        assert_eq!(delivery.text, "第二组运费复核完成。");
+        assert!(delivery.sources.contains(&original));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_resume_rechecks_failed_model_and_only_recovers_an_unowned_controller() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let team = published(rt, &mut rx).await;
+        let updated = edit(rt, &note, EDIT);
+        let q = queue::start(rt.clone(), queue_request(rt, &updated, &[&team], 1))
+            .await
+            .unwrap();
+        let req = queue_worker(&mut rx, "a").await;
+        req.reply
+            .send("LOCAL_TOOL_FIXTURE:{invalid".into())
+            .unwrap();
+        let partial = queue_done(rt, &q.id).await;
+        assert_eq!(partial.status, "partial");
+        let initial = queue::preview_resume(rt.clone(), q.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(initial.items[0].mode, "retry");
+        assert_eq!(initial.items[0].remaining, ["a", "b"]);
+        let mut config = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
+        let mut replacement = config.profile("native").unwrap();
+        replacement.id = "alternate".into();
+        replacement.model = "new-local-profile".into();
+        config.profiles.push(replacement);
+        crate::save_kei_config(&rt.outer_home, &config).unwrap();
+        rt.teams.set_model(rt, &team.id, "a", "alternate").unwrap();
+        assert!(queue::resume(rt.clone(), resume_request(&initial, &team))
+            .await
+            .is_err());
+        assert!(rx.try_recv().is_err());
+
+        // Recreate an interrupted controller: no terminal write, with the
+        // previous attempt's task IDs. A real lease always takes precedence.
+        let lease = rt.teams.run_lock(&team.id).unwrap();
+        let before = rt
+            .teams
+            .mutate(&team.id, |t| {
+                t.status = "running".into();
+                t.agents.iter_mut().find(|a| a.id == "a").unwrap().status = "running".into();
+                t.agents.iter_mut().find(|a| a.id == "b").unwrap().status = "pending".into();
+                Ok(())
+            })
+            .unwrap();
+        let active = queue::preview_resume(rt.clone(), q.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(active.items[0].mode, "blocked");
+        assert!(active.items[0].revision.is_none());
+        drop(lease);
+        let retry = queue::preview_resume(rt.clone(), q.id).await.unwrap();
+        assert_eq!(retry.items[0].mode, "retry");
+        assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(&before));
+        let lane = retry.items[0]
+            .models
+            .iter()
+            .find(|m| m.name == "a")
+            .unwrap();
+        assert_eq!(lane.model.as_deref(), Some("new-local-profile"));
+        assert_eq!(
+            lane.previous_model.as_deref(),
+            Some("local-subagent-fixture")
+        );
+        let mut capped = resume_request(&retry, &team);
+        capped.budget_usd = Some(100.);
+        assert!(queue::resume(rt.clone(), capped).await.is_err());
+        assert!(rx.try_recv().is_err());
+        let resumed = queue::resume(rt.clone(), resume_request(&retry, &team))
+            .await
+            .unwrap();
+        let first = queue_worker(&mut rx, "a").await;
+        assert_eq!(first.body["model"], "new-local-profile");
+        first.reply.send(REVISED.into()).unwrap();
+        let last = queue_worker(&mut rx, "b").await;
+        last.reply.send("已按最新规则更新".into()).unwrap();
+        assert_eq!(queue_done(rt, &resumed.id).await.status, "completed");
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_resume_rejects_replaced_plans_and_memory_edits_after_preview() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let (note, [first, next]) = queue_pair(rt, &mut rx).await;
+        let edited = edit(rt, &note, EDIT);
+        // A separate queue replaces the first plan without changing its team.
+        let mut plans = Vec::new();
+        for team in [&first, &next] {
+            let req = queue_request(rt, &edited, &[team], 1);
+            let q = queue::start(rt.clone(), req).await.unwrap();
+            queue_chain(&mut rx, "LOCAL_TOOL_FIXTURE:{invalid").await;
+            let done = queue_done(rt, &q.id).await;
+            assert_eq!(done.items[0].status, "failed");
+            plans.push(queue::preview_resume(rt.clone(), done.id).await.unwrap());
+        }
+        let before = [
+            rt.teams.read(&first.id).unwrap(),
+            rt.teams.read(&next.id).unwrap(),
+        ];
+        assert!(queue::resume(rt.clone(), resume_request(&plans[0], &first))
+            .await
+            .is_err());
+        edit(rt, &edited, LATEST);
+        assert!(queue::resume(rt.clone(), resume_request(&plans[1], &next))
+            .await
+            .is_err());
+        assert_eq!(queue::status(rt).unwrap().unwrap().id, plans[1].id);
+        for team in before {
+            assert_eq!(json!(team), json!(rt.teams.read(&team.id).unwrap()));
+        }
         assert!(rx.try_recv().is_err());
         server.abort();
     }

@@ -100,6 +100,17 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let queue = aris_core::synthesis::impact::queue::start(runtime, request).await?;
             json!({"queue":queue})
         }
+        "teams/previewRefreshResume" => {
+            let id = string(params, "id")?.to_owned();
+            let plan = aris_core::synthesis::impact::queue::preview_resume(runtime, id).await?;
+            serde_json::to_value(plan)?
+        }
+        "teams/resumeRefreshQueue" => {
+            let request =
+                serde_json::from_value(params.clone()).context("请先检查待办并选择要续办的团队")?;
+            let queue = aris_core::synthesis::impact::queue::resume(runtime, request).await?;
+            json!({"queue":queue})
+        }
         "teams/refreshQueue" => {
             let queue = crate::team_queue::status(runtime).await?;
             json!({"queue":queue})

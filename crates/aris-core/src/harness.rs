@@ -4,6 +4,7 @@ mod research;
 mod time_window;
 pub(crate) mod work_budget;
 
+use crate::synthesis::impact::queue::checkpoint;
 use crate::{AgentEvent, AgentHandle, AgentLoop, Runtime};
 use anyhow::{bail, ensure, Context, Result};
 use aris_protocol::{GoalSpec, RetryPolicy, TaskRecord, TaskState, TeamTaskOwner};
@@ -254,6 +255,8 @@ pub struct AdminAssignment {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Team {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refresh_checkpoint: Option<checkpoint::Checkpoint>,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -489,7 +492,7 @@ impl TeamStore {
         }
         result
     }
-    fn run_lock(&self, id: &str) -> Result<File> {
+    pub(crate) fn run_lock(&self, id: &str) -> Result<File> {
         let file = self.open_run_lock(id)?;
         file.try_lock_exclusive()
             .context("team is already running in another process")?;
@@ -997,6 +1000,7 @@ impl TeamStore {
             agent.error = None;
         }
         let mut team = Team {
+            refresh_checkpoint: None,
             id: new_id(),
             name: spec.name,
             pinned: false,
@@ -1657,7 +1661,7 @@ impl TeamStore {
         id: &str,
         revision: &str,
     ) -> Result<Team> {
-        Ok(self.refresh_tracked(runtime, id, revision)?.0)
+        Ok(self.refresh_tracked(runtime, id, revision, None)?.0)
     }
 
     /// Observe this exact controller, even if a new turn starts immediately
@@ -1667,6 +1671,7 @@ impl TeamStore {
         runtime: Arc<Runtime>,
         id: &str,
         revision: &str,
+        ticket: Option<checkpoint::Ticket<'_>>,
     ) -> Result<(Team, tokio::sync::oneshot::Receiver<String>)> {
         ensure!(
             revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -1675,7 +1680,13 @@ impl TeamStore {
         self.ensure_workspace(&runtime, &self.read(id)?)?;
         let lease = self.run_lock(id)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let team = self.start_with_preview(runtime, id, lease.into(), Some(revision), Some(tx))?;
+        let team = self.start_with_preview(
+            runtime,
+            id,
+            lease.into(),
+            Some((revision, ticket)),
+            Some(tx),
+        )?;
         Ok((team, rx))
     }
 
@@ -1683,8 +1694,12 @@ impl TeamStore {
         runtime: &Runtime,
         team: &mut Team,
         revision: &str,
+        ticket: Option<checkpoint::Ticket<'_>>,
     ) -> Result<Vec<crate::synthesis::impact::Lane>> {
-        let preview = crate::synthesis::impact::preview(runtime, team)?;
+        let (preview, retry) = match ticket {
+            Some(ticket) => checkpoint::preview(runtime, team, ticket)?,
+            None => (crate::synthesis::impact::preview(runtime, team)?, false),
+        };
         ensure!(
             preview.revision == revision,
             "交付或任务状态已变化，请重新检查后再更新"
@@ -1694,10 +1709,20 @@ impl TeamStore {
         }
         let ids: Vec<_> = preview.waves.into_iter().flatten().collect();
         ensure!(!ids.is_empty(), "当前没有可自动更新的角色");
+        if retry {
+            team.status = "failed".into();
+        } else {
+            team.refresh_checkpoint = ticket
+                .map(|t| checkpoint::capture(team, &ids, t))
+                .transpose()?;
+        }
         let mut publication = false;
         for agent in &mut team.agents {
             if ids.contains(&agent.id) {
-                ensure!(agent.status == "completed", "请先完成尚未交付的任务");
+                ensure!(
+                    retry == (agent.status != "completed"),
+                    "角色状态已变化，请重新核对"
+                );
                 publication |= agent.delivery == Some(crate::synthesis::DeliveryKind::Final);
                 agent.status = pending();
             }
@@ -1729,7 +1754,7 @@ impl TeamStore {
         runtime: Arc<Runtime>,
         id: &str,
         lease: Arc<File>,
-        revision: Option<&str>,
+        revision: Option<(&str, Option<checkpoint::Ticket<'_>>)>,
         done: Option<tokio::sync::oneshot::Sender<String>>,
     ) -> Result<Team> {
         let mut team = if revision.is_some() {
@@ -1739,8 +1764,8 @@ impl TeamStore {
         };
         ensure!(!team.archived, "请先恢复已归档的会话");
         let file_leases = self.artifact_leases(&team)?;
-        if let Some(expected) = revision {
-            Self::stage_refresh(&runtime, &mut team, expected)?;
+        if let Some((expected, ticket)) = revision {
+            Self::stage_refresh(&runtime, &mut team, expected, ticket)?;
         }
         let scheduling = crate::reviewer_policy::for_execution(&runtime);
         let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
@@ -1765,9 +1790,16 @@ impl TeamStore {
         let team = self.mutate(id, |team| {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
+            let interrupted = matches!(team.status.as_str(), "running" | "cancelling");
             let refresh = revision
-                .map(|expected| Self::stage_refresh(&runtime, team, expected))
+                .map(|(expected, ticket)| Self::stage_refresh(&runtime, team, expected, ticket))
                 .transpose()?;
+            if refresh.is_none() {
+                team.refresh_checkpoint = None;
+            }
+            if interrupted && refresh.is_some() {
+                checkpoint::close_interrupted(&runtime, team)?;
+            }
             Self::register_workers(team);
             team.tunnel_turns.clear();
             apply_queued_messages(team);
@@ -2789,6 +2821,7 @@ mod tests {
     }
     fn team(agents: Vec<TeamAgent>) -> Team {
         Team {
+            refresh_checkpoint: None,
             id: new_id(),
             name: "test".into(),
             pinned: false,

@@ -33,7 +33,12 @@
 .rq-item { border-top: 1px solid var(--rq-line); padding: 6px 0; }
 .rq-item strong { flex: 1 1 120px; }
 .rq-item [data-state] { color: var(--rq-accent); }
-.rq-item [data-state=failed], .rq-item [data-state=waiting_input], .rq-warning { color: var(--pm-alert, #85531f); }
+.rq-item [data-state=failed], .rq-item [data-state=waiting_input], .rq-item [data-state=blocked],
+.rq-warning { color: var(--pm-alert, #85531f); }
+.rq-status .rq-selection { margin-block: 8px; }
+.rq-status .rq-selection-body { margin-bottom: 8px; background: var(--sc-field, white); }
+.rq-status .rq-option > input { margin-top: 11px; }
+.rq-option > input:disabled { cursor: not-allowed; }
 .rq-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; }
 .rq-option > input { margin: 7px 0 0; width: 15px; height: 15px; accent-color: var(--rq-accent); cursor: pointer; }
 .rq-option summary small { font-size: 11px; font-weight: 400; }
@@ -55,11 +60,14 @@
 .rq-selection .rq-start {
   margin-top: 7px;
   padding: 5px 10px;
+  border: 0;
   border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
   color: white;
   background: #116f85;
 }
-.rq-selection .rq-start:disabled { cursor: not-allowed; }
+.rq-selection .rq-start:disabled { cursor: not-allowed; opacity: .6; }
 :is(.rq-status, .rq-selection) :is(button, select, input):focus-visible {
   outline: 2px solid var(--rq-accent);
   outline-offset: 1px;

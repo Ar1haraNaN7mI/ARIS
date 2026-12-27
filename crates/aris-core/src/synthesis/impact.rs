@@ -94,6 +94,11 @@ impl Lane {
             }
         }
         let mut changes = Vec::new();
+        if self.reasons.iter().any(|r| r.kind == "resume_unfinished") {
+            changes.push(
+                "上次执行中断，请先核对已完成的操作和保留的上游交付，再继续未完成的工作".into(),
+            );
+        }
         if self.reasons.iter().any(|r| r.target.is_some()) {
             changes.push(
                 "项目记忆已更新，请核对本轮 project_memory 中 recheck_versions 所指的条目".into(),

@@ -1,6 +1,10 @@
 //! A bounded queue over confirmed team refreshes in one workspace. A batch
 //! never chooses new roles, accepts file paths, or launches unselected teams.
+pub(crate) mod checkpoint;
 mod ledger;
+mod resume;
+pub(super) use resume::inspect;
+pub use resume::{preview_resume, resume, ResumeItem, ResumeModel, ResumePlan, ResumeRequest};
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +31,10 @@ pub struct Request {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default = "initial_selection")]
+    pub selected: bool,
+    #[serde(default)]
+    pub(crate) origin: Option<String>,
     pub team_id: String,
     pub name: String,
     pub revision: String,
@@ -38,6 +46,8 @@ pub struct Item {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Queue {
+    #[serde(default)]
+    pub resumed_from: Option<String>,
     pub id: String,
     pub workspace: String,
     pub memory_id: String,
@@ -49,6 +59,10 @@ pub struct Queue {
     pub budget_usd: Option<f64>,
     pub high_usd: Option<f64>,
     pub items: Vec<Item>,
+}
+
+fn initial_selection() -> bool {
+    true
 }
 
 fn now() -> String {
@@ -110,6 +124,7 @@ impl Queue {
         check_budget(high_usd, budget_usd)?;
         let created_at = now();
         Ok(Self {
+            resumed_from: None,
             id: uuid::Uuid::new_v4().to_string(),
             workspace: report.workspace,
             memory_id: report.memory_id.context("缺少记忆编号")?,
@@ -124,6 +139,8 @@ impl Queue {
                 .teams
                 .into_iter()
                 .map(|t| Item {
+                    selected: true,
+                    origin: Some(t.revision.clone()),
                     team_id: t.team_id,
                     name: t.name,
                     revision: t.revision,
@@ -165,7 +182,11 @@ impl Queue {
     fn finish(&mut self) {
         self.status = if self.status == "stopping" {
             "stopped"
-        } else if self.items.iter().all(|i| i.status == "completed") {
+        } else if self
+            .items
+            .iter()
+            .all(|i| !i.selected || i.status == "completed")
+        {
             "completed"
         } else {
             "partial"
@@ -214,6 +235,10 @@ pub async fn start(rt: Arc<Runtime>, request: Request) -> Result<Queue> {
     };
     let report = estimate::run(rt.clone(), target, false).await?;
     let queue = Queue::from_report(report, request.concurrency, request.budget_usd)?;
+    launch(rt, ledger, lease, queue).await
+}
+
+async fn launch(rt: Arc<Runtime>, ledger: Ledger, lease: File, queue: Queue) -> Result<Queue> {
     // Keep the initial commit and task launch together even if the caller's
     // connection closes while the commit is in the blocking pool.
     spawn_blocking(move || {
@@ -259,6 +284,9 @@ impl Driver {
             .items
             .iter()
             .map(|item| {
+                if !item.selected {
+                    return Ok(vec![]);
+                }
                 let team = rt.teams.read(&item.team_id)?;
                 Ok(TeamStore::artifact_names(&team))
             })
@@ -285,7 +313,7 @@ impl Driver {
             return None;
         }
         for (i, item) in self.queue.items.iter().enumerate() {
-            if item.status != "pending" {
+            if !item.selected || item.status != "pending" {
                 continue;
             }
             if !self.files[i].iter().any(|name| busy.contains(name)) {
@@ -315,6 +343,11 @@ impl Driver {
                 self.queue.finish()
             }
             tx.write(&mut self.queue)?;
+            if !active {
+                // Readers may start the next batch as soon as they see the
+                // terminal record. Drop ownership under the same state lock.
+                fs2::FileExt::unlock(&self._lease)?;
+            }
             return Ok(if active { Step::Wait } else { Step::Finished });
         };
         if !matches!(current_note(&self.rt, &self.queue), Ok(true)) {
@@ -332,11 +365,16 @@ impl Driver {
         self.queue.items[index].status = "running".into();
         tx.write(&mut self.queue)?;
         let item = &mut self.queue.items[index];
-        match self
-            .rt
-            .teams
-            .refresh_tracked(self.rt.clone(), &item.team_id, &item.revision)
-        {
+        match self.rt.teams.refresh_tracked(
+            self.rt.clone(),
+            &item.team_id,
+            &item.revision,
+            Some(checkpoint::Ticket {
+                origin: item.origin.as_deref().unwrap_or(&item.revision),
+                memory_id: &self.queue.memory_id,
+                latest_updated_at: &self.queue.latest_updated_at,
+            }),
+        ) {
             Ok((_, rx)) => Ok(Step::Started(index, rx)),
             Err(err) => {
                 item.status = "skipped".into();

@@ -3,6 +3,8 @@ use crate::tests::RuntimeFixture;
 
 fn row(team: &str, status: &str) -> Item {
     Item {
+        selected: true,
+        origin: None,
         team_id: team.into(),
         name: team.into(),
         revision: "a".repeat(64),
@@ -15,6 +17,7 @@ fn row(team: &str, status: &str) -> Item {
 
 fn queue(rt: &Runtime) -> Queue {
     Queue {
+        resumed_from: None,
         id: "first".into(),
         workspace: rt.workspace_root.to_string_lossy().into_owned(),
         memory_id: "note".into(),

@@ -193,3 +193,152 @@ it("ignores a delayed poll after a stop and ends polling after the last started 
   await act(async () => vi.advanceTimersByTimeAsync(15000));
   expect(rpc).toHaveBeenCalledTimes(4);
 });
+
+const previous = {
+  ...queue, status: "partial", items: [
+    { ...queue.items[0], status: "failed" }, { ...queue.items[1], status: "completed" },
+    { ...queue.items[0], team_id: "c", name: "财务", status: "waiting_input" },
+    { ...queue.items[0], team_id: "d", name: "评审", status: "cancelled" },
+    { ...queue.items[0], team_id: "e", name: "归档", status: "skipped" },
+  ],
+};
+const resumePlan = {
+  id: previous.id, workspace: project.workspace, ...memory, concurrency: 3, budget_usd: 0.3,
+  items: previous.items.map(({ team_id, name }, index) => ({
+    team_id, name, mode: ["retry", "completed", "waiting_input", "pending", "blocked"][index],
+    revision: index === 0 || index === 3 ? "new-" + team_id : null,
+    remaining: index === 0 ? ["归纳", "编辑"] : index === 3 ? ["验稿"] : [],
+    retained: index === 0 ? ["检索", "访谈"] : [], high_usd: index === 0 ? 0.08 : null,
+    message: index === 2 ? "缺少渠道编号" : "",
+  })),
+};
+const resumed = {
+  ...previous, id: "next", resumed_from: previous.id, status: "completed",
+  concurrency: 1, high_usd: 0.08, budget_usd: 0.09,
+  items: previous.items.map((item, i) => i === 0
+    ? { ...item, selected: true, revision: "new-a", status: "completed" }
+    : { ...item, selected: false }),
+};
+const check = "检查未完成任务";
+const confirm = "确认续办所选 1 个团队";
+
+it("annotates only remaining roles with current and changed assignments in their original order", async () => {
+  const items = resumePlan.items.map((item, i) => i === 0 ? {
+    ...item, remaining: ["归纳", "编辑", "复核", "归档"], models: [
+      { name: "编辑", model: "same", previous_model: "same" },
+      { name: "归纳", model: "new", previous_model: "old" },
+      { name: "复核", model: "first", previous_model: null },
+      { name: "归档", model: null, previous_model: "old" },
+      { name: "检索", model: "retained-model", previous_model: null },
+    ],
+  } : item);
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: previous }).mockResolvedValueOnce({ ...resumePlan, items });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  fireEvent.click(await screen.findByRole("button", { name: check }));
+  await screen.findByText("待办角色 · 归纳（old → new）、编辑（same）、复核（first）、归档（本次模型待确认）");
+  expect(screen.getByText("待办角色 · 验稿")).toBeTruthy();
+  expect(screen.getByText("保留交付 · 检索、访谈")).toBeTruthy();
+  expect(screen.queryByText(/retained-model/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("checks remaining work on demand and only resumes explicitly chosen fresh revisions", async () => {
+  const open = vi.fn();
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: previous }).mockResolvedValueOnce(resumePlan)
+    .mockResolvedValueOnce({ queue: resumed });
+  render(<MemoryNavigation.Provider value={{ open, busy: false }}>
+    <ProjectQueue {...project}>{null}</ProjectQueue>
+  </MemoryNavigation.Provider>);
+  fireEvent.click(button(recent));
+  await screen.findByText(check);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(button(check));
+  await screen.findByText("保留交付 · 检索、访谈");
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/previewRefreshResume",
+    { id: previous.id }, expect.any(AbortSignal));
+  expect(screen.getByText("待办角色 · 归纳、编辑")).toBeTruthy();
+  expect(screen.getByText("剩余工作预估上界 $0.08")).toBeTruthy();
+  expect(screen.getByText(/新预算只针对本次勾选的剩余工作/)).toBeTruthy();
+  expect(button("去补充信息 · 财务").disabled).toBe(false);
+  const boxes = screen.getAllByRole<HTMLInputElement>("checkbox");
+  expect(boxes.every(box => !box.checked)).toBe(true);
+  expect(boxes.map(box => box.disabled)).toEqual([false, true, true, false, true]);
+  expect(screen.queryByRole("button", { name: /确认续办/ })).toBeNull();
+  select("调研");
+  expect(screen.getByText(/上次失败的角色会从本轮开头重新执行.*核对已提交的外部操作/)).toBeTruthy();
+  expect(screen.getByText("已选 1 个团队 · 2 个角色")).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("预估费用上限 USD").value).toBe("");
+  expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("3");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "1" } });
+  budget("0.09");
+  select("评审");
+  expect(screen.getByRole("alert").textContent).toContain("未完整计价");
+  expect(button("确认续办所选 2 个团队").disabled).toBe(true);
+  select("评审");
+  expect(rpc).toHaveBeenCalledTimes(2);
+  const start = button(confirm);
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await screen.findByText("本次续办 · 全部完成 · 已处理 1/1 个团队");
+  expect(rpc).toHaveBeenCalledTimes(3);
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/resumeRefreshQueue", {
+    id: previous.id, revisions: [{ team_id: "a", revision: "new-a" }], concurrency: 1, budget_usd: 0.09,
+  }, expect.any(AbortSignal));
+  expect(screen.getByText("上次状态 · 待补充信息")).toBeTruthy();
+  expect(screen.getByText("上次状态 · 已取消")).toBeTruthy();
+  expect(button(check).disabled).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("rechecks stopped plans with no inherited selection, discards late checks and never launches on collapse", async () => {
+  let resolve!: (value: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: { ...previous, status: "stopped" } })
+    .mockResolvedValueOnce(resumePlan).mockResolvedValueOnce(resumePlan)
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  fireEvent.click(await screen.findByRole("button", { name: check }));
+  await screen.findByText("待办角色 · 验稿");
+  select("评审");
+  expect(button(confirm).disabled).toBe(false);
+  fireEvent.click(button("重新检查未完成任务"));
+  await screen.findByText("待办角色 · 验稿");
+  expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+  fireEvent.click(button("重新检查未完成任务"));
+  fireEvent.click(button(recent));
+  expect(vi.mocked(rpc).mock.calls[3][3]?.aborted).toBe(true);
+  await act(async () => resolve(resumePlan));
+  expect(screen.queryByText("待办角色 · 验稿")).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.every(call => call[1] !== "teams/resumeRefreshQueue")).toBe(true);
+});
+
+it.each([
+  { id: "newer" }, { workspace: "/b" }, { latest_updated_at: "newer" },
+  { items: [resumePlan.items[0], resumePlan.items[0], ...resumePlan.items.slice(2)] },
+])("rejects a mismatched or stale resume preview %#", async change => {
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: { ...previous, status: "interrupted" } })
+    .mockResolvedValueOnce({ ...resumePlan, ...change });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  fireEvent.click(await screen.findByRole("button", { name: check }));
+  expect((await screen.findByRole("alert")).textContent).toContain("队列或记忆版本已变化");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it.each([
+  { resumed_from: "another" },
+  { items: resumed.items.map(item => ({ ...item, selected: true })) },
+  { items: resumed.items.map(item => ({ ...item, revision: "old" })) },
+])("rejects a continuation response from another plan %#", async change => {
+  vi.mocked(rpc).mockResolvedValueOnce({ queue: previous }).mockResolvedValueOnce(resumePlan)
+    .mockResolvedValueOnce({ queue: { ...resumed, ...change } });
+  render(<ProjectQueue {...project}>{null}</ProjectQueue>);
+  fireEvent.click(button(recent));
+  fireEvent.click(await screen.findByRole("button", { name: check }));
+  await screen.findByText("待办角色 · 验稿");
+  select("调研");
+  fireEvent.click(button(confirm));
+  expect((await screen.findByRole("alert")).textContent).toContain("队列与本次更新不一致");
+  expect(screen.queryByText(/本次续办 · 全部完成/)).toBeNull();
+});

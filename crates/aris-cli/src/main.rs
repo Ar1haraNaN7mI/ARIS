@@ -534,6 +534,8 @@ enum TeamCmd {
     },
     /// 选择记忆预估中的团队，按队列并发更新并等待结果
     Queue(team_queue::Args),
+    /// 检查原队列的待办，传入续办计划并选择团队后才派发
+    QueueResume(team_queue::resume::Args),
     /// 查看当前项目最近一次更新队列及每个团队的进度
     QueueStatus {
         #[arg(long)]
@@ -3001,6 +3003,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
             return team_estimate::show(runtime, id, memory, with_billing, json).await;
         }
         TeamCmd::Queue(args) => return team_queue::run(runtime, args).await,
+        TeamCmd::QueueResume(args) => return team_queue::resume::run(runtime, args).await,
         TeamCmd::QueueStatus { json } => {
             return team_queue::show(team_queue::status(runtime).await?.as_ref(), json);
         }

@@ -30,6 +30,10 @@ pub enum Target {
         latest_updated_at: String,
         revisions: Vec<Revision>,
     },
+    Resume {
+        previous: Box<super::queue::Queue>,
+        revisions: Vec<Revision>,
+    },
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -267,6 +271,31 @@ fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Pla
             plan.incomplete |= report.incomplete;
             plan.teams
                 .sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        }
+        Target::Resume {
+            previous,
+            revisions,
+        } => {
+            let id = &previous.memory_id;
+            let head = rt.project_memory.delivery_head(id)?;
+            ensure!(
+                memory::timestamp(head.1) == previous.latest_updated_at,
+                CHANGED
+            );
+            let mut seen = HashSet::new();
+            for requested in revisions {
+                ensure!(seen.insert(&requested.team_id), "同一团队只能选择一次");
+                let item = previous
+                    .items
+                    .iter()
+                    .find(|i| i.team_id == requested.team_id)
+                    .context(CHANGED)?;
+                let (team, impact, _) = super::queue::inspect(rt, previous, item)?;
+                ensure!(impact.revision == requested.revision, CHANGED);
+                plan.teams.push(team_plan(&team, &impact, config)?);
+            }
+            ensure!(rt.project_memory.delivery_head(id)? == head, CHANGED);
+            plan.note = Some((id.clone(), previous.latest_updated_at.clone()));
         }
         // A queue may select a subset. Read only those teams in the confirmed
         // order, and prove each one still depends on this specific note.

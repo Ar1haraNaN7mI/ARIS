@@ -1,4 +1,6 @@
 //! Start only teams explicitly selected from a project memory estimate.
+pub(crate) mod resume;
+
 use crate::team_estimate::usd;
 use anyhow::{ensure, Context, Result};
 use aris_core::{
@@ -66,7 +68,7 @@ struct PlannedTeam {
     revision: String,
 }
 
-fn decode(bytes: &[u8]) -> Result<Plan> {
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // Windows PowerShell 5.1 redirects native output as BOM-marked UTF-16LE.
     if let Some(body) = bytes.strip_prefix(b"\xff\xfe") {
         let words = body.chunks_exact(2);
@@ -85,7 +87,7 @@ fn decode(bytes: &[u8]) -> Result<Plan> {
 
 impl Args {
     fn request(&self, workspace: &str, bytes: &[u8]) -> Result<Request> {
-        let plan = decode(bytes)
+        let plan: Plan = decode(bytes)
             .context("请使用 aris team estimate --memory <MEMORY_ID> --json 保存的预估文件")?;
         ensure!(
             plan.workspace == workspace,
@@ -95,39 +97,47 @@ impl Args {
             !plan.memory_id.trim().is_empty() && !plan.latest_updated_at.trim().is_empty(),
             "缺少项目记忆或更新时间，请重新预估"
         );
-        let mut selected = HashSet::new();
-        for id in &self.team {
-            ensure!(!id.trim().is_empty(), "请填写团队 ID");
-            ensure!(selected.insert(id.as_str()), "重复选择了团队 {id}");
-        }
-        let mut revisions = Vec::new();
-        let mut seen = HashSet::new();
-        for row in plan.teams {
-            ensure!(
-                !row.team_id.trim().is_empty()
-                    && !row.revision.trim().is_empty()
-                    && seen.insert(row.team_id.clone()),
-                "预估文件中缺少团队版本或团队重复，请重新预估"
-            );
-            if self.all || selected.remove(row.team_id.as_str()) {
-                revisions.push(Revision {
-                    team_id: row.team_id,
-                    revision: row.revision,
-                });
-            }
-        }
-        if let Some(id) = selected.iter().next() {
-            anyhow::bail!("预估文件中找不到团队 {id}，请核对团队 ID");
-        }
-        ensure!(!revisions.is_empty(), "预估文件中没有可更新的团队");
         Ok(Request {
             memory_id: plan.memory_id,
             latest_updated_at: plan.latest_updated_at,
-            revisions,
+            revisions: select(&self.team, self.all, plan.teams)?,
             concurrency: self.concurrency.into(),
             budget_usd: self.budget_usd,
         })
     }
+}
+
+fn select(
+    teams: &[String],
+    all: bool,
+    rows: impl IntoIterator<Item = PlannedTeam>,
+) -> Result<Vec<Revision>> {
+    let mut selected = HashSet::new();
+    for id in teams {
+        ensure!(!id.trim().is_empty(), "请填写团队 ID");
+        ensure!(selected.insert(id.as_str()), "重复选择了团队 {id}");
+    }
+    let mut revisions = Vec::new();
+    let mut seen = HashSet::new();
+    for row in rows {
+        ensure!(
+            !row.team_id.trim().is_empty()
+                && !row.revision.trim().is_empty()
+                && seen.insert(row.team_id.clone()),
+            "计划中缺少团队版本或团队重复，请重新检查"
+        );
+        if all || selected.remove(row.team_id.as_str()) {
+            revisions.push(Revision {
+                team_id: row.team_id,
+                revision: row.revision,
+            });
+        }
+    }
+    if let Some(id) = selected.iter().next() {
+        anyhow::bail!("团队 {id} 不在可选范围内，请核对计划和团队 ID");
+    }
+    ensure!(!revisions.is_empty(), "计划中没有可更新的团队");
+    Ok(revisions)
 }
 
 pub(crate) async fn status(runtime: Arc<Runtime>) -> Result<Option<Queue>> {
@@ -148,10 +158,14 @@ pub(crate) async fn run(runtime: Arc<Runtime>, args: Args) -> Result<()> {
     })
     .await??;
     let batch = queue::start(runtime.clone(), request).await?;
+    wait(runtime, batch, json).await
+}
+
+async fn wait(runtime: Arc<Runtime>, batch: Queue, json: bool) -> Result<()> {
     eprintln!(
         "更新队列 {} · {} 个团队 · 并发 {}\n{}\n按 Ctrl+C 停止后续派发，已开工的团队继续收尾。另开终端可运行 aris team queue-status",
         batch.id,
-        batch.items.len(),
+        batch.items.iter().filter(|i| i.selected).count(),
         batch.concurrency,
         budget_summary(&batch)
     );
@@ -216,27 +230,43 @@ fn render(queue: Option<&Queue>) -> String {
     let Some(q) = queue else {
         return "当前项目还没有更新队列。".into();
     };
-    let completed = q.items.iter().filter(|i| i.status == "completed").count();
+    let selected = q.items.iter().filter(|i| i.selected).count();
+    let completed = q
+        .items
+        .iter()
+        .filter(|i| i.selected && i.status == "completed")
+        .count();
     let mut lines = vec![
         format!(
-            "更新队列 {} · {} · 已完成 {completed}/{} 个团队 · 并发 {}",
+            "更新队列 {} · {} · 本次已完成 {completed}/{selected} 个团队 · 并发 {}",
             q.id,
             label(&q.status),
-            q.items.len(),
             q.concurrency
         ),
         format!("项目记忆 {} · 队列更新于 {}", q.memory_id, q.updated_at),
         budget_summary(q),
     ];
+    if let Some(source) = &q.resumed_from {
+        lines.push(format!("续办自 {source} · 本次预估仅含所选团队"));
+    }
     for item in &q.items {
-        lines.push(format!(
-            "  {} ({}) · {} · {} 个角色 · {}",
-            item.name,
-            item.team_id,
-            label(&item.status),
-            item.roles,
-            price(item.high_usd)
-        ));
+        if item.selected {
+            lines.push(format!(
+                "  {} ({}) · {} · {} 个角色 · {}",
+                item.name,
+                item.team_id,
+                label(&item.status),
+                item.roles,
+                price(item.high_usd)
+            ));
+        } else {
+            lines.push(format!(
+                "  {} ({}) · 沿用上批状态 · {}",
+                item.name,
+                item.team_id,
+                label(&item.status)
+            ));
+        }
         if !item.message.trim().is_empty() {
             lines.push(format!("    {}", item.message));
         }
@@ -253,6 +283,9 @@ fn render(queue: Option<&Queue>) -> String {
             q.id
         )),
         "stopping" => lines.push("已停止后续派发，正在等待已开工的团队收尾。".into()),
+        _ if q.items.iter().any(|i| i.status != "completed") => {
+            lines.push(format!("查看可续办的团队  aris team queue-resume {}", q.id));
+        }
         _ => {}
     }
     lines.join("\n")
@@ -411,8 +444,8 @@ mod tests {
             "created_at":"start", "updated_at":"now", "status":"running","concurrency":2,
             "budget_usd":null, "high_usd":null,
             "items":[
-                {"team_id":"a","name":"甲","revision":"a1","status":"completed","message":"","roles":1,"high_usd":0},
-                {"team_id":"b","name":"乙","revision":"b2","status":"waiting_input","message":"请补充文件","roles":2,"high_usd":null}
+                {"team_id":"a","name":"甲","revision":"a1","status":"completed","message":"","roles":1,"high_usd":0,"selected":true},
+                {"team_id":"b","name":"乙","revision":"b2","status":"waiting_input","message":"请补充文件","roles":2,"high_usd":null,"selected":true}
             ]
         })).unwrap();
         let text = render(Some(&q));
@@ -458,6 +491,9 @@ mod tests {
                 json!({"memory_id":"note","latest_updated_at":"time","concurrency":2,"revisions":[]}),
             ),
             ("teams/stopRefreshQueue", json!({"id":" "})),
+            ("teams/previewRefreshResume", json!({"id":" "})),
+            ("teams/previewRefreshResume", json!({"id":"missing"})),
+            ("teams/resumeRefreshQueue", json!({"id":"missing"})),
         ] {
             assert!(crate::team_service::dispatch(rt.clone(), method, &params)
                 .await
