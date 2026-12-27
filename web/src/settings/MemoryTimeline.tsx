@@ -11,6 +11,8 @@ import { byline, checkMemorySource, contentOrigin, filterRevisions, proposalSour
 import { OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
+import { indexDecisions, matchesDecision, TimelineDecisions } from "./TimelineDecisions";
+import type { DecisionLog } from "./reviewDecision";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import type { Destination } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
@@ -18,12 +20,13 @@ import type { Entry, Snapshot } from "./ProjectMemory";
 import "./project-memory.css";
 import "./memory-timeline.css";
 
-type History = { workspace: string; versions: Revision[] };
+type History = { workspace: string; versions: Revision[]; decisions?: DecisionLog[]; decisions_unavailable?: boolean };
 const MemoryGraph = lazy(() => import("./MemoryGraph"));
 type Props = {
   token: string;
   workspace: string;
   onBack: () => void;
+  onDecision?: (log: DecisionLog) => void;
 } & ({
   id?: string;
   initialGraph?: boolean;
@@ -120,9 +123,10 @@ export function MemoryTimeline(props: Props) {
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph, fromInbox, fromUpdates, delivery }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, reference, initialGraph, fromInbox, fromUpdates, delivery }: Props) {
   const navigation = useContext(MemoryNavigation);
-  const [versions, setVersions] = useState<Revision[]>();
+  const [history, setHistory] = useState<History>();
+  const versions = history?.versions;
   const [query, setQuery] = useState("");
   // Keep the project-wide search intact when following a renamed entry.
   // Only the view changes. The full feed still guards mutations and diffs.
@@ -163,13 +167,23 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
 
   const scoped = useMemo(() => scope ? versions?.filter(row => row.entry.id === scope.id) : versions, [versions, scope]);
   const options = useMemo(() => historyOptions(scoped ?? []), [scoped]);
+  const decisions = useMemo(() => indexDecisions(versions ?? [],
+    !reference && pending !== "history" && !error && !history?.decisions_unavailable ? history?.decisions : undefined),
+    [history, versions, reference, error, pending]);
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     // Search the full chain before filtering so an omitted author or
     // proposal does not break the ancestry of a visible rollback.
-    const rows = scoped && term ? filterRevisions(scoped, term) : scoped;
+    let rows = scoped;
+    if (scoped && term) {
+      rows = filterRevisions(scoped, term);
+      if (decisions.size) {
+        const matches = new Set(rows);
+        rows = scoped.filter(row => matches.has(row) || decisions.get(row)?.some(log => matchesDecision(log, term)));
+      }
+    }
     return filters.writer || filters.action ? rows?.filter(row => matchesChange(row, filters)) : rows;
-  }, [scoped, query, filters]);
+  }, [scoped, query, filters, decisions]);
   function clearFilters() {
     setFilters(allChanges);
     setQuery("");
@@ -237,11 +251,12 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
         setDeliveryTarget(undefined);
         if (method === "rollback") setRestored(result.entry);
         if (id && method === "purge") { onBack(); return; }
-        setVersions(undefined);
+        setHistory(undefined);
         clearFilters();
         setNotice(method === "rollback" ? "已回滚到 v" + row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
       }
-      const result = await rpc<History>(token, "projectMemory/history", id ? { id } : {}, signal);
+      const params = reference ? { id, references_only: true } : id ? { id } : {};
+      const result = await rpc<History>(token, "projectMemory/history", params, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
       // A reply points at the exact version it saw. Never silently substitute
@@ -282,7 +297,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
         setQuery("");
         setFocusRequest(previous => previous + 1);
       }
-      setVersions(result.versions);
+      setHistory(reference ? { workspace, versions: result.versions } : result);
       if (scope && !result.versions.some(row => row.entry.id === scope.id)) {
         setQuery(scope.query);
         setFilters(scope.filters);
@@ -293,7 +308,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
       if (!signal.aborted) {
-        if (deliveryTarget && !change) { setVersions(undefined); setOpen(""); setGraph(undefined); }
+        if (deliveryTarget && !change) { setHistory(undefined); setOpen(""); setGraph(undefined); }
         (reference?.onUnavailable ?? setError)(errorText(failure));
       }
     } finally {
@@ -400,10 +415,11 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
     </div>}
-    {!reference && (!id || (versions?.length ?? 0) > 1 || filters.action || filters.writer) && <div className="pm-toolbar mt-filters">
+    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || filters.action || filters.writer) && <div className="pm-toolbar mt-filters">
       <label>
         <MagnifyingGlassIcon />
-        <input className="sc-input" type="search" aria-label="搜索记忆历史" placeholder="搜索标题、内容、会话或智能体" value={query}
+        <input className="sc-input" type="search" aria-label="搜索记忆历史"
+          placeholder={decisions.size ? "搜索记忆、会话、智能体或复核记录" : "搜索标题、内容、会话或智能体"} value={query}
           onChange={e => { setQuery(e.target.value); setPurge(""); }} />
       </label>
       {([["writer", "修改人", options.writers], ["action", "操作", options.actions]] as const).map(([key, label, items]) =>
@@ -421,6 +437,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
     </p>}
     {notice && <p className="pm-notice" role="status">{notice}</p>}
+    {!error && history?.decisions_unavailable && <p className="sc-description" role="status">
+      暂时无法读取复核记录，仍可查看记忆版本。
+    </p>}
     {restored && versions && !reference && <MemoryDeliveries auto token={token} workspace={workspace} current={restored}
       busy={busy} onRefresh={() => void load()} />}
     {!versions && busy && <p className="sc-description" role="status">正在读取版本历史…</p>}
@@ -428,6 +447,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     {!!visible?.length && <ol ref={list} className="mt-list">
       {visible.map(row => {
         const key = revisionKey(row);
+        const logs = decisions.get(row);
         const expanded = open === key;
         const head = latest.get(row.entry.id)!;
         const current = head === row;
@@ -447,6 +467,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
                 <span>{changes(row, before)}</span>
                 {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
+                {logs && <span className="mt-current">复核记录 {logs.reduce((n, log) => n + log.events.length, 0)} 条</span>}
                 {sourceVersion && <span className="mt-current">原稿依据</span>}
                 {deliveryTarget && !("review" in deliveryTarget) && ("dispatch" in deliveryTarget
                   ? row.entry.updated_at === deliveryTarget.dispatch.updated_at && <span className="mt-current">派工依据</span>
@@ -472,6 +493,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
               setGraph({ id: row.entry.id, version: row.version });
               setPurge(""); setSourceError("");
             }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
+          {expanded && logs && <TimelineDecisions logs={logs} onOpen={current && !busy ? onDecision : undefined} />}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
             receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}

@@ -53,14 +53,14 @@
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.mt-list li {
+.mt-list > li {
   position: relative;
   padding: 6px 0 8px 34px;
   font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.mt-list li:not(:last-child)::before {
+.mt-list > li:not(:last-child)::before {
   content: "";
   position: absolute;
   left: 12px;
@@ -114,6 +114,24 @@
 .mt-line svg { color: var(--sc-muted); }
 .mt-summary[aria-expanded="true"] .mt-line svg { transform: rotate(90deg); }
 .mt-current { border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+.mt-decisions {
+  margin: 5px 0 5px 5px;
+  padding: 4px 10px;
+  border-inline-start: 2px solid var(--pm-accent);
+  border-radius: 0 5px 5px 0;
+  background: var(--sc-nav);
+  color: var(--sc-text);
+}
+.mt-decisions details + details { border-top: 1px solid var(--sc-line); }
+.mt-decisions summary { cursor: pointer; padding: 4px 0; }
+.mt-decisions summary:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
+.mt-decisions b { color: var(--pm-accent); font-weight: 550; margin-inline-end: 7px; }
+.mt-decisions p { white-space: pre-wrap; user-select: text; margin: 4px 0; }
+.mt-decision-source { display: grid; }
+.mt-decision-source, .mt-decisions li span { color: var(--sc-muted); font-size: 11px; }
+.mt-decisions time { font-variant-numeric: tabular-nums; }
+.mt-decisions ol { margin: 6px 0; padding: 0; list-style: none; }
+.mt-decisions li { padding: 4px 0; border-top: 1px solid var(--sc-line); }
 .mt-detail, .mt-purge {
   margin: 5px 0 7px 5px;
   padding: 10px 12px;
@@ -150,5 +168,5 @@
   .mt-record { align-items: flex-start; flex-direction: column; gap: 3px; }
   .mt-summary { width: 100%; }
   .mt-record .sc-button { margin-left: 5px; }
-  .mt-list li { padding-left: 28px; }
+  .mt-list > li { padding-left: 28px; }
 }

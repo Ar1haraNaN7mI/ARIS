@@ -272,6 +272,7 @@ fn record(
                     report: None,
                     summary: None,
                     checks: Vec::new(),
+                    decisions: Vec::new(),
                     model: state.model.clone().context("未绑定复核模型")?,
                     returned_model: None,
                     input_tokens: None,

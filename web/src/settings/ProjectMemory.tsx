@@ -12,6 +12,7 @@ import { MemoryInbox } from "./MemoryInbox";
 import { MemoryUpdates } from "./MemoryUpdates";
 import type { UpdateSearch } from "./updateIndex";
 import type { HistoryTarget, InboxSearch, ReviewedVersion } from "./inboxItems";
+import { decisionKey } from "./reviewDecision";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
 import "./project-memory.css";
@@ -36,7 +37,10 @@ export type Snapshot = {
   proposal_counts?: Record<string, number>;
 };
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
-type Props = { token: string; workspace: string; inject?: boolean; generate?: boolean };
+type Props = {
+  token: string; workspace: string; inject?: boolean; generate?: boolean;
+  onReviewEditing?: (editing: boolean) => void;
+};
 type Operation = "read" | "save" | "delete" | "dismiss";
 const filters = { all: "全部", pending: "待确认", merged: "已合并" };
 type Filter = keyof typeof filters;
@@ -111,7 +115,7 @@ export function ProjectMemory(props: Props) {
   return <MemoryEditor key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function MemoryEditor({ token, workspace, inject, generate }: Props) {
+function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -258,6 +262,13 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     fromInbox={inboxOpen} fromUpdates={!!updates}
     delivery={timeline.delivery}
+    onDecision={inboxOpen ? undefined : log => {
+      const { id, version, updated_at } = log;
+      if (!updates) openUpdates(id);
+      setReviewReturn({ review: { id, version, updated_at },
+        list: { state: "all", query: "", focus: decisionKey(log, log.reviewed_at, log.check.id) } });
+      setTimeline(undefined);
+    }}
     onBack={() => {
       if (timeline.delivery && "dispatch" in timeline.delivery)
         setQueueReturn(timeline.delivery.wasActive ? "active" : "settled");
@@ -275,6 +286,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     }} />;
 
   if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}
+    onReviewEditing={onReviewEditing}
     reopen={queueReturn} reviewReturn={reviewReturn} onBack={() => { setReviewReturn(undefined); setUpdates(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} />;
 
@@ -415,7 +427,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                   hint={remove ? "删除前，可查看哪些会话收到过这条记忆" : undefined} onRefresh={() => refresh()} />
                 {remove?.id === row.id ? (
                   <div className="pm-actions">
-                    <span>删除这条记忆？历史版本会保留，可从时间线恢复。</span>
+                    <span>删除这条记忆？正文可从时间线恢复。复核建议、处理记录和备注将永久清除。</span>
                     <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => { setRemove(undefined); clearStatus(); }}>取消</button>
                     <button className="sc-button sc-danger" type="button" disabled={!!pending} onClick={deleteEntry}>

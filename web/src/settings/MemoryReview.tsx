@@ -7,31 +7,25 @@ import { relations, type ReviewedVersion } from "./inboxItems";
 import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import { checkMemorySource } from "./memoryOrigins";
 import { resolveReviewCheck, type ReviewCheck } from "./reviewCheck";
+import { decisionKey, sameReviewCheck, isClosedDecision, type DecisionLog } from "./reviewDecision";
+import { decisionLogs, ReviewDecisionCard, type DecisionControls } from "./ReviewDecisionCard";
 
 export type Review = {
   version: number; at: string; report?: string | null; model: string; returned_model?: string | null;
   input_tokens?: number | null; output_tokens?: number | null; estimated_usd: number; reserved: boolean;
-  summary?: string | null; checks?: ReviewCheck[];
+  summary?: string | null; checks?: ReviewCheck[]; decisions?: DecisionLog[];
 };
-export type ReviewControls = {
-  token: string; workspace: string; disabled: boolean; dirty: boolean; setChecking: (busy: boolean) => void;
+export type ReviewControls = DecisionControls & {
+  disabled: boolean; dirty: boolean; setChecking: (busy: boolean) => void;
   onHistory: (id: string, target: ReviewedVersion) => void;
   returning?: ReviewedVersion;
 };
 type Note = { id: string; version: number; updated_at: string; enabled: boolean; status: string };
-type Props = { note: Note; result: Review; controls: ReviewControls };
+type Props = { note: Note; result: Review; controls: ReviewControls; show?: Set<string> };
 const stale = "复核记录已变化，请刷新复核状态。";
 const labels: Record<string, string> = { ...relations, direct: "直接影响" };
 
-// The short labels (A1, D1, …) are scoped to one review. Compare the
-// rendered recommendation and only navigate via freshly resolved identities.
-function matches(a: ReviewCheck, b: ReviewCheck) {
-  return a.id === b.id && a.kind === b.kind && a.agent_id === b.agent_id && a.relation === b.relation &&
-    a.conversation === b.conversation && a.role === b.role && a.reason === b.reason && a.action === b.action &&
-    JSON.stringify(a.versions) === JSON.stringify(b.versions) && JSON.stringify(a.files) === JSON.stringify(b.files);
-}
-
-export function MemoryReview({ note, result, controls }: Props) {
+export function MemoryReview({ note, result, controls, show }: Props) {
   const { token, workspace, disabled, dirty, setChecking } = controls;
   const navigation = useContext(MemoryNavigation);
   const request = useRef<AbortController | null>(null);
@@ -41,6 +35,8 @@ export function MemoryReview({ note, result, controls }: Props) {
   const [error, setError] = useState<{ id: string; message: string }>();
   const checks = result.checks ?? [];
   const current = note.enabled && note.status === "complete" && note.version === result.version;
+  const logs = decisionLogs(note, result);
+  const closed = logs && [...logs.values()].filter(log => isClosedDecision(log.events.at(-1)?.status)).length;
   const back = controls.returning;
   const comparison = current && back?.review.id === note.id && back.review.version === note.version &&
     back.review.updated_at === note.updated_at && back.comparison?.reviewed_at === result.at
@@ -51,7 +47,8 @@ export function MemoryReview({ note, result, controls }: Props) {
     anchor.current.focus({ preventScroll: true });
     anchor.current.scrollIntoView?.({ block: "nearest" });
   }, [comparison]);
-  const locked = disabled || !!pending || dirty || navigation?.busy || !current;
+  const unavailable = disabled || !!pending || dirty || !!navigation?.busy || !current;
+  const locked = unavailable || !!controls.editing;
   function cancel() {
     if (!request.current) return;
     request.current.abort();
@@ -73,7 +70,7 @@ export function MemoryReview({ note, result, controls }: Props) {
       const review = { reviewed_at: result.at, check_id: item.id };
       const { check, answer, delivery } = await resolveReviewCheck(token, workspace, stamp, review, signal);
       if (signal.aborted) return;
-      if (!matches(item, check)) throw new Error(stale);
+      if (!sameReviewCheck(item, check)) throw new Error(stale);
       if (check.kind === "answer") {
         if (!answer) throw new Error(stale);
         const target: Destination = { kind: answer.kind, id: answer.id, origin: {
@@ -98,10 +95,12 @@ export function MemoryReview({ note, result, controls }: Props) {
     }
   }
 
-  return <details ref={details} className="msync-review" onToggle={e => {
+  return <details ref={details} className="msync-review" open={show ? true : undefined} onToggle={e => {
     if (!e.currentTarget.open) { cancel(); setPending(""); }
   }}>
-    <summary>最近复核 · v{result.version}{!!checks.length && " · " + checks.length + " 条建议"} · {new Date(result.at).toLocaleString("zh-CN")} · {result.reserved ? "预留" : "预估"}
+    <summary onClick={e => { if (controls.editing && details.current?.open) e.preventDefault(); }}>
+      最近复核 · v{result.version}{!!checks.length && " · " + (show ? show.size + "/" : "") + checks.length + " 条建议"}
+      {!show && closed != null && !!logs?.size && " · 待跟进 " + (checks.length - closed)} · {new Date(result.at).toLocaleString("zh-CN")} · {result.reserved ? "预留" : "预估"}
       {upperPrice(result.estimated_usd)}</summary>
     <div>指派 {result.model}{result.returned_model && " · 回执 " + result.returned_model}
       {result.input_tokens != null && " · 输入 " + result.input_tokens + " tokens"}
@@ -110,8 +109,10 @@ export function MemoryReview({ note, result, controls }: Props) {
     {checks.length ? <>
       {result.summary && <p>{result.summary}</p>}
       {!current && <div className="msync-warn">{stale}</div>}
+      {!logs && <div className="msync-warn" role="alert">处理记录和建议不匹配，请刷新复核状态。</div>}
       {dirty && <div>请先保存或放弃设置更改，再打开复核来源。</div>}
       {checks.map(item => {
+        if (show && !show.has(item.id)) return null;
         const isAnswer = item.kind === "answer";
         const Icon = isAnswer ? ChatBubbleIcon : FileTextIcon;
         const label = isAnswer ? "回到原回答准备复核" : "查看交付依赖";
@@ -139,6 +140,9 @@ export function MemoryReview({ note, result, controls }: Props) {
             </button>}
           </div>
           {error?.id === item.id && <div role="alert" className="pm-error">{error.message}</div>}
+          {current && logs && <ReviewDecisionCard note={note} review={result} check={item} previous={logs.get(item.id)}
+            focused={!comparison && back?.list?.focus === decisionKey(note, result.at, item.id)}
+            disabled={unavailable} controls={controls} />}
         </article>;
       })}
     </> : <p>{result.summary || result.report || "本次没有返回复核建议。"}</p>}

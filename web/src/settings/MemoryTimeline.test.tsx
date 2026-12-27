@@ -4,6 +4,7 @@ import { rpc } from "../api";
 import { ProjectMemory } from "./ProjectMemory";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { MemoryTimeline } from "./MemoryTimeline";
+import type { DecisionLog } from "./reviewDecision";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -33,6 +34,140 @@ const detail = (path = workspace) => <MemoryTimeline token="current" workspace={
 const review = { id: created.entry.id, version: created.version, updated_at: created.entry.updated_at };
 const reviewTimeline = (stamp = review) => <MemoryTimeline token="current" workspace={workspace}
   id={created.entry.id} delivery={{ review: stamp }} fromUpdates onBack={vi.fn()} onUpdate={vi.fn()} />;
+
+const decision: DecisionLog = {
+  id: edited.entry.id, version: 2, updated_at: edited.entry.updated_at, reviewed_at: "2026-10-08T08:00:00Z",
+  model: "review-model", returned_model: "actual-model",
+  check: { id: "D1", conversation: "秋季活动", role: "美术编辑", agent_id: "painter", kind: "delivery",
+    versions: [1], files: ["poster.svg"], relation: "direct", reason: "海报仍用天青色。", action: "核对主视觉。" },
+  events: [
+    { sequence: 1, at: "2026-10-08T08:30:00.000001Z", status: "deferred", via: "cli", note: "等待美术反馈" },
+    { sequence: 2, at: "2026-10-08T08:30:00.000002Z", status: "accepted", via: "panel", note: "门店物料同步更新" },
+  ],
+};
+const sameText = { ...edited, version: 3, action: "rollback", restored_from: 2,
+  entry: { ...edited.entry, updated_at: "2026-10-08T09:00:00Z" } };
+
+it("keeps decision chronology, roles and model receipts with the exact reviewed version, never its rollback", async () => {
+  const second = { ...decision, check: { ...decision.check, kind: "answer", id: "A1", role: "分析师",
+    files: [], relation: "cited", reason: "旧回答引用了第一版。", action: "核对数据。" }, events: decision.events.slice(0, 1) };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [sameText, edited, created], decisions: [decision, second] });
+  render(detail());
+  const badge = await screen.findByText("复核记录 3 条");
+  expect(badge.closest("button")?.textContent).toContain("v2");
+  expect(screen.getByText("回滚至 v2").closest("button")?.textContent).not.toContain("复核记录");
+  expect(screen.queryByText("等待美术反馈")).toBeNull();
+  fireEvent.click(badge);
+  const logs = within(screen.getByRole("region", { name: "KEI 复核记录" }));
+  expect(logs.getByText(/回答 A1 · 秋季活动 · 分析师/)).toBeTruthy();
+  const summary = logs.getByText(/交付 D1 · 秋季活动 · 美术编辑/);
+  expect(summary.textContent).toContain("已采纳");
+  fireEvent.click(summary);
+  expect(logs.getByText("对比 v1 → v2 · poster.svg")).toBeTruthy();
+  expect(logs.getByText("海报仍用天青色。")).toBeTruthy();
+  expect(logs.getByText("核对主视觉。")).toBeTruthy();
+  expect(summary.closest("details")?.textContent).toContain("指派 review-model · 回执 actual-model");
+  const events = within(logs.getByRole("list", { name: "D1 处理顺序" })).getAllByRole("listitem");
+  expect(events.map(item => item.querySelector("time")?.dateTime)).toEqual(decision.events.map(event => event.at));
+  expect(events[0].textContent).toContain("暂缓");
+  expect(events[0].textContent).toContain("用户 · 命令行");
+  expect(events[1].textContent).toContain("已采纳");
+  expect(events[1].textContent).toContain("用户 · 项目记忆面板");
+  expect(events[1].textContent).toContain("门店物料同步更新");
+  expect(screen.getByRole("button", { name: "回滚到 v2" })).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("jumps from history to the exact current suggestion and rejects a replacement (%s)", async replaced => {
+  const at = replaced ? "2026-10-08T09:05:00Z" : decision.reviewed_at;
+  const suggestion = (id: string) => ({
+    ...edited.entry, id, version: 2, enabled: true, status: "complete", after_version: 1,
+    result: { at, version: 2, model: decision.model, returned_model: decision.returned_model,
+      estimated_usd: 0, checks: [decision.check], decisions: [{ ...decision, id, reviewed_at: at }] },
+  });
+  vi.mocked(rpc).mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ workspace, versions: [edited, created], decisions: [decision] })
+    .mockResolvedValueOnce({ workspace, notes: [], readers: [], teams: [], warnings: [] })
+    .mockResolvedValueOnce({ workspace, revision: "r", notes: [suggestion("other"), suggestion(decision.id)], profiles: [] });
+  render(panel);
+  await openTimeline();
+  fireEvent.click(await screen.findByText("复核记录 2 条"));
+  fireEvent.click(screen.getByText(/交付 D1 · 秋季活动 · 美术编辑/));
+  fireEvent.click(screen.getByRole("button", { name: "在更新中心处理 · D1" }));
+  if (replaced) {
+    await screen.findByText(/这条处理记录已不属于当前复核/);
+    expect(screen.queryByRole("article")).toBeNull();
+  } else {
+    const editor = await screen.findByLabelText<HTMLSelectElement>("处理方式 · D1");
+    expect(document.activeElement).toBe(editor);
+    expect(editor.value).toBe("accepted");
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.getByText("品牌色 · colour")).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "查看全部建议" }));
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual([
+    "projectMemory/list", "projectMemory/history", "projectMemory/updates", "projectMemory/sync",
+  ]);
+});
+
+it("searches decisions on their own revision and combines results with the actual change filters", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [sameText, edited, created], decisions: [decision] });
+  render(<MemoryTimeline workspace={workspace} token="current" onUpdate={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByText("复核记录 2 条");
+  for (const term of ["复核记录", "门店物料", "已采纳", "暂缓", "ACTUAL-MODEL", "美术编辑", "poster.svg", "秋季活动"]) {
+    fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: term } });
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByText("复核记录 2 条").closest("button")?.textContent).toContain("v2");
+  }
+  fireEvent.change(screen.getByLabelText("按操作筛选历史"), { target: { value: "rollback" } });
+  expect(screen.getByText("没有匹配的版本")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("omits decision notes from answer references even if an older host returns them", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created], decisions: [decision] });
+  render(<MemoryTimeline token="current" workspace={workspace} id={edited.entry.id} onBack={vi.fn()}
+    reference={{ version: 2, updated_at: edited.entry.updated_at, onUnavailable: vi.fn() }} />);
+  await screen.findByText("回答时的版本");
+  expect(screen.queryByText(/复核记录/)).toBeNull();
+  expect(screen.queryByText("门店物料同步更新")).toBeNull();
+  expect(rpc).toHaveBeenLastCalledWith("current", "projectMemory/history",
+    { id: edited.entry.id, references_only: true }, expect.any(AbortSignal));
+});
+
+it("drops stale decision disclosures on refresh or project switch without disabling version history", async () => {
+  const response = { workspace, versions: [edited, created], decisions: [decision] };
+  vi.mocked(rpc).mockResolvedValueOnce(response)
+    .mockResolvedValueOnce({ ...response, decisions_unavailable: true }).mockResolvedValueOnce(response);
+  const view = render(detail());
+  await screen.findByText("复核记录 2 条");
+  fireEvent.click(screen.getByRole("button", { name: "刷新时间线" }));
+  await screen.findByText(/暂时无法读取复核记录/);
+  expect(screen.queryByText("门店物料同步更新")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "回滚到 v1" }).disabled).toBe(false);
+  view.rerender(detail("C:\\other"));
+  await screen.findByRole("alert");
+  expect(screen.queryByText(/复核记录/)).toBeNull();
+  expect(screen.queryByText("门店物料同步更新")).toBeNull();
+});
+
+it("does not display mismatched, duplicate, or malformed decisions", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created], decisions: [
+    { ...decision, id: "other" }, { ...decision, events: [] }, { ...decision, version: 3 },
+    { ...decision, updated_at: created.entry.updated_at }, { ...decision, check: null },
+  ] }).mockResolvedValueOnce({ workspace, versions: [edited, created], decisions: [decision, decision] })
+    .mockResolvedValueOnce({ workspace, versions: [deleted, edited, created], decisions: [decision] });
+  render(detail());
+  await screen.findByText("当前版本");
+  expect(screen.queryByText(/复核记录/)).toBeNull();
+  for (let i = 0; i < 2; i++) {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新时间线" })); });
+    expect(screen.queryByText(/复核记录/)).toBeNull();
+  }
+});
 
 it("opens the reviewed revision and compares it with a later edit without inventing a search or dispatch", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] });

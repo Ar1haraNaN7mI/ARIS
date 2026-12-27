@@ -96,6 +96,15 @@ fn selected(memory: &ProjectMemory, req: &CheckRequest) -> Result<(ReviewCheck, 
     ensure!(memory.home().join(super::FILE).try_exists()?, CHANGED);
     let _lock = memory.lock_notes()?;
     let state = State::read(memory)?;
+    let (_, check, digest) = selected_locked(memory, &state, req)?;
+    Ok((check.clone(), digest.to_owned()))
+}
+
+pub(super) fn selected_locked<'a>(
+    memory: &ProjectMemory,
+    state: &'a State,
+    req: &CheckRequest,
+) -> Result<(&'a super::Review, &'a ReviewCheck, &'a str)> {
     let record = state
         .watched
         .get(&req.id)
@@ -115,7 +124,7 @@ fn selected(memory: &ProjectMemory, req: &CheckRequest) -> Result<(ReviewCheck, 
         memory.delivery_head(&req.id)? == (req.version, req.updated_at, false),
         CHANGED
     );
-    Ok((check.clone(), digest.clone()))
+    Ok((result, check, digest))
 }
 
 /// A local read, independent of dispatch and price admission. Recheck consent

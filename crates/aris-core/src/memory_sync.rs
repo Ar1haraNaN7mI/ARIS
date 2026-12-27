@@ -2,6 +2,7 @@
 //! The standing permission lives in the user's project store, never in the
 //! workspace or a model tool. Readers, estimates and settings cannot dispatch.
 mod checks;
+mod decisions;
 mod evidence;
 mod model;
 #[cfg(test)]
@@ -16,6 +17,10 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 pub use checks::{resolve_check, CheckRequest, ResolvedCheck, ReviewCheck};
 use chrono::{DateTime, NaiveDate, Utc};
+pub use decisions::{
+    decide_review, decision_history, decisions_for_versions, DecisionEvent, DecisionLog,
+    DecisionRequest, DecisionStatus, DecisionVia,
+};
 pub use model::Profile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -85,6 +90,10 @@ pub struct Review {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<ReviewCheck>,
+    // Only populated on a snapshot. The durable copy belongs to the watch,
+    // separate from the immutable model receipt and its source fingerprints.
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionLog>,
     pub model: String,
     pub returned_model: Option<String>,
     pub input_tokens: Option<u64>,
@@ -109,6 +118,8 @@ struct Record {
 struct Watch {
     after: u64,
     record: Option<Record>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<DecisionLog>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -162,6 +173,9 @@ impl State {
         let mut state: Self = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("自动复核记录损坏，已停止派发并保留原文件"))?;
         ensure!(state.project == project, "复核设置来自其他项目，已停止派发");
+        for (id, watch) in &state.watched {
+            decisions::validate(id, watch)?;
+        }
         ensure!(
             state.schema == 1 && state.spent_usd.is_finite() && state.spent_usd >= 0.0,
             "自动复核账本异常，已停止派发"
@@ -212,13 +226,27 @@ impl State {
                     (_, Some(r)) => (r.status, r.reason.clone()),
                     _ => (Status::Pending, None),
                 };
+                let mut result = record.and_then(|r| r.result.clone());
+                if let (Some(watch), Some(review)) = (watch, &mut result) {
+                    review.decisions = watch
+                        .decisions
+                        .iter()
+                        .filter(|log| {
+                            log.version == note.version
+                                && log.updated_at == note.updated_at
+                                && log.reviewed_at == review.at
+                                && review.checks.contains(&log.check)
+                        })
+                        .cloned()
+                        .collect();
+                }
                 Note {
                     note,
                     enabled: watch.is_some(),
                     after_version: watch.map(|w| w.after),
                     status,
                     reason,
-                    result: record.and_then(|r| r.result.clone()),
+                    result,
                 }
             })
             .collect();
@@ -299,6 +327,7 @@ impl State {
             let w = self.watched.entry(id).or_insert(Watch {
                 after,
                 record: None,
+                decisions: Vec::new(),
             });
             // A change to the model or budget may resolve a local preflight
             // block. A started attempt is never automatically charged again.

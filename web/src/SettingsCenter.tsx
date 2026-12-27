@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -154,6 +155,7 @@ export function SettingsCenter({
   const [ui, patchUi] = useUiPreferences();
   const [selected, setSelected] = useState("general");
   const [search, setSearch] = useState("");
+  const [reviewEditing, setReviewEditing] = useState(false);
   useEffect(() => {
     function openProjectMemory() {
       setSelected("project-memory");
@@ -163,12 +165,6 @@ export function SettingsCenter({
     window.addEventListener("aris-open-project-memory", openProjectMemory);
     return () => window.removeEventListener("aris-open-project-memory", openProjectMemory);
   }, [onOpenChange]);
-  useEffect(() => {
-    if (open && requestedSection) {
-      setSelected(requestedSection);
-      setSearch("");
-    }
-  }, [open, requestedSection]);
   const [remote, setRemote] = useState<SettingsSnapshot>();
   const [draft, setDraft] = useState<EditableSettings>();
   const shownModel = useRef(data?.model);
@@ -208,12 +204,20 @@ export function SettingsCenter({
   const [confirmation, setConfirmation] = useState<{
     title: string;
     text: string;
-    action: () => Promise<void>;
+    discardReview?: boolean;
+    action: () => void | Promise<void>;
   }>();
+  const reviewEditingChanged = useCallback((editing: boolean) => {
+    setReviewEditing(editing);
+    // A search result may have opened this page without setting selected.
+    if (editing) setSelected("project-memory");
+    else setConfirmation(previous => previous?.discardReview ? undefined : previous);
+  }, []);
   const generation = useRef(0);
   const operation = useRef(false);
   const nativeRefresh = useRef(0);
   const matches = categories.filter((category) =>
+    (reviewEditing && category.id === "project-memory") ||
     `${category.label} ${category.english} ${category.keywords}`
       .toLowerCase()
       .includes(search.toLowerCase().trim()),
@@ -229,6 +233,42 @@ export function SettingsCenter({
   ];
   const memoryCount = (memories?.total ?? 0) + (memories?.feedback_total ?? 0) + harnessMemory.length;
   const archived = allSessions.filter((session) => session.archived);
+
+  function navigate(section?: string, resetSearch = false) {
+    const proceed = () => {
+      if (!section) return onOpenChange(false);
+      setSelected(section);
+      setNotice("");
+      if (resetSearch) setSearch("");
+    };
+    if (!reviewEditing || section === "project-memory") return proceed();
+    setConfirmation({
+      discardReview: true,
+      title: "放弃未保存的处理记录？",
+      text: "离开后，这条复核建议的处理方式和备注草稿将丢失。",
+      action: () => {
+        setConfirmation(undefined);
+        proceed();
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (open && requestedSection) navigate(requestedSection, true);
+  }, [open, requestedSection]);
+
+  // ChatWorkspace toggles settings directly on Ctrl/Cmd + comma.
+  useEffect(() => {
+    if (!open || !reviewEditing) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.key !== ",") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!confirmation) navigate();
+    }
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, [open, reviewEditing, confirmation, onOpenChange]);
 
   useEffect(() => { if (data) acceptVisualProfile(data.profile); }, [data?.profile]);
 
@@ -997,6 +1037,7 @@ export function SettingsCenter({
         return (
           <>
             {data && <ProjectMemory token={data.token} workspace={data.workspace}
+              onReviewEditing={reviewEditingChanged}
               inject={remote?.effective.memory_inject} generate={remote?.effective.memory_generate} />}
             <Section title="记忆偏好" description="以下开关适用于本机所有项目。每个项目分别保存自己的记忆，你可以随时手动编辑。">
               {remote?.effective.memory_available === false && (
@@ -1346,7 +1387,7 @@ export function SettingsCenter({
   }
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={value => value ? onOpenChange(true) : navigate()}>
       <Dialog.Trigger asChild>
         <button className="settings-trigger">
           <GearIcon />
@@ -1395,10 +1436,7 @@ export function SettingsCenter({
                       aria-current={
                         current?.id === category.id ? "page" : undefined
                       }
-                      onClick={() => {
-                        setSelected(category.id);
-                        setNotice("");
-                      }}
+                      onClick={() => navigate(category.id)}
                     >
                       <Icon />
                       <span>{category.label}</span>
@@ -1411,7 +1449,7 @@ export function SettingsCenter({
               className="sc-mobile-nav"
               aria-label="设置分类"
               value={current?.id || ""}
-              onChange={(event) => setSelected(event.target.value)}
+              onChange={(event) => navigate(event.target.value)}
             >
               {matches.map((category) => (
                 <option key={category.id} value={category.id}>
@@ -1464,7 +1502,7 @@ export function SettingsCenter({
           <Dialog.Content className="sc-confirm">
             <Dialog.Title>{confirmation?.title}</Dialog.Title>
             <Dialog.Description>{confirmation?.text}</Dialog.Description>
-            {error && (
+            {error && !confirmation?.discardReview && (
               <p className="sc-confirm-error" role="alert">
                 {error}
               </p>
@@ -1475,14 +1513,14 @@ export function SettingsCenter({
                 disabled={!!busy}
                 onClick={() => setConfirmation(undefined)}
               >
-                取消
+                {confirmation?.discardReview ? "继续编辑" : "取消"}
               </button>
               <button
                 className="sc-button sc-primary"
                 disabled={!!busy}
                 onClick={() => void confirmation?.action()}
               >
-                {busy ? "正在处理…" : "确认"}
+                {busy ? "正在处理…" : confirmation?.discardReview ? "放弃草稿" : "确认"}
               </button>
             </div>
           </Dialog.Content>

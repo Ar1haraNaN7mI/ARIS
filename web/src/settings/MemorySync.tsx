@@ -1,10 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRightIcon, PauseIcon, ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { upperPrice } from "../publicPrice";
 import { Toggle } from "./Controls";
 import type { HistoryTarget, ReviewedVersion } from "./inboxItems";
 import { MemoryReview, type Review, type ReviewControls } from "./MemoryReview";
+import type { DecisionFilter, DecisionLog } from "./reviewDecision";
+import { reviewList, ReviewList } from "./ReviewList";
 import { duplicateTags } from "./teamLabels";
 import "./memory-sync.css";
 
@@ -25,6 +27,7 @@ export type SyncState = {
 type Props = {
   token: string; workspace: string; busy: boolean; selectedNote: string;
   reviewReturn?: ReviewedVersion;
+  onEditing?: (editing: boolean) => void;
   onHistory: (id: string, target?: HistoryTarget) => void; onReceipts: (id: string) => void;
 };
 type Draft = { revision: string; binding: string; limit: string; ids: Set<string> };
@@ -132,6 +135,9 @@ function Settings({ value, draft, disabled, selectedNote, onHistory, onReceipts,
               onClick={() => onReceipts(note.id)}>查看回执</button>
           </div>
           {note.reason && <div data-state={note.status}>{note.reason}</div>}
+          {note.enabled && !checked && <div className="msync-warn">
+            保存后将永久清除这条记忆的复核建议、处理记录和备注。暂停自动复核可以保留这些记录。
+          </div>}
           {note.result && <MemoryReview key={JSON.stringify([note.version, note.updated_at, note.result.at])}
             result={note.result} note={note} controls={controls} />}
         </div>;
@@ -153,20 +159,39 @@ export function MemorySync(props: Props) {
   return <Panel key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, reviewReturn }: Props) {
+function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, reviewReturn, onEditing }: Props) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [returning, setReturning] = useState(reviewReturn);
+  const [filter, setFilter] = useState<DecisionFilter | undefined>(reviewReturn?.list);
   const [value, setValue] = useState<SyncState>();
+  const list = useMemo(() => open && value ? reviewList(value.notes) : undefined, [open, value]);
   const [draft, setDraft] = useState<Draft>();
   const [checking, setChecking] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const request = useRef<AbortController | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const disabled = busy || checking || !!pending || !token || !workspace;
+  const unavailable = busy || checking || !!pending || !token || !workspace;
+  const disabled = unavailable || !!editing;
   useLayoutEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!editing || !onEditing) return;
+    onEditing(true);
+    return () => onEditing(false);
+  }, [editing, onEditing]);
+
+  function applyDecision(log: DecisionLog) {
+    setValue(state => state && ({ ...state, notes: state.notes.map(note => {
+      const result = note.result;
+      if (note.id !== log.id || note.version !== log.version || note.updated_at !== log.updated_at ||
+          !result || result.at !== log.reviewed_at) return note;
+      const keep = result.decisions?.filter(item => item.check.id !== log.check.id) ?? [];
+      return { ...note, result: { ...result, decisions: [...keep, log] } };
+    }) }));
+  }
 
   // A return from the timeline reopens only the original local receipt.
   // Let the update index finish its own initial load before fetching it.
@@ -190,7 +215,10 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, re
         checkSnapshot(next, workspace);
         setValue({ ...next });
       } catch (reason) {
-        if (!signal.aborted) setError(errorText(reason) || "请刷新复核状态。");
+        if (!signal.aborted) {
+          setValue(undefined);
+          setError(errorText(reason) || "请刷新复核状态。");
+        }
       }
     }, 5000);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -201,6 +229,9 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, re
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
+    // The CLI or another window may already have withdrawn the watch.
+    // Only a fresh snapshot may show private notes. Keep the settings draft.
+    setValue(undefined);
     setPending(action === "prices" ? "正在刷新 KEI 公开价…" : params ? "正在保存…" : "正在读取复核状态…");
     setError("");
     setNotice("");
@@ -238,21 +269,32 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, re
     setNotice("");
   }
   const enabled = value && savedIds(value).length;
+  const controls = { token, workspace, disabled: unavailable, dirty: !!draft, setChecking,
+    onHistory, returning, editing, setEditing, onSaved: applyDecision };
   return <div className="msync">
     <div className="msync-line">
-      <button className="msync-toggle" ref={toggle} type="button" aria-expanded={open} aria-controls={id} disabled={!open && disabled}
+      <button className="msync-toggle" ref={toggle} type="button" aria-expanded={open} aria-controls={id} disabled={!!editing || (!open && disabled)}
         onClick={() => { setReturning(undefined); setOpen(!open); if (!open) void run("load"); }}>
         <ReaderIcon aria-hidden="true" />自动复核项目记忆<ChevronRightIcon aria-hidden="true" />
       </button>
-      <span>{draft && "有更改未保存 · "}{value && (value.paused ? "已暂停" : enabled ? enabled + " 条已开启" : "只提醒")}</span>
+      <span>{draft && "有更改未保存 · "}{editing && "正在编辑处理记录 · "}{value && (value.paused ? "已暂停" : enabled ? enabled + " 条已开启" : "只提醒")}</span>
       {open && <button type="button" className="sc-icon-button" aria-label="刷新复核状态" title="刷新复核状态"
         disabled={disabled} onClick={() => void run("load")}><ReloadIcon /></button>}
     </div>
     <div id={id} hidden={!open} className="msync-body" aria-busy={!!pending}>
       {(pending || notice) && <div role="status">{pending || notice}</div>}
-      {error && <div className="pm-error" role="alert">{error}</div>}
-      {value && open && <Settings value={value} draft={draft} selectedNote={returning?.review.id ?? selectedNote} disabled={disabled}
-        controls={{ token, workspace, disabled, dirty: !!draft, setChecking, onHistory, returning }}
+      {error && <div className="pm-error" role="alert">{error}{" "}
+        <button type="button" className="mu-link" disabled={disabled} onClick={() => void run("load")}>重试读取</button>
+      </div>}
+      {open && list && !filter && list.counts.all > 0 && <button className="mu-link msync-browse"
+        type="button" disabled={disabled || !!draft}
+        onClick={() => setFilter({ state: list.counts.open ? "open" : "all", query: "" })}>
+        查看建议清单 · {list.counts.open} 条待跟进
+      </button>}
+      {open && filter && list && <ReviewList filter={filter} list={list} controls={controls}
+        change={next => { setReturning(undefined); setFilter(next); }} />}
+      {value && open && !filter && <Settings value={value} draft={draft} selectedNote={returning?.review.id ?? selectedNote} disabled={disabled}
+        controls={controls}
         onHistory={onHistory} onReceipts={note => { onReceipts(note); setReturning(undefined); setOpen(false); toggle.current?.focus(); }}
         edit={edit} reset={() => edit()} save={params => void run("save", params)} pause={pause} prices={() => void run("prices")} />}
     </div>

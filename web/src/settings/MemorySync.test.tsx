@@ -222,6 +222,22 @@ async function review(first = answerCheck, second = deliveryCheck) {
   return view;
 }
 
+it("keeps the budget draft but retires the last review after a failed manual refresh", async () => {
+  await review();
+  budget("0.2");
+  vi.mocked(rpc).mockRejectedValueOnce(new Error("读取中断")).mockResolvedValueOnce(watched);
+  click("刷新复核状态");
+  await screen.findByText(/读取中断/);
+  expect(screen.queryByText("两处需核对。")).toBeNull();
+  expect(screen.queryByRole("button", { name: /查看建议清单/ })).toBeNull();
+  click("重试读取");
+  const limit = await screen.findByRole<HTMLInputElement>("spinbutton");
+  expect(limit.value).toBe("0.2");
+  expect(button("保存复核设置").disabled).toBe(false);
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(methods()).toEqual(Array(3).fill("projectMemory/sync"));
+});
+
 it("shows separate KEI checks and passes only the selected pointer to the verified answer", async () => {
   await review();
   expect(screen.getByText("两处需核对。")).toBeTruthy();

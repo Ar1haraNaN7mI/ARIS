@@ -2,6 +2,7 @@ import type { Issue } from "./ProjectMemory";
 import { byline, type Actor } from "./memoryOrigins";
 import { duplicateTags } from "./teamLabels";
 import type { MemoryStamp } from "./queuePlan";
+import type { DecisionFilter } from "./reviewDecision";
 import type { ResultSource } from "../types";
 
 export type Note = { id: string; title: string; version: number; updated_at: string; deleted: boolean };
@@ -25,6 +26,7 @@ export type DeliveryVersion = { note: Note; version: number; relation: Exclude<M
 export type ReviewedVersion = {
   review: MemoryStamp & { version: number };
   comparison?: { from: number; check_id: string; reviewed_at: string };
+  list?: DecisionFilter;
 };
 export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean } | ReviewedVersion;
 

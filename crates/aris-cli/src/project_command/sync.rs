@@ -2,18 +2,27 @@
 //! scheduler can start a review, and only for a version after opt-in.
 use anyhow::{ensure, Context, Result};
 use aris_core::{
-    memory_sync::{self, Selection, Snapshot, Status},
+    memory_sync::{
+        self, DecisionLog, DecisionRequest, DecisionStatus, DecisionVia, Selection, Snapshot,
+        Status,
+    },
     Runtime,
 };
 use std::{collections::HashSet, io::Write};
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(
+    group = clap::ArgGroup::new("policy").args(["watch", "unwatch", "pause", "resume", "profile", "budget_usd", "off"])
+        .multiple(true).conflicts_with_all(["check", "decisions", "decide", "expected_sequence", "comment"]),
     after_help = "省略修改选项时，仅查看本地设置、记忆 ID、KEI 档案和最近复核结果。
 首次开启  aris memory sync --watch <NOTE_ID> --profile <PROFILE_ID> --budget-usd 0.20
 增减记忆  aris memory sync --watch <NOTE_ID> --unwatch <OTHER_ID>
 查看影响  aris memory updates --pending
 核对来源  aris memory sync --check <NOTE_ID> 4 A1
+记录采纳  aris memory sync --check <NOTE_ID> 4 A1 --decide accepted --expected-sequence 0 --comment 已核对
+查看记录  aris memory sync --decisions <NOTE_ID>
+
+每条建议有独立的处理序号。首次处理用 0，后续请用 aris memory sync 显示的最新序号。处理只写入本地记录，记忆正文、文件和任务保持原样。
 
 新开启的记忆从下次变更起生效。若有回答或交付受影响，调度器会将新旧记忆、相关回答或交付路径发给绑定的 KEI 模型，只生成建议。暂停后已发出的请求照常结算。"
 )]
@@ -21,10 +30,10 @@ pub(crate) struct Options {
     /// 为指定记忆开启复核，保留其他记忆的选择。可重复
     #[arg(long, value_name = "NOTE_ID", num_args = 1..)]
     watch: Vec<String>,
-    /// 将指定记忆改回只提醒。可重复
+    /// 将指定记忆改回只提醒，永久清除其复核建议、处理记录和备注。可重复
     #[arg(long, value_name = "NOTE_ID", num_args = 1..)]
     unwatch: Vec<String>,
-    /// 暂停新请求，保留复核清单和预算
+    /// 暂停新请求，保留复核清单、处理记录、备注和预算
     #[arg(long, conflicts_with = "resume")]
     pause: bool,
     /// 恢复复核并检查暂停期间的最新版本
@@ -36,23 +45,53 @@ pub(crate) struct Options {
     /// 每日独立复核预算，按 KEI 公开价估算，UTC 零点重置。须大于零
     #[arg(long, value_name = "USD")]
     budget_usd: Option<f64>,
-    /// 将全部记忆改回只提醒，移除复核模型和上限，保留当日用量
+    /// 全部改回只提醒，永久清除所有复核建议、处理记录和备注，移除复核模型和上限，保留当日用量
     #[arg(long, conflicts_with_all = ["watch", "unwatch", "pause", "resume", "profile", "budget_usd"])]
     off: bool,
     /// 在本地核对指定版本的一条 KEI 建议，定位原回答或交付
-    #[arg(long, value_names = ["NOTE_ID", "VERSION", "CHECK_ID"], num_args = 3, action = clap::ArgAction::Set,
-          conflicts_with_all = ["watch", "unwatch", "pause", "resume", "profile", "budget_usd", "off"])]
+    #[arg(long, value_names = ["NOTE_ID", "VERSION", "CHECK_ID"], num_args = 3, action = clap::ArgAction::Set)]
     check: Vec<String>,
-    /// 输出完整本地快照 JSON
+    /// 记录采纳 accepted、暂缓 deferred、驳回 dismissed、完成 completed 或重新打开 reopened
+    #[arg(long, value_name = "STATUS", value_parser = parse_decision, requires_all = ["check", "expected_sequence"])]
+    decide: Option<DecisionStatus>,
+    /// 上次核对的处理序号，首次用 0。序号有变化时保留他人的操作
+    #[arg(long, value_name = "N", requires = "decide")]
+    expected_sequence: Option<u64>,
+    /// 随本次处理保存的备注
+    #[arg(long, value_name = "TEXT", requires = "decide")]
+    comment: Option<String>,
+    /// 查看该记忆历次复核建议的处理记录
+    #[arg(long, value_name = "NOTE_ID", conflicts_with_all = ["check", "decide", "expected_sequence", "comment"])]
+    decisions: Option<String>,
+    /// 输出所选结果的 JSON
     #[arg(long)]
     json: bool,
 }
 
 impl Options {
     pub(super) fn run(self, runtime: &Runtime, out: impl Write) -> Result<()> {
+        if let Some(id) = self.decisions.as_deref() {
+            ensure!(!id.trim().is_empty(), "请提供完整的记忆 ID");
+            let history = memory_sync::decision_history(runtime, Some(id))?;
+            return write_decisions(out, id, &history, self.json);
+        }
         let current = memory_sync::snapshot(runtime)?;
         if !self.check.is_empty() {
             let request = check_request(&current, &self.check)?;
+            // Resolving the original source is a separate read. A user can
+            // finish a suggestion even after replacing the original work.
+            if let Some(status) = self.decide {
+                let decision = DecisionRequest {
+                    pointer: request,
+                    expected_sequence: self
+                        .expected_sequence
+                        .context("请提供 --expected-sequence")?,
+                    status,
+                    note: self.comment,
+                };
+                let log = memory_sync::decide_review(runtime, decision, DecisionVia::Cli)?;
+                return write_decision(out, &log, self.json);
+            }
             let result = memory_sync::resolve_check(runtime, request)?;
             return write_check(out, &result, self.json);
         }
@@ -170,6 +209,87 @@ impl Options {
         }
         Ok(Some(selection))
     }
+}
+
+fn parse_decision(value: &str) -> Result<DecisionStatus, String> {
+    match value {
+        "accepted" => Ok(DecisionStatus::Accepted),
+        "deferred" => Ok(DecisionStatus::Deferred),
+        "dismissed" => Ok(DecisionStatus::Dismissed),
+        "completed" => Ok(DecisionStatus::Completed),
+        "reopened" => Ok(DecisionStatus::Reopened),
+        _ => Err("请选择 accepted、deferred、dismissed、completed 或 reopened".into()),
+    }
+}
+
+fn decision_label(status: DecisionStatus) -> &'static str {
+    match status {
+        DecisionStatus::Accepted => "已采纳",
+        DecisionStatus::Deferred => "暂缓",
+        DecisionStatus::Dismissed => "已驳回",
+        DecisionStatus::Completed => "已完成",
+        DecisionStatus::Reopened => "重新打开",
+    }
+}
+
+fn write_decisions(
+    mut out: impl Write,
+    id: &str,
+    history: &[DecisionLog],
+    json: bool,
+) -> Result<()> {
+    if json {
+        serde_json::to_writer(&mut out, history)?;
+        writeln!(out)?;
+    } else if history.is_empty() {
+        writeln!(out, "记忆 {id} 暂无建议处理记录。")?;
+    } else {
+        for log in history {
+            write_decision(&mut out, log, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_decision(mut out: impl Write, log: &DecisionLog, json: bool) -> Result<()> {
+    if json {
+        serde_json::to_writer(&mut out, log)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    let c = &log.check;
+    writeln!(
+        out,
+        "{} · v{} · {} · {} · {}",
+        log.id, log.version, c.id, c.conversation, c.role
+    )?;
+    write!(
+        out,
+        "  复核 {} · 指派 {}",
+        log.reviewed_at.to_rfc3339(),
+        log.model
+    )?;
+    if let Some(model) = &log.returned_model {
+        write!(out, " · 回执 {model}")?;
+    }
+    writeln!(out, "\n  依据  {}\n  建议  {}", c.reason, c.action)?;
+    for event in &log.events {
+        let via = match event.via {
+            DecisionVia::Cli => "命令行",
+            DecisionVia::Panel => "项目记忆面板",
+        };
+        writeln!(
+            out,
+            "  处理序号 {} · {} · 用户 · {via} · {}",
+            event.sequence,
+            event.at.to_rfc3339(),
+            decision_label(event.status)
+        )?;
+        if let Some(note) = &event.note {
+            writeln!(out, "    备注  {note}")?;
+        }
+    }
+    Ok(())
 }
 
 fn check_request(state: &Snapshot, args: &[String]) -> Result<memory_sync::CheckRequest> {
@@ -381,13 +501,34 @@ fn write(mut out: impl Write, state: &Snapshot, json: bool) -> Result<()> {
                 writeln!(out, "{report}")?;
             }
             for (i, check) in r.checks.iter().enumerate() {
+                let latest = r
+                    .decisions
+                    .iter()
+                    .find(|d| {
+                        d.id == n.note.id
+                            && d.version == r.version
+                            && d.updated_at == n.note.updated_at
+                            && d.reviewed_at == r.at
+                            && &d.check == check
+                    })
+                    .and_then(|d| d.events.last());
+                let (status, sequence) = latest.map_or(("待处理", 0), |event| {
+                    (decision_label(event.status), event.sequence)
+                });
                 writeln!(
                     out,
-                    "  第 {} 条来源  aris memory sync --check {} {} {}",
+                    "  第 {} 条 · {status} · 处理序号 {sequence}  aris memory sync --check {} {} {}",
                     i + 1,
                     n.note.id,
                     r.version,
                     check.id
+                )?;
+            }
+            if !r.decisions.is_empty() {
+                writeln!(
+                    out,
+                    "  处理记录  aris memory sync --decisions {}",
+                    n.note.id
                 )?;
             }
         }
@@ -498,6 +639,7 @@ mod tests {
             report: Some("复核".into()),
             summary: Some("复核".into()),
             checks: vec![check],
+            decisions: Vec::new(),
             model: "m".into(),
             returned_model: None,
             input_tokens: None,
@@ -515,6 +657,74 @@ mod tests {
             .contains("aris memory sync --check a 4 A1"));
         for flags in [["a", "3", "A1"], ["a", "4", "A2"], ["b", "4", "A1"]] {
             assert!(check_request(&current, &flags.map(str::to_string)).is_err());
+        }
+    }
+
+    #[test]
+    fn decision_flags_require_an_explicit_check_sequence_and_single_action() {
+        let check = &["--check", "a", "v4", "A1"][..];
+        for (word, status) in [
+            ("accepted", DecisionStatus::Accepted),
+            ("deferred", DecisionStatus::Deferred),
+            ("dismissed", DecisionStatus::Dismissed),
+            ("completed", DecisionStatus::Completed),
+            ("reopened", DecisionStatus::Reopened),
+        ] {
+            let input = [
+                check,
+                &[
+                    "--decide",
+                    word,
+                    "--expected-sequence",
+                    "0",
+                    "--comment",
+                    "已与团队核对",
+                    "--json",
+                ],
+            ]
+            .concat();
+            let opts = parse(&input).unwrap();
+            assert_eq!(opts.decide, Some(status));
+            assert_eq!(opts.expected_sequence, Some(0));
+            assert_eq!(opts.comment.as_deref(), Some("已与团队核对"));
+            assert!(opts.json);
+        }
+        let decide = &["--decide", "accepted", "--expected-sequence", "1"][..];
+        let history = &["--decisions", "a"][..];
+        assert!(parse(decide).is_err());
+        assert!(parse(&[history, check].concat()).is_err());
+        assert!(parse(&[history, decide].concat()).is_err());
+        for invalid in [
+            &["--comment", "未选择操作"][..],
+            &["--decide", "accepted"],
+            &["--expected-sequence", "1"],
+            &["--decide", "unknown", "--expected-sequence", "1"],
+            &["--decide", "accepted", "--expected-sequence", "-1"],
+            &[
+                "--decide",
+                "accepted",
+                "--expected-sequence",
+                "1",
+                "--decide",
+                "deferred",
+            ],
+        ] {
+            assert!(parse(&[check, invalid].concat()).is_err(), "{invalid:?}");
+        }
+        for policy in [
+            &["--watch", "b"][..],
+            &["--unwatch", "a"],
+            &["--pause"],
+            &["--resume"],
+            &["--profile", "kei"],
+            &["--budget-usd", "0.2"],
+            &["--off"],
+        ] {
+            assert!(parse(&[history, policy].concat()).is_err(), "{policy:?}");
+            assert!(
+                parse(&[check, decide, policy].concat()).is_err(),
+                "{policy:?}"
+            );
         }
     }
 
@@ -613,6 +823,7 @@ mod tests {
             report: Some("核对月报。\n更新第二张表。".into()),
             summary: None,
             checks: Vec::new(),
+            decisions: Vec::new(),
             model: "original".into(),
             returned_model: Some("actual".into()),
             input_tokens: Some(123),
@@ -641,6 +852,113 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
             serde_json::to_value(current).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn recording_a_decision_uses_the_receipt_not_a_live_answer_and_preserves_history() {
+        use serde_json::{json, Value};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::builtin_default();
+        config.paths.outer_home = root.path().join("profile").display().to_string();
+        let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+        let memory = &rt.project_memory;
+        let home = memory.home();
+        std::fs::create_dir_all(home).unwrap();
+        let first = memory.save("月报", "按签收日", None).unwrap();
+        let id = first.id.as_str();
+        let head = memory
+            .save(
+                "月报",
+                "按入库日",
+                Some((id, &first.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        // A previously issued recommendation, with no matching live session,
+        // price list or model credentials in this inspection-only runtime.
+        let receipt = json!({
+            "schema": 1, "project": home.file_name().unwrap().to_str().unwrap(),
+            "generation": 1, "paused": true, "profile_id": "kei", "model": "review",
+            "budget_usd": 1.0, "day": Utc::now().date_naive(), "spent_usd": 0.2,
+            "watched": {(id): {"after": 1, "record": {
+                "version": 2, "status": "complete", "bindings": {"A1": "a".repeat(64)},
+                "result": {
+                    "version": 2, "at": Utc::now(), "model": "review", "returned_model": "actual",
+                    "report": "日期有变化", "estimated_usd": 0.2, "reserved": false,
+                    "checks": [{"id":"A1", "kind":"answer", "conversation":"月报整理", "role":"助手",
+                        "relation":"searched", "versions":[1],"files":[],
+                        "reason":"原文仍按签收日", "action":"改按入库日核算"}]
+                }
+            }}}
+        });
+        std::fs::write(
+            home.join("memory-rechecks.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        let run = |args: &[&str]| -> Result<String> {
+            let mut out = Vec::new();
+            parse(args)?.run(&rt, &mut out)?;
+            Ok(String::from_utf8(out)?)
+        };
+        let check = &["--check", id, "2", "A1"][..];
+        assert!(run(check).is_err());
+        assert!(run(&[]).unwrap().contains("待处理 · 处理序号 0"));
+        let accept = [
+            check,
+            &[
+                "--decide",
+                "accepted",
+                "--expected-sequence",
+                "0",
+                "--comment",
+                "已核实",
+                "--json",
+            ],
+        ]
+        .concat();
+        let log: Value = serde_json::from_str(&run(&accept).unwrap()).unwrap();
+        assert_eq!(log["events"][0]["via"], "cli");
+        assert_eq!(log["events"][0]["sequence"], 1);
+        assert_eq!(log["events"][0]["note"], "已核实");
+        assert!(run(&[]).unwrap().contains("已采纳 · 处理序号 1"));
+        let complete = |sequence| {
+            run(&[
+                check,
+                &["--decide", "completed", "--expected-sequence", sequence],
+            ]
+            .concat())
+        };
+        assert!(complete("0").is_err());
+        let reply = complete("1").unwrap();
+        assert!(
+            reply.contains("处理序号 2") && reply.contains("已完成") && reply.contains("命令行")
+        );
+        assert_eq!(memory.list().unwrap(), [head.clone()]);
+        assert_eq!(memory_sync::snapshot(&rt).unwrap().spent_usd, 0.2);
+        memory
+            .save(
+                "月报",
+                "按确认日",
+                Some((id, &head.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        assert!(complete("2").is_err());
+        let history: Value =
+            serde_json::from_str(&run(&["--decisions", id, "--json"]).unwrap()).unwrap();
+        assert_eq!(history[0]["version"], 2);
+        assert_eq!(history[0]["events"][0], log["events"][0]);
+        assert_eq!(history[0]["events"][1]["status"], "completed");
+        let text = run(&["--decisions", id]).unwrap();
+        for token in [
+            "v2 · A1",
+            "月报整理 · 助手",
+            "回执 actual",
+            "已采纳",
+            "已核实",
+            "已完成",
+        ] {
+            assert!(text.contains(token), "{token}");
+        }
     }
 
     #[tokio::test]

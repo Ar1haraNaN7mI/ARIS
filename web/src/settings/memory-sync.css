@@ -34,7 +34,7 @@
 .msync p { margin: 5px 0; }
 .msync progress { display: block; width: 100%; height: 6px; margin-block: 6px; accent-color: var(--pm-accent); }
 .msync .sc-button { min-height: 26px; padding: 4px 9px; font-size: 12px; }
-.msync :is(button, select, input, summary):focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 1px; }
+.msync :is(button, select, input, textarea, summary):focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 1px; }
 .msync button:disabled { cursor: default; opacity: .6; }
 .msync-fields { margin-block: 8px 3px; }
 .msync-fields label { display: grid; gap: 3px; flex: 2 1 166px; min-width: 0; }
@@ -74,3 +74,30 @@
 .msync-check p { margin-block: 3px; }
 .msync-check code { display: block; }
 .msync-check button svg { margin-inline-start: 4px; }
+.msync-decision { margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--sc-line); }
+.msync-decision > button.mu-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  text-decoration: none;
+  font-weight: 550;
+}
+.msync-decision > button span { margin-inline-start: auto; font-weight: 400; color: var(--sc-muted); }
+.msync-decision > button svg { margin-inline-start: 0; }
+.msync-decision > button[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.msync-editor { padding: 5px 1px 2px; }
+.msync-editor .sc-input { padding: 4px 6px; font: inherit; min-width: 0; box-sizing: border-box; color: var(--sc-text); }
+.msync-editor select { flex: 1 1 110px; height: 28px; max-width: 100%; }
+.msync-editor textarea { width: 100%; min-height: 53px; margin-top: 6px; resize: vertical; }
+.msync-editor ol { list-style: none; padding: 0; margin: 6px 0 0; }
+.msync-editor li { padding: 5px 0 3px; border-top: 1px dashed var(--sc-line); }
+.msync-editor time { display: inline-block; font-variant-numeric: tabular-nums; }
+
+.msync .msync-browse { margin-bottom: 8px; font-weight: 600; }
+.msync-browser .msync-list { max-height: min(53dvh, 510px); }
+.msync-browser .msync-fields > label { position: relative; flex: 2 1 165px; }
+.msync-browser .msync-fields > select { width: auto; flex: 1 1 112px; }
+.msync-browser input[type="search"] { padding-inline-start: 25px; }
+.msync-browser .msync-fields svg { position: absolute; inset: 8px auto auto 6px; pointer-events: none; }
+.msync-browser .msync-line .mu-link { display: inline-flex; align-items: center; gap: 5px; }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ArrowTopRightIcon, ChatBubbleIcon, MagnifyingGlassIcon, ReloadIcon, StackIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { InboxBatch, useBatchChoice } from "./InboxBatch";
@@ -14,6 +14,7 @@ import "./memory-updates.css";
 type Props = {
   token: string; workspace: string; search: UpdateSearch; reopen?: QueueReturn;
   reviewReturn?: ReviewedVersion;
+  onReviewEditing?: (editing: boolean) => void;
   onSearch: (search: UpdateSearch) => void; onBack: () => void;
   onHistory: (id: string, target?: HistoryTarget) => void;
 };
@@ -48,12 +49,18 @@ export function MemoryUpdates(props: Props) {
   return <Center key={JSON.stringify([props.workspace, props.token])} {...props} />;
 }
 
-function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn }: Props) {
+function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn, onReviewEditing }: Props) {
   const [report, setReport] = useState<Updates>();
   const [pending, setPending] = useState("");
+  const [editing, setEditing] = useState(false);
+  const editingChanged = useCallback((active: boolean) => {
+    setEditing(active);
+    onReviewEditing?.(active);
+  }, [onReviewEditing]);
   const [error, setError] = useState("");
   const navigation = useContext(MemoryNavigation);
-  const busy = !!pending || !!navigation?.busy;
+  const loading = !!pending || !!navigation?.busy;
+  const busy = loading || editing;
   const request = useRef<AbortController | null>(null);
   const data = useMemo(() => report && updateIndex(report), [report]);
   const visible = useMemo(() => data && selectUpdates(data, search), [data, search]);
@@ -93,9 +100,10 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
     return () => { request.current?.abort(); request.current = null; };
   }, []);
 
-  return <section className="sc-section pm-section inbox-panel mu-panel" aria-label="项目记忆更新中心" aria-busy={busy}>
+  return <section className="sc-section pm-section inbox-panel mu-panel" aria-label="项目记忆更新中心" aria-busy={loading}>
     <div className="pm-heading">
-      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆" onClick={onBack}><ArrowLeftIcon /></button>
+      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆"
+        disabled={editing} onClick={onBack}><ArrowLeftIcon /></button>
       <div><h3>更新中心</h3>
         {data && <span>{data.groups.length} 个会话 · 涉及 {data.notes.size} 条记忆
           {stamp && Number.isFinite(stamp.getTime()) && " · " + time.format(stamp) + " 核对"}</span>}
@@ -108,7 +116,7 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
         <input type="search" className="sc-input" aria-label="搜索查阅与交付记录" value={search.query}
           onChange={event => change({ query: event.currentTarget.value })} placeholder="搜索团队、角色、文件或模型" />
       </label>
-      <select className="sc-input" aria-label="按项目记忆筛选" value={search.note}
+      <select className="sc-input" aria-label="按项目记忆筛选" value={search.note} disabled={editing}
         onChange={event => change({ note: event.currentTarget.value })}>
         <option value="">全部记忆</option>
         {search.note && !data?.notes.has(search.note) && <option value={search.note}>所选记忆暂无记录</option>}
@@ -118,7 +126,8 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
         </option>)}
       </select>
     </div>
-    <MemorySync token={token} workspace={workspace} busy={busy} selectedNote={search.note} reviewReturn={reviewReturn}
+    <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note} reviewReturn={reviewReturn}
+      onEditing={editingChanged}
       onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />
     <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags}
       onHistory={onHistory} onFinished={load} reopen={reopen}>
@@ -139,7 +148,8 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
         {!visible.groups.length && <div className="pm-empty">
           {data.groups.length || search.note || search.query || search.filter !== "all" ? <>
             暂无匹配的记录。
-            <button className="mu-link" type="button" onClick={() => change({ filter: "all", note: "", query: "" })}>清除筛选</button>
+            <button className="mu-link" type="button" disabled={editing && !!search.note}
+              onClick={() => change({ filter: "all", note: "", query: "" })}>清除筛选</button>
           </> : "本项目暂未查到记忆接收记录或受影响的交付。"}
         </div>}
         <InboxBatch token={token} workspace={workspace} teams={visible.teams}

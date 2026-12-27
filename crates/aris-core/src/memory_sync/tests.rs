@@ -1,4 +1,5 @@
 use super::*;
+mod decisions;
 use serde_json::json;
 pub(super) fn search(entry: &Entry) -> MemoryTrace {
     let mut trace = MemoryTrace::default();
@@ -448,7 +449,14 @@ pub(super) fn enable_checks(rt: &Runtime, id: &str) {
 pub(super) fn settle_checks(rt: &Runtime, head: &Entry, ids: &[&str]) -> Vec<CheckRequest> {
     let job = worker::plan(rt).unwrap().unwrap();
     let updates = crate::synthesis::impact::memory_updates(rt).unwrap();
-    let evidence::Evidence::Ready(packet) = evidence::collect(rt, &updates, &head.id, 2).unwrap()
+    let version = updates
+        .notes
+        .iter()
+        .find(|n| n.id == head.id)
+        .unwrap()
+        .version;
+    let evidence::Evidence::Ready(packet) =
+        evidence::collect(rt, &updates, &head.id, version).unwrap()
     else {
         panic!("missing evidence")
     };

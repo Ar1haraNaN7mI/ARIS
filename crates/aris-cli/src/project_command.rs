@@ -233,7 +233,7 @@ pub enum MemoryCmd {
         #[arg(long)]
         id: Option<String>,
     },
-    /// Delete a note by its exact ID, keeping its history for recovery
+    /// 删除指定记忆，保留可恢复的版本历史，永久清除复核建议、处理记录和备注
     Delete { id: String },
 }
 
@@ -639,7 +639,7 @@ fn run_memory(
         }
         MemoryCmd::Delete { id } => {
             store.delete_as(&id, &revision(&id)?, Actor::user("cli"))?;
-            println!("已删除 {id}。用 aris memory history {id} 查看历史，使用 aris memory rollback {id} <版本号> 恢复。");
+            println!("已删除 {id}。用 aris memory history {id} 查看历史，使用 aris memory rollback {id} <版本号> 恢复正文。复核建议、处理记录和备注已清除。");
         }
     }
     Ok(())

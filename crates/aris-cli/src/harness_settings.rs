@@ -30,6 +30,11 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、保存和复核时间及建议编号"))
             .and_then(|request| aris_core::memory_sync::resolve_check(runtime, request).map_err(internal))
             .and_then(|resolved| serde_json::to_value(resolved).map_err(internal)),
+        "projectMemory/decideReview" => serde_json::from_value(params.clone())
+            .map_err(|_| RpcFailure::invalid_params("请提供原建议、处理序号和处理状态"))
+            .and_then(|request| aris_core::memory_sync::decide_review(runtime, request,
+                aris_core::memory_sync::DecisionVia::Panel).map_err(internal))
+            .map(|decision| json!({"workspace":runtime.workspace_root,"decision":decision})),
         "projectMemory/setSync" => serde_json::from_value(params.clone())
             .map_err(|_| RpcFailure::invalid_params("请提供当前设置版本、复核模型、预算和记忆列表"))
             .and_then(|selection| aris_core::memory_sync::configure(runtime, selection).map_err(internal))
@@ -220,7 +225,17 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
         None
     };
     let versions = runtime.project_memory.history(id).map_err(internal)?;
-    Ok(json!({"workspace":runtime.workspace_root,"versions":versions}))
+    // Chat references never need private workflow notes. Keep version
+    // browsing and rollback available even if the optional ledger is damaged.
+    let mut result = json!({"workspace":runtime.workspace_root,"versions":versions});
+    if params.get("references_only").is_none() {
+        match aris_core::memory_sync::decisions_for_versions(runtime, &versions) {
+            Ok(logs) if !logs.is_empty() => result["decisions"] = json!(logs),
+            Ok(_) => {}
+            Err(_) => result["decisions_unavailable"] = json!(true),
+        }
+    }
+    Ok(result)
 }
 
 fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -737,6 +752,79 @@ mod tests {
         assert_ne!(current["revision"], next["revision"]);
         assert!(f.call("projectMemory/setSync", input).is_err());
         assert_eq!(next["spent_usd"], 0.0);
+    }
+
+    #[tokio::test]
+    async fn user_decisions_are_not_visible_to_reference_views_or_editable_via_forged_sources() {
+        let f = Fixture::new();
+        let memory = &f.runtime().project_memory;
+        let a = memory.save("月报", "按下单日", None).unwrap();
+        let b = memory
+            .save(
+                "月报",
+                "按发货日",
+                Some((&a.id, &a.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let home = memory.home();
+        let at = chrono::Utc::now();
+        let path = home.join("memory-rechecks.json");
+        let receipt = json!({
+            "schema":1,"project":home.file_name().unwrap().to_str().unwrap(),"generation":1,
+            "paused":true,"profile_id":"test","model":"review","budget_usd":1.0,
+            "day":at.date_naive(),"spent_usd":0.1,
+            "watched":{(&a.id):{"after":1,"record":{
+                "version":2,"status":"complete","bindings":{"A1":"a".repeat(64)},
+                "result":{"version":2,"at":at,"model":"review","returned_model":"alias",
+                    "report":"核对月报","estimated_usd":0.1,"reserved":false,
+                    "checks":[{"id":"A1","kind":"answer","conversation":"核算","role":"助手",
+                        "relation":"cited","versions":[1],"files":[],
+                        "reason":"月报沿用旧数据","action":"核实统计日期"}]}
+            }}}
+        });
+        std::fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let action = json!({
+            "pointer":{"id":a.id,"version":2,"updated_at":b.updated_at,"reviewed_at":at,"check_id":"A1"},
+            "expected_sequence":0,"status":"deferred","note":"内部处理备注"
+        });
+        let method = "projectMemory/decideReview";
+        for key in ["via", "at", "check", "model", "workspace", "events"] {
+            let mut forged = action.clone();
+            forged[key] = json!("cli");
+            assert!(f.call(method, forged).is_err());
+        }
+        let mut forged = action.clone();
+        forged["pointer"]["session_id"] = json!("other");
+        assert!(f.call(method, forged).is_err());
+        let result = f.call(method, action.clone()).unwrap();
+        assert_eq!(result["decision"]["events"][0]["via"], "panel");
+        assert_eq!(result["decision"]["events"][0]["sequence"], 1);
+        assert_eq!(result["decision"]["check"]["role"], "助手");
+        assert!(f.call(method, action).is_err());
+        let info = f.call("projectMemory/sync", json!({})).unwrap();
+        assert_eq!(
+            info["notes"][0]["result"]["decisions"][0],
+            result["decision"]
+        );
+        assert_eq!(info["spent_usd"], 0.1);
+        let history = |params| f.call("projectMemory/history", params).unwrap();
+        let timeline = history(json!({}));
+        assert_eq!(timeline["decisions"][0], result["decision"]);
+        assert_eq!(timeline["versions"].as_array().unwrap().len(), 2);
+        let plain = history(json!({"id":a.id,"references_only":true}));
+        assert_eq!(plain["versions"], timeline["versions"]);
+        assert!(plain.get("decisions").is_none());
+        assert!(!plain.to_string().contains("内部处理备注"));
+        assert!(!f
+            .call("projectMemory/list", json!({}))
+            .unwrap()
+            .to_string()
+            .contains("内部处理备注"));
+        std::fs::write(&path, b"{broken").unwrap();
+        let degraded = history(json!({"id":a.id}));
+        assert_eq!(degraded["decisions_unavailable"], true);
+        assert_eq!(degraded["versions"], timeline["versions"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
     }
 
     #[tokio::test]

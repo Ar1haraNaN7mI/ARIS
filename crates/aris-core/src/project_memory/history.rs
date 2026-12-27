@@ -64,6 +64,8 @@ struct Catalog {
     heads: BTreeMap<String, Head>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_purge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_review_removal: Option<String>,
     // Only small pointers participate in a normal recall. Unapproved text
     // lives in separate files and is never part of a live note.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -89,6 +91,7 @@ impl Catalog {
             entries,
             heads: BTreeMap::new(),
             pending_purge: None,
+            pending_review_removal: None,
             drafts: BTreeMap::new(),
             retired_drafts: Vec::new(),
         }
@@ -363,7 +366,16 @@ impl ProjectMemory {
 
     // The purge marker lets a subsequent locked operation finish an interrupted
     // permanent deletion without re-exposing the old log or trusting a path.
-    fn finish_purge(&self, state: &mut Catalog) -> Result<()> {
+    fn finish_removals(&self, state: &mut Catalog) -> Result<()> {
+        if let Some(id) = state.pending_review_removal.take() {
+            ensure!(
+                state.heads.get(&id).is_some_and(|h| h.deleted)
+                    && !state.entries.iter().any(|e| e.id == id),
+                "记忆仍在使用，已保留复核记录"
+            );
+            crate::memory_sync::forget_locked(self, &id)?;
+            self.publish(state)?;
+        }
         self.cleanup_drafts(state)?;
         if let Some(id) = state.pending_purge.take() {
             ensure!(
@@ -384,7 +396,7 @@ impl ProjectMemory {
     fn locked_catalog(&self) -> Result<(File, Catalog)> {
         let lock = self.lock_notes()?;
         let mut state = self.catalog()?;
-        self.finish_purge(&mut state)?;
+        self.finish_removals(&mut state)?;
         Ok((lock, state))
     }
 
@@ -677,11 +689,14 @@ impl ProjectMemory {
         ensure!(actor.kind == "user", "仅用户可删除项目记忆");
         let (_lock, mut state) = self.locked_catalog()?;
         let entry = state.entries[current(&state.entries, id, updated_at)?].clone();
-        // Removing a note withdraws its standing review approval, including
-        // if the content is later restored from an old revision.
-        crate::memory_sync::forget_locked(self, id)?;
+        // Publish the tombstone and cleanup intent together. Failed writes
+        // keep the review and its decisions intact. After a crash, a deleted
+        // head is ineligible for dispatch and locked_catalog finishes cleanup
+        // before any rollback can make that head live again.
+        state.pending_review_removal = Some(id.into());
         self.commit_revision(&mut state, entry, actor, "deleted", None, vec![])?;
-        Ok(())
+        self.finish_removals(&mut state)
+            .context("记忆已删除，复核记录待清理。请刷新项目记忆以重试")
     }
 
     pub fn rollback(&self, id: &str, target: u64, updated_at: &str, actor: Actor) -> Result<Entry> {
@@ -731,7 +746,7 @@ impl ProjectMemory {
         }
         state.pending_purge = Some(id.into());
         self.publish(&state)?;
-        self.finish_purge(&mut state)
+        self.finish_removals(&mut state)
     }
 }
 

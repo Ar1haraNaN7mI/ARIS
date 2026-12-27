@@ -129,7 +129,8 @@ it("opens the exact read-only timeline version without leaving the reply or muta
   toggle();
   fireEvent.click(await screen.findByText("版本历史 · v1"));
   const dialog = within(await screen.findByRole("dialog"));
-  await dialog.findByText("回答时的版本");
+  // The first open also imports the timeline and its dependency graph.
+  await dialog.findByText("回答时的版本", {}, { timeout: 5000 });
   expect(dialog.getByText(entry.content)).toBeTruthy();
   expect(dialog.getByText("v1").closest("button")?.getAttribute("aria-expanded")).toBe("true");
   expect(dialog.getByText("v2").closest("button")?.getAttribute("aria-expanded")).toBe("false");
@@ -141,7 +142,7 @@ it("opens the exact read-only timeline version without leaving the reply or muta
   expect(screen.getByText(entry.content)).toBeTruthy();
   expect(open).not.toHaveBeenCalled();
   expect(rpc).toHaveBeenCalledTimes(2);
-  expect(rpc).toHaveBeenLastCalledWith("local", "projectMemory/history", { id: pointer.id }, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenLastCalledWith("local", "projectMemory/history", { id: pointer.id, references_only: true }, expect.any(AbortSignal));
 });
 
 it("does not render deleted, unavailable or mismatched versions and allows refreshing", async () => {
