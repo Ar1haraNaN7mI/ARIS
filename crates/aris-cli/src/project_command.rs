@@ -352,11 +352,45 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
     if versions.is_empty() {
         writeln!(out, "暂无项目记忆历史。")?;
     }
-    // The project timeline interleaves revisions of different notes.
-    let by_version: std::collections::HashMap<_, _> = versions
-        .iter()
-        .map(|v| ((v.entry.id.as_str(), v.version), v))
-        .collect();
+    // Project history is interleaved. Resolve each note in version order
+    // once, including chains of restores of already confirmed text.
+    let mut ordered = versions.iter().collect::<Vec<_>>();
+    ordered.sort_unstable_by_key(|v| v.version);
+    let mut by_version = std::collections::HashMap::new();
+    let mut sources = std::collections::HashMap::new();
+    for v in ordered {
+        let id = v.entry.id.as_str();
+        by_version.insert((id, v.version), v);
+        let prior = match v.action.as_str() {
+            "confirmed" => v.version.checked_sub(1),
+            "rollback" => v.restored_from.filter(|n| *n < v.version),
+            _ => None,
+        };
+        let Some(target) = prior.and_then(|n| by_version.get(&(id, n))).copied() else {
+            continue;
+        };
+        if v.actor.kind != "user"
+            || v.entry.source != "user"
+            || target.action == "deleted"
+            || target.entry.title != v.entry.title
+            || target.entry.content != v.entry.content
+            || (v.action == "confirmed"
+                && (target.entry.source != "agent"
+                    || target.actor.kind != "agent"
+                    || !matches!(target.action.as_str(), "created" | "edited")))
+        {
+            continue;
+        }
+        let trace = if v.action == "confirmed" {
+            (target, Some(v))
+        } else {
+            sources
+                .get(&(id, target.version))
+                .copied()
+                .unwrap_or((target, None))
+        };
+        sources.insert((id, v.version), trace);
+    }
     for v in versions {
         let note = &v.entry;
         let action = match v.action.as_str() {
@@ -380,8 +414,28 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             v.version
         )?;
         writeln!(out, "{}", actor_line(&v.actor))?;
+        let (source, confirmation) = sources
+            .get(&(note.id.as_str(), v.version))
+            .copied()
+            .unwrap_or((v, None));
+        if let Some(ack) = confirmation.filter(|ack| ack.version != v.version) {
+            writeln!(
+                out,
+                "原文确认  v{} · {}",
+                ack.version,
+                actor_line(&ack.actor)
+            )?;
+        }
+        if source.version != v.version {
+            writeln!(
+                out,
+                "正文来源  v{} · {}",
+                source.version,
+                actor_line(&source.actor)
+            )?;
+        }
         let mut show_submissions = false;
-        for origin in v.proposal.iter().chain(&v.proposals) {
+        for origin in source.proposal.iter().chain(&source.proposals) {
             let adjustment = if origin.adjusted {
                 "合并结果与最新提交有差异"
             } else {
@@ -396,7 +450,7 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             writeln!(out, "本次提交  {}", actor_line(&origin.author))?;
             show_submissions |= origin.versions.len() > 1 || origin.adjusted;
         }
-        if show_submissions || !v.proposals.is_empty() {
+        if show_submissions || !source.proposals.is_empty() {
             writeln!(
                 out,
                 "查看方案各次原文  aris memory history {} --json",
@@ -961,6 +1015,52 @@ mod tests {
         for label in ["运营讨论", "session-id", "对话对象 研究员", "命令行"] {
             assert!(text.contains(label));
         }
+    }
+
+    #[test]
+    fn history_distinguishes_the_writer_from_confirmation_and_repeated_restores() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
+        let mut writer = Actor::agent();
+        writer.session_name = Some("春季方案".into());
+        writer.agent_name = Some("渠道研究员".into());
+        let note = store.save_as("投放", "先看转化率", None, writer).unwrap();
+        let confirmed = store
+            .save_as("投放", "先看转化率", None, Actor::user("panel"))
+            .unwrap();
+        store.save("另一个项目指标", "先看转化率", None).unwrap();
+        let edited = store
+            .save(
+                "投放",
+                "统计实际成交",
+                Some((&note.id, &confirmed.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let rollback = |v, at: &str| store.rollback(&note.id, v, at, Actor::user("cli")).unwrap();
+        let restored = rollback(2, &edited.updated_at.to_rfc3339());
+        let prior = rollback(3, &restored.updated_at.to_rfc3339());
+        let nested = rollback(4, &prior.updated_at.to_rfc3339());
+        assert_eq!(nested.content, note.content);
+        let mut out = Vec::new();
+        write_history(&mut out, &store.history(None).unwrap()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let origins = text
+            .lines()
+            .filter(|line| line.starts_with("正文来源"))
+            .collect::<Vec<_>>();
+        assert_eq!(origins.len(), 4, "{text}");
+        assert_eq!(
+            origins
+                .iter()
+                .filter(|line| line.contains("v1")
+                    && line.contains("渠道研究员")
+                    && line.contains("春季方案"))
+                .count(),
+            3
+        );
+        assert_eq!(text.matches("原文确认  v2").count(), 2);
+        assert!(origins[1].contains("v3") && !origins[1].contains("渠道研究员"));
+        assert!(text.contains("v6  回滚至 v4") && text.contains("v2  用户确认"));
     }
 
     #[test]

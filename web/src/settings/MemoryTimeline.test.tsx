@@ -48,6 +48,64 @@ const decision: DecisionLog = {
 const sameText = { ...edited, version: 3, action: "rollback", restored_from: 2,
   entry: { ...edited.entry, updated_at: "2026-10-08T09:00:00Z" } };
 
+const confirmed = { ...edited, action: "confirmed", actor: { ...user, via: "chat", session_id: "review-chat",
+  session_name: "品牌定稿" }, entry: { ...created.entry, source: "user", updated_at: edited.entry.updated_at } };
+const restoredConfirmation = { ...sameText, entry: { ...confirmed.entry, updated_at: sameText.entry.updated_at } };
+
+it("keeps the confirming chat and agent's original write distinct through a rollback and writer filters", async () => {
+  const open = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restoredConfirmation, confirmed, save] })
+    .mockResolvedValueOnce({ conversations: [{ kind: "chat", id: "review-chat" }] })
+    .mockResolvedValueOnce(directory);
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{detail()}</MemoryNavigation.Provider>);
+  expect(await screen.findByText(/内容来自 v1 · 视觉设计/)).toBeTruthy();
+  expect(screen.getByText(/v2 确认 · 用户 · 独立聊天 · 品牌定稿/)).toBeTruthy();
+  expect(screen.getByText(writeLabel)).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("打开确认会话"));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace,
+    { kind: "chat", id: "review-chat", origin: { session: "review-chat" } }, undefined, expect.any(AbortSignal)));
+  fireEvent.click(screen.getByText("打开来源会话"));
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith("current", workspace, {
+    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id,
+      write: { turn: save.actor.turn_id, id: save.entry.id, updatedAt: save.entry.updated_at } },
+  }, undefined, expect.any(AbortSignal)));
+
+  const search = screen.getByLabelText("搜索记忆历史");
+  fireEvent.change(search, { target: { value: "review-chat" } });
+  expect(screen.queryByText("创建")).toBeNull();
+  expect(screen.getByText("回滚至 v2")).toBeTruthy();
+  fireEvent.click(screen.getByText("用户确认"));
+  expect(screen.getByText("打开确认会话")).toBeTruthy();
+  expect(screen.getByText("打开来源会话")).toBeTruthy();
+  fireEvent.change(search, { target: { value: agent.session_id } });
+  expect(screen.getByText("创建")).toBeTruthy();
+  expect(screen.getByText("用户确认")).toBeTruthy();
+  expect(screen.getByText("回滚至 v2")).toBeTruthy();
+  const writer = screen.getByLabelText("按修改人筛选历史");
+  const agentOption = within(writer).getByRole<HTMLOptionElement>("option", { name: /视觉设计/ });
+  fireEvent.change(writer, { target: { value: agentOption.value } });
+  expect(screen.getByText("创建")).toBeTruthy();
+  expect(screen.queryByText("用户确认")).toBeNull();
+  expect(screen.queryByText("回滚至 v2")).toBeNull();
+});
+
+it("keeps the attribution offline when the confirming chat is missing and the writing team archived", async () => {
+  const open = vi.fn();
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [confirmed, save] })
+    .mockResolvedValueOnce({ conversations: [{ id: "other", kind: "chat", name: confirmed.actor.session_name }] })
+    .mockResolvedValueOnce({ conversations: [{ ...directory.conversations[0], archived: true }] });
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{detail()}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("打开确认会话"));
+  await screen.findByText(/找不到来源会话/);
+  fireEvent.click(screen.getByText(writeLabel));
+  await screen.findByText(/来源会话已归档/);
+  expect(screen.getByText(/内容来自 v1 · 视觉设计/)).toBeTruthy();
+  expect(screen.getByText(/v2 确认 · 用户/)).toBeTruthy();
+  expect(open).not.toHaveBeenCalled();
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual(["projectMemory/history", "projects/history", "projects/history"]);
+});
+
 it("keeps decision chronology, roles and model receipts with the exact reviewed version, never its rollback", async () => {
   const second = { ...decision, check: { ...decision.check, kind: "answer", id: "A1", role: "分析师",
     files: [], relation: "cited", reason: "旧回答引用了第一版。", action: "核对数据。" }, events: decision.events.slice(0, 1) };
@@ -936,6 +994,103 @@ it("searches the full feed, attributes user followups and guards a filtered roll
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("undoes only this rollback with a guarded new revision, keeping the draft and both restores", async () => {
+  const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user",
+    updated_at: "2026-10-09T07:20:05.000001Z" } };
+  const undo = { ...sameText, version: 4, entry: { ...edited.entry, updated_at: "2026-10-09T07:20:05.000002Z" } };
+  const deliveries = (row: typeof restored) => ({ workspace, id: row.entry.id, latest_updated_at: row.entry.updated_at,
+    latest_version: row.version, incomplete: false, deleted: false, teams: [] });
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] })
+    .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [restored, edited, created] })
+    .mockResolvedValueOnce(deliveries(restored))
+    .mockResolvedValueOnce({ ...initial, entry: undo.entry, entries: [undo.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [undo, restored, edited, created] })
+    .mockResolvedValueOnce(deliveries(undo));
+  render(detail());
+  fireEvent.click(await screen.findByText("回滚到 v1"));
+  await screen.findByText("当前交付中未发现需要核对的差异。");
+  expect(screen.getByText("查看新版本 v3")).toBeTruthy();
+  fireEvent.click(screen.getByText("撤销本次回滚 · 恢复 v2"));
+  await screen.findByText("查看新版本 v4");
+  expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  expect(screen.queryByText(/撤销本次回滚/)).toBeNull();
+  expect(rpc).toHaveBeenNthCalledWith(5, "current", "projectMemory/rollback", {
+    id: created.entry.id, version: 2, updated_at: restored.entry.updated_at,
+  }, expect.any(AbortSignal));
+});
+
+it("withholds undo when another editor has already changed the restored note", async () => {
+  const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user",
+    updated_at: "2026-10-09T07:20:05.000001Z" } };
+  const other = { ...edited, version: 4, entry: { ...edited.entry, updated_at: "2026-10-09T07:20:05.000002Z" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] })
+    .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [other, restored, edited, created] });
+  render(detail());
+  fireEvent.click(await screen.findByText("回滚到 v1"));
+  await screen.findByText(/当前记录已变化/);
+  expect(screen.queryByText(/撤销本次回滚|查看新版本/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+it.each(["edited", "deleted"])("returns to the project list with a concurrently %s head from history", async action => {
+  const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user",
+    updated_at: "2026-10-09T07:20:05.000001Z" } };
+  const other = { ...restored, version: 4, action, restored_from: undefined, entry: {
+    ...(action === "deleted" ? restored.entry : { ...edited.entry, title: "新版品牌规范", content: "按钮改用深蓝色" }),
+    updated_at: "2026-10-09T07:20:05.000002Z",
+  } };
+  const extra = { ...legacy, entry: { ...legacy.entry, updated_at: "2026-10-10T00:00:00Z" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...initial, entries: [edited.entry, extra.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [edited, created] })
+    .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry, extra.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [other, restored, edited, created] });
+  render(panel);
+  fireEvent.click(await screen.findByText(edited.entry.title));
+  fireEvent.click(screen.getByText("版本历史"));
+  fireEvent.click(await screen.findByText("回滚到 v1"));
+  await screen.findByText(/当前记录已变化/);
+  expect(screen.queryByText(/撤销本次回滚/)).toBeNull();
+  fireEvent.click(screen.getByLabelText("返回项目记忆"));
+  expect(screen.getByText(extra.entry.title)).toBeTruthy();
+  expect(screen.queryByText(restored.entry.title)).toBeNull();
+  if (action === "edited") {
+    expect(screen.getByText(other.entry.title)).toBeTruthy();
+    expect(screen.getByText(other.entry.content)).toBeTruthy();
+  } else {
+    expect(screen.queryByText(edited.entry.title)).toBeNull();
+  }
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual([
+    "projectMemory/list", "projectMemory/history", "projectMemory/rollback", "projectMemory/history",
+  ]);
+});
+
+it("names the restored note and hides undo while search shows only a different note with the same versions", async () => {
+  const restored = { ...sameText, restored_from: 1, entry: { ...created.entry, source: "user",
+    updated_at: "2026-10-09T07:20:05.000001Z" } };
+  const other = { ...edited, entry: { ...edited.entry, id: legacy.entry.id, title: "排期约定", content: "每周一更新" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...initial, entries: [edited.entry, other.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [other, edited, legacy, created] })
+    .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry, other.entry] })
+    .mockResolvedValueOnce({ workspace, versions: [restored, other, edited, legacy, created] })
+    .mockResolvedValueOnce({ workspace, id: restored.entry.id, latest_updated_at: restored.entry.updated_at,
+      latest_version: 3, incomplete: false, deleted: false, teams: [] });
+  render(panel);
+  await openTimeline();
+  const row = (await screen.findByText(created.entry.title)).closest("li")!;
+  fireEvent.click(within(row).getByText("回滚到 v1"));
+  await screen.findByText("当前交付中未发现需要核对的差异。");
+  expect(screen.getByText(/「主题色」已回滚到 v1/)).toBeTruthy();
+  const search = screen.getByLabelText("搜索记忆历史");
+  fireEvent.change(search, { target: { value: other.entry.title } });
+  expect(screen.getByRole("listitem").textContent).toContain(other.entry.title);
+  expect(screen.queryByText(/撤销本次回滚/)).toBeNull();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByText("撤销本次回滚 · 恢复 v2").title).toContain(edited.entry.title);
+  expect(rpc).toHaveBeenCalledTimes(5);
+});
+
 it("restores a deleted note with the selected version, leaving the deletion in the feed", async () => {
   const restored = { version: 4, action: "rollback", restored_from: 2, actor: user,
     entry: { ...edited.entry, updated_at: "2026-10-09T07:20:05Z" } };
@@ -952,6 +1107,7 @@ it("restores a deleted note with the selected version, leaving the deletion in t
   expect(screen.getByText("删除")).toBeTruthy();
   expect(screen.queryByText("永久清除")).toBeNull();
   expect(screen.queryByText("回滚到 v3")).toBeNull();
+  expect(screen.queryByText(/撤销本次回滚/)).toBeNull();
   fireEvent.click(screen.getByLabelText("返回项目记忆"));
   expect(screen.getByText(edited.entry.title)).toBeTruthy();
 });

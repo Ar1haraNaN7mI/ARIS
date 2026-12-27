@@ -8,8 +8,8 @@ import {
   MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { byline, checkMemorySource, contentOrigin, filterRevisions, proposalSources, type Revision } from "./memoryOrigins";
-import { OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
+import { byline, checkMemorySource, contentTrace, filterRevisions, proposalSources, type Revision } from "./memoryOrigins";
+import { ConfirmationSource, OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { indexDecisions, matchesDecision, TimelineDecisions } from "./TimelineDecisions";
@@ -28,6 +28,7 @@ type Props = {
   workspace: string;
   onBack: () => void;
   onDecision?: (log: DecisionLog) => void;
+  onRestoredHead?: (id: string, current?: Entry) => void;
 } & ({
   id?: string;
   initialGraph?: boolean;
@@ -61,7 +62,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const [compareCurrent, setCompareCurrent] = useState(!!reviewed);
   const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
     item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
-  const source = useMemo(() => contentOrigin(row, earlier), [row, earlier]);
+  const { source, confirmation } = useMemo(() => contentTrace(row, history), [row, history]);
   const proposals = proposalSources(source);
   const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
   const head = history.find(item => item.entry.id === entry.id);
@@ -72,6 +73,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const versions: [number, number] | undefined = compared ? [row.version, compared.version]
     : base && (base !== before || base.version + 1 !== row.version) ? [base.version, row.version] : undefined;
   return <div className="mt-detail">
+    {confirmation && <ConfirmationSource confirmation={confirmation} busy={busy} onSource={onSource} />}
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
     {proposals.map(proposal => <ProposalSource key={proposal.id} source={source} proposal={proposal}
       receipts={receipts} busy={busy} onSource={onSource} />)}
@@ -111,7 +113,7 @@ export function MemoryTimeline(props: Props) {
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, reference, initialGraph, fromInbox, fromUpdates, delivery }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, reference, initialGraph, fromInbox, fromUpdates, delivery }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [history, setHistory] = useState<History>();
   const versions = history?.versions;
@@ -127,7 +129,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [restored, setRestored] = useState<Entry>();
+  const [restored, setRestored] = useState<{
+    entry: Entry; target: number; previousStamp: string; undo: boolean;
+  }>();
   const [graph, setGraph] = useState<{ id: string; version?: number; direct?: boolean } | undefined>(
     () => initialGraph && id ? { id, direct: true } : undefined);
   const graphHistory = useMemo(() => graph && versions?.filter(row => row.entry.id === graph.id),
@@ -222,7 +226,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
     }
   }
 
-  async function load(change?: { method: "rollback" | "purge"; row: Revision }) {
+  async function load(change?: { method: "rollback" | "purge"; row: Revision; undo?: boolean }) {
     if (request.current || (change && reference)) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -252,16 +256,27 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
           throw new Error(mismatch);
         onUpdate(result, result.entry);
         setDeliveryTarget(undefined);
-        if (method === "rollback") setRestored(result.entry);
+        if (method === "rollback" && result.entry) {
+          setRestored({ entry: result.entry, target: row.version,
+            previousStamp: head.entry.updated_at, undo: !!change.undo });
+        }
         if (id && method === "purge") { onBack(); return; }
         setHistory(undefined);
         clearFilters();
-        setNotice(method === "rollback" ? "已回滚到 v" + row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
+        setNotice(method === "rollback" ? (change.undo ? "已撤销回滚，恢复了 v" : "已回滚到 v") +
+          row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
       }
       const params = reference ? { id, references_only: true } : id ? { id } : {};
       const result = await rpc<History>(token, "projectMemory/history", params, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
+      // The write snapshot can predate a concurrent edit or deletion. Reuse
+      // the verified history read to refresh this note in the parent list.
+      if (change?.method === "rollback") {
+        const restoredId = change.row.entry.id;
+        const head = result.versions.find(row => row.entry.id === restoredId);
+        onRestoredHead?.(restoredId, head && head.action !== "deleted" ? head.entry : undefined);
+      }
       // A reply points at the exact version it saw. Never silently substitute
       // today's text or expose a note deleted since the disclosure opened.
       let selected = reference ? result.versions.find(row => row.version === reference.version
@@ -367,6 +382,18 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
   }
 
   const origin = activeId && first.get(activeId);
+  const hasCreation = origin && origin.action === "created" && origin.version === 1;
+  // The history read can race a second editor. Never let an undo target
+  // their edit or turn restoration of a deleted note into a delete action.
+  const receipt = !activeId || activeId === restored?.entry.id ? restored : undefined;
+  const headAfter = receipt && latest.get(receipt.entry.id);
+  const saved = headAfter?.action === "rollback" && headAfter.restored_from === receipt?.target &&
+    headAfter.entry.updated_at === receipt?.entry.updated_at ? headAfter : undefined;
+  const prior = saved && previous.get(revisionKey(saved));
+  // Version numbers repeat across notes. Keep the receipt link available
+  // to reveal a filtered-out restore, but only undo a visible revision.
+  const undoTarget = prior && saved && visible?.includes(saved) && !receipt?.undo && prior.action !== "deleted" &&
+    prior.version + 1 === saved.version && prior.entry.updated_at === receipt?.previousStamp ? prior : undefined;
   const busy = !!pending;
   if (graph && !reference) {
     const head = graphHistory?.[0];
@@ -409,10 +436,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
     </div>
     {origin && <div className="mt-origin">
       <strong>{latest.get(origin.entry.id)?.entry.title}</strong>
-      <span>{origin.action === "legacy" ? "最早可查" : "创建于"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
+      <span>{hasCreation ? "创建于" : "最早可查"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
       {!reference && origin !== latest.get(origin.entry.id) && <div className="mt-jumps">
         <button className="sc-button" type="button" disabled={busy} onClick={() => showVersion(origin)}>
-          {origin.action === "legacy" ? "查看最早记录" : "查看创建记录"}
+          {hasCreation ? "查看创建记录" : "查看最早记录"}
         </button>
         <button className="sc-button" type="button" disabled={busy}
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
@@ -444,11 +471,21 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
     {error && <p className="pm-error" role="alert">{error}
       <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
     </p>}
-    {notice && <p className="pm-notice" role="status">{notice}</p>}
+    {notice && (!restored || receipt) && <div className="pm-notice mt-receipt">
+      <span role="status">{receipt && !activeId && `「${receipt.entry.title}」`}{notice}{receipt && versions && !saved && " 当前记录已变化，请以最新历史为准。"}</span>
+      {saved && <div className="mt-jumps">
+        <button type="button" className="sc-button" disabled={busy}
+          onClick={() => showVersion(saved)}>查看新版本 v{saved.version}</button>
+        {undoTarget && <button type="button" className="sc-button" disabled={busy || !!error}
+          title={`将回滚前的「${undoTarget.entry.title}」和正文另存为新版本，保留全部历史`}
+          onClick={() => void load({ method: "rollback", row: undoTarget, undo: true })}>
+          <CounterClockwiseClockIcon />撤销本次回滚 · 恢复 v{undoTarget.version}</button>}
+      </div>}
+    </div>}
     {!error && history?.decisions_unavailable && <p className="sc-description" role="status">
       暂时无法读取复核记录，仍可查看记忆版本。
     </p>}
-    {restored && versions && !reference && <MemoryDeliveries auto token={token} workspace={workspace} current={restored}
+    {saved && !reference && <MemoryDeliveries auto token={token} workspace={workspace} current={saved.entry}
       busy={busy} onRefresh={() => void load()} />}
     {!versions && busy && <p className="sc-description" role="status">正在读取版本历史…</p>}
     {visible?.length === 0 && <p className="pm-empty">{versions?.length ? "没有匹配的版本" : "暂无记忆历史"}</p>}
@@ -508,7 +545,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&
             <MemoryImpact token={token} workspace={workspace} current={head.entry} version={deleted ? undefined : row.version}
-              busy={busy} deliveriesVisible={restored?.id === head.entry.id} onRefresh={() => void load()}
+              busy={busy} deliveriesVisible={saved === head} onRefresh={() => void load()}
               hint={deleted ? "查看删除前各版本的记录" : current ? undefined : "回滚前，可对照本版和当前版的记录"} />}
           {!reference && purge === key && <div className="mt-purge">
             <p>将永久清除「{row.entry.title}」的全部 {row.version} 个版本。清除后无法再恢复这条记忆。</p>

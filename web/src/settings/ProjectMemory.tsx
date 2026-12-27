@@ -283,6 +283,13 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
         setQuery("");
         setFilter("all");
       }
+    }}
+    onRestoredHead={(id, current) => {
+      setSnapshot(previous => {
+        if (!previous || previous.entries.find(row => row.id === id)?.updated_at === current?.updated_at) return previous;
+        return revise(previous, id, current);
+      });
+      if (!current) setExpanded("");
     }} />;
 
   if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}

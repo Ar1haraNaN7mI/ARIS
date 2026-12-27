@@ -5,8 +5,8 @@ import {
 } from "@radix-ui/react-icons";
 import type { Destination } from "../ProjectSidebar";
 import { groupRows, impactFilters, matchesImpact, MemoryActivity, useMemoryImpact, type Filter, type ImpactRow } from "./MemoryImpact";
-import { byline, contentOrigin, proposalSources, sourceTarget, type MergedProposal, type Revision } from "./memoryOrigins";
-import { ProposalSource } from "./MergedProposalSources";
+import { byline, contentTrace, proposalSources, sourceTarget, type MergedProposal, type Revision } from "./memoryOrigins";
+import { ConfirmationSource, ProposalSource } from "./MergedProposalSources";
 import "./memory-graph.css";
 
 type Props = {
@@ -108,7 +108,7 @@ function VersionMap({ props, groups, jump, checkedAt }: {
   props: Props; groups: Group[]; jump?: (row: ImpactRow) => void; checkedAt: Date;
 }) {
   const { history, selected, busy, onHistory, token, workspace } = props;
-  const source = useMemo(() => contentOrigin(selected, history), [selected, history]);
+  const { source, confirmation } = useMemo(() => contentTrace(selected, history), [selected, history]);
   const [proposalId, setProposalId] = useState<string>();
   const expanded = proposalSources(source).find(proposal => proposal.id === proposalId);
   const [key, setKey] = useState("");
@@ -144,6 +144,7 @@ function VersionMap({ props, groups, jump, checkedAt }: {
             {history[0] === selected && <b>当前版本</b>}</div>
           <strong>{entry.title}</strong>
           {selected.action === "rollback" && <span>{byline(selected.actor)} · 回滚至 v{selected.restored_from}</span>}
+          {confirmation && <ConfirmationSource confirmation={confirmation} busy={busy} onSource={props.onSource} />}
           <time dateTime={entry.updated_at}>{Number.isFinite(stamp.getTime()) ? date.format(stamp) : entry.updated_at}</time>
           <button type="button" className="mg-link" disabled={busy} onClick={onHistory}>
             <ActivityLogIcon />查看本版与历史</button>

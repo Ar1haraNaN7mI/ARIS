@@ -132,19 +132,63 @@ export function authorTurn(actor: Actor, proposal: boolean) {
       assignment: writeAssignment(actor), proposal } };
 }
 
-// Follow only earlier revisions of this note. The rollback itself belongs
-// to the user, while its verbatim text may originate in an agent exchange.
-export function contentOrigin(row: Revision, earlier: Revision[] | Map<number, Revision>) {
-  if (row.action !== "rollback") return row;
-  const byVersion = earlier instanceof Map ? earlier : new Map(earlier.map(item => [item.version, item]));
-  let source = row;
-  while (source.action === "rollback" && source.restored_from && source.restored_from < source.version) {
-    const target = byVersion.get(source.restored_from);
-    if (!target || target.action === "deleted" || target.entry.id !== row.entry.id ||
-      target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) break;
-    source = target;
+type VersionIndex = Map<number, Revision | undefined>;
+type ContentTrace = { source: Revision; confirmation?: Revision };
+
+function indexVersion(index: VersionIndex, row: Revision) {
+  // An ambiguous version has no trustworthy attribution.
+  index.set(row.version, index.has(row.version) ? undefined : row);
+}
+
+// Resolve each contiguous run once, oldest first, independent of feed order.
+// Missing or ambiguous versions start a new run. Tombstones preserve the
+// sequence but can never be chosen as an origin.
+function traceVersions(index: VersionIndex, resolved: Map<Revision, ContentTrace>) {
+  for (const [first, start] of index) {
+    if (!start || !Number.isSafeInteger(first) || first < 1 || (first > 1 && index.get(first - 1))) continue;
+    for (let n = first; Number.isSafeInteger(n); n++) {
+      const row = index.get(n);
+      if (!row) break;
+      if (row.action !== "rollback" && row.action !== "confirmed") continue;
+      const version = row.action === "confirmed" ? n - 1 : row.restored_from;
+      if (!version || !Number.isSafeInteger(version) || version < first || version >= n) continue;
+      const target = index.get(version);
+      if (!target || target.action === "deleted" || target.entry.id !== row.entry.id ||
+        target.entry.content !== row.entry.content || target.entry.title !== row.entry.title) continue;
+      if (row.action === "confirmed") {
+        // Only an unchanged, immediately preceding agent draft can be confirmed.
+        if (row.actor.kind === "user" && row.entry.source === "user" &&
+          target.actor.kind === "agent" && target.entry.source === "agent" &&
+          (target.action === "created" || target.action === "edited"))
+          resolved.set(row, { source: target, confirmation: row });
+      } else {
+        resolved.set(row, resolved.get(target) ?? { source: target });
+      }
+    }
   }
-  return source;
+}
+
+export function contentTrace(row: Revision, history: Revision[] | ReadonlyMap<number, Revision | undefined>): ContentTrace {
+  if (row.action !== "rollback" && row.action !== "confirmed") return { source: row };
+  const index: VersionIndex = new Map();
+  if (Array.isArray(history)) {
+    for (const item of history) if (item.entry.id === row.entry.id) indexVersion(index, item);
+  } else {
+    for (const [version, item] of history) {
+      if (item && item.entry.id === row.entry.id && item.version === version) index.set(version, item);
+      else index.set(version, undefined);
+    }
+  }
+  if (index.has(row.version) && !index.get(row.version)) return { source: row };
+  // Callers can pass only the earlier versions. Never modify their index.
+  index.set(row.version, row);
+  const resolved = new Map<Revision, ContentTrace>();
+  traceVersions(index, resolved);
+  return resolved.get(row) ?? { source: row };
+}
+
+export function contentOrigin(row: Revision, history: Revision[] | Map<number, Revision>) {
+  return contentTrace(row, history).source;
 }
 
 function actorKeywords(actor: Actor) {
@@ -154,18 +198,28 @@ function actorKeywords(actor: Actor) {
 }
 
 export function filterRevisions(rows: Revision[], term: string) {
-  const records = new Map<string, Map<number, Revision>>();
+  const records = new Map<string, VersionIndex>();
   for (const row of rows) {
     let note = records.get(row.entry.id);
     if (!note) records.set(row.entry.id, note = new Map());
-    note.set(row.version, row);
+    indexVersion(note, row);
   }
+  const resolved = new Map<Revision, ContentTrace>();
+  for (const index of records.values()) traceVersions(index, resolved);
+  // Repeated restorations share exact title, body and proposal metadata.
+  // Keep only this query's boolean matches and return the original feed order.
+  const matches = (value?: string) => value?.toLocaleLowerCase().includes(term);
+  const found = new Map<Revision, boolean>();
   return rows.filter(row => {
-    const source = contentOrigin(row, records.get(row.entry.id)!);
-    const fields = [row.entry.title, row.entry.content, ...actorKeywords(row.actor)];
-    const matches = (value?: string) => value?.toLocaleLowerCase().includes(term);
-    return fields.some(matches) || proposalSources(source).some(proposal =>
-      [proposal.name, proposal.id, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
-      proposal.versions?.some(version => actorKeywords(version.actor).some(matches)));
+    const trace = resolved.get(row);
+    const source = trace?.source ?? row;
+    if (!found.has(source)) {
+      const fields = [source.entry.title, source.entry.content, ...actorKeywords(source.actor)];
+      found.set(source, fields.some(matches) || proposalSources(source).some(proposal =>
+        [proposal.name, proposal.id, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
+        proposal.versions?.some(version => actorKeywords(version.actor).some(matches))));
+    }
+    return found.get(source) || (source !== row && actorKeywords(row.actor).some(matches)) ||
+      (trace?.confirmation && trace.confirmation !== row && actorKeywords(trace.confirmation.actor).some(matches));
   });
 }

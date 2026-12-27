@@ -38,7 +38,7 @@ function Steps({ id, history, from, to }: RangeProps) {
     const note = history.filter(r => r.entry.id === id && r.version <= to);
     return {
       rows: note.filter(r => r.version >= from).reverse(),
-      source: new Map(note.map(r => [r.version, r])),
+      source: note,
     };
   }, [id, history, from, to]);
   if (rows.length !== to - from + 1 || rows.some((r, i) => r.version !== from + i)) {

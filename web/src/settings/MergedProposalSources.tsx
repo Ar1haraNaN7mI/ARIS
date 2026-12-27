@@ -17,6 +17,17 @@ export type SourceProps = {
   busy: boolean;
 };
 
+export function ConfirmationSource({ confirmation, busy, onSource }: SourceProps & { confirmation: Revision }) {
+  const { actor, version } = confirmation;
+  const target = sourceTarget(actor);
+  return <div className="mt-confirmation">
+    <span>v{version} 确认 · {byline(actor)}</span>
+    {target && onSource && <button className="sc-button" type="button" disabled={busy}
+      onClick={() => onSource(target)}><ChatBubbleIcon aria-hidden="true" />
+      {actor.evidence ? "查看确认原文" : "打开确认会话"}</button>}
+  </div>;
+}
+
 export function OriginDetails({ source, proposal, receipts, busy, onSource }: SourceProps & {
   source: Revision; proposal?: MergedProposal;
 }) {

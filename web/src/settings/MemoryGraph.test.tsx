@@ -40,9 +40,9 @@ const changeVersion = (version: number) =>
 const node = (name: RegExp) => within(screen.getByRole("group", { name: "来源、记忆版本与接收者" }))
   .getByRole("button", { name });
 const activity = () => Array.from(document.querySelectorAll<HTMLElement>(".mi-row"));
-async function start(records: unknown = impact) {
+async function start(records: unknown = impact, versions: unknown = history) {
   const open = vi.fn().mockResolvedValue(undefined);
-  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce(history).mockResolvedValueOnce(records);
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce(versions).mockResolvedValueOnce(records);
   const view = render(<MemoryNavigation.Provider value={{ busy: false, open }}>
     <ProjectMemory token="token" workspace={workspace} />
   </MemoryNavigation.Provider>);
@@ -54,6 +54,25 @@ async function start(records: unknown = impact) {
   expect(rpc).toHaveBeenNthCalledWith(3, "token", "projectMemory/impact", { id: entry.id }, expect.any(AbortSignal));
   return { open, view };
 }
+
+it("separates a version's confirmation from the original writing turn in the graph", async () => {
+  const draft = { ...created, entry: { ...created.entry, source: "agent" },
+    actor: { kind: "agent", via: "chat", session_id: "writer", session_name: "草拟口径", turn_id: "draft" } };
+  const confirmed = { ...edited, action: "confirmed", entry: { ...entry, updated_at: edited.entry.updated_at },
+    actor: { kind: "user", via: "chat", session_id: "approval", session_name: "确认口径" } };
+  const { open } = await start(impact, { workspace, versions: [current, { ...restored, restored_from: 2 }, confirmed, draft] });
+  expect(await screen.findByText(/v2 确认 · 用户 · 独立聊天 · 确认口径/)).toBeTruthy();
+  expect(screen.getByText(/智能体 · 独立聊天 · 草拟口径/)).toBeTruthy();
+  const directory = { conversations: ["writer", "approval"].map(id => ({ kind: "chat", id })) };
+  vi.mocked(rpc).mockResolvedValueOnce(directory).mockResolvedValueOnce(directory);
+  fireEvent.click(node(/打开确认会话/));
+  await waitFor(() => expect(open).toHaveBeenCalledWith("token", workspace,
+    { kind: "chat", id: "approval", origin: { session: "approval" } }, undefined, expect.any(AbortSignal)));
+  fireEvent.click(node(/打开来源会话/));
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith("token", workspace,
+    { kind: "chat", id: "writer", origin: { session: "writer",
+      write: { turn: "draft", id: entry.id, updatedAt: draft.entry.updated_at } } }, undefined, expect.any(AbortSignal)));
+});
 
 it("locates readers by originating team, author and filename without changing the destination to that publication", async () => {
   const source = { team_name: "华北分部", team_id: "north", agent_name: "统计员", agent_id: "statistician",
