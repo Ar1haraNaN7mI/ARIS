@@ -115,7 +115,15 @@ impl Runtime {
                         SessionEvent::TurnStart { .. } | SessionEvent::TurnEnd { .. }
                     )
                 });
-                if matches!(current, Some(SessionEvent::TurnStart{id,..}) if id == turn) {
+                if let Some(SessionEvent::TurnStart { profile_id, .. }) =
+                    current.filter(|e| matches!(e, SessionEvent::TurnStart{id,..} if id == turn))
+                {
+                    // A later /compact can remove the TurnStart. Keep its local
+                    // routing identity, never the resolved key, with the exact
+                    // attempt instead of guessing from the current profile.
+                    if let Some(profile) = profile_id {
+                        event.payload["profile_id"] = json!(profile);
+                    }
                     chat.append(SessionEvent::ModelReceipt {
                         id: event.event_id.clone(),
                         turn_id: turn.clone(),
@@ -158,6 +166,8 @@ impl Runtime {
 pub struct ProviderReceipt {
     pub workspace: PathBuf,
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(crate) profile_id: Option<String>,
     pub stage: Option<String>,
     pub usage: ModelUsage,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -218,6 +218,22 @@ it("preserves receipt-only sessions without generating a placeholder message", a
   expect(screen.queryByText("模型回执")).toBeNull();
 });
 
+it("opens a local single-turn report from the saved chat and rejects mixed-turn groups", () => {
+  const send = vi.fn((_url: string, _options: RequestInit) => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", send);
+  const source = { token: "test", workspace: "project", sessionId: "chat" };
+  const view = render(<Transcript {...source} running={false} events={[begin, first, retry, end]} />);
+  fireEvent.click(screen.getByRole("button", { name: /模型回执/ }));
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "本轮用量" }));
+  expect(JSON.parse(String(send.mock.calls[0][1].body))).toEqual({
+    method: "usage/conversation", params: { workspace: "project", session_id: "chat", turn_id: "t" },
+  });
+  view.rerender(<ModelReceipts {...source} events={[first, attempt("other", {}, "second")]} expanded />);
+  expect(send.mock.calls[0][1].signal?.aborted).toBe(true);
+  expect(screen.queryByRole("button", { name: "本轮用量" })).toBeNull();
+});
+
 it("isolates chat, admin and worker receipts even when two sessions share event and turn IDs", async () => {
   const team: Team = {
     id: "team", name: "报告", status: "completed", goal: "初始任务", created_at: at,
@@ -230,13 +246,19 @@ it("isolates chat, admin and worker receipts even when two sessions share event 
     [ADMIN_VIEW]: session("lead", [begin, first, event("dispatch", "tool_call", { name: "create_sub_agents" }), end]),
     writer: session("work", [begin, { ...retry, id: first.id }, answer, end]),
   };
-  const props = { team, sessions, profiles: [], onSelectAgent: vi.fn() };
+  const send = vi.fn((_url: string, _options: RequestInit) => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", send);
+  const props = { team, sessions, profiles: [], onSelectAgent: vi.fn(), token: "test", workspace: "project" };
   const view = render(<ProcessChat {...props} />);
   const admin = screen.getByRole("button", { name: /模型回执.*ARIS/ });
   const writer = screen.getByRole("button", { name: /模型回执.*撰稿/ });
   expect(admin.closest("[data-anchor-key]")?.getAttribute("data-anchor-key")).toBe("message:team:" + ADMIN_VIEW + ":reject");
   fireEvent.click(writer);
   expect(await screen.findByText("second")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "本轮用量" }));
+  expect(JSON.parse(String(send.mock.calls[0][1].body)).params).toEqual({
+    workspace: "project", session_id: "work", turn_id: "t",
+  });
   expect(screen.queryByText("first")).toBeNull();
   expect(screen.queryByText("new-model")).toBeNull();
   view.rerender(<TeamTimeline {...props} />);
@@ -246,6 +268,10 @@ it("isolates chat, admin and worker receipts even when two sessions share event 
   const owner = rows.find(row => within(row).queryByRole("button", { name: "ARIS" }))!;
   fireEvent.click(within(owner).getByRole("button", { name: /模型回执/ }));
   expect(await within(owner).findByText("first")).toBeTruthy();
+  fireEvent.click(within(owner).getByRole("button", { name: "本轮用量" }));
+  expect(JSON.parse(String(send.mock.calls[1][1].body)).params).toEqual({
+    workspace: "project", session_id: "lead", turn_id: "t",
+  });
   const replaced = { ...sessions, writer: sessions[ADMIN_VIEW] };
   view.rerender(<TeamTimeline {...props} sessions={replaced} />);
   expect(screen.getAllByRole("button", { name: /模型回执/ })).toHaveLength(1);

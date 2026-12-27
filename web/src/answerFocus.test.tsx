@@ -115,3 +115,56 @@ it("rejects an inconsistent chat or project before switching", async () => {
   await act(async () => { await expect(visit(target)).rejects.toThrow("项目目录已变化"); });
   expect(screen.queryByLabelText("任务内容")).toBeNull();
 });
+
+const write = { turn: "turn-1", id: "memory-1", updatedAt: "2026-12-19T04:00:00.000002Z" };
+it("locates the exact saved revision in an ordinary chat even with two writes in a millisecond", async () => {
+  const history = snapshot("chat");
+  const pair = (id: string, updated_at: string) => [
+    { type: "tool_call", id, call_id: id, name: "project_memory_save", at, arguments: { title: id } },
+    { type: "tool_result", id: "result-" + id, call_id: id, name: "project_memory_save", ok: true, at,
+      content: JSON.stringify({ id: write.id, saved: true, updated_at }) },
+  ];
+  history.session.events.unshift({ id: write.turn, type: "turn_start", at },
+    ...pair("first-save", "2026-12-19T04:00:00.000001Z"), ...pair("right-save", write.updatedAt));
+  chat(history);
+  const page = render(<App />);
+  await jump({ kind: "chat", id: "chat", origin: { session: "chat", write } });
+  const row = (await screen.findByText("项目记忆写入位置")).closest("[data-memory-answer]")!;
+  expect(row.textContent).toContain(write.updatedAt);
+  expect(row.textContent).not.toContain("000001Z");
+  expect(page.container.querySelectorAll("[data-memory-answer]")).toHaveLength(1);
+  fireEvent.click(screen.getByText("回到最新"));
+  expect(screen.queryByText("项目记忆写入位置")).toBeNull();
+});
+
+it("focuses the submitted draft in the original role and falls back only to its turn receipts", async () => {
+  const history = snapshot("research-session");
+  const proposal = { id: "draft", version: 3 };
+  const origin = { session: history.session.id, agent: "research", write: { ...write, proposal } };
+  const name = "project_memory_propose";
+  history.session.events.unshift(
+    { id: write.turn, type: "turn_start", at },
+    { id: "call", type: "tool_call", call_id: "draft-call", name, at },
+    { id: "result", type: "tool_result", call_id: "draft-call", name, ok: true, at,
+      content: JSON.stringify({ id: write.id, proposal_id: proposal.id, version: 3, status: "pending_user_review",
+        official_changed: false, updated_at: "previous" }) },
+  );
+  mocks.activity.mockReturnValue({ sessions: { research: history }, approvals: [] });
+  render(<App />);
+  await jump({ kind: "team", id: team.id, origin });
+  const focused = (await screen.findByText("方案提交位置 · 第 3 稿")).closest("[data-memory-answer]")!;
+  expect(focused.textContent).toContain("pending_user_review");
+  const compacted = snapshot("research-session");
+  compacted.session.events.unshift({
+    type: "model_receipt", id: "receipt", turn_id: write.turn, at, receipt: {
+      stage: "worker", call_id: "r", attempt: 1, route: "primary", status: "success", elapsed_ms: 4,
+      usage: { protocol: "responses", model: "model" },
+    },
+  });
+  mocks.activity.mockReturnValue({ sessions: { research: compacted }, approvals: [] });
+  await jump({ kind: "team", id: team.id, origin });
+  expect((await screen.findByText(/已定位到当轮回执/)).closest("[data-memory-answer]")?.textContent).toContain("本轮用量");
+  await jump({ kind: "team", id: team.id, origin: { ...origin, write: { ...write, turn: "different" } } });
+  expect(await screen.findByText(/写入明细和当轮回执/)).toBeTruthy();
+  expect(screen.queryByText(/已定位到当轮回执/)).toBeNull();
+});

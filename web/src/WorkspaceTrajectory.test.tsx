@@ -109,6 +109,7 @@ describe("role-owned model receipts", () => {
       profiles, onSelectAgent: select, sessions: { [owner.id]: session(owner, events) } });
     const first = trace([start, rejected]);
     const view = render(<WorkspaceTrajectory {...first} />);
+    expect(view.container.querySelector(".wt-lane-usage")?.textContent).toContain("1 次");
     const button = screen.getByRole("button", { name: /成本核算员 · 模型回执 · 1 次.*1 次失败/ });
     expect(button.dataset.receiptState).toBe("failed");
     expect(button.querySelector(".wt-marker svg.wt-receipt")).toBeTruthy();
@@ -119,6 +120,7 @@ describe("role-owned model receipts", () => {
     expect(await within(detail).findByText("first-id")).toBeTruthy();
     const updated = trace([start, rejected, retry, retry]);
     view.rerender(<WorkspaceTrajectory {...updated} />);
+    expect(view.container.querySelector(".wt-lane-usage")?.textContent).toContain("2 次");
     expect(screen.getByRole("button", { name: /成本核算员 · 模型回执 · 2 次.*1 次模型名有差异.*1 次失败/ })).toBe(button);
     expect(button.dataset.receiptState).toBe("mismatch");
     expect(button.textContent).toContain("1 s");

@@ -146,6 +146,7 @@ export type Bootstrap = {
   latest_sequence: number;
 };
 export type Envelope = {
+  event_id?: string;
   sequence: number;
   event_type: string;
   task_id?: string | null;
@@ -177,6 +178,7 @@ export type Activity = {
   finished?: boolean;
 };
 export type LiveTurn = {
+  receipts?: SessionEvent[];
   running: boolean;
   taskId: string | null;
   turnId: string | null;

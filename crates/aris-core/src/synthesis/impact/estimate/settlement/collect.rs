@@ -1,5 +1,6 @@
+use super::super::accounts::{append_models, Accounts};
 use super::*;
-use crate::{harness::foreign_team_session, load_kei_config, KeiConfig};
+use crate::harness::foreign_team_session;
 use std::collections::{HashMap, HashSet};
 
 const INVALID: &str = "队列的角色或轮次记录不一致，请先核对原团队";
@@ -14,44 +15,6 @@ pub(super) struct Prepared {
 struct Row {
     lane: LaneUsage,
     ids: Vec<String>,
-}
-
-struct Accounts<'a> {
-    rt: &'a Runtime,
-    config: Option<KeiConfig>,
-    keys: HashMap<(String, String, bool), Option<String>>,
-}
-
-impl Accounts<'_> {
-    // Resolve just the route that actually handled this request. A missing
-    // or reconfigured backup must not silently inherit the primary key.
-    fn key(&mut self, profile: &str, model: &str, backup: bool) -> Option<String> {
-        let config = self.config.as_ref()?;
-        self.keys
-            .entry((profile.into(), model.into(), backup))
-            .or_insert_with(|| {
-                let primary = config.profile(profile).ok()?;
-                let candidate = if backup {
-                    primary
-                        .direct_backups(config)
-                        .into_iter()
-                        .find(|p| p.effective_model() == model)?
-                } else {
-                    primary
-                };
-                if candidate.effective_model() != model
-                    || !gateway::official(&candidate.effective_url(config))
-                {
-                    return None;
-                }
-                let active = candidate
-                    .resolve_single(config, &self.rt.llm.config(), &self.rt.outer_home)
-                    .ok()?;
-                (active.model == model && gateway::official(&active.base_url))
-                    .then_some(active.api_key)
-            })
-            .clone()
-    }
 }
 
 fn targets(rt: &Runtime, queue: &queue::Queue) -> Result<Vec<(String, String)>> {
@@ -106,15 +69,10 @@ pub(super) fn prepare(
     let targets = targets(rt, &queue)?;
     let (mut history, incomplete) = super::super::usage::collect(rt, &targets);
     let mut lookup = gateway::Lookup::default();
-    let mut accounts = Accounts {
+    let mut accounts = Accounts::new(
         rt,
-        config: if with_billing && history.values().any(|v| !v.request_ids.is_empty()) {
-            load_kei_config(&rt.outer_home, &rt.config.kei).ok()
-        } else {
-            None
-        },
-        keys: HashMap::new(),
-    };
+        with_billing && history.values().any(|v| !v.request_ids.is_empty()),
+    );
     let mut rows = vec![];
     for item in queue.items.iter().filter(|item| item.selected) {
         let Some(scope) = queue.accounting.get(&item.team_id) else {
@@ -160,27 +118,9 @@ pub(super) fn prepare(
                     output_tokens: prior.output_tokens,
                     cache_read_tokens: prior.cache_read_tokens,
                 })?;
-                for model in prior.models {
-                    if !model.is_empty()
-                        && !model.contains("://")
-                        && !model.chars().any(char::is_control)
-                        && !crate::project_memory::sensitive(&model)
-                        && !models.contains(&model)
-                    {
-                        models.push(model);
-                    }
-                }
-                for id in prior.request_ids {
-                    let key = prior.request_models.get(&id).and_then(|model| {
-                        accounts.key(
-                            &turn.profile_id,
-                            model,
-                            prior.backup_requests.contains_key(&id),
-                        )
-                    });
-                    lookup.add(std::slice::from_ref(&id), key);
-                    ids.push(id);
-                }
+                accounts.register(&mut lookup, Some(&turn.profile_id), &prior);
+                append_models(&mut models, prior.models);
+                ids.extend(prior.request_ids);
             }
             let status = if observed.is_empty() {
                 if scope.turns.is_none() || item.status == "completed" {

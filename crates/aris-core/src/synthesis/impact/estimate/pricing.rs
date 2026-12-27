@@ -1,8 +1,13 @@
-//! Public KEI text prices for a rerun. Historical quota logs can reflect
+//! Public KEI text prices for receipts and reruns. Historical quota logs can reflect
 //! account-specific rates and per-call rounding, including subscription usage.
 use super::usage::Usage;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+// ArkAPI setting/ratio_setting/cache_ratio.go, GetCreateCacheRatio.
+const DEFAULT_WRITE: f64 = 1.25;
 
 /// Format a nonnegative quote as a copyable USD budget. As in the web UI,
 /// round up to eight decimals except for noise tolerated by the budget check.
@@ -28,16 +33,29 @@ pub fn upper_usd(value: f64) -> String {
     text
 }
 
-#[derive(Debug)]
-pub(super) struct Catalog(HashMap<String, Option<Rate>>);
+pub(super) fn model_id(name: &str) -> String {
+    format!("{:x}", Sha256::digest(name.as_bytes()))
+}
 
-#[derive(Debug)]
+// Only hashed model names, numeric prices and the applicable group range can
+// cross the persistence boundary. Keep unsupported rows for live diagnostics.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Catalog {
+    rates: BTreeMap<String, Rate>,
+    #[serde(skip)]
+    unsupported: HashSet<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Rate {
     groups: (f64, f64),
     unit: Unit,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Unit {
     Request(f64),
     Token {
@@ -46,6 +64,57 @@ enum Unit {
         read_ratio: f64,
         write_ratio: Option<f64>,
     },
+}
+
+impl Rate {
+    fn valid(&self) -> bool {
+        let valid = |n: f64| n.is_finite() && n >= 0.;
+        valid(self.groups.0)
+            && valid(self.groups.1)
+            && self.groups.0 <= self.groups.1
+            && match self.unit {
+                Unit::Request(price) => valid(price),
+                Unit::Token {
+                    input,
+                    output_ratio,
+                    read_ratio,
+                    write_ratio,
+                } => {
+                    valid(input)
+                        && valid(output_ratio)
+                        && valid(read_ratio)
+                        && write_ratio.is_none_or(valid)
+                }
+            }
+    }
+
+    fn group_range(&self, low: f64, high: f64) -> Option<(f64, f64)> {
+        let low = low * self.groups.0;
+        let high = high * self.groups.1;
+        (low.is_finite() && high.is_finite()).then_some((low, high))
+    }
+}
+
+// Both supported OpenAI-compatible protocols include reads and writes in the
+// input total. A missing counter may account for the unclassified remainder,
+// but two counters can never both claim the same token.
+fn input_bounds(
+    prompt: u64,
+    reads: Option<u64>,
+    writes: Option<u64>,
+    read_ratio: f64,
+    write_ratio: f64,
+) -> Option<(f64, f64)> {
+    let read = if reads.is_none() { read_ratio } else { 1. };
+    let write = if writes.is_none() { write_ratio } else { 1. };
+    let reads = reads.unwrap_or_default();
+    let writes = writes.unwrap_or_default();
+    let rest = prompt.checked_sub(reads)?.checked_sub(writes)? as f64;
+    let known = reads as f64 * read_ratio + writes as f64 * write_ratio;
+    Some((
+        known + rest * read.min(write).min(1.),
+        known + rest * read.max(write).max(1.),
+    ))
 }
 
 fn nonnegative(value: &Value) -> Option<f64> {
@@ -106,23 +175,79 @@ pub(super) fn parse(data: &[u8]) -> Option<Catalog> {
     if response["success"] != true {
         return None;
     }
-    let mut prices = HashMap::new();
+    let mut prices = Catalog::default();
     for row in response["data"].as_array()? {
         let Some(name) = row["model_name"].as_str().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
         // Reject ambiguous rows locally without losing prices of other models.
-        prices
-            .entry(name.to_owned())
-            .and_modify(|entry| *entry = None)
-            .or_insert_with(|| rate(row, &response));
+        let id = model_id(name);
+        if prices.unsupported.contains(&id) || prices.rates.remove(&id).is_some() {
+            prices.unsupported.insert(id);
+        } else if let Some(rate) = rate(row, &response).filter(Rate::valid) {
+            prices.rates.insert(id, rate);
+        } else {
+            prices.unsupported.insert(id);
+        }
     }
-    Some(Catalog(prices))
+    Some(prices)
 }
 
 impl Catalog {
-    pub(super) fn models(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+    pub(super) fn samples(&self, usage: &Usage) -> BTreeMap<String, f64> {
+        self.rates
+            .iter()
+            .filter_map(|(id, rate)| Some((id.clone(), rate.quote(usage).2?)))
+            .collect()
+    }
+
+    // Ignore a damaged model entry without discarding valid neighbors. A
+    // persisted rate and its dispatch sample must come from the same quote.
+    pub(super) fn validated(
+        mut self,
+        samples: &BTreeMap<String, f64>,
+        usage: &Usage,
+    ) -> Option<Self> {
+        self.rates.retain(|id, rate| {
+            id.len() == 64
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && rate.valid()
+                && rate
+                    .quote(usage)
+                    .2
+                    .zip(samples.get(id))
+                    .is_some_and(|(high, &sample)| {
+                        (high - sample).abs() <= high * 8. * f64::EPSILON
+                    })
+        });
+        (!self.rates.is_empty()).then_some(self)
+    }
+
+    /// Price exactly one receipt. Reported cache tokens are already included
+    /// in OpenAI-compatible input totals. Only the unclassified remainder can
+    /// vary when a provider omits a counter. No cold run or fallback is added.
+    pub(super) fn observed(&self, model: &str, usage: &aris_llm::ModelUsage) -> Option<(f64, f64)> {
+        let rate = self.rates.get(&model_id(model))?;
+        let (low, high) = match rate.unit {
+            Unit::Request(price) => (price, price),
+            Unit::Token {
+                input,
+                output_ratio,
+                read_ratio,
+                write_ratio,
+            } => {
+                let (low, high) = input_bounds(
+                    usage.input_tokens?,
+                    usage.cache_read_tokens,
+                    usage.cache_write_tokens,
+                    read_ratio,
+                    write_ratio.unwrap_or(DEFAULT_WRITE),
+                )?;
+                let completion = usage.output_tokens? as f64 * output_ratio;
+                ((low + completion) * input, (high + completion) * input)
+            }
+        };
+        rate.group_range(low, high)
     }
 
     /// The cheapest path may be a single successful backup. The conservative
@@ -157,17 +282,21 @@ impl Catalog {
         model: &str,
         usage: &Usage,
     ) -> (&'static str, Option<f64>, Option<f64>) {
-        let unsupported = ("unsupported", None, None);
         if usage.calls == 0 {
             return ("no_receipts", None, None);
         }
-        let Some(entry) = self.0.get(model) else {
-            return ("unknown_model", None, None);
-        };
-        let Some(rate) = entry else {
-            return unsupported;
-        };
-        let (kind, low, high) = match rate.unit {
+        let id = model_id(model);
+        match self.rates.get(&id) {
+            Some(rate) => rate.quote(usage),
+            None if self.unsupported.contains(&id) => ("unsupported", None, None),
+            None => ("unknown_model", None, None),
+        }
+    }
+}
+
+impl Rate {
+    fn quote(&self, usage: &Usage) -> (&'static str, Option<f64>, Option<f64>) {
+        let (kind, low, high) = match self.unit {
             Unit::Request(price) => {
                 // A logical call can have several transport attempts. Some
                 // retries fail before billing, others return billable usage.
@@ -187,44 +316,32 @@ impl Catalog {
                 let (Some(prompt), Some(output)) = (usage.input_tokens, usage.output_tokens) else {
                     return incomplete;
                 };
-                // OpenAI-compatible input already includes cache reads and writes.
-                let reads = usage.cache_read_tokens.unwrap_or_default();
-                let writes = usage.cache_write_tokens.unwrap_or_default();
-                let Some(rest) = prompt
-                    .checked_sub(reads)
-                    .and_then(|n| n.checked_sub(writes))
-                else {
+                // Preserve the existing dispatch policy: project unreported
+                // writes only for a model with an explicit write rate.
+                let writes = usage
+                    .cache_write_tokens
+                    .or_else(|| write_ratio.is_none().then_some(0));
+                let Some((low, high)) = input_bounds(
+                    prompt,
+                    usage.cache_read_tokens,
+                    writes,
+                    read_ratio,
+                    write_ratio.unwrap_or(DEFAULT_WRITE),
+                ) else {
                     return incomplete;
                 };
-                // Bound the previous cache mix and a cold rerun. Missing counters
-                // can each claim the remaining input, but never the same token twice.
-                let known = reads as f64 * read_ratio + writes as f64 * write_ratio.unwrap_or(1.25);
-                let read = if usage.cache_read_tokens.is_none() {
-                    read_ratio
-                } else {
-                    1.0
-                };
-                let write = if usage.cache_write_tokens.is_none() {
-                    write_ratio.unwrap_or(1.0)
-                } else {
-                    1.0
-                };
-                let low = (known + rest as f64 * read.min(write).min(1.0)).min(prompt as f64);
-                let high = (known + rest as f64 * read.max(write).max(1.0)).max(prompt as f64);
                 let completion = output as f64 * output_ratio;
                 (
                     "token",
-                    (low + completion) * input,
-                    (high + completion) * input,
+                    (low.min(prompt as f64) + completion) * input,
+                    (high.max(prompt as f64) + completion) * input,
                 )
             }
         };
-        let low = low * rate.groups.0;
-        let high = high * rate.groups.1;
-        if low.is_finite() && high.is_finite() {
+        if let Some((low, high)) = self.group_range(low, high) {
             (kind, Some(low), Some(high))
         } else {
-            unsupported
+            ("unsupported", None, None)
         }
     }
 }
@@ -280,6 +397,71 @@ mod tests {
         assert_eq!(actual.0, status);
         assert!((actual.1.unwrap() - low).abs() < 1e-12, "{actual:?}");
         assert!((actual.2.unwrap() - high).abs() < 1e-12, "{actual:?}");
+    }
+
+    fn receipt(reads: Option<u64>, writes: Option<u64>) -> aris_llm::ModelUsage {
+        serde_json::from_value(json!({
+            "model":"reported-alias", "protocol":"responses",
+            "input_tokens":1000, "output_tokens":200,
+            "cache_read_tokens":reads, "cache_write_tokens":writes,
+        }))
+        .unwrap()
+    }
+
+    fn check_observed(actual: Option<(f64, f64)>, low: f64, high: f64) {
+        let (min, max) = actual.unwrap();
+        assert!((min - low).abs() < 1e-12, "{actual:?}");
+        assert!((max - high).abs() < 1e-12, "{actual:?}");
+    }
+
+    #[test]
+    fn observed_charges_only_the_receipt_mix_even_when_a_cold_run_would_differ() {
+        let prices = catalog();
+        let mut usage = receipt(Some(600), Some(0));
+        check_observed(prices.observed("text", &usage), 0.00252, 0.00315);
+        usage.cache_write_tokens = Some(100);
+        // 300 uncached + 60 read + 125 written + 800 output-equivalent.
+        check_observed(prices.observed("text", &usage), 0.00257, 0.0032125);
+        usage.cache_write_tokens = None;
+        // Only the remaining 400 can be writes at ArkAPI's default 1.25.
+        check_observed(prices.observed("text", &usage), 0.00252, 0.0034);
+        usage.output_tokens = Some(0);
+        usage.cache_write_tokens = Some(400);
+        check_observed(prices.observed("cache", &usage), 0.0012, 0.0012);
+        usage.cache_read_tokens = Some(0);
+        usage.cache_write_tokens = Some(1000);
+        check_observed(prices.observed("cache", &usage), 0.003, 0.003);
+    }
+
+    #[test]
+    fn missing_counters_bound_only_unclassified_tokens_and_invalid_usage_is_unpriced() {
+        let prices = catalog();
+        let mut usage = receipt(None, None);
+        usage.output_tokens = Some(0);
+        check_observed(prices.observed("cache", &usage), 0., 0.003);
+        usage.cache_write_tokens = Some(400);
+        check_observed(prices.observed("cache", &usage), 0.0012, 0.0024);
+        usage.cache_read_tokens = Some(601);
+        assert_eq!(prices.observed("cache", &usage), None);
+        usage.cache_read_tokens = Some(u64::MAX);
+        assert_eq!(prices.observed("cache", &usage), None);
+        usage.cache_read_tokens = None;
+        usage.output_tokens = None;
+        assert_eq!(prices.observed("cache", &usage), None);
+        usage.output_tokens = Some(50);
+        usage.input_tokens = None;
+        assert_eq!(prices.observed("cache", &usage), None);
+    }
+
+    #[test]
+    fn observed_flat_price_is_one_request_and_unknown_prices_stay_unknown() {
+        let prices = catalog();
+        let usage = serde_json::from_value(json!({"model":"flat","protocol":"responses"})).unwrap();
+        check_observed(prices.observed("flat", &usage), 0.2, 0.25);
+        check_observed(prices.observed("free", &usage), 0., 0.);
+        for model in ["flat-other", "tier", "negative"] {
+            assert_eq!(prices.observed(model, &usage), None);
+        }
     }
 
     #[test]

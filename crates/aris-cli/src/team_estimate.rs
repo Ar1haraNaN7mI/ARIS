@@ -90,7 +90,7 @@ pub(crate) fn usd(value: f64) -> String {
     )
 }
 
-fn range(low: Option<f64>, high: Option<f64>) -> String {
+pub(crate) fn range(low: Option<f64>, high: Option<f64>) -> String {
     match (low, high) {
         (Some(lo), Some(hi)) if lo != hi => format!("{} – {}", usd(lo), upper_usd(hi)),
         (Some(_), Some(hi)) => upper_usd(hi),

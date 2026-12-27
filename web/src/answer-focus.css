@@ -1,9 +1,9 @@
-article[data-memory-answer] {
+[data-memory-answer] {
   border-radius: 6px;
   outline: 2px solid #2998b5;
   outline-offset: 4px;
 }
-.transcript article[data-memory-answer] { outline-offset: -2px; }
+.transcript [data-memory-answer] { outline-offset: -2px; }
 .answer-jump, .answer-jump > span, .answer-jump > button {
   display: flex;
   align-items: center;

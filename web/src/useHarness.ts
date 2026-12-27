@@ -4,6 +4,7 @@ import { pendingMcpInput } from "./types";
 import { deliverNotice, noticeForEvent, type HarnessNotice } from "./notifications";
 import { acceptVisualProfile } from "./visualStyle";
 import { watchKei } from "./keiSync";
+import { chatReceipt } from "./liveUsage";
 import {
   acceptTurn,
   beginTurn,
@@ -100,7 +101,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
       // must also retire that completed stream, but never a new local turn.
       if (current && !current.running && completed &&
           current.lastSequence === completed.sequence && current.requestId === completed.requestId)
-        return { ...previous, [id]: { ...current, entries: [], prompt: undefined } };
+        return { ...previous, [id]: { ...current, entries: [], prompt: undefined, receipts: undefined } };
       if (!current && isRunningState(result.state))
         return { ...previous, [id]: { ...emptyTurn(), running: true, taskId: result.task_id, status: "运行时正在执行" } };
       return previous;
@@ -219,6 +220,16 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
               const next = { ...previous };
               for (const event of batch.events) {
                 const id = event.payload.session_id;
+                // Keep streamed receipts separate from transcript entries and
+                // the durable session cursor. The final snapshot replaces them.
+                if (typeof id === "string" && event.event_type.startsWith("model.")) {
+                  const turn = next[id];
+                  if (turn?.running && event.sequence > previousCursor && (!turn.turnId || turn.turnId === event.turn_id)) {
+                    const receipt = chatReceipt(event, value.workspace);
+                    if (receipt) next[id] = { ...turn, receipts: [...(turn.receipts ?? []), receipt] };
+                  }
+                  continue;
+                }
                 if (
                   typeof id !== "string" ||
                   !event.event_type.startsWith("agent.")

@@ -51,7 +51,10 @@ export function reduceEvent(
   const payload = event.payload;
   switch (event.event_type) {
     case "agent.turn_started":
-      if (state.turnId && state.turnId !== event.turn_id) next.entries = [];
+      if (state.turnId && state.turnId !== event.turn_id) {
+        next.entries = [];
+        next.receipts = undefined;
+      }
       return {
         ...next,
         turnId: event.turn_id || String(payload.turn_id || ""),

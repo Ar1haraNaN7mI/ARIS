@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ChevronRightIcon, ReloadIcon, StopwatchIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { ConversationUsage } from "../ConversationUsage";
+import { meter } from "../liveUsage";
 import { answerReferences } from "../memoryTrace";
 import { receiptDuration, receiptGroups, receiptSummary, type ReceiptEvent } from "../receiptSummary";
 import type { Session, SessionResult } from "../types";
@@ -91,6 +93,8 @@ function TurnDetails(props: Props) {
         <ReloadIcon aria-hidden="true" />
       </button>
     </div>
+    {!error && events && <ConversationUsage token={props.token} workspace={props.workspace}
+      target={{ session_id: props.sessionId, turn_id: props.turnId }} reading={meter(events)} disabled={props.disabled} />}
     {!!events?.length && <>
       <div className="mi-note">{props.draftNumber
         ? "用量与费用包含提交第 " + props.draftNumber + " 稿当轮的所有请求。"

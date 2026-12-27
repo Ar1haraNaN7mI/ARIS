@@ -9,6 +9,8 @@ import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
+import { ConversationUsage } from "./ConversationUsage";
+import { teamMeter } from "./liveUsage";
 import { SettingsCenter } from "./SettingsCenter";
 import { KeiSettingsPanel } from "./KeiSettingsPanel";
 import { modelChoices, modelRouteLabel, profileProblem, usableProfiles } from "./modelChoices";
@@ -167,7 +169,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         } else {
           setLocalError("协作原文已移除或发生变化，已打开来源会话。");
         }
-      } else if (initialTeam && initialOrigin?.assistant) {
+      } else if (initialTeam && (initialOrigin?.assistant || initialOrigin?.write)) {
         setAnswerOrigin(initialOrigin);
       }
     }
@@ -274,6 +276,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             <button aria-label="交付与回滚" title="查看交付依赖、共享文件与回滚" onClick={() => setDetails(true)}><FileTextIcon /></button>
           </div>}
         </header>
+        {activeTeam && data && <ConversationUsage token={data.token} workspace={data.workspace}
+          target={{ team_id: activeTeam.id }} selected={conversation?.session_id ?? undefined}
+          reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {view === "chat" && activeTeam && agent && <AgentModelChoice key={activeTeam.id} agent={agent} />}
         {initialTeam && restored.current !== project && !activeTeam
           ? <div role="status" className="lp-empty-chat">{state.pollError ? "暂时无法读取这段会话" : "正在读取会话…"}</div>

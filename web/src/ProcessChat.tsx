@@ -139,7 +139,8 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
           ? text => onPrepareReview(agent, text) : undefined} />
     </div>;
     if (entry.receipts) return <div key={entry.id} {...attrs}>
-      <ModelReceipts events={entry.receipts} owner={agent?.name} />
+      <ModelReceipts events={entry.receipts} owner={agent?.name} sessionId={agent?.session_id}
+        token={token} workspace={workspace} marker={entry.event === selected ? marker : undefined} />
     </div>;
     if (entry.user && entry.source && entry.source !== "user") return <details className="lp-note lp-dispatch-note" key={entry.id}><summary><span>{entry.source === "admin" ? "ARIS · 分工安排" : "任务指令"}{entry.recipient && ` · ${entry.recipient}`}</span><time>{formatTime(entry.at)}</time></summary><pre>{entry.user}</pre></details>;
     if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}><div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div><div className="lp-user-bubble">{entry.user}</div></article>;
@@ -154,7 +155,10 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       const state = toolState(result?.ok, !!result, live);
       const adminTool = team.admin && agent?.session_id === team.admin.session_id ? adminTools.get(toolName) : undefined;
       const recipients = adminTool ? recipientsFromReceipt(team, result) : [];
-      return <div key={entry.id} {...attrs} className="lp-process-row" style={{ "--model-color": color, "--light-color": color } as CSSProperties}>
+      const writing = !!result && result === selected;
+      return <div key={entry.id} {...attrs} className="lp-process-row" data-memory-answer={writing || undefined}
+        tabIndex={writing ? -1 : undefined} style={{ "--model-color": color, "--light-color": color } as CSSProperties}>
+        {writing && marker}
         <details className={`lp-tool-step ${live ? "running" : ""} ${result?.ok === false ? "failed" : ""}`}>
           <summary>{live && <RunningBorder />}<ToolIcon kind={tool.kind} glyph={tool.glyph} action={action} state={state} />
             <strong title={tool.title}>{adminTool || (action && actionLabels[action]) || tool.label}</strong><span className="lp-tool-owner">{agent?.name}</span>

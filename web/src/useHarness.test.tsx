@@ -48,6 +48,32 @@ const snapshot = {
   state: null,
 };
 describe("Harness request lifecycle", () => {
+  it("streams current chat attempts through the existing event wait without a second reader", async () => {
+    let deliver!: (batch: EventBatch) => void;
+    const boot = { ...data, workspace: "/chat" };
+    vi.mocked(api.rpc).mockImplementation(async (_token, method) => {
+      if (method === "sessions/get") return snapshot;
+      if (method === "approvals/list") return { approvals: [] };
+      if (method === "events/wait") return new Promise(resolve => { deliver = resolve; });
+      throw new Error(method);
+    });
+    const { result } = renderHook(() => useHarness(boot));
+    await waitFor(() => expect(result.current.snapshot).toBe(snapshot));
+    const call = (sequence: number, stage = "chat") => ({
+      event_type: sequence === 12 ? "model.attempt" : "model.usage", sequence, occurred_at: "2026-12-01T00:00:00Z",
+      event_id: "id-" + sequence, turn_id: "turn", payload: { workspace: boot.workspace, session_id: "s1", stage,
+        transport: { call_id: "call", attempt: sequence - 11, elapsed_ms: 200 }, usage: { input_tokens: 17 } },
+    });
+    await act(async () => deliver({ events: [
+      { ...call(11), event_type: "agent.turn_started" }, call(12), call(13), call(14, "reviewer"),
+      { ...call(15), turn_id: "unrelated" },
+    ], latest_sequence: 15, timed_out: false }));
+    expect(result.current.live?.receipts?.map(row => row.id)).toEqual(["id-12", "id-13"]);
+    expect(result.current.live?.entries).toEqual([]);
+    expect(result.current.snapshot?.session.events).toHaveLength(0);
+    expect(vi.mocked(api.rpc).mock.calls.filter(([, method]) => method === "sessions/get")).toHaveLength(1);
+    expect(vi.mocked(api.rpc).mock.calls.some(([, method]) => method === "usage/conversation")).toBe(false);
+  });
   it("keeps conversation edits ahead of stale list responses and restores without selecting a different chat", async () => {
     let stale!: (value: { sessions: Bootstrap["sessions"] }) => void;
     let reads = 0;

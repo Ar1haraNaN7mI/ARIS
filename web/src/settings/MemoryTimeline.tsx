@@ -81,7 +81,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   const { proposal } = source;
   const actor = proposal?.author ?? source.actor;
   const { evidence } = actor;
-  const target = sourceTarget(actor);
+  const target = sourceTarget(actor, source);
   const turn = receipts && writingTurn(source);
   const base = row.action === "deleted" ? undefined : earlier.find(item => item.version === compare) ?? earlier[0];
   const head = history.find(item => item.entry.id === entry.id);

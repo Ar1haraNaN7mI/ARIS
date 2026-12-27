@@ -2,13 +2,15 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { ArrowDownIcon, BookmarkFilledIcon } from "@radix-ui/react-icons";
 import type { Destination } from "./ProjectSidebar";
 import type { SessionResult } from "./types";
+import { findWritingResult } from "./memoryWriteFocus";
+import { receiptGroups } from "./receiptSummary";
 import "./answer-focus.css";
 
 export type AnswerJump = { origin: NonNullable<Destination["origin"]>; clear: () => void };
 
 // A fresh sessions/get includes the entire surviving log. Team deltas have
-// already been merged by SessionCache. Never match a live preview, a tool
-// event, an identically worded answer, or an event in a replacement session.
+// already been merged by SessionCache. Match answers by ID and writes by their
+// successful tool results. Never search a replacement session by message text.
 export function useTranscriptScroll(scope: string | undefined, sessionId: string | null | undefined,
   snapshot: SessionResult | undefined, jump: AnswerJump | undefined, revision: unknown, live?: unknown) {
   const ref = useRef<HTMLDivElement>(null);
@@ -17,19 +19,26 @@ export function useTranscriptScroll(scope: string | undefined, sessionId: string
   const loaded = !!sessionId && snapshot?.session.id === sessionId;
   const events = loaded && origin?.session === sessionId ? snapshot.session.events : undefined;
   const selected = useMemo(() => {
-    if (!events || !origin?.assistant) return;
+    if (!events) return;
+    if (origin?.write) {
+      return findWritingResult(events, origin.write) ?? receiptGroups(events).get(origin.write.turn)?.[0];
+    }
+    if (!origin?.assistant) return;
     const matches = events.filter(event => event.type === "assistant_message" &&
       event.id === origin.assistant && event.text?.trim());
     return matches.length === 1 ? matches[0] : undefined;
-  }, [events, origin?.assistant]);
-  const missing = !!origin?.assistant && !selected && (origin.session !== sessionId || loaded);
+  }, [events, origin?.assistant, origin?.write]);
+  const missing = !!(origin?.assistant || origin?.write) && !selected && (origin.session !== sessionId || loaded);
+  const focusLabel = !origin?.write ? "记忆关联回答" : selected?.type === "model_receipt"
+    ? "未找到原写入明细，已定位到当轮回执"
+    : origin.write.proposal ? "方案提交位置 · 第 " + origin.write.proposal.version + " 稿" : "项目记忆写入位置";
 
   // Center once when the answer arrives. Subsequent stream updates must not
   // pull the reader to the bottom or back to the highlighted paragraph.
   useLayoutEffect(() => {
     follow.current = !selected;
     const area = ref.current;
-    const row = selected && area?.querySelector<HTMLElement>("article[data-memory-answer]");
+    const row = selected && area?.querySelector<HTMLElement>("[data-memory-answer]");
     if (!area || !row) return;
     const bounds = row.getBoundingClientRect();
     area.scrollTop += bounds.top - area.getBoundingClientRect().top - Math.max(12, (area.clientHeight - bounds.height) / 2);
@@ -46,11 +55,12 @@ export function useTranscriptScroll(scope: string | undefined, sessionId: string
   return {
     scrollProps: { ref, onScroll }, selected,
     marker: selected && <div className="answer-jump">
-      <span role="status"><BookmarkFilledIcon aria-hidden="true" />记忆关联回答</span>
+      <span role="status"><BookmarkFilledIcon aria-hidden="true" />{focusLabel}</span>
       <button type="button" onClick={jump?.clear}><ArrowDownIcon aria-hidden="true" />回到最新</button>
     </div>,
     notice: missing && <div className="answer-jump" role="status">
-      <span>{origin.session !== sessionId ? "原角色会话已变更，已打开团队对话。" : "会话中已找不到这条回答，历史记录可能已精简。"}</span>
+      <span>{origin.session !== sessionId ? "原角色会话已变更，已打开团队对话。" : origin.write
+        ? "已打开原会话，写入明细和当轮回执已不在聊天记录中。" : "会话中已找不到这条回答，历史记录可能已精简。"}</span>
       <button type="button" onClick={jump?.clear}>知道了</button>
     </div>,
   };

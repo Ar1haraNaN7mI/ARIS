@@ -205,6 +205,11 @@ pub struct Session {
     /// Scientific subject of the prefix removed by explicit transcript compaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacted_scientific: bool,
+    /// Counts of model attempts removed by /compact, keyed by turn. A small
+    /// completeness check for recovery, never a copy of messages or receipts.
+    /// None on older compacted sessions where the discarded count is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_attempts: Option<std::collections::BTreeMap<String, usize>>,
     pub events: Vec<SessionEvent>,
 }
 
@@ -270,6 +275,7 @@ impl Session {
             cwd: None,
             pending_mcp: None,
             compacted_scientific: false,
+            compacted_attempts: None,
             events: Vec::new(),
         }
     }
@@ -287,6 +293,7 @@ impl Session {
             cwd: None,
             pending_mcp: None,
             compacted_scientific: false,
+            compacted_attempts: None,
             events: Vec::new(),
         }
     }
@@ -346,6 +353,10 @@ impl Session {
                 .join("\n")
         };
         let keep = keep_last.max(8);
+        if self.compacted_attempts.is_none()
+            && !self.events.iter().any(|e| matches!(e, SessionEvent::SystemNote{text,..} if text.starts_with("[compact] retained last "))) {
+            self.compacted_attempts = Some(Default::default());
+        }
         if self.events.len() > keep {
             let mut drain = self.events.len() - keep;
             // Preserve the answer that owns a trace at the compaction boundary.
@@ -356,6 +367,19 @@ impl Session {
                 }
             }
             self.compacted_scientific = self.scientific_context(&self.events[..drain]);
+            if let Some(counts) = &mut self.compacted_attempts {
+                for event in &self.events[..drain] {
+                    if let SessionEvent::ModelReceipt {
+                        turn_id, receipt, ..
+                    } = event
+                    {
+                        if matches!(receipt.stage.as_str(), "chat" | "admin" | "worker") {
+                            let count = counts.entry(turn_id.clone()).or_default();
+                            *count = count.saturating_add(1);
+                        }
+                    }
+                }
+            }
             self.events.drain(0..drain);
         }
         let note = format!(
@@ -391,6 +415,7 @@ impl Session {
             cwd: self.cwd.clone(),
             pending_mcp: None,
             compacted_scientific: self.compacted_scientific,
+            compacted_attempts: self.compacted_attempts.as_ref().map(|_| Default::default()),
             // Copy the conversation, but keep request accounting and memory
             // impact tied to the session that actually produced each answer.
             events: self.events[..end]
@@ -784,6 +809,7 @@ impl Session {
             cwd: self.cwd.clone(),
             pending_mcp: self.pending_mcp.clone(),
             compacted_scientific: self.compacted_scientific,
+            compacted_attempts: self.compacted_attempts.clone(),
             events: self
                 .events
                 .iter()

@@ -389,24 +389,30 @@ impl AgentLoop {
         session.read().task_resume_prompt(Some(&user_text), "")?;
         // Freeze the client and prompt before spawning. Updating another agent's
         // settings cannot alter this turn, including subsequent tool-loop steps.
-        let base_config = self.runtime.llm.config();
-        let mut llm_config = if let Some(profile) = &self.profile {
+        let (mut llm_config, profile_id) = if let Some(profile) = &self.profile {
             let gateway =
                 crate::kei::load_kei_config(&self.runtime.outer_home, &self.runtime.config.kei)?;
-            profile.resolve(&gateway, &base_config, &self.runtime.outer_home)?
+            (
+                profile.resolve(
+                    &gateway,
+                    &self.runtime.llm.config(),
+                    &self.runtime.outer_home,
+                )?,
+                Some(profile.id.clone()),
+            )
         } else {
-            base_config
+            self.runtime.frozen_chat_config()
         };
         if let Some((_, tokens, _)) = self.execution_limits {
             llm_config.cap_output_tokens(tokens);
         }
         let model_identity = TurnModelIdentity {
-            profile_id: self.profile.as_ref().map(|profile| profile.id.clone()),
-            model_id: (!llm_config.model.is_empty()).then(|| llm_config.model.clone()),
-            family: self
-                .profile
+            family: profile_id
                 .as_ref()
-                .map(|profile| profile.family.id().into()),
+                .and(llm_config.model_family)
+                .map(|family| family.id().into()),
+            profile_id,
+            model_id: (!llm_config.model.is_empty()).then(|| llm_config.model.clone()),
             scientific_role: self.profile.as_ref().is_some_and(|p| {
                 aris_skill::scientific_workflow::matches(&p.name)
                     || aris_skill::scientific_workflow::matches(&p.instructions)

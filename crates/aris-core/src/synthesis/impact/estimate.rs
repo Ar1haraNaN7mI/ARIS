@@ -1,5 +1,7 @@
 //! Non-dispatching estimates for selective updates. Reuse the same local plan,
 //! including dependencies unrelated to the selected note in a given team.
+mod accounts;
+pub mod conversation;
 mod gateway;
 mod pricing;
 mod reference;

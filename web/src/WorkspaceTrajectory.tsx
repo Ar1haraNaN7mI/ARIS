@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ModelProfile, Team } from "./teamTypes";
 import type { SessionResult } from "./types";
+import { readingText, roleMeter } from "./liveUsage";
 import { statusLabels } from "./teamTypes";
 import { AgentGlyph } from "./AgentGlyph";
 import { CollaborationIcon } from "./CollaborationIcon";
@@ -220,6 +221,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     }}><div className="wt-lane-heads" style={grid}>
       {visible.map((lane) => {
         const selected = activeTeamId === lane.team.id && selectedAgentId === lane.agent.id;
+        const usage = lane.team.id === activeTeamId ? roleMeter(sessions[lane.agent.id], lane.agent.session_id ?? undefined, workspace) : undefined;
         const name = lane.kind === "admin" ? `${lane.agent.name} · 管理员` : lane.agent.name;
         return <button type="button" key={lane.id} className="wt-lane-head" data-lane-id={lane.id} data-lane-team={lane.team.id} data-lane-agent={lane.agent.id} data-current={selected} data-status={lane.agent.status}
           data-subagent-id={lane.agent.subagent_id} aria-pressed={selected} title={`${lane.team.name} · ${name} · ${lane.model}`} style={{ "--lc": lane.color } as CSSProperties} onClick={() => { setDetail(undefined); setShowTeamEvents(false); onSelectAgent(lane.team.id, lane.agent.id); }}>
@@ -227,6 +229,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
           <span className="wt-lane-name"><i /><span>{name}</span></span>
           <span className="wt-lane-model"><AgentGlyph profileId={lane.agent.profile_id} profiles={profiles} size={11} /><span>{lane.model}</span></span>
           <span className="wt-lane-state">{statusLabels[lane.agent.status]}</span>
+          {usage && usage.attempts > 0 && <span className="wt-lane-usage"
+            title={"已加载回执 · " + readingText(usage)}>{readingText(usage, true)}</span>}
         </button>;
       })}
     </div>
@@ -309,7 +313,8 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
       <header><strong>{currentDetail.receipts || currentDetail.update ? `${targetColumn?.lane.agent.name} · ${clock(currentDetail.at)}` : eventTitle(currentDetail)}</strong>
         <button type="button" onClick={() => setDetail(undefined)} aria-label="关闭节点详情">×</button></header>
       {currentDetail.update ? <MemoryUpdate event={currentDetail.update} workspace={workspace} token={token} />
-        : currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded /> : <>
+        : currentDetail.receipts ? <ModelReceipts events={currentDetail.receipts} expanded
+          sessionId={targetColumn?.lane.agent.session_id} token={token} workspace={workspace} /> : <>
         <p>{clock(currentDetail.at)}{currentDetail.durationMs !== undefined ? ` · ${(currentDetail.durationMs / 1000).toFixed(1)} 秒` : ""}{currentDetail.ok === false ? " · 工具返回失败" : ""}</p>
         {currentDetail.tool?.name === "project_results" && currentDetail.result !== undefined
           ? <ProjectResultReceipt args={currentDetail.arguments} ok={currentDetail.ok} content={currentDetail.result} />

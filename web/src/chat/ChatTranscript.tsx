@@ -60,8 +60,8 @@ export function Message({ role, text, children, marker }: { role: "user" | "assi
     </article>
   );
 }
-export function Transcript({ events, running, token, workspace, selected, marker, onPrepareReview }: {
-  events: SessionEvent[]; running: boolean; token?: string; workspace?: string;
+export function Transcript({ events, running, token, workspace, sessionId, selected, marker, onPrepareReview }: {
+  events: SessionEvent[]; running: boolean; token?: string; workspace?: string; sessionId?: string;
   onPrepareReview?: (text: string) => void;
   selected?: SessionEvent; marker?: ReactNode;
 }) {
@@ -72,7 +72,8 @@ export function Transcript({ events, running, token, workspace, selected, marker
         const { event } = entry;
         if (entry.kind === "memory") return <MemoryUpdate key={event.id} event={entry.event} token={token} workspace={workspace}
           onPrepareReview={running ? undefined : onPrepareReview} />;
-        if (entry.kind === "receipts") return <ModelReceipts key={event.id} events={entry.receipts} />;
+        if (entry.kind === "receipts") return <ModelReceipts key={event.id} events={entry.receipts}
+          sessionId={sessionId} token={token} workspace={workspace} marker={event === selected ? marker : undefined} />;
         if (entry.kind === "message")
           return (
             <div key={event.id}>
@@ -85,7 +86,7 @@ export function Transcript({ events, running, token, workspace, selected, marker
           );
         if (entry.kind === "tool") {
           const { result } = entry;
-          return (
+          const activity = (
             <ToolActivity
               key={event.id}
               running={running && !entry.turnEnded}
@@ -100,6 +101,8 @@ export function Transcript({ events, running, token, workspace, selected, marker
               }}
             />
           );
+          if (!result || result !== selected) return activity;
+          return <div key={event.id} data-memory-answer tabIndex={-1}>{marker}{activity}</div>;
         }
         if (event.type === "system_note")
           return (

@@ -1,6 +1,7 @@
 mod app_server;
 mod cloud;
 mod computer_control;
+mod conversation_usage;
 mod desktop_launch;
 mod extension_install;
 mod harness_extensions;
@@ -65,6 +66,7 @@ ARIS is a general-purpose multi-agent harness with KEI model profiles and shared
   aris project create <dir>    create or register a project
   aris project open <dir>      open its latest chat in the TUI
   aris chat [message]          continue this project's chat (--new to start another)
+  aris usage --session <ID>    inspect local session usage (or --team <ID>)
   aris resume --last   continue last session
   aris doctor          local diagnostics
   aris login           save API key
@@ -178,6 +180,8 @@ enum Commands {
         #[arg(long, requires = "message")]
         json: bool,
     },
+    /// 查看会话、单轮对话或团队用量。默认只读当前项目的本地回执和缓存价目表
+    Usage(conversation_usage::Args),
     /// Show provider-reported prompt cache use in this workspace
     CacheStats {
         /// Report only this session
@@ -1002,6 +1006,10 @@ async fn run(cli: Cli) -> Result<()> {
         }) => {
             project_command::chat(&cli, &workspace, message, new, session.as_deref(), json).await?;
         }
+        Some(Commands::Usage(args)) => {
+            let runtime = inspect_runtime(workspace, &cli).await?;
+            args.run(runtime).await?;
+        }
         Some(Commands::Receipts {
             session,
             attempts,
@@ -1101,12 +1109,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Commands::Team { action }) => {
             let runtime = if action.inspection_only() {
-                // Planning and ledger controls must not wake workers or discover MCP servers.
-                let config = load_app_config(&workspace, config_path.as_ref())?;
-                let runtime = tokio::task::spawn_blocking(move || {
-                    Runtime::open_for_inspection(config, workspace)
-                })
-                .await??;
+                let runtime = inspect_runtime(workspace, &cli).await?;
                 if !matches!(
                     &action,
                     TeamCmd::QueueStatus { .. }
@@ -1119,7 +1122,6 @@ async fn run(cli: Cli) -> Result<()> {
                         "任务日志无法读取，暂时无法核对团队交付。请检查本地任务日志后重试。"
                     );
                 }
-                apply_overrides(&runtime, &cli, true)?;
                 runtime
             } else {
                 let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
@@ -2170,6 +2172,17 @@ async fn run(cli: Cli) -> Result<()> {
     }
 
     Ok(())
+}
+
+// Reports and ledger controls must not recover work, connect to MCP servers
+// or persist command-line overrides.
+async fn inspect_runtime(workspace: PathBuf, cli: &Cli) -> Result<Arc<Runtime>> {
+    let config = load_app_config(&workspace, cli.config.as_ref())?;
+    let runtime =
+        tokio::task::spawn_blocking(move || Runtime::open_for_inspection(config, workspace))
+            .await??;
+    apply_overrides(&runtime, cli, true)?;
+    Ok(runtime)
 }
 
 fn apply_cli_overrides(runtime: &Runtime, cli: &Cli) -> Result<()> {

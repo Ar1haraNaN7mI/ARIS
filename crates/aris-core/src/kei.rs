@@ -289,6 +289,42 @@ pub(crate) struct ChatBinding {
 }
 
 impl crate::Runtime {
+    /// Capture the client and its owning profile under the same lock that
+    /// refresh_kei_chat uses to publish them. A direct client (or key override)
+    /// must not inherit a different account just because the model matches.
+    pub(crate) fn frozen_chat_config(&self) -> (LlmConfig, Option<String>) {
+        let (config, bound) = {
+            let binding = self.kei_binding.lock();
+            let config = self.llm.config();
+            let bound = binding
+                .as_ref()
+                .filter(|b| {
+                    config.backend == LlmBackend::Kei
+                        && !config.api_key.is_empty()
+                        && b.model == config.model
+                        && b.endpoint == config.base_url
+                        && Some(b.family) == config.model_family
+                })
+                .map(|b| b.profile_id.clone());
+            (config, bound)
+        };
+        let confirmed = bound.filter(|id| {
+            let Ok(gateway) = load_kei_config(&self.outer_home, &self.config.kei) else {
+                return false;
+            };
+            gateway
+                .profile(id)
+                .and_then(|p| p.resolve_single(&gateway, &config, &self.outer_home))
+                .is_ok_and(|p| {
+                    p.model == config.model
+                        && p.base_url == config.base_url
+                        && p.model_family == config.model_family
+                        && p.api_key == config.api_key
+                })
+        });
+        (config, confirmed)
+    }
+
     /// Clear profile-only fields before a connection edit can expose them to
     /// a different service. Unmanaged clients keep their own configuration.
     pub(crate) fn detach_changed_kei_profile(&self, patch: &crate::SettingsPatch) {

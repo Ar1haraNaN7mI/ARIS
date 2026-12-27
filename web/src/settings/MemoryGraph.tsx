@@ -38,7 +38,7 @@ function branches(groups: Group[]) {
 function Source({ history, selected, onSource, sourceError, busy }: Props) {
   const source = useMemo(() => contentOrigin(selected, history), [selected, history]);
   const actor = source.proposal?.author ?? source.actor;
-  const target = sourceTarget(actor);
+  const target = sourceTarget(actor, source);
   const evidence = actor.evidence;
   const savedBy = actor.kind === "user" ? "用户保存" : actor.kind === "agent"
     ? actor.agent_name || actor.agent_id || "智能体引用" : "来源未知";

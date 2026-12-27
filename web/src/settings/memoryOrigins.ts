@@ -49,7 +49,7 @@ export function byline(actor: Actor) {
     .filter(Boolean).join(" · ");
 }
 
-export function sourceTarget(actor: Actor): Destination | undefined {
+export function sourceTarget(actor: Actor, revision?: Revision): Destination | undefined {
   if (actor.evidence) {
     if (!actor.team_id) return;
     const evidence = actor.evidence;
@@ -58,11 +58,19 @@ export function sourceTarget(actor: Actor): Destination | undefined {
       tunnel: evidence.tunnel_id, message: evidence.message_id, related: evidence.related_id,
     } };
   }
+  // Navigate with stable identifiers only. A rollback points to its original
+  // writing revision, while a merged proposal points to the exact submitted draft.
+  const write = actor.kind === "agent" && actor.turn_id && actor.session_id && revision &&
+    (revision.action === "created" || revision.action === "edited") ? {
+      turn: actor.turn_id, id: revision.entry.id, updatedAt: revision.entry.updated_at,
+      ...(revision.proposal && { proposal: { id: revision.proposal.id, version: revision.proposal.version } }),
+    } : undefined;
+  const origin = { session: actor.session_id, ...(write && { write }) };
   if (actor.via === "team" && actor.team_id) {
-    return { kind: "team", id: actor.team_id, origin: { session: actor.session_id, agent: actor.agent_id } };
+    return { kind: "team", id: actor.team_id, origin: { ...origin, agent: actor.agent_id } };
   }
   if (actor.via === "chat" && actor.session_id) {
-    return { kind: "chat", id: actor.session_id, origin: { session: actor.session_id } };
+    return { kind: "chat", id: actor.session_id, origin };
   }
 }
 

@@ -26,13 +26,13 @@ pub(super) struct Usage {
 }
 
 #[derive(Default)]
-struct Counter {
+pub(super) struct Counter {
     attempts: HashMap<String, HashSet<u32>>,
     usage: Usage,
 }
 
 impl Counter {
-    fn finish(mut self) -> Usage {
+    pub(super) fn finish(mut self) -> Usage {
         // HTTP attempts are one-based and contiguous within a logical call.
         // A retained backup receipt alone cannot establish the primary's cost.
         self.usage.missing_attempts = self.attempts.iter().any(|(call, seen)| {
@@ -49,14 +49,15 @@ impl Counter {
         self.usage
     }
 
-    fn add(&mut self, transport: &Transport, usage: &ModelUsage) {
+    /// True for the first copy of a physical attempt, even when unmetered.
+    pub(super) fn add(&mut self, transport: &Transport, usage: &ModelUsage) -> bool {
         if !self
             .attempts
             .entry(transport.call_id.clone())
             .or_default()
             .insert(transport.attempt)
         {
-            return;
+            return false;
         }
         let total = &mut self.usage;
         let read = usage
@@ -106,6 +107,7 @@ impl Counter {
                 );
             }
         }
+        true
     }
 }
 

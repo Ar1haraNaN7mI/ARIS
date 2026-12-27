@@ -106,7 +106,8 @@ it("separates a user's merge from all original submissions and follows the final
   expect(screen.getByText(/合并操作由用户完成/)).toBeTruthy();
   fireEvent.click(screen.getByText("打开方案提交会话"));
   await waitFor(() => expect(open).toHaveBeenCalledWith("current", workspace, {
-    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id },
+    kind: "team", id: agent.team_id, origin: { session: agent.session_id, agent: agent.agent_id,
+      write: { turn: "writer-turn", id: "colour", updatedAt: merged.entry.updated_at, proposal: { id: "draft", version: 2 } } },
   }, undefined, expect.any(AbortSignal)));
 });
 

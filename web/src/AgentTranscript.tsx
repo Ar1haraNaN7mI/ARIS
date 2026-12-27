@@ -123,15 +123,16 @@ function instructionAt(event: SessionEvent, messages: Team["messages"], goal?: s
   return text;
 }
 
-export function SessionTimeline({ events, agentName, running = false, messages, goal, token, workspace }: {
+export function SessionTimeline({ events, agentName, running = false, messages, goal, token, workspace, sessionId }: {
   events: SessionEvent[]; agentName: string; running?: boolean; messages?: Team["messages"]; goal?: string;
-  token?: string; workspace?: string;
+  token?: string; workspace?: string; sessionId?: string;
 }) {
   const items = useMemo(() => sessionTimeline(events), [events]);
   return <>{items.map((item) => {
     const { event } = item;
     if (item.kind === "memory") return <MemoryUpdate key={event.id} event={item.event} token={token} workspace={workspace} />;
-    if (item.kind === "receipts") return <ModelReceipts key={event.id} events={item.receipts} />;
+    if (item.kind === "receipts") return <ModelReceipts key={event.id} events={item.receipts}
+      sessionId={sessionId} token={token} workspace={workspace} />;
     if (item.kind === "tool") return <ToolRecord key={event.id} item={item} running={running} />;
     if (item.kind === "note") return <details className="agent-tool agent-note" key={event.id}><summary>运行记录<Timestamp at={event.at} /></summary><pre>{event.text}</pre></details>;
     const user = event.type === "user_message";
@@ -155,7 +156,9 @@ export function AgentTranscript({ token, workspace, agent, messages, goal }: {
   return <div className="agent-transcript" aria-busy={loading}>
     <details className="agent-assignment"><summary>任务说明 · {agent.role || agent.name}</summary><p>{agent.prompt}</p>{agent.files.length > 0 && <div className="agent-file-chips">{agent.files.map((file) => <code key={file}>{file}</code>)}</div>}</details>
     {error && <div className="aris-error" role="alert">读取会话失败：{error}<button type="button" onClick={refresh}>重试</button></div>}
-    <SessionTimeline events={events} agentName={agent.name} token={token} workspace={workspace} running={agent.status === "running"} messages={messages} goal={goal} />
+    <SessionTimeline events={events} agentName={agent.name} token={token} workspace={workspace}
+      sessionId={snapshot && snapshot.session.id === agent.session_id ? snapshot.session.id : undefined}
+      running={agent.status === "running"} messages={messages} goal={goal} />
     {((!hasAssistant && agent.output) || (agent.status === "running" && agent.output)) && <article className="agent-message assistant_message" data-live-message="true"><header className="agent-message-header"><span>{agent.name}</span><small>{agent.status === "running" ? "正在回复" : "已保存的交付结果"}</small></header><MessageBody text={agent.output!} /></article>}
     {agent.error && <div className="aris-error" role="alert">{agent.error}</div>}
     {!events.length && !agent.output && !error && <div className="agent-empty"><span className={`team-status ${agent.status}`} /><p>{loading ? "正在读取会话记录…" : agent.status === "running" ? "智能体正在执行，已记录的工具调用与回复会显示在这里。" : "执行后，这里会显示这位智能体的会话与交付结果。"}</p></div>}

@@ -102,7 +102,9 @@ export function TeamTimeline({ team, sessions, onSelectAgent, token, workspace }
         {entry.agentId && <button className="aw-text-link" onClick={() => onSelectAgent(entry.agentId!)}>
           {agents.find((agent) => agent.id === entry.agentId)?.name || entry.agentId}<ArrowRightIcon />
         </button>}
-        {entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ? <ModelReceipts events={entry.receipts} /> : entry.body && <details>
+        {entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
+          <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
+            sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
           <summary>查看{entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} /> : <pre>{entry.body}</pre>}

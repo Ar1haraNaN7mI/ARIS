@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -22,6 +22,8 @@ import { pendingMcpInput } from "./types";
 import { appendReviewDraft } from "./memoryTrace";
 import { ProjectSidebar, type Destination, type ProjectNavigation } from "./ProjectSidebar";
 import { useTranscriptScroll } from "./useTranscriptScroll";
+import { ConversationUsage } from "./ConversationUsage";
+import { meter } from "./liveUsage";
 import { composerDraftKey, readDraft, saveDraft, rememberChat } from "./workspaceConversations";
 
 export function ChatWorkspace({
@@ -69,7 +71,7 @@ export function ChatWorkspace({
     desktopReady.current = true;
   }, [data]);
   const [origin, setOrigin] = useState(initialOrigin);
-  const jump = origin?.assistant && currentId && currentId === initialSession && origin.session === currentId
+  const jump = (origin?.assistant || origin?.write) && currentId && currentId === initialSession && origin.session === currentId
     ? { origin, clear: () => setOrigin(undefined) } : undefined;
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(currentId, currentId, snapshot, jump, snapshot, live);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -107,6 +109,11 @@ export function ChatWorkspace({
     if (data && currentId !== initialSession) setOrigin(undefined);
   }, [data, currentId, initialSession]);
   const events = snapshot?.session.events || [];
+  const usage = useMemo(() => {
+    const session = snapshot?.session;
+    if (session && (session.id !== currentId || (session.cwd && session.cwd !== data?.workspace))) return;
+    return meter(live?.receipts?.length ? [...(session?.events ?? []), ...live.receipts] : session?.events);
+  }, [currentId, data?.workspace, snapshot?.session, live?.receipts]);
   const pending = !live?.running && pendingMcpInput(snapshot);
   const hasMessages = events.some((event) => event.type === "assistant_message"
     ? event.text?.trim() || event.reasoning?.trim()
@@ -209,6 +216,8 @@ export function ChatWorkspace({
               {live?.running ? live.status : "独立聊天"}
             </span>
           </div>
+          {currentId && data && usage && <ConversationUsage token={data.token} workspace={data.workspace}
+            target={{ session_id: currentId }} reading={usage} />}
           {harness.connectionError && (
             <div className="notice error" role="alert">
               <strong>无法连接本机 Harness</strong>
@@ -276,6 +285,7 @@ export function ChatWorkspace({
               </p>
             )}
             <Transcript key={currentId} events={events} token={data?.token} workspace={data?.workspace}
+              sessionId={usage ? snapshot?.session.id : undefined}
               selected={selected} marker={marker}
               onPrepareReview={data && currentId && snapshot?.session.id === currentId && !pending &&
                 !harness.submitting && !navigation?.busy ? text => {

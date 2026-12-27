@@ -28,6 +28,29 @@ const session = { id: props.sessionId, cwd: props.workspace, events: [
 ] };
 const click = () => fireEvent.click(screen.getByRole("button", { name: "本轮模型回执" }));
 
+it("opens local usage for the exact writing turn only after the source and session checks", async () => {
+  const target = { kind: "chat" as const, id: props.sessionId };
+  const totals = { turns: 1, calls: 2, attempts: 2, input_tokens: 2500, output_tokens: 100, cache_read_tokens: 20,
+    incomplete: false, priced_attempts: 0, low_usd: null, high_usd: null, billing: "off", matched_attempts: 0, billed_usd: null };
+  const usage = { workspace: props.workspace, team_id: null, session_id: props.sessionId, turn_id: props.turnId,
+    with_billing: false, totals, lanes: [], prices_at: null, price_refresh_failed: false };
+  vi.mocked(rpc).mockResolvedValueOnce({ conversations: [target] }).mockResolvedValueOnce({ session })
+    .mockResolvedValueOnce({ ...usage, turn_id: "previous" }).mockResolvedValueOnce(usage);
+  render(<MemoryTurnReceipts {...props} assistantId={undefined} writing={{ target }} />);
+  expect(screen.queryByRole("button", { name: "本轮用量" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "写入当轮模型回执" }));
+  const detail = await screen.findByRole("button", { name: "本轮用量" });
+  expect(rpc).toHaveBeenCalledTimes(2);
+  fireEvent.click(detail);
+  await screen.findByText(/用量与当前项目或会话不一致/);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+  await screen.findByText(/输入 2,500 · 输出 100/);
+  expect(screen.getByText(/单次记忆写入的成本未单独统计/)).toBeTruthy();
+  expect(rpc).toHaveBeenLastCalledWith(props.token, "usage/conversation", {
+    workspace: props.workspace, session_id: props.sessionId, turn_id: props.turnId,
+  }, expect.any(AbortSignal));
+});
+
 it("checks chat ownership and archive state before every write receipt read", async () => {
   const target = { kind: "chat" as const, id: props.sessionId };
   vi.mocked(rpc).mockResolvedValueOnce({ conversations: [{ ...target, kind: "team" }] })
