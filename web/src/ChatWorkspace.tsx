@@ -73,7 +73,6 @@ export function ChatWorkspace({
   const [origin, setOrigin] = useState(initialOrigin);
   const jump = (origin?.assistant || origin?.write) && currentId && currentId === initialSession && origin.session === currentId
     ? { origin, clear: () => setOrigin(undefined) } : undefined;
-  const { scrollProps, selected, marker, notice } = useTranscriptScroll(currentId, currentId, snapshot, jump, snapshot, live);
   const composer = useRef<HTMLTextAreaElement>(null);
   function selectSession(id?: string) {
     setOrigin(undefined);
@@ -115,6 +114,16 @@ export function ChatWorkspace({
     return meter(live?.receipts?.length ? [...(session?.events ?? []), ...live.receipts] : session?.events);
   }, [currentId, data?.workspace, snapshot?.session, live?.receipts]);
   const pending = !live?.running && pendingMcpInput(snapshot);
+  const prepareReview = data && currentId && snapshot?.session.id === currentId && !pending &&
+    !harness.submitting && !navigation?.busy && !live?.running ? (text: string) => {
+      setDraft(appendReviewDraft(draft, text));
+      composer.current?.focus();
+    } : undefined;
+  const { scrollProps, selected, marker, notice } = useTranscriptScroll(currentId, currentId, snapshot, jump, snapshot, live, {
+    token: data?.token, workspace: initialData?.workspace ?? data?.workspace,
+    archived: sessions?.find(item => item.id === currentId)?.archived,
+    onPrepareReview: prepareReview,
+  });
   const hasMessages = events.some((event) => event.type === "assistant_message"
     ? event.text?.trim() || event.reasoning?.trim()
     : ["user_message", "tool_call", "system_note"].includes(event.type));
@@ -287,11 +296,7 @@ export function ChatWorkspace({
             <Transcript key={currentId} events={events} token={data?.token} workspace={data?.workspace}
               sessionId={usage ? snapshot?.session.id : undefined}
               selected={selected} marker={marker}
-              onPrepareReview={data && currentId && snapshot?.session.id === currentId && !pending &&
-                !harness.submitting && !navigation?.busy ? text => {
-                  setDraft(appendReviewDraft(draft, text));
-                  composer.current?.focus();
-                } : undefined}
+              onPrepareReview={prepareReview}
               running={!!live?.running || snapshot?.state === "running"} />
             {live?.prompt &&
               !events.some(

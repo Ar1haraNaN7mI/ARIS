@@ -4,7 +4,10 @@ use super::{
 };
 use anyhow::{Context, Result};
 use aris_core::{
-    project_memory::{impact::Impact, Actor, Kind, ProjectMemory, Revision},
+    project_memory::{
+        impact::{Impact, ImpactRow},
+        Actor, Kind, ProjectMemory, Revision,
+    },
     projects,
 };
 use aris_tui::{run_tui, TuiOptions};
@@ -14,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 mod inbox;
 mod proposals;
+mod updates;
 
 pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
     runtime
@@ -129,6 +133,15 @@ pub enum MemoryCmd {
     /// 查看本项目的待审方案、记忆提醒和受影响的团队交付。仅查看本地记录
     Inbox {
         /// 输出完整的待审清单 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 核对各会话、智能体查阅的记忆版本及受影响的交付。只查本地记录
+    Updates {
+        /// 只看缺少新版查阅记录、新旧混用或涉及已删除记忆的会话，以及相关交付。排除归档和仅系统提供
+        #[arg(long)]
+        pending: bool,
+        /// 输出相同范围的 JSON
         #[arg(long)]
         json: bool,
     },
@@ -353,11 +366,16 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
 pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let config = load_app_config(workspace, cli.config.as_ref())?;
     // The interactive and foreground hosts both perform startup recovery.
-    // The inbox only needs committed local ledgers, with no model credentials.
+    // Both reports only need committed local ledgers, with no model credentials.
     if let MemoryCmd::Inbox { json } = action {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
         let report = aris_core::synthesis::impact::review_inbox(&runtime)?;
         return inbox::write(std::io::stdout().lock(), &report, json);
+    }
+    if let MemoryCmd::Updates { json, pending } = action {
+        let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+        let report = aris_core::synthesis::impact::memory_updates(&runtime)?;
+        return updates::write(std::io::stdout().lock(), report, pending, json);
     }
     let home = config.resolve_outer_home()?;
     run_memory(
@@ -366,6 +384,29 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
         &workspace.join(config.paths.workspace_outer),
         action,
     )
+}
+
+fn receipt_labels(row: &ImpactRow) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    if row.provided {
+        labels.push("系统提供");
+    }
+    if row.searched {
+        labels.push("检索命中");
+    }
+    if row.cited {
+        labels.push("明确引用");
+    }
+    if !row.via_results.is_empty() {
+        labels.push("经项目成果");
+    }
+    if row.delivery {
+        labels.push("最终聊天稿");
+    }
+    if row.active {
+        labels.push("进行中");
+    }
+    labels
 }
 
 fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
@@ -387,22 +428,7 @@ fn write_impact(mut out: impl Write, report: &Impact) -> Result<()> {
     }
     for row in &report.rows {
         let source = &row.source;
-        let mut labels = Vec::new();
-        if row.provided {
-            labels.push("系统提供");
-        }
-        if row.searched {
-            labels.push("检索命中");
-        }
-        if row.cited {
-            labels.push("明确引用");
-        }
-        if !row.via_results.is_empty() {
-            labels.push("经项目成果");
-        }
-        if row.delivery {
-            labels.push("最终聊天稿");
-        }
+        let mut labels = receipt_labels(row);
         if source.archived {
             labels.push("已归档");
         }
@@ -465,7 +491,9 @@ fn run_memory(
         Ok(head.entry.updated_at.to_rfc3339())
     };
     match action {
-        MemoryCmd::Inbox { .. } => unreachable!("handled before opening the note editor"),
+        MemoryCmd::Inbox { .. } | MemoryCmd::Updates { .. } => {
+            unreachable!("handled before opening the note editor")
+        }
         MemoryCmd::Impact {
             id,
             version,

@@ -29,6 +29,7 @@ type Props = {
   id?: string;
   initialGraph?: boolean;
   fromInbox?: boolean;
+  fromUpdates?: boolean;
   delivery?: HistoryTarget;
   reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
@@ -36,6 +37,7 @@ type Props = {
   id: string;
   initialGraph?: never;
   fromInbox?: never;
+  fromUpdates?: never;
   delivery?: never;
   reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean };
   onUpdate?: never;
@@ -150,7 +152,7 @@ export function MemoryTimeline(props: Props) {
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph, fromInbox, delivery }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph, fromInbox, fromUpdates, delivery }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
@@ -239,6 +241,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     try {
       const link = change ? undefined : deliveryTarget;
       const mismatch = link && "dispatch" in link ? "派工时的记忆版本已不可用，请重新核对队列与项目记忆。"
+        : link && fromUpdates ? "记忆版本已变化，请返回更新中心重新核对。"
         : link ? "待审记录与记忆版本不一致，请返回待审中心刷新后重试。" : "当前项目已变化，请重新打开项目记忆。";
       if (change && onUpdate) {
         const { row, method } = change;
@@ -378,7 +381,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     </section>;
   }
   const backLabel = reference ? reference.update ? "返回变更记录" : "返回回答" : scope ? "返回项目时间线"
-    : fromInbox ? "返回待审中心" : "返回项目记忆";
+    : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
     <div className="pm-heading">

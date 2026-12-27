@@ -88,16 +88,62 @@ impl ReceiptIndex {
     }
 }
 
-pub(crate) struct ReceiptSnapshot {
+enum Hits {
+    Live(ReceiptIndex),
+    Cold(Arc<super::CachedSummary>),
+}
+
+pub(crate) struct ReceiptSnapshot<'a> {
     pub summary: SessionSummary,
-    pub hits: Vec<Receipt>,
     pub live_model: Option<(String, String)>,
+    hits: Hits,
+    only: Option<&'a str>,
+}
+
+impl ReceiptSnapshot<'_> {
+    // Keep the cold index borrowed until after the workspace check. Do not
+    // clone every hit of every other project just to inspect the summary.
+    fn index(&self) -> &HashMap<String, Vec<Receipt>> {
+        match &self.hits {
+            Hits::Live(index) => &index.0,
+            Hits::Cold(saved) => &saved.receipts.0,
+        }
+    }
+
+    pub(crate) fn visit(&self, mut visit: impl FnMut(&str, &[Receipt])) {
+        let hits = self.index();
+        if let Some(id) = self.only {
+            if let Some(rows) = hits.get(id) {
+                visit(id, rows);
+            }
+        } else {
+            for (id, rows) in hits {
+                visit(id, rows);
+            }
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        let hits = self.index();
+        self.only
+            .map_or_else(|| hits.is_empty(), |id| !hits.contains_key(id))
+    }
 }
 
 impl SessionStore {
-    pub(crate) fn note_receipts(&self, id: &str, note: &str) -> anyhow::Result<ReceiptSnapshot> {
+    pub(crate) fn note_receipts<'a>(
+        &self,
+        id: &str,
+        only: Option<&'a str>,
+        accepts: impl FnOnce(Option<&str>) -> bool,
+    ) -> anyhow::Result<Option<ReceiptSnapshot<'a>>> {
         if let Some(chat) = self.get(id) {
             let chat = chat.read();
+            // Project windows share live transcripts. Apply scope to the same
+            // snapshot before indexing any of its events or result metadata.
+            if !accepts(chat.cwd.as_deref()) {
+                return Ok(None);
+            }
             let live_model = chat.events.iter().rev().find_map(|event| match event {
                 SessionEvent::TurnStart {
                     id,
@@ -106,21 +152,20 @@ impl SessionStore {
                 } => Some((id.clone(), model.clone())),
                 _ => None,
             });
-            return Ok(ReceiptSnapshot {
+            return Ok(Some(ReceiptSnapshot {
                 summary: SessionSummary::from_chat(&chat, || None),
-                hits: ReceiptIndex::read(&chat, Some(note))
-                    .0
-                    .remove(note)
-                    .unwrap_or_default(),
+                hits: Hits::Live(ReceiptIndex::read(&chat, only)),
+                only,
                 live_model,
-            });
+            }));
         }
         // Never populate the live transcript store for a read-only lookup.
         let saved = self.saved_summary(id)?;
-        Ok(ReceiptSnapshot {
+        Ok(accepts(saved.row.cwd.as_deref()).then(|| ReceiptSnapshot {
             summary: saved.row.clone(),
-            hits: saved.receipts.0.get(note).cloned().unwrap_or_default(),
+            hits: Hits::Cold(saved),
+            only,
             live_model: None,
-        })
+        }))
     }
 }

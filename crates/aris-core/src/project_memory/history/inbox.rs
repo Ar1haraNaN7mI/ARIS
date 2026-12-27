@@ -78,12 +78,17 @@ impl ProjectMemory {
     }
 
     pub(crate) fn inbox_revision(&self) -> Result<String> {
+        Ok(self.inbox_status()?.0)
+    }
+
+    pub(crate) fn inbox_status(&self) -> Result<(String, Vec<String>)> {
         let _lock = self
             .home
             .try_exists()?
             .then(|| self.lock_notes())
             .transpose()?;
-        Ok(self.inbox_index()?.1.revision)
+        let snapshot = self.inbox_index()?.1;
+        Ok((snapshot.revision, snapshot.warnings))
     }
 
     pub(crate) fn inbox_snapshot(&self) -> Result<InboxSnapshot> {

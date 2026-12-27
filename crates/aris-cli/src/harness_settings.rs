@@ -20,6 +20,9 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
+        "projectMemory/updates" => aris_core::synthesis::impact::memory_updates(runtime)
+            .map_err(internal)
+            .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),

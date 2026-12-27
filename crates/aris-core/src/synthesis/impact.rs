@@ -7,8 +7,10 @@ pub mod estimate;
 mod inbox;
 mod memory;
 pub mod queue;
+mod updates;
 pub use inbox::{review_inbox, InboxLane, InboxLink, InboxRole, InboxTeam, ReviewInbox};
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
+pub use updates::{memory_updates, MemoryReader, MemoryUpdates};
 
 pub(super) fn reference_baseline(snapshot: &Snapshot) -> Vec<(ReferenceKey, &'static str)> {
     memory::baseline(&snapshot.memory_references)

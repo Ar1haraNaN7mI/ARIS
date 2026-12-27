@@ -17,6 +17,7 @@ export type Destination = {
   kind: Kind; id?: string | null;
   origin?: {
     session?: string; agent?: string; assistant?: string;
+    memoryCheck?: { id: string; version: number; updated_at: string; turn_id: string; seenVersion: number };
     write?: WriteFocus;
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";

@@ -3,6 +3,7 @@
 use super::{actor_line, issue_label, Kind};
 use crate::team_impact::{reason_label, relation_label, result_source, status_label};
 use anyhow::Result;
+use aris_core::project_memory::InboxNote;
 use aris_core::synthesis::impact::{InboxTeam, ReviewInbox};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -20,6 +21,21 @@ pub(super) fn write(mut out: impl Write, report: &ReviewInbox, json: bool) -> Re
     Ok(())
 }
 
+pub(super) fn note_labels(notes: &[InboxNote]) -> impl Fn(&str, Option<u64>) -> String + '_ {
+    let notes: HashMap<_, _> = notes.iter().map(|n| (n.id.as_str(), n)).collect();
+    move |id: &str, from: Option<u64>| {
+        let Some(note) = notes.get(id) else {
+            return format!("{id} · 当前版本未知");
+        };
+        let version = match from {
+            Some(v) if v != note.version => format!("v{v} → v{}", note.version),
+            _ => format!("v{}", note.version),
+        };
+        let deleted = if note.deleted { " · 已删除" } else { "" };
+        format!("{} ({id}) · {version}{deleted}", note.title)
+    }
+}
+
 fn render(report: &ReviewInbox) -> String {
     let mut lines = vec![
         format!("项目记忆待办  {}", report.workspace),
@@ -34,18 +50,7 @@ fn render(report: &ReviewInbox) -> String {
             lines.push(format!("  {warning}"));
         }
     }
-    let notes: HashMap<_, _> = report.notes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let note_label = |id: &str, from: Option<u64>| {
-        let Some(note) = notes.get(id) else {
-            return format!("{id} · 当前版本未知");
-        };
-        let version = match from {
-            Some(v) if v != note.version => format!("v{v} → v{}", note.version),
-            _ => format!("v{}", note.version),
-        };
-        let deleted = if note.deleted { " · 已删除" } else { "" };
-        format!("{} ({id}) · {version}{deleted}", note.title)
-    };
+    let note_label = note_labels(&report.notes);
     let mut proposals = BTreeMap::<_, Vec<_>>::new();
     let mut seen = HashSet::new();
     for p in &report.proposals {
@@ -129,7 +134,7 @@ fn render(report: &ReviewInbox) -> String {
     lines.join("\n")
 }
 
-fn append_teams(
+pub(super) fn append_teams(
     lines: &mut Vec<String>,
     teams: &[InboxTeam],
     note_label: impl Fn(&str, Option<u64>) -> String,

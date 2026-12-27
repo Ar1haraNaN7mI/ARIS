@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ActivityLogIcon, BellIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
-  MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
+  MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
@@ -9,6 +9,8 @@ import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
 import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
+import { MemoryUpdates } from "./MemoryUpdates";
+import type { UpdateSearch } from "./updateIndex";
 import type { HistoryTarget, InboxSearch } from "./inboxItems";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
@@ -124,6 +126,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
   const [inbox, setInbox] = useState<InboxSearch>();
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [updates, setUpdates] = useState<UpdateSearch>();
   const [queueReturn, setQueueReturn] = useState<QueueReturn>();
   // Reopen once, only when returning directly from a dispatch link.
   useEffect(() => { if (queueReturn) setQueueReturn(undefined); }, [queueReturn]);
@@ -226,6 +229,12 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     setTimeline({ id, graph, delivery });
   }
 
+  function openUpdates(note = "") {
+    clearStatus();
+    setRemove(undefined);
+    setUpdates({ filter: "all", query: "", note });
+  }
+
   if (proposals) return <MemoryProposals token={token} workspace={workspace} {...proposals}
     onBack={() => setProposals(undefined)}
     onChange={(current, count) => setSnapshot(previous => {
@@ -245,7 +254,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       setProposals(undefined);
     }} />;
 
-  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph} fromInbox={inboxOpen}
+  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
+    fromInbox={inboxOpen} fromUpdates={!!updates}
     delivery={timeline.delivery}
     onBack={() => {
       if (timeline.delivery && "dispatch" in timeline.delivery)
@@ -260,6 +270,10 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
         setFilter("all");
       }
     }} />;
+
+  if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}
+    reopen={queueReturn} onBack={() => setUpdates(undefined)}
+    onHistory={(id, target) => openTimeline(id, false, target)} />;
 
   if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}
     reopen={queueReturn}
@@ -286,6 +300,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           setInbox(inbox ?? { filter: "all", query: "" });
           setInboxOpen(true);
         }}><BellIcon />{inbox ? "返回待审中心" : "待审中心"}</button>}
+        {!draft && <button type="button" className="sc-button" title="跨会话核对记忆版本与受影响的交付"
+          disabled={!!pending} onClick={() => openUpdates()}><UpdateIcon />更新中心</button>}
         {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
           <ActivityLogIcon />时间线
         </button>}
@@ -409,6 +425,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                       onClick={() => { clearStatus(); setProposals({ id: row.id }); }}><CopyIcon />备选方案</button>
                     <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => openTimeline(row.id)}><CounterClockwiseClockIcon />版本历史</button>
+                    <button className="sc-button" type="button" disabled={!!pending}
+                      onClick={() => openUpdates(row.id)}><UpdateIcon />查阅情况</button>
                     <button className="sc-button pm-history" type="button" disabled={!!pending}
                       onClick={() => openTimeline(row.id, true)}><MixIcon />关系图</button>
                     <button className="sc-button" type="button" disabled={!!pending} onClick={() => {

@@ -65,6 +65,10 @@ impl ProjectMemory {
     /// Snapshot turn metadata for one note. A turn may receive multiple
     /// versions across searches. Only published answers can claim a citation.
     pub fn active_turns(&self, id: &str) -> Vec<ActiveTurn> {
+        self.active_for_notes(Some(id))
+    }
+
+    pub(super) fn active_for_notes(&self, only: Option<&str>) -> Vec<ActiveTurn> {
         self.live
             .0
             .lock()
@@ -73,7 +77,7 @@ impl ProjectMemory {
                 let references: Vec<_> = turn
                     .references
                     .iter()
-                    .filter(|reference| reference.id == id)
+                    .filter(|reference| only.is_none_or(|id| reference.id == id))
                     .cloned()
                     .collect();
                 (!references.is_empty()).then(|| ActiveTurn {

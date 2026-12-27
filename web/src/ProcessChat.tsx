@@ -24,7 +24,7 @@ import { MemoryReferences, MemoryUpdate } from "./MemoryReferences";
 import type { MemoryUpdateEvent } from "./memoryTrace";
 import { pendingMcpInput } from "./types";
 import { ModelReceipts } from "./ModelReceipts";
-import { adminAgent, conversationAgents, messageSource } from "./teamConversationModel";
+import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
   activity?: PeerActivity; peerTool?: PeerTool; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
@@ -148,10 +148,17 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
   const actorNames = useMemo(() => new Map(team.agents.map((agent) => [agent.id, agent.name])), [team.agents]);
   const members = conversationAgents(team);
   const activeAgents = members.filter((agent) => agent.status === "running" && (!agentId || agent.id === agentId));
-  const session = members.find(agent => agent.id === agentId)?.session_id;
+  const recipient = members.find(agent => agent.id === agentId);
+  const session = recipient?.session_id;
+  const snapshot = agentId ? sessions[agentId] : undefined;
   const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(
-    JSON.stringify([team.id, agentId]), session, agentId ? sessions[agentId] : undefined, jump, version);
+    JSON.stringify([team.id, agentId]), session, snapshot, jump, version, undefined, {
+      token, workspace, teamId: team.id, actorId: recipient?.id, archived: team.archived,
+      onPrepareReview: recipient && onPrepareReview && !teamIsActive(team) && team.status !== "waiting_input"
+        && recipient.status !== "running" && recipient.status !== "waiting_input" && !pendingMcpInput(snapshot)
+        ? text => onPrepareReview(recipient, text) : undefined,
+    });
   return <div className="lp-chat-scroll" {...scrollProps}><div className="lp-chat-content">{entries.map((entry) => {
     const agent = entry.agent;
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";

@@ -5,6 +5,7 @@ import type { ReceiptLocation } from "./FollowupLinks";
 import type { SessionResult } from "./types";
 import { findWritingResult } from "./memoryWriteFocus";
 import { receiptGroups } from "./receiptSummary";
+import { MemoryCheckAction, type ReviewTarget } from "./MemoryCheckAction";
 import "./answer-focus.css";
 
 export type AnswerJump = {
@@ -18,7 +19,8 @@ export type AnswerJump = {
 // already been merged by SessionCache. Match answers by ID and writes by their
 // successful tool results. Never search a replacement session by message text.
 export function useTranscriptScroll(scope: string | undefined, sessionId: string | null | undefined,
-  snapshot: SessionResult | undefined, jump: AnswerJump | undefined, revision: unknown, live?: unknown) {
+  snapshot: SessionResult | undefined, jump: AnswerJump | undefined, revision: unknown, live?: unknown,
+  review?: ReviewTarget) {
   const ref = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const origin = jump?.origin;
@@ -69,6 +71,8 @@ export function useTranscriptScroll(scope: string | undefined, sessionId: string
     scrollProps: { ref, onScroll }, selected,
     marker: selected && <div className="answer-jump">
       <span role="status"><BookmarkFilledIcon aria-hidden="true" />{focusLabel}</span>
+      {origin?.memoryCheck && review && snapshot && <MemoryCheckAction target={review} snapshot={snapshot}
+        origin={origin} answer={selected} check={origin.memoryCheck} onDone={jump?.clear} />}
       <button type="button" onClick={jump?.clear}><ArrowDownIcon aria-hidden="true" />回到最新</button>
     </div>,
     notice: missing && <div className="answer-jump" role="status">

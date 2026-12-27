@@ -222,7 +222,7 @@ export function useMemoryImpact({ token, workspace, current, busy, dirty }: Omit
     setStale(false);
   }
 
-  async function jump(row: ImpactRow) {
+  async function jump(row: ImpactRow, memoryCheck?: NonNullable<Destination["origin"]>["memoryCheck"]) {
     if (request.current || !navigation || navigation.busy || busy || dirty || row.archived) return;
     const controller = new AbortController();
     request.current = controller;
@@ -237,6 +237,7 @@ export function useMemoryImpact({ token, workspace, current, busy, dirty }: Omit
       if (source.archived) throw new Error("会话已归档，请先在项目侧栏恢复会话。");
       await navigation.open(token, workspace, { kind: row.kind, id: row.id, origin: {
         session: row.session_id, agent: row.agent_id, assistant: row.assistant_id,
+        ...(memoryCheck && { memoryCheck }),
       } }, undefined, controller.signal);
     } catch (reason) {
       if (!controller.signal.aborted) setFailure(errorText(reason));

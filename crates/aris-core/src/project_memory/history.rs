@@ -371,7 +371,7 @@ impl ProjectMemory {
         id: &str,
         head: Option<&Head>,
         live: Option<&Entry>,
-        include: impl Fn(u64) -> bool,
+        mut include: impl FnMut(&Revision) -> bool,
     ) -> Result<Vec<Revision>> {
         let Some(head) = head else {
             return Ok(vec![Revision::legacy(
@@ -387,7 +387,7 @@ impl ProjectMemory {
                 row.entry.id == id && row.version == i as u64 + 1 && row.version <= head.version,
                 "记忆版本顺序异常"
             );
-            if row.version == head.version || include(row.version) {
+            if row.version == head.version || include(&row) {
                 rows.push(row);
             }
         }
@@ -404,6 +404,62 @@ impl ProjectMemory {
             "记忆版本与当前记录不一致"
         );
         Ok(rows)
+    }
+
+    /// Validate each committed log once. Keep its timestamp lookup and head
+    /// only, even for a note with a long history of large bodies. Reading a
+    /// dashboard must not finish a pending purge or retire drafts.
+    pub(super) fn visit_impact_versions(
+        &self,
+        only: Option<&str>,
+        mut visit: impl FnMut(Revision, HashMap<DateTime<Utc>, u64>),
+    ) -> Result<bool> {
+        let _lock = self
+            .home
+            .try_exists()?
+            .then(|| self.lock_notes())
+            .transpose()?;
+        let state = self.catalog()?;
+        let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let read = |id: &str| -> Result<_> {
+            let mut versions = HashMap::new();
+            let mut previous = None;
+            let mut ordered = true;
+            let mut record = |row: &Revision| {
+                let at = row.entry.updated_at;
+                ordered &= previous.is_none_or(|p| p < at);
+                previous = Some(at);
+                if row.action != "deleted" {
+                    versions.insert(at, row.version);
+                }
+                false
+            };
+            let head = self
+                .selected_revisions(id, state.heads.get(id), live.get(id).copied(), &mut record)?
+                .pop()
+                .context("找不到这条项目记忆")?;
+            // The head (including a legacy v1) is always returned separately.
+            record(&head);
+            ensure!(ordered, "记忆版本时间顺序异常");
+            Ok((head, versions))
+        };
+        if let Some(id) = only {
+            let (head, versions) = read(id)?;
+            visit(head, versions);
+            return Ok(false);
+        }
+        let mut incomplete = false;
+        let legacy = live
+            .keys()
+            .copied()
+            .filter(|id| !state.heads.contains_key(*id));
+        for id in state.heads.keys().map(String::as_str).chain(legacy) {
+            match read(id) {
+                Ok((head, versions)) => visit(head, versions),
+                Err(_) => incomplete = true,
+            }
+        }
+        Ok(incomplete)
     }
 
     /// One exact note ID or the whole project. Never sent to a model.

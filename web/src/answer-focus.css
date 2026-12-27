@@ -26,3 +26,5 @@
   padding: 5px 8px;
 }
 .answer-jump > button:is(:focus-visible, :hover) { background: var(--soft); }
+.answer-jump > .answer-review { border: 1px solid currentColor; margin-inline-start: auto; }
+.answer-jump > [role="alert"] { order: 1; flex-basis: 100%; overflow-wrap: anywhere; }

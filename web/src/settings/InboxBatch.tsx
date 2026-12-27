@@ -1,10 +1,10 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { RefreshEstimate } from "../RefreshEstimate";
 import { QueueContext } from "./queuePlan";
-import type { Delivery, InboxSearch } from "./inboxItems";
+import type { Delivery } from "./inboxItems";
 
 type Props = {
-  token: string; workspace: string; search: InboxSearch;
+  token: string; workspace: string; search: { query: string; filter: string };
   teams: Delivery[]; children: ReactNode;
 };
 type Choice = {
@@ -57,9 +57,9 @@ function Selection({ token, workspace, teams, disabled, children }: Props & { di
   </BatchContext.Provider>;
 }
 
-export function useBatchChoice(team: Delivery) {
+export function useBatchChoice(team?: Delivery) {
   const batch = useContext(BatchContext);
-  if (!batch?.candidates.has(team.team_id)) return;
+  if (!team || !batch?.candidates.has(team.team_id)) return;
   const selected = batch.ids.includes(team.team_id);
   return {
     selected,

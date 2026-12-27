@@ -24,7 +24,7 @@ type Memory = { id: string; version?: number | null; relation: keyof typeof rela
 export type DeliveryVersion = { note: Note; version: number; relation: Exclude<Memory["relation"], "downstream"> };
 export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean };
 
-export function deliveryVersion(note: Note | undefined, memory: Memory): DeliveryVersion | undefined {
+export function deliveryVersion(note: Note | undefined, memory: Pick<Memory, "version" | "relation">): DeliveryVersion | undefined {
   const { version, relation } = memory;
   if (!note || !note.id || !note.updated_at || !Number.isSafeInteger(note.version) ||
     !version || !Number.isSafeInteger(version) || version < 1 || version > note.version ||
@@ -57,7 +57,7 @@ function distinct<T>(rows: T[], key: (item: T) => string) {
 
 // A team can cite several changed notes through the same role. Never turn
 // that into multiple estimates, or combine plans from different revisions.
-function groupTeams(teams: Delivery[]) {
+export function groupTeams(teams: Delivery[]) {
   const grouped = new Map<string, Delivery>();
   for (const team of teams) {
     const prior = grouped.get(team.team_id);
@@ -101,6 +101,11 @@ function groupTeams(teams: Delivery[]) {
   return [...grouped.values()];
 }
 
+export function canUpdate(team: Delivery) {
+  return !!team.revision && !team.archived && !team.blocked && !!team.plan.length &&
+    team.lanes.some(lane => lane.status === "affected") && !team.lanes.some(lane => lane.status === "active");
+}
+
 export function inboxItems(value: Inbox) {
   const notes = new Map(value.notes.map(note => [note.id, note]));
   const warnings = new Set(value.warnings);
@@ -128,9 +133,7 @@ export function inboxItems(value: Inbox) {
     const tag = tags.get(team.team_id);
     if (tag) team.name += " · " + tag;
     if (!team.revision) warnings.add("部分团队的版本或角色记录不完整，请刷新后再打开交付。");
-    const eligible = team.revision && !team.blocked && team.plan.length &&
-      team.lanes.some(lane => lane.status === "affected") && !team.lanes.some(lane => lane.status === "active");
-    const kind = team.archived ? "archived" : eligible ? "update" : "review";
+    const kind = team.archived ? "archived" : canUpdate(team) ? "update" : "review";
     const search = [team.name, team.team_id, team.blocked, filters[kind], ...team.lanes.flatMap(lane =>
       [lane.name, statuses[lane.status], ...lane.files, ...lane.memories.flatMap(memory =>
         [noteTitle(memory.id), relations[memory.relation], changes[memory.change],

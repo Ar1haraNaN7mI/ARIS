@@ -71,7 +71,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
   const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"]>();
   const originTeam = answerOrigin?.receipt?.team ?? initialTeam;
-  const originProject = answerOrigin?.receipt?.workspace ?? project;
+  const originProject = answerOrigin?.receipt?.workspace ?? (answerOrigin?.memoryCheck ? initialData?.workspace ?? project : project);
   const [channel, setChannel] = useState<{
     project?: string; team: string; id: string; focusMessageId?: string; fromDispatch?: boolean;
   }>();

@@ -163,17 +163,17 @@ fn summarize(team: &Team, preview: &Impact, known: &HashSet<&str>) -> Result<Opt
     }))
 }
 
-/// Read the committed memory index on either side of the slower team scan.
-/// Do not hold the memory lock while checking files, sessions or receipts.
-pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
-    let enabled = runtime.memory_access().0;
-    let mut snapshot = runtime.project_memory.inbox_snapshot()?;
-    let known: HashSet<_> = snapshot.notes.iter().map(|n| n.id.as_str()).collect();
+/// Both project views must quote exactly the same set of work. An ordinary
+/// chat receiving a new revision doesn't update a team's published files.
+pub(super) fn affected_teams(
+    runtime: &Runtime,
+    notes: &[InboxNote],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<InboxTeam>> {
+    let known: HashSet<_> = notes.iter().map(|n| n.id.as_str()).collect();
     let mut teams = Vec::new();
     if runtime.tasks.inspection_incomplete {
-        snapshot
-            .warnings
-            .push("任务日志暂时无法读取，已保留记忆和方案，团队交付尚未核对。".into());
+        warnings.push("任务日志暂时无法读取，已保留记忆和方案，团队交付尚未核对。".into());
     } else if !known.is_empty()
         && memory::visit_previews(runtime, None, |team, preview| {
             if let Some(row) = summarize(team, preview, &known)? {
@@ -182,15 +182,8 @@ pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
             Ok(())
         })?
     {
-        snapshot
-            .warnings
-            .push("部分团队记录或交付回执无法核对，以下列表可能不完整。".into());
+        warnings.push("部分团队记录或交付回执无法核对，以下列表可能不完整。".into());
     }
-    ensure!(
-        runtime.project_memory.inbox_revision()? == snapshot.revision
-            && runtime.memory_access().0 == enabled,
-        "项目记忆或复盘记录已更新，请刷新待审中心"
-    );
     teams.sort_by(|a, b| {
         (a.archived, a.plan.is_empty(), &a.name, &a.team_id).cmp(&(
             b.archived,
@@ -199,6 +192,20 @@ pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
             &b.team_id,
         ))
     });
+    Ok(teams)
+}
+
+/// Read the committed memory index on either side of the slower team scan.
+/// Do not hold the memory lock while checking files, sessions or receipts.
+pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
+    let enabled = runtime.memory_access().0;
+    let mut snapshot = runtime.project_memory.inbox_snapshot()?;
+    let teams = affected_teams(runtime, &snapshot.notes, &mut snapshot.warnings)?;
+    ensure!(
+        runtime.project_memory.inbox_revision()? == snapshot.revision
+            && runtime.memory_access().0 == enabled,
+        "项目记忆或复盘记录已更新，请刷新待审中心"
+    );
 
     // Keep unrelated and permanently purged notes out of the response.
     let mut used: HashSet<_> = snapshot.proposals.iter().map(|p| &p.entry_id).collect();

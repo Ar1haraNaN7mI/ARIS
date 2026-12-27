@@ -41,7 +41,7 @@ pub struct Source {
     final_owner: bool,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct ImpactRow {
     #[serde(flatten)]
     pub source: Source,
@@ -113,29 +113,65 @@ fn roster(store: &SessionStore, root: &Path, outer: &Path) -> Result<Roster> {
     })
 }
 
+struct Indexed {
+    title: String,
+    versions: HashMap<DateTime<Utc>, u64>,
+    report: Impact,
+}
+
 impl ProjectMemory {
     pub fn impact(&self, id: &str, store: &SessionStore, outer: &Path) -> Result<Impact> {
-        let history = self.history(Some(id))?;
-        let head = history.first().context("找不到这条项目记忆")?;
-        let mut report = Impact {
-            workspace: self.workspace.clone(),
-            id: id.into(),
-            latest_version: head.version,
-            latest_updated_at: head.entry.updated_at,
-            deleted: head.action == "deleted",
-            incomplete: false,
-            rows: Vec::new(),
-        };
-        let versions: HashMap<_, _> = history
-            .iter()
-            .filter(|v| v.action != "deleted")
-            .map(|v| (v.entry.updated_at, v.version))
-            .collect();
-        drop(history);
-        let roster = roster(store, &report.workspace, outer)?;
-        report.incomplete = roster.incomplete;
+        self.scan_impacts(Some(id), store, outer)?
+            .0
+            .pop()
+            .map(|(_, report)| report)
+            .context("找不到这条项目记忆")
+    }
+
+    /// All notes, newest first. One roster and one pass over sessions, even
+    /// when an answer cites a mix of old, restored and current revisions.
+    /// An unreadable log is isolated and sets the project-level partial flag.
+    pub fn project_impacts(
+        &self,
+        store: &SessionStore,
+        outer: &Path,
+    ) -> Result<(Vec<(String, Impact)>, bool)> {
+        self.scan_impacts(None, store, outer)
+    }
+
+    fn scan_impacts(
+        &self,
+        only: Option<&str>,
+        store: &SessionStore,
+        outer: &Path,
+    ) -> Result<(Vec<(String, Impact)>, bool)> {
+        let mut notes = HashMap::new();
+        let partial = self.visit_impact_versions(only, |head, versions| {
+            let report = Impact {
+                workspace: self.workspace.clone(),
+                id: head.entry.id,
+                latest_version: head.version,
+                latest_updated_at: head.entry.updated_at,
+                deleted: head.action == "deleted",
+                incomplete: false,
+                rows: Vec::new(),
+            };
+            notes.insert(
+                report.id.clone(),
+                Indexed {
+                    title: head.entry.title,
+                    versions,
+                    report,
+                },
+            );
+        })?;
+        if notes.is_empty() {
+            return Ok((vec![], partial));
+        }
+        let roster = roster(store, &self.workspace, outer)?;
+        let mut incomplete = roster.incomplete;
         let mut running: HashMap<_, Vec<_>> = HashMap::new();
-        for turn in self.active_turns(id) {
+        for turn in self.active_for_notes(only) {
             running
                 .entry(turn.session_id.clone())
                 .or_default()
@@ -148,26 +184,24 @@ impl ProjectMemory {
             if matches!(owner, Some(None)) {
                 continue;
             }
-            let snapshot = match store.note_receipts(&sid, id) {
-                Ok(s) => s,
+            // Only ledger-bound legacy members can lack an absolute cwd.
+            let snapshot = match store.note_receipts(&sid, only, |cwd| {
+                (owner.is_some() && !cwd.is_some_and(|p| Path::new(p).is_absolute()))
+                    || projects::in_project(cwd, &self.workspace)
+            }) {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
                 Err(_) => {
-                    report.incomplete = true;
+                    incomplete = true;
                     continue;
                 }
             };
-            // Check the actual snapshot even if it has just replaced an older
-            // file. Only ledger-bound legacy members can lack an absolute cwd.
             let chat = &snapshot.summary;
-            let cwd = chat.cwd.as_deref();
-            let legacy_member = owner.is_some() && !cwd.is_some_and(|p| Path::new(p).is_absolute());
-            if !legacy_member && !projects::in_project(cwd, &report.workspace) {
-                continue;
-            }
             let live = running.remove(&sid).unwrap_or_default();
             let source = if let Some(Some(s)) = owner {
                 s.clone()
             } else {
-                if snapshot.hits.is_empty() && live.is_empty() {
+                if snapshot.is_empty() && live.is_empty() {
                     continue;
                 }
                 Source {
@@ -181,36 +215,56 @@ impl ProjectMemory {
                     final_owner: false,
                 }
             };
-            report.session(outer, &versions, source, snapshot, live);
+            session(&mut notes, &source, snapshot, live);
+            if let Some(agent) = source.agent_id.as_deref().filter(|_| source.final_owner) {
+                match synthesis::retained_receipt(outer, &source.id, agent, &source.session_id) {
+                    Ok(Some(receipt)) => retained(&mut notes, &source, receipt),
+                    Err(_) => incomplete = true,
+                    Ok(None) => {}
+                }
+            }
         }
-        report.rows.sort_by(|a, b| {
-            b.active
-                .cmp(&a.active)
-                .then_with(|| b.at.cmp(&a.at))
-                .then_with(|| b.version.cmp(&a.version))
-                .then_with(|| a.source.session_id.cmp(&b.source.session_id))
-                .then_with(|| a.assistant_id.cmp(&b.assistant_id))
+        let mut reports = Vec::with_capacity(notes.len());
+        for Indexed {
+            title, mut report, ..
+        } in notes.into_values()
+        {
+            report.incomplete = incomplete;
+            report.rows.sort_by(|a, b| {
+                b.active
+                    .cmp(&a.active)
+                    .then_with(|| b.at.cmp(&a.at))
+                    .then_with(|| b.version.cmp(&a.version))
+                    .then_with(|| a.source.session_id.cmp(&b.source.session_id))
+                    .then_with(|| a.assistant_id.cmp(&b.assistant_id))
+            });
+            reports.push((title, report));
+        }
+        reports.sort_by(|(_, a), (_, b)| {
+            b.latest_updated_at
+                .cmp(&a.latest_updated_at)
+                .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(report)
+        Ok((reports, incomplete || partial))
     }
 }
 
-impl Impact {
-    fn session(
-        &mut self,
-        outer: &Path,
-        versions: &HashMap<DateTime<Utc>, u64>,
-        source: Source,
-        snapshot: ReceiptSnapshot,
-        running: Vec<super::ActiveTurn>,
-    ) {
-        let start = self.rows.len();
-        for hit in snapshot.hits {
-            let Some(&version) = versions.get(&hit.updated_at) else {
+fn session(
+    notes: &mut HashMap<String, Indexed>,
+    source: &Source,
+    snapshot: ReceiptSnapshot<'_>,
+    running: Vec<super::ActiveTurn>,
+) {
+    snapshot.visit(|id, hits| {
+        let Some(note) = notes.get_mut(id) else {
+            return;
+        };
+        for hit in hits {
+            let Some(&version) = note.versions.get(&hit.updated_at) else {
                 continue;
             };
-            let answer = hit.answer;
-            self.rows.push(ImpactRow {
+            let answer = &hit.answer;
+            note.report.rows.push(ImpactRow {
                 source: source.clone(),
                 version,
                 at: answer.at,
@@ -220,67 +274,70 @@ impl Impact {
                 provided: hit.provided,
                 searched: hit.searched,
                 cited: hit.cited,
-                via_results: hit.via_results,
+                via_results: hit.via_results.clone(),
                 active: false,
                 delivery: false,
             });
         }
-        if let Some(agent) = source.agent_id.as_deref().filter(|_| source.final_owner) {
-            match synthesis::retained_receipt(outer, &source.id, agent, &source.session_id) {
-                Ok(Some(receipt)) => {
-                    for reference in receipt.memory_references {
-                        if reference.id != self.id {
-                            continue;
-                        }
-                        let Some(&version) = versions.get(&reference.updated_at) else {
-                            continue;
-                        };
-                        if let Some(row) = self.rows[start..].iter_mut().find(|r| {
-                            r.version == version
-                                && r.turn_id == receipt.owner.turn_id
-                                && r.assistant_id.as_ref() == Some(&receipt.owner.event_id)
-                        }) {
-                            row.delivery = true;
-                        } else {
-                            // A retained final can outlive transcript compaction.
-                            // Never manufacture an answer anchor that can't open.
-                            self.rows.push(ImpactRow::detached(
-                                &source,
-                                version,
-                                &receipt.owner.turn_id,
-                                receipt.at,
-                                &reference,
-                                true,
-                            ));
-                        }
-                    }
-                }
-                Err(_) => self.incomplete = true,
-                Ok(None) => {}
-            }
+    });
+    // A turn may already have published a progress update while waiting
+    // for another tool. The active task and that message are distinct.
+    for live in running {
+        for reference in live.references {
+            let Some(note) = notes.get_mut(&reference.id) else {
+                continue;
+            };
+            let Some(&version) = note.versions.get(&reference.updated_at) else {
+                continue;
+            };
+            let mut row =
+                ImpactRow::detached(source, version, &live.turn_id, live.at, &reference, false);
+            row.model_id = snapshot
+                .live_model
+                .as_ref()
+                .filter(|(turn, _)| turn == &live.turn_id)
+                .and_then(|(_, model)| label(model));
+            note.report.rows.push(row);
         }
-        // A turn may already have published a progress update while waiting
-        // for another tool. The active task and that message are distinct.
-        for live in running {
-            for reference in live.references {
-                let Some(&version) = versions.get(&reference.updated_at) else {
-                    continue;
-                };
-                let mut row = ImpactRow::detached(
-                    &source,
-                    version,
-                    &live.turn_id,
-                    live.at,
-                    &reference,
-                    false,
-                );
-                row.model_id = snapshot
-                    .live_model
-                    .as_ref()
-                    .filter(|(turn, _)| turn == &live.turn_id)
-                    .and_then(|(_, model)| label(model));
-                self.rows.push(row);
-            }
+    }
+}
+
+fn retained(
+    notes: &mut HashMap<String, Indexed>,
+    source: &Source,
+    receipt: synthesis::RetainedReceipt,
+) {
+    for reference in receipt.memory_references {
+        let Some(note) = notes.get_mut(&reference.id) else {
+            continue;
+        };
+        let Some(&version) = note.versions.get(&reference.updated_at) else {
+            continue;
+        };
+        // Rows are appended one session at a time and sorted after the scan.
+        let rows = &mut note.report.rows;
+        let attached = rows
+            .iter_mut()
+            .rev()
+            .take_while(|r| r.source.session_id == source.session_id)
+            .find(|r| {
+                r.version == version
+                    && r.turn_id == receipt.owner.turn_id
+                    && r.assistant_id.as_ref() == Some(&receipt.owner.event_id)
+            });
+        if let Some(row) = attached {
+            row.delivery = true;
+        } else {
+            // A retained final can outlive transcript compaction.
+            // Never manufacture an answer anchor that can't open.
+            rows.push(ImpactRow::detached(
+                source,
+                version,
+                &receipt.owner.turn_id,
+                receipt.at,
+                &reference,
+                true,
+            ));
         }
     }
 }

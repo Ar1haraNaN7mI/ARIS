@@ -199,7 +199,7 @@ impl ProjectMemory {
             &current.id,
             state.heads.get(&current.id),
             Some(current),
-            |v| bases.contains(&v),
+            |row| bases.contains(&row.version),
         )
     }
 
@@ -419,8 +419,8 @@ impl ProjectMemory {
         // Check the whole committed prefix before changing it. File length
         // alone cannot detect corruption, and sibling drafts are irrelevant.
         let history = self
-            .selected_revisions(&id, state.heads.get(&id), Some(&note), |v| {
-                v == head.base_version
+            .selected_revisions(&id, state.heads.get(&id), Some(&note), |row| {
+                row.version == head.base_version
             })
             .map_err(|_| anyhow::anyhow!("正式记忆的版本记录无法读取，已停止合并"))?;
         ensure!(

@@ -1,9 +1,10 @@
 import { useContext } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { rpc } from "./api";
 import { MemoryNavigation } from "./settings/MemoryNavigation";
+import type { ImpactRow } from "./settings/MemoryImpact";
 import type { Destination } from "./ProjectSidebar";
 import { ADMIN_VIEW } from "./teamConversationModel";
 import type { Team } from "./teamTypes";
@@ -43,7 +44,7 @@ const chat = (result?: SessionResult) => mocks.harness.mockReturnValue({
 });
 const visit = (target: Destination) => open(boot.token, boot.workspace, target);
 const jump = (target: Destination) => act(async () => { await visit(target); });
-beforeAll(async () => { await Promise.all([import("./ProcessChat"), import("./ChatWorkspace")]); });
+beforeAll(async () => { await Promise.all([import("./ProcessChat"), import("./ChatWorkspace"), import("./settings/checkedUpdate")]); });
 beforeEach(() => {
   localStorage.clear();
   chat();
@@ -114,6 +115,99 @@ it("rejects an inconsistent chat or project before switching", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ ...boot, workspace: "/other" });
   await act(async () => { await expect(visit(target)).rejects.toThrow("项目目录已变化"); });
   expect(screen.queryByLabelText("任务内容")).toBeNull();
+});
+
+function reviewFixture(receiver: "chat" | "research" | "admin" = "chat") {
+  const kind = receiver === "chat" ? "chat" : "team";
+  const session = receiver === "research" ? "research-session" : receiver;
+  const agent = receiver === "research" ? receiver : undefined;
+  const note = { id: "note", title: "结算口径", updated_at: "2026-12-21T04:00:00.000002Z", version: 3, deleted: false };
+  const check = { id: note.id, version: note.version, updated_at: note.updated_at, turn_id: "turn", seenVersion: 1 };
+  const target: Destination = { kind, id: kind === "chat" ? session : team.id,
+    origin: { session, agent, assistant: "original", memoryCheck: check } };
+  const flags = { provided: true, cited: true, searched: false };
+  const row: ImpactRow = { kind, id: target.id!, name: "原会话", agent_id: agent, session_id: session,
+    at, archived: false, active: false, delivery: false, assistant_id: "original", turn_id: "turn", version: 1, ...flags };
+  const reader = { note_id: note.id, status: "pending", latest: row, previous: row, current: null };
+  const updates = { workspace: boot.workspace, readers: [reader], notes: [note], teams: [] };
+  const references = [
+    { id: note.id, updated_at: at, version: 1, title: "统计口径", current: false, content: "历史正文" },
+    { ...note, current: true, content: "新版正文" },
+  ];
+  const history = snapshot(session);
+  history.session.cwd = boot.workspace;
+  history.session.events.unshift({ id: "turn", type: "turn_start", at });
+  history.session.events.splice(2, 0, { id: "trace", type: "memory_trace", at,
+    assistant_id: row.assistant_id, turn_id: row.turn_id, references: [{ id: note.id, updated_at: at, ...flags }] },
+  { id: "turn", type: "turn_end", at });
+  if (kind === "chat") chat(history);
+  else mocks.activity.mockReturnValue({ sessions: { [agent ?? ADMIN_VIEW]: history }, approvals: [] });
+  vi.mocked(rpc).mockImplementation(async (_, method) =>
+    method === "projects/open" ? boot : method === "projectMemory/updates" ? updates :
+    method === "projectMemory/resolveReferences" ? { workspace: boot.workspace, references }
+      : { projects: [], templates: [], conversations: [] });
+  return { target, updates, row, note, reader, references, history };
+}
+
+it.each(["chat", "research", "admin"] as const)("appends a checked draft to only the original %s composer", async receiver => {
+  const { target } = reviewFixture(receiver);
+  render(<App />);
+  await jump(target);
+  const button = await screen.findByRole("button", { name: "起草复核消息" });
+  expect(button.closest("[data-memory-answer]")?.textContent).toContain(target.origin!.session + " 的依据");
+  const label = receiver === "chat" ? "任务内容" : receiver === "research" ? "发送给 分析师" : "发送给 ARIS";
+  const input = screen.getByLabelText(label) as HTMLTextAreaElement;
+  expect(input.value).toBe("");
+  vi.mocked(rpc).mockClear();
+  fireEvent.click(button);
+  fireEvent.change(input, { target: { value: "检查期间写的草稿" } });
+  await waitFor(() => expect(input.value).toContain("检查期间写的草稿\n\n请复核"));
+  expect(input.value).toMatch(/结算口径.*统计口径.*v1.*v3/);
+  expect(input.value).not.toMatch(/历史正文|新版正文|research-session|original/);
+  expect(screen.queryByText("起草复核消息")).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual(["projectMemory/updates", "projectMemory/resolveReferences"]);
+});
+
+it.each(["changed", "deleted", "archived", "reread", "role", "oldStamp", "otherProject"] as const)(
+  "rejects %s during review without replacing a draft", async failure => {
+    const { target, updates, note, row, reader, references } = reviewFixture("research");
+    render(<App />);
+    await jump(target);
+    const button = await screen.findByText("起草复核消息");
+    const input = screen.getByLabelText("发送给 分析师") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "手写草稿" } });
+    if (failure === "changed") note.updated_at = "2026-12-21T04:00:00.000003Z";
+    if (failure === "deleted") note.deleted = true;
+    if (failure === "archived") row.archived = true;
+    if (failure === "reread") reader.status = "current";
+    if (failure === "role") row.agent_id = "replacement";
+    if (failure === "oldStamp") references[0].updated_at = "2026-12-19T04:00:00.000001Z";
+    if (failure === "otherProject") updates.workspace = "/different";
+    fireEvent.click(button);
+    expect(await screen.findByText(/更新中心/)).toBeTruthy();
+    expect(input.value).toBe("手写草稿");
+  });
+
+it("refuses a mismatched answer trace, and cancels an in-flight lookup when the marker is dismissed", async () => {
+  const { target, history } = reviewFixture();
+  history.session.events[2].turn_id = "wrong";
+  render(<App />);
+  await jump(target);
+  expect(await screen.findByText(/原回答与记忆查阅记录不符/)).toBeTruthy();
+  expect(screen.queryByText("起草复核消息")).toBeNull();
+  history.session.events[2].turn_id = "turn";
+  await jump(target);
+  const button = await screen.findByText("起草复核消息");
+  let release!: () => void;
+  vi.mocked(rpc).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({}); }));
+  fireEvent.click(button);
+  const signal = vi.mocked(rpc).mock.calls.at(-1)?.[3];
+  fireEvent.click(screen.getByText("回到最新"));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => { release(); });
+  expect((screen.getByLabelText("任务内容") as HTMLTextAreaElement).value).toBe("");
+  expect(screen.queryByText(/更新中心/)).toBeNull();
 });
 
 const write = { turn: "turn-1", id: "memory-1", updatedAt: "2026-12-19T04:00:00.000002Z" };
