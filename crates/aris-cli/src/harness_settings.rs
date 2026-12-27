@@ -17,6 +17,9 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
+            .map_err(internal)
+            .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
@@ -107,6 +110,9 @@ fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResul
     let actor = Actor::user("panel");
     let id = required_string(params, "id")?;
     let view = match method {
+        "projectMemory/proposals" if params.get("proposal_id").is_some() => {
+            store.proposal_by_id(id, required_string(params, "proposal_id")?)
+        }
         "projectMemory/proposals" => store.proposals(id),
         "projectMemory/propose" => {
             let input = serde_json::from_value(params.clone())
@@ -936,6 +942,70 @@ mod tests {
             .purge(&latest.id, &deletion.entry.updated_at.to_rfc3339())
             .unwrap();
         assert_eq!(resolve(&f)["references"][0]["unavailable"], true);
+    }
+
+    #[tokio::test]
+    async fn inbox_contains_only_pending_metadata_and_opens_one_selected_proposal() {
+        let f = Fixture::new();
+        let call = || f.call("projectMemory/inbox", json!({})).unwrap();
+        assert_eq!(call()["notes"], json!([]));
+        let note = f
+            .call(
+                "projectMemory/save",
+                json!({"title":"网站主题","content":"private live body"}),
+            )
+            .unwrap()["entry"]
+            .clone();
+        f.call(
+            "projectMemory/save",
+            json!({"title":"无关记忆","content":"private detail"}),
+        )
+        .unwrap();
+        let id = &note["id"];
+        let mut ids = vec![];
+        for name in ["网页", "客户端"] {
+            let draft = f
+                .call(
+                    "projectMemory/propose",
+                    json!({
+                        "id":id,"updated_at":note["updated_at"],"name":name,"title":"主题",
+                        "content":format!("private draft {name}")
+                    }),
+                )
+                .unwrap();
+            let row = draft["proposals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == name)
+                .unwrap();
+            ids.push(row["id"].clone());
+        }
+        let snapshot = call();
+        assert_eq!(snapshot["incomplete"], false);
+        assert!(!snapshot.to_string().contains("private"));
+        assert_eq!(snapshot["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["notes"][0]["id"], *id);
+        assert_eq!(snapshot["proposals"].as_array().unwrap().len(), 2);
+        let open = |proposal_id: &Value| {
+            f.call(
+                "projectMemory/proposals",
+                json!({"id":id,"proposal_id":proposal_id}),
+            )
+        };
+        let selected = open(&ids[0]).unwrap();
+        assert_eq!(selected["proposals"].as_array().unwrap().len(), 1);
+        assert_eq!(selected["proposals"][0]["id"], ids[0]);
+        assert!(open(&Value::Null).is_err());
+        f.call(
+            "projectMemory/discardProposal",
+            json!({"id":id,"proposal_id":ids[0],"confirm":true,"version":1}),
+        )
+        .unwrap();
+        assert!(open(&ids[0]).is_err());
+        let remaining = call();
+        assert_eq!(remaining["proposals"].as_array().unwrap().len(), 1);
+        assert_eq!(remaining["proposals"][0]["id"], ids[1]);
     }
 
     #[tokio::test]

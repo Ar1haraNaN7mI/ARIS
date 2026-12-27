@@ -27,6 +27,7 @@ pub mod impact;
 mod live;
 mod origin;
 pub use evidence::CollaborationEvidence;
+pub use history::inbox::{InboxNote, InboxProposal};
 pub use history::proposals::{
     MergeInput, Proposal, ProposalInput, ProposalOrigin, ProposalPreview, ProposalText,
     ProposalVersion, ProposalView,
@@ -60,11 +61,16 @@ pub struct ProjectMemory {
 
 impl ProjectMemory {
     pub fn open(outer_home: &Path, workspace: &Path) -> Result<Self> {
+        let store = Self::for_inspection(outer_home, workspace)?;
+        fs::create_dir_all(store.home.join("learn"))?;
+        Ok(store)
+    }
+
+    pub(crate) fn for_inspection(outer_home: &Path, workspace: &Path) -> Result<Self> {
         let root = dunce::canonicalize(workspace)?;
         ensure!(root.is_dir(), "项目文件夹不存在");
         let key = Sha256::digest(root.as_os_str().as_encoded_bytes());
         let home = outer_home.join("project-memory").join(format!("{key:x}"));
-        fs::create_dir_all(home.join("learn"))?;
         Ok(Self {
             home,
             workspace: root,

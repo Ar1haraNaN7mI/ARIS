@@ -4,8 +4,10 @@ use super::*;
 use crate::harness::{admin_workers, validate_graph};
 use crate::project_memory::ReferenceKey;
 pub mod estimate;
+mod inbox;
 mod memory;
 pub mod queue;
+pub use inbox::{review_inbox, InboxLane, InboxLink, InboxRole, InboxTeam, ReviewInbox};
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
 
 pub(super) fn reference_keys(snapshot: &Snapshot) -> Vec<ReferenceKey> {

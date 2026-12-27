@@ -1880,7 +1880,7 @@ async fn worker_missing_an_assigned_document_gets_one_same_session_correction() 
 mod memory_delivery_refresh {
     use super::*;
     use crate::project_memory::{Actor, Entry, SEARCH};
-    use crate::synthesis::impact::queue;
+    use crate::synthesis::impact::{queue, review_inbox};
     use crate::synthesis::{impact::memory_impact, DeliveryKind};
 
     const TITLE: &str = "计费口径";
@@ -2591,6 +2591,104 @@ mod memory_delivery_refresh {
     }
 
     #[tokio::test]
+    async fn inbox_coalesces_changed_memories_and_matches_the_durable_team_plan() {
+        let (fixture, mut rx, server) = fixture_with_learning(true).await;
+        let rt = &fixture.runtime;
+        let note = setup(rt);
+        let other = rt
+            .project_memory
+            .save("仓库安排", "Aurora quarterly shipments 周一发货", None)
+            .unwrap();
+        let team = published(rt, &mut rx).await;
+        let file = rt
+            .workspace_outer
+            .join("teams")
+            .join(&team.id)
+            .join("team.json");
+        let committed = fs::read(&file).unwrap();
+        assert!(review_inbox(rt).unwrap().teams.is_empty());
+        rt.project_memory
+            .save(
+                "仓库安排",
+                "周三发货",
+                Some((&other.id, &other.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let review = review_inbox(rt).unwrap();
+        assert_eq!(review.teams.len(), 1);
+        assert!(review.teams[0].plan.is_empty());
+        assert!(review.teams[0].lanes.iter().all(|l| l.status == "review"));
+        edit(rt, &note, EDIT);
+        let report = review_inbox(rt).unwrap();
+        assert!(!report.incomplete, "{:?}", report.warnings);
+        assert_eq!(report.notes.len(), 2);
+        assert_eq!(report.teams.len(), 1);
+        let row = &report.teams[0];
+        let impact = rt.teams.delivery_impact(rt, &team.id).unwrap();
+        assert_eq!(row.team_id, team.id);
+        assert_eq!(row.revision, impact.revision);
+        assert_eq!(
+            row.plan
+                .iter()
+                .map(|r| r.agent_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(row.lanes.len(), 3);
+        for (id, relation, status) in [
+            ("a", "cited", "affected"),
+            ("b", "downstream", "affected"),
+            ("d", "provided", "review"),
+        ] {
+            let lane = row.lanes.iter().find(|l| l.agent_id == id).unwrap();
+            assert_eq!(lane.status, status);
+            assert_eq!(lane.memories.len(), 2);
+            let link = lane.memories.iter().find(|m| m.id == note.id).unwrap();
+            assert_eq!(link.relation, relation);
+            assert_eq!(link.version, (id != "b").then_some(1));
+            let passive = lane.memories.iter().find(|m| m.id == other.id).unwrap();
+            assert_eq!(passive.change, "memory_provided");
+        }
+        let serialized = json!(report).to_string();
+        for private in [ORIGINAL, EDIT, "周三发货", "运费已复核"] {
+            assert!(!serialized.contains(private));
+        }
+        let local =
+            Runtime::open_for_inspection(rt.config.clone(), rt.workspace_root.clone()).unwrap();
+        let disk = review_inbox(&local).unwrap();
+        assert_eq!(json!(disk.teams), json!(report.teams));
+        assert_eq!(fs::read(file).unwrap(), committed);
+        // Damage the first publication. Agent d has a separate, valid
+        // receipt, so both the single-note and inbox scans must keep it.
+        use sha2::{Digest, Sha256};
+        let dir = rt
+            .workspace_outer
+            .join("teams")
+            .join(&team.id)
+            .join("deliveries");
+        let slot = |id: &str| dir.join(format!("latest-{:x}.json", Sha256::digest(id.as_bytes())));
+        assert_eq!(team.agents[0].id, "a");
+        fs::write(slot("a"), b"bad receipt").unwrap();
+        let partial = review_inbox(rt).unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(partial.teams.len(), 1);
+        assert!(partial.teams[0].plan.is_empty());
+        assert!(partial.teams[0]
+            .lanes
+            .iter()
+            .any(|l| l.agent_id == "d" && l.status == "review"));
+        let single = memory_impact(rt, &note.id).unwrap();
+        assert!(single.incomplete && single.teams[0].lanes.iter().any(|l| l.agent_id == "d"));
+        for agent in &team.agents {
+            fs::remove_file(slot(&agent.id)).unwrap();
+        }
+        let lost = review_inbox(rt).unwrap();
+        assert!(lost.incomplete && lost.teams.is_empty());
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn memory_scan_separates_same_named_teams_and_leaves_archived_ledgers_untouched() {
         let (fixture, mut rx, server) = fixture_with_learning(true).await;
         let rt = &fixture.runtime;
@@ -2606,6 +2704,12 @@ mod memory_delivery_refresh {
         let current = published(rt, &mut rx).await;
         edit(rt, &note, EDIT);
         let archive_before = rt.teams.read(&archived.id).unwrap();
+        let inbox = review_inbox(rt).unwrap();
+        assert!(!inbox.incomplete);
+        assert_eq!(inbox.teams.len(), 2);
+        assert_eq!(inbox.teams[0].team_id, current.id);
+        assert_eq!(inbox.teams[1].team_id, archived.id);
+        assert!(inbox.teams[1].archived && inbox.teams[1].plan.is_empty());
         let report = memory_impact(rt, &note.id).unwrap();
         assert_eq!(report.teams.len(), 2);
         assert!(!report.incomplete);
@@ -2630,6 +2734,9 @@ mod memory_delivery_refresh {
         fs::write(broken.join("team.json"), b"invalid").unwrap();
         let partial = memory_impact(rt, &note.id).unwrap();
         assert!(partial.incomplete);
+        let partial_inbox = review_inbox(rt).unwrap();
+        assert!(partial_inbox.incomplete && !partial_inbox.warnings.is_empty());
+        assert_eq!(json!(partial_inbox.teams), json!(inbox.teams));
         assert_eq!(json!(partial.teams), json!(report.teams));
         assert!(rx.try_recv().is_err());
         server.abort();
@@ -2651,6 +2758,7 @@ mod memory_delivery_refresh {
         .unwrap();
         let disabled = rt.teams.delivery_impact(rt, &team.id).unwrap();
         assert!(disabled.waves.is_empty());
+        assert!(review_inbox(rt).unwrap().teams[0].plan.is_empty());
         assert!(rt
             .teams
             .refresh_affected(rt.clone(), &team.id, &before.revision)
@@ -2672,6 +2780,7 @@ mod memory_delivery_refresh {
         assert_ne!(restored.updated_at, note.updated_at);
         assert_eq!(restored.content, ORIGINAL);
         assert!(memory_impact(rt, &note.id).unwrap().teams.is_empty());
+        assert!(review_inbox(rt).unwrap().teams.is_empty());
         let writer = team.agents.iter().find(|a| a.id == "b").unwrap();
         assert!(crate::synthesis::reusable_result(rt, &team, writer)
             .unwrap()
@@ -2697,6 +2806,9 @@ mod memory_delivery_refresh {
                 .any(|r| r.kind == "memory_deleted"
                     && r.memory_id.as_deref() == Some(note.id.as_str()))));
         assert!(deleted.waves.is_empty());
+        let removed = review_inbox(rt).unwrap();
+        assert!(removed.notes[0].deleted && removed.teams[0].plan.is_empty());
+        assert!(!json!(removed).to_string().contains(ORIGINAL));
         assert!(rt
             .teams
             .refresh_affected(rt.clone(), &team.id, &deleted.revision)

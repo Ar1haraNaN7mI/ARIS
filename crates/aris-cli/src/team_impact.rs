@@ -7,7 +7,7 @@ pub(crate) fn parse_revision(value: &str) -> Result<String, String> {
     Ok(value.trim().to_owned())
 }
 
-fn relation_label(relation: &str) -> &str {
+pub(crate) fn relation_label(relation: &str) -> &str {
     match relation {
         "cited" => "明确引用",
         "searched" => "检索命中",
@@ -17,7 +17,7 @@ fn relation_label(relation: &str) -> &str {
     }
 }
 
-fn status_label(status: &str) -> &str {
+pub(crate) fn status_label(status: &str) -> &str {
     match status {
         "current" => "已是最新",
         "affected" => "待更新",
@@ -29,8 +29,8 @@ fn status_label(status: &str) -> &str {
     }
 }
 
-fn describe(reason: &Reason) -> String {
-    let label = match reason.kind.as_str() {
+pub(crate) fn reason_label(kind: &str) -> &str {
+    match kind {
         "source_updated" => "上游交付已更新",
         "file_changed" => "文件内容已修改",
         "file_missing" => "文件缺失",
@@ -50,7 +50,11 @@ fn describe(reason: &Reason) -> String {
         "memory_provided" => "项目记忆变动，需核对",
         "memory_merged" => "项目记忆已合并",
         other => other,
-    };
+    }
+}
+
+fn describe(reason: &Reason) -> String {
+    let label = reason_label(&reason.kind);
     let mut parts = vec![label];
     parts.extend(reason.source_id.as_deref());
     parts.extend(reason.path.as_deref());

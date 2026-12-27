@@ -933,9 +933,16 @@ impl SessionStore {
     }
 
     pub(crate) fn for_workspace(dir: PathBuf, workspace: PathBuf) -> Self {
-        let mut store = Self::with_dir(dir);
-        store.workspace = Some(workspace);
-        store
+        let _ = fs::create_dir_all(&dir);
+        Self::for_inspection(dir, workspace)
+    }
+
+    pub(crate) fn for_inspection(dir: PathBuf, workspace: PathBuf) -> Self {
+        Self {
+            dir: Some(dir),
+            workspace: Some(workspace),
+            ..Self::new()
+        }
     }
 
     /// Every view has its own default cwd, but a home has exactly one live

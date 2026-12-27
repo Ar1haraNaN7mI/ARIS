@@ -404,7 +404,13 @@ pub struct TeamStore {
 
 impl TeamStore {
     pub fn open(root: PathBuf, workspace: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&root)?;
+        Self::from_directory(root, workspace, true)
+    }
+
+    pub(crate) fn from_directory(root: PathBuf, workspace: PathBuf, create: bool) -> Result<Self> {
+        if create {
+            fs::create_dir_all(&root)?;
+        }
         Ok(Self {
             root,
             workspace: workspace.canonicalize()?,

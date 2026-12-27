@@ -80,6 +80,20 @@ it("opens only a preview when following a memory change to a team without a fina
   expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.admin).not.toHaveBeenCalled();
 });
+it("rejects an inbox plan that changed during navigation, without pinning a later manual preview", async () => {
+  const dependencies = { workspace: "/workspace", revision: "inbox", roles: [{ agent_id: worker.id, session_id: worker.session_id! }] };
+  vi.mocked(rpc).mockImplementation(async (_token, method) => method !== "teams/impact" ? { templates: [] } : { impact: {
+    workspace: dependencies.workspace, team_id: base.id, revision: "newer", waves: [[worker.id]],
+    lanes: [{ ...dependencies.roles[0], status: "affected", files: [], depends_on: [], reasons: [] }],
+  } });
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id} initialOrigin={{ dependencies }} />);
+  await screen.findByText(/团队交付版本已变化/);
+  expect(screen.queryByRole("button", { name: "只更新受影响角色" })).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.filter(call => call[1] === "teams/impact")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "交付与回滚" }));
+  await screen.findByRole("button", { name: "只更新受影响角色" });
+  expect(mocks.run).not.toHaveBeenCalled();
+});
 it.each([["/workspace", "reused"], ["/other", worker.session_id!]])(
   "rejects moved memory delivery targets from %s with session %s", async (workspace, session_id) => {
     const dependencies = { workspace, roles: [{ agent_id: worker.id, session_id }] };

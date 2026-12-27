@@ -1,11 +1,11 @@
 //! Parallel, user-reviewed alternatives for a single project note.
 //! The note and proposal heads move in one atomic catalog publication.
 //! A draft edit never updates the live revision, reviewer or recall index.
-use super::{current, next_time, validate, Actor, Catalog, Entry, ProjectMemory};
+use super::{current, next_time, validate, Actor, Catalog, Entry, ProjectMemory, Revision};
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 mod merge;
 mod storage;
@@ -145,6 +145,64 @@ impl ProjectMemory {
         self.proposal_view(&state, id)
     }
 
+    /// Open exactly one inbox item. Resolve both IDs again under the same
+    /// lock, without cleaning up files or opening any neighbouring draft.
+    /// The full view stays strict so a caller listing every proposal still
+    /// learns about any damaged records.
+    pub fn proposal_by_id(&self, id: &str, proposal_id: &str) -> Result<ProposalView> {
+        let _lock = self.lock_notes()?;
+        let state = self
+            .catalog()
+            .map_err(|_| anyhow::anyhow!("项目记忆索引暂时无法读取，请检查记忆文件"))?;
+        let current = state
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .context("当前项目未找到有效记忆，请刷新")?;
+        let draft = state
+            .drafts
+            .get(id)
+            .and_then(|rows| rows.get(proposal_id))
+            .context("此方案已关闭或不存在，请刷新待审列表")?;
+        let head = state.heads.get(id);
+        let current_version = head.map_or(1, |h| h.version);
+        let history = self
+            .preview_history(&state, current, current_version, std::iter::once(draft))
+            .map_err(|_| anyhow::anyhow!("正式记忆的版本记录无法读取，请检查本地记录"))?;
+        let proposal = self
+            .read_proposal(current, current_version, &history, proposal_id, draft)
+            .map_err(|_| anyhow::anyhow!("此方案或其起草版本无法读取，请检查本地记录"))?;
+        Ok(ProposalView {
+            current: current.clone(),
+            current_version,
+            proposals: vec![proposal],
+        })
+    }
+
+    // Both the inbox and the single-item view can use the official catalog
+    // value directly for current bases. Mutations still verify the full log.
+    pub(super) fn preview_history<'a>(
+        &self,
+        state: &Catalog,
+        current: &Entry,
+        version: u64,
+        drafts: impl Iterator<Item = &'a DraftHead>,
+    ) -> Result<Vec<Revision>> {
+        let bases: HashSet<_> = drafts
+            .map(|h| h.base_version)
+            .filter(|&base| base != version)
+            .collect();
+        if bases.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.selected_revisions(
+            &current.id,
+            state.heads.get(&current.id),
+            Some(current),
+            |v| bases.contains(&v),
+        )
+    }
+
     fn proposal_view(&self, state: &Catalog, id: &str) -> Result<ProposalView> {
         let current = state
             .entries
@@ -157,24 +215,13 @@ impl ProjectMemory {
         if let Some(heads) = state.drafts.get(id) {
             let history = self.revisions(id, state)?;
             for (key, head) in heads {
-                let base = history
-                    .iter()
-                    .find(|r| r.version == head.base_version && r.action != "deleted")
-                    .context("起草时的记忆版本不存在")?;
-                let base = ProposalText {
-                    title: base.entry.title.clone(),
-                    content: base.entry.content.clone(),
-                };
-                let versions = self.read_draft(id, key, head)?;
-                let preview = ProposalPreview::compare(&base, &current, &versions[0]);
-                proposals.push(Proposal {
-                    id: key.clone(),
-                    name: head.name.clone(),
-                    base_version: head.base_version,
-                    base,
-                    versions,
-                    preview,
-                });
+                proposals.push(self.read_proposal(
+                    &current,
+                    current_version,
+                    &history,
+                    key,
+                    head,
+                )?);
             }
             proposals.sort_by_key(|p| std::cmp::Reverse(p.versions[0].updated_at));
         }
@@ -182,6 +229,39 @@ impl ProjectMemory {
             current,
             current_version,
             proposals,
+        })
+    }
+
+    pub(super) fn read_proposal(
+        &self,
+        current: &Entry,
+        current_version: u64,
+        history: &[Revision],
+        key: &str,
+        head: &DraftHead,
+    ) -> Result<Proposal> {
+        let original = if head.base_version == current_version {
+            current
+        } else {
+            &history
+                .iter()
+                .find(|r| r.version == head.base_version && r.action != "deleted")
+                .context("起草时的记忆版本不存在")?
+                .entry
+        };
+        let base = ProposalText {
+            title: original.title.clone(),
+            content: original.content.clone(),
+        };
+        let versions = self.read_draft(&current.id, key, head)?;
+        let preview = ProposalPreview::compare(&base, current, &versions[0]);
+        Ok(Proposal {
+            id: key.into(),
+            name: head.name.clone(),
+            base_version: head.base_version,
+            base,
+            versions,
+            preview,
         })
     }
 
@@ -336,6 +416,19 @@ impl ProjectMemory {
             "已有同名记忆，请更改标题"
         );
         let head = retire(&mut state, &id, &proposal_id, version)?;
+        // Check the whole committed prefix before changing it. File length
+        // alone cannot detect corruption, and sibling drafts are irrelevant.
+        let history = self
+            .selected_revisions(&id, state.heads.get(&id), Some(&note), |v| {
+                v == head.base_version
+            })
+            .map_err(|_| anyhow::anyhow!("正式记忆的版本记录无法读取，已停止合并"))?;
+        ensure!(
+            history
+                .iter()
+                .any(|r| r.version == head.base_version && r.action != "deleted"),
+            "起草时的记忆版本不存在，已停止合并"
+        );
         let versions = self.read_draft(&id, &proposal_id, &head)?;
         let latest = &versions[0];
         let origin = ProposalOrigin {

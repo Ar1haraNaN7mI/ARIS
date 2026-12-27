@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use aris_core::{
-    project_memory::{impact::Impact, Actor, ProjectMemory, Revision},
+    project_memory::{impact::Impact, Actor, Kind, ProjectMemory, Revision},
     projects,
 };
 use aris_tui::{run_tui, TuiOptions};
@@ -12,6 +12,7 @@ use clap::Subcommand;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod inbox;
 mod proposals;
 
 pub fn last_team(runtime: &aris_core::Runtime) -> Result<String> {
@@ -125,6 +126,12 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
+    /// 查看本项目的待审方案、记忆提醒和受影响的团队交付。仅查看本地记录
+    Inbox {
+        /// 输出完整的待审清单 JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Find replies and retained chat deliveries that received this project's note
     #[command(
         after_help = "查看记忆变更后需要核对的团队交付，请运行 aris team memory-impact <MEMORY_ID>"
@@ -150,6 +157,9 @@ pub enum MemoryCmd {
     /// 对比未合并方案、历次提交、当前记忆和合并预览
     Proposals {
         id: String,
+        /// 只读取指定方案，即使其他草案损坏也可单独核对
+        #[arg(long)]
+        proposal_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -203,6 +213,15 @@ pub enum MemoryCmd {
     },
     /// Delete a note by its exact ID, keeping its history for recovery
     Delete { id: String },
+}
+
+fn issue_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Merged => "已合并",
+        Kind::Duplicate => "疑似重复",
+        Kind::Conflict => "冲突",
+        Kind::Expired => "可能过期",
+    }
 }
 
 fn actor_line(actor: &Actor) -> String {
@@ -330,6 +349,13 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
 
 pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let config = load_app_config(workspace, cli.config.as_ref())?;
+    // The interactive and foreground hosts both perform startup recovery.
+    // The inbox only needs committed local ledgers, with no model credentials.
+    if let MemoryCmd::Inbox { json } = action {
+        let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+        let report = aris_core::synthesis::impact::review_inbox(&runtime)?;
+        return inbox::write(std::io::stdout().lock(), &report, json);
+    }
     let home = config.resolve_outer_home()?;
     run_memory(
         &home,
@@ -423,6 +449,7 @@ fn run_memory(
         Ok(head.entry.updated_at.to_rfc3339())
     };
     match action {
+        MemoryCmd::Inbox { .. } => unreachable!("handled before opening the note editor"),
         MemoryCmd::Impact {
             id,
             version,
@@ -459,8 +486,12 @@ fn run_memory(
                 write_history(out, &versions)?;
             }
         }
-        MemoryCmd::Proposals { id, json } => {
-            let view = store.proposals(&id)?;
+        MemoryCmd::Proposals {
+            id,
+            proposal_id,
+            json,
+        } => {
+            let view = proposals::load_view(&store, &id, proposal_id.as_deref())?;
             proposals::write_view(std::io::stdout().lock(), &view, json)?;
         }
         MemoryCmd::Propose(args) => args.run(&store, revision)?,
@@ -492,7 +523,6 @@ fn run_memory(
             if json {
                 println!("{}", serde_json::to_string(&review)?);
             } else {
-                use aris_core::project_memory::Kind;
                 let titles: std::collections::HashMap<_, _> = entries
                     .iter()
                     .map(|e| (e.id.as_str(), e.title.as_str()))
@@ -501,12 +531,7 @@ fn run_memory(
                     println!("暂无合并或待确认的记忆。");
                 }
                 for issue in review.issues {
-                    let label = match issue.kind {
-                        Kind::Merged => "已合并",
-                        Kind::Duplicate => "疑似重复",
-                        Kind::Conflict => "冲突",
-                        Kind::Expired => "可能过期",
-                    };
+                    let label = issue_label(issue.kind);
                     let peer = issue
                         .related_id
                         .as_deref()

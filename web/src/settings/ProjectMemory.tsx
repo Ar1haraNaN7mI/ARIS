@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ActivityLogIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
+  ActivityLogIcon, BellIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
   MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
-import { MemoryProposals } from "./MemoryProposals";
+import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
+import { MemoryInbox } from "./MemoryInbox";
+import type { DeliveryVersion, InboxSearch } from "./inboxItems";
 import { ProjectQueue } from "./RefreshQueue";
 import "./project-memory.css";
 
@@ -18,7 +20,7 @@ export type Entry = {
   source: string;
   updated_at: string;
 };
-type Issue = {
+export type Issue = {
   id: string;
   kind: "merged" | "duplicate" | "expired" | "conflict";
   entry_id: string;
@@ -117,8 +119,10 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [notice, setNotice] = useState("");
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
-  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean }>();
-  const [proposals, setProposals] = useState<string>();
+  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: DeliveryVersion }>();
+  const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
+  const [inbox, setInbox] = useState<InboxSearch>();
+  const [inboxOpen, setInboxOpen] = useState(false);
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
@@ -212,13 +216,13 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     });
   }
 
-  function openTimeline(id?: string, graph = false) {
+  function openTimeline(id?: string, graph = false, delivery?: DeliveryVersion) {
     clearStatus();
     setRemove(undefined);
-    setTimeline({ id, graph });
+    setTimeline({ id, graph, delivery });
   }
 
-  if (proposals) return <MemoryProposals token={token} workspace={workspace} id={proposals}
+  if (proposals) return <MemoryProposals token={token} workspace={workspace} {...proposals}
     onBack={() => setProposals(undefined)}
     onChange={(current, count) => setSnapshot(previous => {
       if (!previous) return;
@@ -233,10 +237,12 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       setFilter("all");
       setRevised(entry);
       setNotice("已将「" + name + "」合并到正式记忆。");
+      setInboxOpen(false);
       setProposals(undefined);
     }} />;
 
-  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
+  if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph} fromInbox={inboxOpen}
+    delivery={timeline.delivery}
     onBack={() => setTimeline(undefined)}
     onUpdate={(result, restored) => {
       setSnapshot(result);
@@ -247,6 +253,17 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
       }
     }} />;
 
+  if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}
+    onBack={() => { setInboxOpen(false); setInbox(undefined); }}
+    onHistory={(id, target) => openTimeline(id, false, target)} onProposal={(id, target) => setProposals({ id, target })}
+    onEntry={(result, id) => {
+      setSnapshot(result);
+      setExpanded(id);
+      setFilter("all");
+      setQuery(result.entries.find(item => item.id === id)?.title ?? "");
+      setInboxOpen(false);
+    }} />;
+
   return (
     <section className="sc-section pm-section" aria-label="长期记忆" aria-busy={!!pending}>
       <div className="pm-heading">
@@ -254,6 +271,12 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
           <h3>{scope}</h3>
           <span className="pm-path" title={workspace}>{workspace}</span>
         </div>
+        {!draft && <button type="button" className="sc-button inbox-entry" disabled={!!pending} onClick={() => {
+          clearStatus();
+          setRemove(undefined);
+          setInbox(inbox ?? { filter: "all", query: "" });
+          setInboxOpen(true);
+        }}><BellIcon />{inbox ? "返回待审中心" : "待审中心"}</button>}
         {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
           <ActivityLogIcon />时间线
         </button>}
@@ -372,7 +395,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
                 ) : (
                   <div className="pm-actions">
                     <button className="sc-button" type="button" disabled={!!pending}
-                      onClick={() => { clearStatus(); setProposals(row.id); }}><CopyIcon />备选方案</button>
+                      onClick={() => { clearStatus(); setProposals({ id: row.id }); }}><CopyIcon />备选方案</button>
                     <button className="sc-button" type="button" disabled={!!pending}
                       onClick={() => openTimeline(row.id)}><CounterClockwiseClockIcon />版本历史</button>
                     <button className="sc-button pm-history" type="button" disabled={!!pending}

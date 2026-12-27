@@ -69,18 +69,23 @@ pub struct LearnStore {
 
 impl LearnStore {
     pub fn open(outer_home: &Path) -> Self {
+        let store = Self::for_inspection(outer_home);
+        let _ = fs::create_dir_all(outer_home.join("learn"));
+        let meta = outer_home.join("meta");
+        let _ = fs::create_dir_all(&meta);
+        if let Ok(text) = serde_json::to_string(&store.state.read().weights) {
+            let _ = fs::write(meta.join("learn-weights.json"), text);
+        }
+        store
+    }
+
+    pub(crate) fn for_inspection(outer_home: &Path) -> Self {
         let dir = outer_home.join("learn");
-        let _ = fs::create_dir_all(&dir);
         let path = dir.join("state.json");
         let state: LearnState = fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let meta = outer_home.join("meta");
-        let _ = fs::create_dir_all(&meta);
-        if let Ok(text) = serde_json::to_string(&state.weights) {
-            let _ = fs::write(meta.join("learn-weights.json"), text);
-        }
         Self {
             path,
             state: Arc::new(RwLock::new(state)),

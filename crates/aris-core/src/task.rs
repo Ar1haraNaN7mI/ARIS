@@ -58,6 +58,7 @@ pub trait EventStore: Send + Sync {
 /// Append-only JSONL event log with monotonic sequence assignment.
 pub struct JsonlEventStore {
     path: PathBuf,
+    read_only: bool,
     writer: Mutex<AppendCursor>,
     next_sequence: AtomicU64,
 }
@@ -97,6 +98,16 @@ impl AppendCursor {
 }
 
 impl JsonlEventStore {
+    /// Inspect committed events without repairing an interrupted writer's log.
+    pub(crate) fn for_inspection(path: PathBuf) -> Self {
+        Self {
+            path,
+            read_only: true,
+            writer: Mutex::new(AppendCursor::default()),
+            next_sequence: AtomicU64::new(0),
+        }
+    }
+
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         if let Some(parent) = path.parent() {
@@ -122,6 +133,7 @@ impl JsonlEventStore {
 
         Ok(Self {
             path,
+            read_only: false,
             writer: Mutex::new(AppendCursor::default()),
             next_sequence: AtomicU64::new(latest),
         })
@@ -143,6 +155,9 @@ impl JsonlEventStore {
     /// Flush the underlying file after a checkpoint or other durability
     /// boundary.  Normal events only need the cheaper `append` flush.
     pub fn sync(&self) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
         let _writer = self.writer.lock();
         with_process_lock(&self.path, || {
             OpenOptions::new()
@@ -188,6 +203,7 @@ fn ensure_trailing_newline(file: &mut File, path: &Path) -> Result<()> {
 
 impl EventStore for JsonlEventStore {
     fn append(&self, mut event: EventEnvelope) -> Result<EventEnvelope> {
+        anyhow::ensure!(!self.read_only, "只读模式下无法追加任务事件");
         event
             .validate()
             .map_err(anyhow::Error::msg)
@@ -207,7 +223,7 @@ impl EventStore for JsonlEventStore {
                 LogPosition::default()
             };
             if len > position.offset {
-                (_, position) = scan_events(&self.path, Some((0, 0)), position)?;
+                (_, position) = scan_events(&self.path, Some((0, 0)), position, true)?;
                 ensure_trailing_newline(&mut writer, &self.path)?;
                 position.offset = writer.metadata()?.len();
             }
@@ -236,6 +252,9 @@ impl EventStore for JsonlEventStore {
     }
 
     fn read_all(&self) -> Result<Vec<EventEnvelope>> {
+        if self.read_only {
+            return self.read_after_limit(0, usize::MAX);
+        }
         let _writer = self.writer.lock();
         let events = with_process_lock(&self.path, || read_events(&self.path))?;
         if let Some(sequence) = events.last().map(|event| event.sequence) {
@@ -253,9 +272,24 @@ impl EventStore for JsonlEventStore {
             return Ok(Vec::new());
         }
         let _writer = self.writer.lock();
-        let (events, latest) = with_process_lock(&self.path, || {
-            read_events_after(&self.path, sequence, limit)
-        })?;
+        let (events, latest) = if self.read_only {
+            if !self.path.try_exists()? {
+                return Ok(vec![]);
+            }
+            with_process_lock(&self.path, || {
+                scan_events(
+                    &self.path,
+                    Some((sequence, limit)),
+                    LogPosition::default(),
+                    false,
+                )
+                .map(|(events, end)| (events, end.sequence))
+            })?
+        } else {
+            with_process_lock(&self.path, || {
+                read_events_after(&self.path, sequence, limit)
+            })?
+        };
         if latest > 0 {
             self.next_sequence.store(latest, Ordering::Release);
         }
@@ -384,22 +418,41 @@ fn read_events_internal(
     path: &Path,
     selection: Option<(u64, usize)>,
 ) -> Result<(Vec<EventEnvelope>, u64)> {
-    scan_events(path, selection, LogPosition::default()).map(|(events, end)| (events, end.sequence))
+    scan_events(path, selection, LogPosition::default(), true)
+        .map(|(events, end)| (events, end.sequence))
 }
 
 fn scan_events(
     path: &Path,
     selection: Option<(u64, usize)>,
     start: LogPosition,
+    repair_tail: bool,
 ) -> Result<(Vec<EventEnvelope>, LogPosition)> {
-    if !path.exists() {
-        return Ok((Vec::new(), LogPosition::default()));
+    let mut events = Vec::new();
+    let end = visit_events(path, start, repair_tail, |event| {
+        if selection
+            .is_none_or(|(sequence, limit)| event.sequence > sequence && events.len() < limit)
+        {
+            events.push(event);
+        }
+        Ok(())
+    })?;
+    Ok((events, end))
+}
+
+fn visit_events(
+    path: &Path,
+    start: LogPosition,
+    repair_tail: bool,
+    mut visit: impl FnMut(EventEnvelope) -> Result<()>,
+) -> Result<LogPosition> {
+    if !path.try_exists()? {
+        return Ok(LogPosition::default());
     }
     let mut file =
         File::open(path).with_context(|| format!("read event store {}", path.display()))?;
     file.seek(SeekFrom::Start(start.offset))?;
     let mut reader = BufReader::new(file);
-    let mut events = Vec::new();
     let mut previous_sequence = start.sequence;
     let mut line_no = start.lines;
     let mut byte_offset = start.offset;
@@ -423,6 +476,11 @@ fn scan_events(
         let event = match serde_json::from_str::<EventEnvelope>(line.trim()) {
             Ok(event) => event,
             Err(error) if !terminated => {
+                if !repair_tail {
+                    byte_offset = line_start;
+                    line_no -= 1;
+                    break;
+                }
                 // Drop only the final unterminated record. The reader must be
                 // released before opening a write handle on Windows.
                 drop(reader);
@@ -466,27 +524,19 @@ fn scan_events(
             );
         }
         previous_sequence = event.sequence;
-        if let Some((sequence, limit)) = selection {
-            if event.sequence > sequence && events.len() < limit {
-                events.push(event);
-            }
-        } else {
-            events.push(event);
-        }
+        visit(event)?;
     }
-    Ok((
-        events,
-        LogPosition {
-            offset: byte_offset,
-            lines: line_no,
-            sequence: previous_sequence,
-        },
-    ))
+    Ok(LogPosition {
+        offset: byte_offset,
+        lines: line_no,
+        sequence: previous_sequence,
+    })
 }
 
 /// In-memory task projection rebuilt from the append-only event log.
 pub struct TaskStore {
     events: std::sync::Arc<dyn EventStore>,
+    pub(crate) inspection_incomplete: bool,
     projection_guard: Mutex<()>,
     tasks: RwLock<HashMap<String, TaskRecord>>,
     runs: RwLock<HashMap<String, RunRecord>>,
@@ -533,17 +583,7 @@ impl TaskStore {
         // constructed, and replaying from a stale cursor would otherwise
         // silently skip them.
         let _ = events.read_all()?;
-        let store = Self {
-            events: events.clone(),
-            projection_guard: Mutex::new(()),
-            tasks: RwLock::new(HashMap::new()),
-            runs: RwLock::new(HashMap::new()),
-            checkpoints: RwLock::new(HashMap::new()),
-            snapshot_path,
-            event_notify: RwLock::new(None),
-            projection_sequence: AtomicU64::new(0),
-            lease_replay_sequence: AtomicU64::new(0),
-        };
+        let store = Self::empty(events, snapshot_path);
         let snapshot_sequence = store.load_snapshot()?;
         store
             .projection_sequence
@@ -554,6 +594,54 @@ impl TaskStore {
             Ordering::Release,
         );
         Ok(store)
+    }
+
+    fn empty(events: std::sync::Arc<dyn EventStore>, snapshot_path: Option<PathBuf>) -> Self {
+        Self {
+            events,
+            inspection_incomplete: false,
+            projection_guard: Mutex::new(()),
+            tasks: RwLock::new(HashMap::new()),
+            runs: RwLock::new(HashMap::new()),
+            checkpoints: RwLock::new(HashMap::new()),
+            snapshot_path,
+            event_notify: RwLock::new(None),
+            projection_sequence: AtomicU64::new(0),
+            lease_replay_sequence: AtomicU64::new(0),
+        }
+    }
+
+    /// A one-shot inspection needs task ownership and completion proofs.
+    /// Stream the log once without retaining model replies or checkpoint bodies.
+    /// A damaged log invalidates every proof, not the project's independent notes.
+    pub(crate) fn for_inspection(events: std::sync::Arc<JsonlEventStore>, teams: &Path) -> Self {
+        let store = Self::empty(events.clone(), None);
+        let replay = || -> Result<()> {
+            if !teams.try_exists()? || !events.path.try_exists()? {
+                return Ok(());
+            }
+            let end = with_process_lock(&events.path, || {
+                visit_events(&events.path, LogPosition::default(), false, |event| {
+                    if event.event_type.starts_with("task.") || event.event_type.starts_with("run.")
+                    {
+                        store.apply_event(event)?;
+                    }
+                    Ok(())
+                })
+            })?;
+            events.next_sequence.store(end.sequence, Ordering::Release);
+            store
+                .projection_sequence
+                .store(end.sequence, Ordering::Release);
+            Ok(())
+        };
+        if let Err(error) = replay() {
+            tracing::warn!(%error, "cannot inspect task receipts");
+            let mut unavailable = Self::empty(events, None);
+            unavailable.inspection_incomplete = true;
+            return unavailable;
+        }
+        store
     }
 
     /// Attach an in-process wake-up used by long-poll event consumers. The
@@ -1400,67 +1488,72 @@ impl TaskStore {
 
     fn replay_after(&self, sequence: u64) -> Result<()> {
         for event in self.events.read_after(sequence)? {
-            match event.event_type.as_str() {
-                "task.created" | "task.updated" | "task.state_changed" | "task.requeued" => {
-                    let task: TaskRecord = event.payload_as().with_context(|| {
-                        format!("decode task event sequence {}", event.sequence)
-                    })?;
-                    self.tasks.write().insert(task.id.clone(), task);
-                }
-                "task.recovered" => {
-                    let task: TaskRecord = event
-                        .payload
-                        .get("task")
-                        .cloned()
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "recovered task event sequence {} has no task payload",
-                                event.sequence
-                            )
-                        })
-                        .and_then(|payload| {
-                            serde_json::from_value(payload).with_context(|| {
-                                format!("decode recovered task event {}", event.sequence)
-                            })
-                        })?;
-                    self.tasks.write().insert(task.id.clone(), task);
-                }
-                "run.started"
-                | "run.state_changed"
-                | "run.claimed"
-                | "run.heartbeat"
-                | "run.released"
-                | "run.recovered"
-                | "run.checkpoint_bound" => {
-                    let run: RunRecord = event
-                        .payload_as()
-                        .with_context(|| format!("decode run event sequence {}", event.sequence))?;
-                    self.runs.write().insert(run.id.clone(), run);
-                }
-                "run.finished" => {
-                    let finished: RunFinishedRecord = event.payload_as().with_context(|| {
-                        format!("decode finished run event sequence {}", event.sequence)
-                    })?;
-                    self.tasks
-                        .write()
-                        .insert(finished.task.id.clone(), finished.task);
-                    self.runs
-                        .write()
-                        .insert(finished.run.id.clone(), finished.run);
-                }
-                "checkpoint.created" => {
-                    let checkpoint: CheckpointRecord = event.payload_as().with_context(|| {
-                        format!("decode checkpoint event sequence {}", event.sequence)
-                    })?;
-                    self.checkpoints
-                        .write()
-                        .insert(checkpoint.id.clone(), checkpoint);
-                }
-                _ => {}
-            }
-            self.projection_sequence
-                .store(event.sequence, Ordering::Release);
+            self.apply_event(event)?;
         }
+        Ok(())
+    }
+
+    fn apply_event(&self, event: EventEnvelope) -> Result<()> {
+        match event.event_type.as_str() {
+            "task.created" | "task.updated" | "task.state_changed" | "task.requeued" => {
+                let task: TaskRecord = event
+                    .payload_as()
+                    .with_context(|| format!("decode task event sequence {}", event.sequence))?;
+                self.tasks.write().insert(task.id.clone(), task);
+            }
+            "task.recovered" => {
+                let task: TaskRecord = event
+                    .payload
+                    .get("task")
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "recovered task event sequence {} has no task payload",
+                            event.sequence
+                        )
+                    })
+                    .and_then(|payload| {
+                        serde_json::from_value(payload).with_context(|| {
+                            format!("decode recovered task event {}", event.sequence)
+                        })
+                    })?;
+                self.tasks.write().insert(task.id.clone(), task);
+            }
+            "run.started"
+            | "run.state_changed"
+            | "run.claimed"
+            | "run.heartbeat"
+            | "run.released"
+            | "run.recovered"
+            | "run.checkpoint_bound" => {
+                let run: RunRecord = event
+                    .payload_as()
+                    .with_context(|| format!("decode run event sequence {}", event.sequence))?;
+                self.runs.write().insert(run.id.clone(), run);
+            }
+            "run.finished" => {
+                let finished: RunFinishedRecord = event.payload_as().with_context(|| {
+                    format!("decode finished run event sequence {}", event.sequence)
+                })?;
+                self.tasks
+                    .write()
+                    .insert(finished.task.id.clone(), finished.task);
+                self.runs
+                    .write()
+                    .insert(finished.run.id.clone(), finished.run);
+            }
+            "checkpoint.created" => {
+                let checkpoint: CheckpointRecord = event.payload_as().with_context(|| {
+                    format!("decode checkpoint event sequence {}", event.sequence)
+                })?;
+                self.checkpoints
+                    .write()
+                    .insert(checkpoint.id.clone(), checkpoint);
+            }
+            _ => {}
+        }
+        self.projection_sequence
+            .store(event.sequence, Ordering::Release);
         Ok(())
     }
 }

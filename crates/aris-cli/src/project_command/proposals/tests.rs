@@ -31,7 +31,54 @@ fn require_both_revision_arguments_and_positive_versions() {
     assert!(parse(&["merge-proposal", "id", "p", "1", "--yes"]).is_err());
     assert!(parse(&["merge-proposal", "id", "p", "1", "--updated-at", "bad"]).is_err());
     assert!(matches!(parse(&["proposals", "note", "--json"]).unwrap(),
-        MemoryCmd::Proposals { id, json:true } if id == "note"));
+        MemoryCmd::Proposals { id, proposal_id: None, json:true } if id == "note"));
+    assert!(
+        matches!(parse(&["proposals", "note", "--proposal-id", "p", "--json"]).unwrap(),
+        MemoryCmd::Proposals { id, proposal_id: Some(key), json:true } if id == "note" && key == "p")
+    );
+}
+
+#[test]
+fn unreadable_sibling_does_not_block_single_proposal_review_preview_or_merge() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = ProjectMemory::open(&root.join("outer"), root).unwrap();
+    let base = store.save("原题", "原文", None).unwrap();
+    let id = base.id.as_str();
+    let run = |args: &[&str]| run(root, args);
+    run(&["propose", id, "官网", "原题", "新版正文"]).unwrap();
+    let good = store.proposals(id).unwrap().proposals[0].id.clone();
+    run(&["propose", id, "移动端", "原题", "移动版简述"]).unwrap();
+    let all = store.proposals(id).unwrap();
+    let bad = &all.proposals.iter().find(|p| p.id != good).unwrap().id;
+    let digest = Sha256::digest(bad.as_bytes());
+    let path = store
+        .home()
+        .join("proposals")
+        .join(format!("{digest:x}.jsonl"));
+    std::fs::write(&path, b"broken").unwrap();
+
+    let error = run(&["proposals", id, "--json"]).unwrap_err().to_string();
+    for hint in ["无法完整读取方案列表", "aris memory inbox", "--proposal-id"] {
+        assert!(error.contains(hint), "{error}");
+    }
+    assert!(run(&["proposals", id, "--proposal-id", bad]).is_err());
+    run(&["proposals", id, "--proposal-id", &good, "--json"]).unwrap();
+    let view = load_view(&store, id, Some(&good)).unwrap();
+    assert_eq!(view.proposals.len(), 1);
+    assert_eq!(view.proposals[0].id, good);
+    let stamp = base.updated_at.to_rfc3339();
+    let mut args = vec!["merge-proposal", id, &good, "1", "--updated-at", &stamp];
+    run(&args).unwrap();
+    assert_eq!(store.list().unwrap(), [base.clone()]);
+    args.push("--yes");
+    run(&args).unwrap();
+    assert_eq!(store.list().unwrap()[0].content, "新版正文");
+    let history = store.history(Some(id)).unwrap();
+    assert_eq!(history[0].proposal.as_ref().unwrap().id, good);
+    assert_eq!(store.proposal_counts().unwrap()[id], 1);
+    assert_eq!(std::fs::read(path).unwrap(), b"broken");
 }
 
 #[test]

@@ -68,6 +68,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
   const [mobileNav, setMobileNav] = useState(false);
   const [details, setDetails] = useState(false);
+  const [arrivalRevision, setArrivalRevision] = useState<string>();
   const [createOpen, setCreateOpen] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
   const [quickGoal, setQuickGoal] = useState("");
@@ -81,6 +82,18 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const activeTeam = mode === "team" ? team : undefined;
   const impact = useDeliveryImpact(details || view === "delivery" ? activeTeam : undefined,
     data, state, id => { setDetails(false); selectAgent(id); }, navigation?.busy);
+  // Use the existing preview read. A revision from the review center is valid
+  // for this navigation only, never for a later manual inspection.
+  const moved = !!arrivalRevision && !!impact?.report &&
+    (impact.report.team_id !== initialTeam || impact.report.revision !== arrivalRevision);
+  useEffect(() => {
+    if (!arrivalRevision || (details && !impact?.report)) return;
+    setArrivalRevision(undefined);
+    if (details && moved) {
+      setDetails(false);
+      setLocalError("团队交付版本已变化，请返回待审中心重新核对。");
+    }
+  }, [arrivalRevision, details, impact?.report, moved]);
   const activity = useTeamActivity(data?.token, activeTeam);
   const admin = activeTeam ? adminAgent(activeTeam) : undefined;
   const workers = activeTeam ? workerAgents(activeTeam) : [];
@@ -144,6 +157,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
       setMode("team");
       setSelection(lane);
       if (initialTeam && dependencies) {
+        setArrivalRevision(dependencies.revision);
         setDetails(true);
       } else if (initialTeam && (initialOrigin?.tunnel || initialOrigin?.message)) {
         const source = resolveMemoryTunnel(saved, { kind: "team", id: initialTeam, origin: initialOrigin });
@@ -315,7 +329,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
     <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
-    <Dialog.Root open={details} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={details && !moved} onOpenChange={setDetails}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="lp-details-dialog" aria-describedby={undefined}><Dialog.Title className="sr-only">交付与回滚</Dialog.Title>{activeTeam && !moved && <TeamDetails key={JSON.stringify([project, activeTeam.id])} team={activeTeam} state={state} impact={impact} onClose={() => setDetails(false)} />}</Dialog.Content></Dialog.Portal></Dialog.Root>
     <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
       <TeamComposer key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await state.create(draft); if (created) { setCreateOpen(false); selectTeam(created.id); } }} />
     </Suspense></div></Dialog.Content></Dialog.Portal></Dialog.Root>

@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
 };
 
+pub(super) mod inbox;
 pub(super) mod proposals;
 use proposals::{DraftHead, ProposalOrigin};
 
@@ -114,10 +115,14 @@ fn next_time(previous: Option<DateTime<Utc>>) -> Result<DateTime<Utc>> {
 
 impl ProjectMemory {
     fn catalog(&self) -> Result<Catalog> {
+        Ok(self.catalog_with_source()?.0)
+    }
+
+    fn catalog_with_source(&self) -> Result<(Catalog, Vec<u8>)> {
         let bytes = match fs::read(self.home.join("notes.json")) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Catalog::from_notes(vec![]))
+                return Ok((Catalog::from_notes(vec![]), Vec::new()))
             }
             Err(e) => return Err(e.into()),
         };
@@ -130,7 +135,7 @@ impl ProjectMemory {
         }
         .context("项目记忆格式异常，已保留原文件")?;
         ensure!(state.schema == 1, "项目记忆版本不兼容，请更新 ARIS");
-        Ok(state)
+        Ok((state, bytes))
     }
 
     fn publish(&self, state: &Catalog) -> Result<()> {
@@ -164,7 +169,10 @@ impl ProjectMemory {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let (_lock, state) = self.locked_catalog()?;
+        // Impact scans must not complete a deferred purge or publish a
+        // different set of draft heads while checking delivery receipts.
+        let _lock = self.lock_notes()?;
+        let state = self.catalog()?;
         let review = self.checked_review(&state.entries)?;
         let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
         let mut merged = HashMap::new();
@@ -353,7 +361,19 @@ impl ProjectMemory {
 
     fn revisions(&self, id: &str, state: &Catalog) -> Result<Vec<Revision>> {
         let live = state.entries.iter().find(|e| e.id == id);
-        let Some(head) = state.heads.get(id) else {
+        self.selected_revisions(id, state.heads.get(id), live, |_| true)
+    }
+
+    // Validate the same committed prefix for every reader. The inbox only
+    // keeps the head and versions referenced by still-open proposals.
+    fn selected_revisions(
+        &self,
+        id: &str,
+        head: Option<&Head>,
+        live: Option<&Entry>,
+        include: impl Fn(u64) -> bool,
+    ) -> Result<Vec<Revision>> {
+        let Some(head) = head else {
             return Ok(vec![Revision::legacy(
                 live.context("当前项目未找到这条记忆")?,
             )]);
@@ -361,13 +381,15 @@ impl ProjectMemory {
         let file = File::open(self.log_path(id)).context("记忆的版本文件无法读取")?;
         ensure!(file.metadata()?.len() >= head.bytes, "记忆版本文件不完整");
         let mut rows = Vec::new();
-        for line in BufReader::new(file.take(head.bytes)).lines() {
+        for (i, line) in BufReader::new(file.take(head.bytes)).lines().enumerate() {
             let row: Revision = serde_json::from_str(&line?).context("记忆版本格式异常")?;
             ensure!(
-                row.entry.id == id && row.version == rows.len() as u64 + 1,
+                row.entry.id == id && row.version == i as u64 + 1 && row.version <= head.version,
                 "记忆版本顺序异常"
             );
-            rows.push(row);
+            if row.version == head.version || include(row.version) {
+                rows.push(row);
+            }
         }
         let last = rows.last().context("未找到历史版本")?;
         ensure!(

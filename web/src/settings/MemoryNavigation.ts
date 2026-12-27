@@ -1,10 +1,41 @@
 import { createContext } from "react";
+import { rpc } from "../api";
 import type { Destination, ProjectNavigation } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
+import type { DeliveryImpact } from "../useDeliveryImpact";
 
 // Settings render through a portal. Keep the originating workspace's
 // navigation in React, without putting tokens or IDs on window events.
 export const MemoryNavigation = createContext<Pick<ProjectNavigation, "open" | "busy"> | undefined>(undefined);
+
+type Role = { agent_id: string; session_id: string };
+type DeliveryTarget = { team_id: string; lanes: Role[]; revision?: string; plan?: Role[] };
+
+// History owns archive state. The latest impact owns both role sessions and
+// the delivery revision. Recheck both at the point of navigation.
+export async function inspectMemoryDelivery(token: string, workspace: string, group: DeliveryTarget,
+  navigation: Pick<ProjectNavigation, "open">, signal: AbortSignal) {
+  const id = group.team_id;
+  const { conversations } = await rpc<{ conversations: { id: string; kind: string; archived?: boolean }[] }>(
+    token, "projects/history", { path: workspace, all: true }, signal);
+  if (signal.aborted) return;
+  const source = conversations.find(row => row.kind === "team" && row.id === id);
+  if (!source || source.archived) throw new Error("团队已移除或归档，请重新核对交付。");
+  const { impact } = await rpc<{ impact: DeliveryImpact }>(token, "teams/impact", { id }, signal);
+  if (signal.aborted) return;
+  const roles = group.lanes.map(({ agent_id, session_id }) => ({ agent_id, session_id }));
+  for (const role of group.plan ?? []) {
+    if (!roles.some(item => item.agent_id === role.agent_id && item.session_id === role.session_id))
+      roles.push({ agent_id: role.agent_id, session_id: role.session_id });
+  }
+  const dependencies = { workspace, roles, ...(group.revision ? { revision: group.revision } : {}) };
+  if (impact?.team_id !== id || !Array.isArray(impact.lanes) ||
+    !matchesDeliveryRoles(dependencies, impact.workspace, impact.lanes))
+    throw new Error("交付对应的角色会话已变化，请重新核对。");
+  if (group.revision != null && (!group.revision || group.revision !== impact.revision))
+    throw new Error("团队交付版本已变化，请刷新待审中心。");
+  await navigation.open(token, workspace, { kind: "team", id, origin: { dependencies } }, undefined, signal);
+}
 
 // Verify the selected sessions again on arrival. A role can be recreated
 // with its old ID between the memory scan and loading the team workspace.

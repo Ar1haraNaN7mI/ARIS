@@ -2,8 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowTopRightIcon, ChevronRightIcon, ReloadIcon, Share1Icon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { RefreshEstimate } from "../RefreshEstimate";
-import type { DeliveryImpact } from "../useDeliveryImpact";
-import { matchesDeliveryRoles, MemoryNavigation } from "./MemoryNavigation";
+import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import type { Entry } from "./ProjectMemory";
 import "./memory-impact.css";
 
@@ -76,20 +75,7 @@ function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props
     setJumping(true);
     setError("");
     try {
-      const id = group.team_id;
-      const { conversations } = await rpc<{ conversations: { id: string; kind: string; archived?: boolean }[] }>(
-        token, "projects/history", { path: workspace, all: true }, signal);
-      if (signal.aborted) return;
-      const source = conversations.find(row => row.kind === "team" && row.id === id);
-      if (!source || source.archived) throw new Error("团队已移除或归档，请重新核对交付。");
-      const { impact } = await rpc<{ impact: DeliveryImpact }>(token, "teams/impact", { id }, signal);
-      if (signal.aborted) return;
-      const dependencies = {
-        workspace, roles: group.lanes.map(({ agent_id, session_id }) => ({ agent_id, session_id })),
-      };
-      if (impact?.team_id !== id || !matchesDeliveryRoles(dependencies, impact.workspace, impact.lanes))
-        throw new Error("交付对应的角色会话已变化，请重新核对。");
-      await navigation.open(token, workspace, { kind: "team", id, origin: { dependencies } }, undefined, signal);
+      await inspectMemoryDelivery(token, workspace, group, navigation, signal);
     } catch (reason) {
       if (!signal.aborted) setError(errorText(reason));
     } finally {

@@ -168,46 +168,29 @@ pub(super) fn annotate(
 }
 
 pub(super) fn summarize(team: &Team, preview: &Impact, id: &str) -> Result<Option<MemoryTeam>> {
-    let direct: HashMap<_, _> = preview
-        .lanes
-        .iter()
-        .filter_map(|lane| {
-            lane.reasons
-                .iter()
-                .find(|r| r.memory_id.as_deref() == Some(id))
-                .map(|reason| (lane.agent_id.as_str(), reason))
-        })
-        .collect();
-    if direct.is_empty() {
+    let rows = inbox::linked_lanes(team, preview, |note| note == id)?;
+    if rows.is_empty() {
         return Ok(None);
     }
-    let mut lanes = vec![];
-    for (agent, lane) in admin_workers(team).zip(&preview.lanes) {
-        let own = direct.get(agent.id.as_str());
-        let actionable = |r: &&Reason| r.relation.as_deref() != Some("provided");
-        let downstream = ancestors(team, agent)?
-            .iter()
-            .any(|a| direct.get(a.id.as_str()).is_some_and(actionable));
-        let (relation, version, status) = match own {
-            Some(reason) if actionable(reason) => (
-                reason.relation.as_deref().unwrap_or("searched"),
-                reason.version,
-                lane.status.as_str(),
-            ),
-            _ if downstream => ("downstream", None, lane.status.as_str()),
-            Some(reason) => ("provided", reason.version, "review"),
-            None => continue,
-        };
-        lanes.push(MemoryLane {
-            agent_id: agent.id.clone(),
-            session_id: agent.session_id.clone(),
-            name: agent.name.clone(),
-            files: lane.files.clone(),
-            relation: relation.into(),
-            version,
-            status: status.into(),
-        });
-    }
+    let lanes = rows
+        .into_iter()
+        .map(|row| {
+            let link = row
+                .memories
+                .into_iter()
+                .next()
+                .expect("one matching memory per lane");
+            MemoryLane {
+                agent_id: row.agent_id,
+                session_id: row.session_id,
+                name: row.name,
+                files: row.files,
+                relation: link.relation,
+                version: link.version,
+                status: row.status,
+            }
+        })
+        .collect();
     Ok(Some(MemoryTeam {
         team_id: team.id.clone(),
         name: team.name.clone(),
@@ -238,32 +221,13 @@ pub(super) fn scan(
         incomplete: false,
         teams: vec![],
     };
-    let unreadable = crate::projects::visit_teams(&runtime.workspace_outer, |summary| {
-        let mut lookup = || -> Result<Option<MemoryTeam>> {
-            let Some(team) = runtime.teams.project_ledger(&summary.id)? else {
-                return Ok(None);
-            };
-            if !might_reference(runtime, &summary, id)? {
-                return Ok(None);
-            }
-            let (preview, incomplete) = preview_for(runtime, &team, Some(id))?;
-            report.incomplete |= incomplete;
-            let Some(preview) = preview else {
-                return Ok(None);
-            };
-            let row = summarize(&team, &preview, id)?;
-            if let Some(row) = &row {
-                inspect(&team, &preview, row);
-            }
-            Ok(row)
-        };
-        match lookup() {
-            Ok(Some(row)) => report.teams.push(row),
-            Ok(None) => (),
-            Err(_) => report.incomplete = true,
+    report.incomplete = visit_previews(runtime, Some(id), |team, preview| {
+        if let Some(row) = summarize(team, preview, id)? {
+            inspect(team, preview, &row);
+            report.teams.push(row);
         }
+        Ok(())
     })?;
-    report.incomplete |= unreadable;
     report
         .teams
         .sort_by(|a, b| (a.archived, &a.name, &a.team_id).cmp(&(b.archived, &b.name, &b.team_id)));
@@ -274,18 +238,45 @@ pub(super) fn scan(
     Ok(report)
 }
 
+/// Check each candidate at most once, including when several notes changed.
+/// Failed ledgers and incomplete deliveries must not hide other teams.
+pub(super) fn visit_previews(
+    runtime: &Runtime,
+    focus: Option<&str>,
+    mut inspect: impl FnMut(&Team, &Impact) -> Result<()>,
+) -> Result<bool> {
+    let mut incomplete = false;
+    let unreadable = crate::projects::visit_teams(&runtime.workspace_outer, |summary| {
+        let mut visit = || -> Result<bool> {
+            let Some(team) = runtime.teams.project_ledger(&summary.id)? else {
+                return Ok(false);
+            };
+            // The cheap filter is only allowed to skip a team after a clean
+            // negative. A damaged first receipt must not hide later roles.
+            let suspect = match might_reference(runtime, &team, focus) {
+                Ok(false) => return Ok(false),
+                Ok(true) => false,
+                Err(_) => true,
+            };
+            let (preview, partial) = preview_for(runtime, &team, focus)?;
+            if let Some(preview) = preview {
+                inspect(&team, &preview)?;
+            }
+            Ok(partial || suspect)
+        };
+        incomplete |= visit().unwrap_or(true);
+    })?;
+    Ok(incomplete || unreadable)
+}
+
 // Skip unrelated teams before loading full reports, touching workspace files
 // or resolving KEI profiles. Legacy file publications need an exact trace lookup.
-fn might_reference(
-    runtime: &Runtime,
-    summary: &crate::projects::TeamSummary,
-    id: &str,
-) -> Result<bool> {
-    let root = directory(&runtime.workspace_outer, &summary.id)?;
-    for member in &summary.agents {
-        let Some(agent_id) = &member.id else { continue };
-        let latest = root.join(latest_name(agent_id));
+fn might_reference(runtime: &Runtime, team: &Team, focus: Option<&str>) -> Result<bool> {
+    let root = directory(&runtime.workspace_outer, &team.id)?;
+    for member in admin_workers(team) {
+        let latest = root.join(latest_name(&member.id));
         if !latest.try_exists()? {
+            ensure!(member.status != "completed", "已完成的角色缺少交付回执");
             continue;
         }
         ensure!(
@@ -297,12 +288,15 @@ fn might_reference(
         );
         let receipt: RetainedReceipt = serde_json::from_slice(&fs::read(latest)?)?;
         ensure!(
-            receipt.team_id == summary.id
-                && receipt.owner.agent_id == *agent_id
+            receipt.team_id == team.id
+                && receipt.owner.agent_id == member.id
                 && receipt.owner.session_id == member.session_id,
             "交付记录与角色不一致"
         );
-        if receipt.memory_references.iter().any(|r| r.id == id)
+        if receipt
+            .memory_references
+            .iter()
+            .any(|r| focus.is_none_or(|id| r.id == id))
             || (!receipt.owner.artifacts.is_empty() && receipt.memory_references.is_empty())
         {
             return Ok(true);

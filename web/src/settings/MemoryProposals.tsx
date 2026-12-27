@@ -5,8 +5,14 @@ import { ProposalComparison, ProposalHistory, Submission } from "./ProposalCompa
 import { ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
 import type { Entry, Snapshot } from "./ProjectMemory";
 
+export type ProposalTarget = {
+  id: string; version: number; base_version: number; updated_at: string;
+  current_version: number; current_updated_at: string;
+};
+
 type Props = {
   token: string; workspace: string; id: string;
+  target?: ProposalTarget;
   onChange: (current: Entry, count: number) => void;
   onMerged: (snapshot: Snapshot, entry: Entry, name: string) => void;
   onBack: () => void;
@@ -61,17 +67,17 @@ function payload(id: string, draft: Draft) {
 }
 
 export function MemoryProposals(props: Props) {
-  return <ProposalPanel key={JSON.stringify([props.token, props.workspace, props.id])} {...props} />;
+  return <ProposalPanel key={JSON.stringify([props.token, props.workspace, props.id, props.target])} {...props} />;
 }
 
-function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange }: Props) {
+function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, target }: Props) {
   const [view, setView] = useState<Proposals>();
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(target?.id ?? "");
   const [draft, setDraft] = useState<Draft>();
   const [pending, setPending] = useState<"read" | "save">();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const active = view?.proposals.find(item => item.id === selected) ?? view?.proposals[0];
+  const active = view?.proposals.find(item => item.id === selected) ?? (target ? undefined : view?.proposals[0]);
   const request = useRef<AbortController | null>(null);
   const busy = !!pending;
 
@@ -94,13 +100,20 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange }: Pro
         return;
       }
       const result = await rpc<Proposals>(token, "projectMemory/" + (write?.action ?? "proposals"),
-        write ? payload(id, write) : { id }, signal);
+        write ? payload(id, write) : target ? { id, proposal_id: selected || target.id } : { id }, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace || result.current?.id !== id || !result.current.updated_at ||
         !Array.isArray(result.proposals) || result.proposals.some(item => !item.id || !item.versions?.[0]?.version ||
           !item.base || !Array.isArray(item.preview?.conflicts))) throw new Error(mismatch);
+      if (target && !view) {
+        const match = result.proposals.find(item => item.id === target.id);
+        if (match?.versions[0].version !== target.version || match.base_version !== target.base_version ||
+          match.versions[0].updated_at !== target.updated_at || result.current_version !== target.current_version ||
+          result.current.updated_at !== target.current_updated_at)
+          throw new Error("这份方案或正式版已更新，请返回待审中心重新核对。");
+      }
       setView(result);
-      onChange(result.current, result.proposals.length);
+      if (!target || write) onChange(result.current, result.proposals.length);
       // A read may advance either revision. Keep the draft and its original
       // guards until the user has reviewed both sides of the update.
       if (write) {
@@ -130,7 +143,8 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange }: Pro
 
   return <section className="sc-section pm-section mp-panel" aria-label="备选方案" aria-busy={busy}>
     <div className="pm-heading">
-      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" disabled={pending === "save" || !!draft}
+      <button type="button" className="sc-icon-button" aria-label={target ? "返回待审中心" : "返回项目记忆"}
+        title={target ? "返回待审中心" : "返回项目记忆"} disabled={pending === "save" || !!draft}
         onClick={onBack}><ArrowLeftIcon /></button>
       <div><h3>备选方案</h3>
         {view && <span>{view.current.title} · 正式版 v{view.current_version} · {view.proposals.length} 个未合并</span>}
@@ -147,17 +161,17 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange }: Pro
     {notice && <p className="pm-notice" role="status">{notice}</p>}
     {view && (draft ? <ProposalDraft view={view} draft={draft} busy={busy} retryRequired={!!error}
       change={edit} submit={() => void sync(draft)} /> : <>
-      <div className="mp-tools">
+      {!target && <div className="mp-tools">
         {active && <select className="sc-input" aria-label="选择备选方案" disabled={busy} value={active.id}
           onChange={event => { setSelected(event.target.value); setNotice(""); }}>
           {view.proposals.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>}
         <button type="button" className="sc-button" disabled={busy || !!error}
           onClick={() => edit(startDraft(view))}><PlusIcon />新建方案</button>
-      </div>
+      </div>}
       {active ? <Review key={active.id + ":" + active.versions[0].version} view={view} token={token} workspace={workspace}
         proposal={active} busy={busy || !!error} edit={edit} />
-        : <p className="pm-empty">暂无待合并的方案。可从当前正式版起草多份备选。</p>}
+        : <p className="pm-empty">{target ? "此方案已结束，请返回待审中心。" : "暂无待合并的方案。可从当前正式版起草多份备选。"}</p>}
     </>)}
   </section>;
 }

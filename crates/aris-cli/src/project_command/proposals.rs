@@ -9,6 +9,21 @@ use std::io::Write;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn load_view(
+    store: &ProjectMemory,
+    id: &str,
+    proposal_id: Option<&str>,
+) -> Result<ProposalView> {
+    match proposal_id {
+        Some(key) => store.proposal_by_id(id, key),
+        None => store.proposals(id).with_context(|| {
+            format!(
+                "无法完整读取方案列表。请用 aris memory inbox 查看可读方案，再用 aris memory proposals {id} --proposal-id <方案ID> 单独核对。"
+            )
+        }),
+    }
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct Submit {
     /// 正式记忆 ID，见 aris memory list
@@ -92,21 +107,25 @@ pub(crate) struct Merge {
 impl Merge {
     fn request(self, view: &ProposalView) -> Result<MergeInput> {
         let id = &self.id;
+        let compare = format!(
+            "aris memory proposals {id} --proposal-id {}",
+            self.proposal_id
+        );
         ensure!(
             view.current.id == *id && view.current.updated_at == self.updated_at,
-            "正式记忆已更新，合并预览已过期。请重新查看 aris memory proposals {id}"
+            "正式记忆已更新，合并预览已过期。请重新查看 {compare}"
         );
         let proposal = view
             .proposals
             .iter()
             .find(|p| p.id == self.proposal_id)
-            .with_context(|| format!("未找到待合并方案，请重新查看 aris memory proposals {id}"))?;
+            .context("未找到待合并方案，请用 aris memory inbox 刷新列表")?;
         ensure!(
             proposal
                 .versions
                 .first()
                 .is_some_and(|v| v.version == self.version),
-            "方案版本已过期，请重新查看 aris memory proposals {id}"
+            "方案版本已过期，请重新查看 {compare}"
         );
         let preview = &proposal.preview;
         let mut missing = Vec::new();
@@ -122,7 +141,7 @@ impl Merge {
         }
         ensure!(
             missing.is_empty(),
-            "合并有冲突，请用 {} 指定最终值。查看差异  aris memory proposals {id}",
+            "合并有冲突，请用 {} 指定最终值。查看差异  {compare}",
             missing.join(" 和 ")
         );
         let title = self.title.unwrap_or_else(|| preview.title.clone());
@@ -146,7 +165,7 @@ impl Merge {
     }
 
     pub(super) fn run(self, store: &ProjectMemory) -> Result<()> {
-        let view = store.proposals(&self.id)?;
+        let view = load_view(store, &self.id, Some(&self.proposal_id))?;
         let yes = self.yes;
         let request = self.request(&view)?;
         if !yes {

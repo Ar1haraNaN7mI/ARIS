@@ -161,6 +161,12 @@ pub struct Runtime {
     pub task_reservations: Arc<Mutex<HashSet<String>>>,
 }
 
+enum RuntimeOpen<'a> {
+    Host,
+    Project(&'a Runtime),
+    Inspection,
+}
+
 impl Runtime {
     pub fn bootstrap(
         config: AppConfig,
@@ -168,7 +174,21 @@ impl Runtime {
         llm: DeepSeekClient,
         tools: Arc<ToolRegistry>,
     ) -> Result<Arc<Self>> {
-        Self::bootstrap_inner(config, workspace_root, llm, tools, None)
+        Self::bootstrap_inner(config, workspace_root, llm, tools, RuntimeOpen::Host)
+    }
+
+    /// Load local task evidence without taking ownership of pending work,
+    /// recovering approvals, binding credentials, or activating extensions.
+    pub fn open_for_inspection(config: AppConfig, workspace_root: PathBuf) -> Result<Arc<Self>> {
+        anyhow::ensure!(workspace_root.is_dir(), "项目文件夹不存在");
+        let llm = DeepSeekClient::new(config.to_llm_config(String::new()))?;
+        Self::bootstrap_inner(
+            config,
+            workspace_root,
+            llm,
+            Arc::new(ToolRegistry::new()),
+            RuntimeOpen::Inspection,
+        )
     }
 
     /// Open another workspace in an existing host. Tool bindings, teams, approvals
@@ -186,7 +206,13 @@ impl Runtime {
             !Arc::ptr_eq(&tools, &owner.tools),
             "each project needs its own tool registry"
         );
-        Self::bootstrap_inner(config, workspace_root, llm, tools, Some(owner))
+        Self::bootstrap_inner(
+            config,
+            workspace_root,
+            llm,
+            tools,
+            RuntimeOpen::Project(owner),
+        )
     }
 
     fn bootstrap_inner(
@@ -194,30 +220,43 @@ impl Runtime {
         workspace_root: PathBuf,
         llm: DeepSeekClient,
         tools: Arc<ToolRegistry>,
-        owner: Option<&Runtime>,
+        mode: RuntimeOpen<'_>,
     ) -> Result<Arc<Self>> {
+        let inspect = matches!(mode, RuntimeOpen::Inspection);
+        let owner = match mode {
+            RuntimeOpen::Project(host) => Some(host),
+            _ => None,
+        };
         let outer_home = match owner {
             Some(host) => host.outer_home.clone(),
             None => config.resolve_outer_home()?,
         };
-        std::fs::create_dir_all(&workspace_root)?;
+        if !inspect {
+            std::fs::create_dir_all(&workspace_root)?;
+        }
         let workspace_root = dunce::canonicalize(workspace_root)?;
         let workspace_outer = workspace_root.join(&config.paths.workspace_outer);
-        std::fs::create_dir_all(&outer_home)?;
-        std::fs::create_dir_all(outer_home.join("skills"))?;
-        std::fs::create_dir_all(outer_home.join("plugins"))?;
-        std::fs::create_dir_all(outer_home.join("meta"))?;
-        std::fs::create_dir_all(outer_home.join("sessions"))?;
-        std::fs::create_dir_all(outer_home.join("rules"))?;
-        std::fs::create_dir_all(&workspace_outer)?;
-        std::fs::create_dir_all(workspace_outer.join("skills"))?;
-        std::fs::create_dir_all(workspace_outer.join("plugins"))?;
-
-        media::register(&tools, &config, &workspace_root, &outer_home)?;
+        if !inspect {
+            for directory in ["skills", "plugins", "meta", "sessions", "rules"] {
+                std::fs::create_dir_all(outer_home.join(directory))?;
+            }
+            for directory in ["skills", "plugins"] {
+                std::fs::create_dir_all(workspace_outer.join(directory))?;
+            }
+            media::register(&tools, &config, &workspace_root, &outer_home)?;
+        }
 
         let pipeline = Arc::new(DefaultPipeline::new(tools.clone()));
-        let project_memory = project_memory::ProjectMemory::open(&outer_home, &workspace_root)?;
-        let learn = Arc::new(LearnStore::open(project_memory.home()));
+        let project_memory = if inspect {
+            project_memory::ProjectMemory::for_inspection(&outer_home, &workspace_root)?
+        } else {
+            project_memory::ProjectMemory::open(&outer_home, &workspace_root)?
+        };
+        let learn = Arc::new(if inspect {
+            LearnStore::for_inspection(project_memory.home())
+        } else {
+            LearnStore::open(project_memory.home())
+        });
         let (sessions, events, event_notify, tasks, workers, scheduler) = match owner {
             Some(host) => (
                 Arc::new(host.sessions.project_view(workspace_root.clone())),
@@ -228,20 +267,29 @@ impl Runtime {
                 host.scheduler.clone(),
             ),
             None => {
-                let sessions = Arc::new(SessionStore::for_workspace(
-                    outer_home.join("sessions"),
-                    workspace_root.clone(),
-                ));
-                let events = Arc::new(JsonlEventStore::open(
-                    outer_home.join("events/events.jsonl"),
-                )?);
-                if let Err(err) = recover_unresolved_approvals(&events) {
-                    tracing::warn!(error = %err, "failed to recover approval events");
-                }
-                let tasks = Arc::new(TaskStore::open_with_snapshot(
-                    events.clone(),
-                    outer_home.join("events/tasks.snapshot.json"),
-                )?);
+                let dir = outer_home.join("sessions");
+                let sessions = Arc::new(if inspect {
+                    SessionStore::for_inspection(dir, workspace_root.clone())
+                } else {
+                    SessionStore::for_workspace(dir, workspace_root.clone())
+                });
+                let path = outer_home.join("events/events.jsonl");
+                let (events, tasks) = if inspect {
+                    let events = Arc::new(JsonlEventStore::for_inspection(path));
+                    let tasks =
+                        TaskStore::for_inspection(events.clone(), &workspace_outer.join("teams"));
+                    (events, Arc::new(tasks))
+                } else {
+                    let events = Arc::new(JsonlEventStore::open(path)?);
+                    if let Err(err) = recover_unresolved_approvals(&events) {
+                        tracing::warn!(error = %err, "failed to recover approval events");
+                    }
+                    let tasks = TaskStore::open_with_snapshot(
+                        events.clone(),
+                        outer_home.join("events/tasks.snapshot.json"),
+                    )?;
+                    (events, Arc::new(tasks))
+                };
                 let event_notify = Arc::new(Notify::new());
                 tasks.set_event_notifier(event_notify.clone());
                 let workers = Arc::new(WorkerSupervisor::local_default(
@@ -251,7 +299,7 @@ impl Runtime {
                 ));
                 let scheduler = Arc::new(TaskScheduler::new(
                     tasks.clone(),
-                    config.agent.scheduler_enabled,
+                    !inspect && config.agent.scheduler_enabled,
                     std::time::Duration::from_secs(config.agent.scheduler_poll_secs.max(1)),
                     config.agent.scheduler_max_concurrency.max(1),
                 ));
@@ -278,9 +326,10 @@ impl Runtime {
         let mcp = load_mcp(&outer_home);
         let hooks = load_hooks(&outer_home);
         let computer = Arc::new(computer::ComputerController::new(outer_home.clone()));
-        let teams = Arc::new(harness::TeamStore::open(
+        let teams = Arc::new(harness::TeamStore::from_directory(
             workspace_outer.join("teams"),
             workspace_root.clone(),
+            !inspect,
         )?);
 
         let runtime = Arc::new(Self {
@@ -321,10 +370,13 @@ impl Runtime {
                 .map(|host| host.task_reservations.clone())
                 .unwrap_or_default(),
         });
+        runtime.teams.attach_runtime(&runtime);
+        if inspect {
+            return Ok(runtime);
+        }
         if owner.is_none() {
             runtime.scheduler.attach_runtime(&runtime);
         }
-        runtime.teams.attach_runtime(&runtime);
         tunnel::register(&runtime);
         project_memory::register(&runtime);
         project_results::register(&runtime);
@@ -1139,6 +1191,77 @@ mod tests {
             .record_tool_outcome("not saved", "shell", true, "ignored");
         assert!(fixture.runtime.learn.list().episodes.is_empty());
         assert!(fixture.runtime.learn.prompt_section("not saved").is_empty());
+    }
+
+    #[tokio::test]
+    async fn inspection_leaves_approvals_partial_logs_and_learning_weights_untouched() {
+        use std::{fs, io::Write};
+        let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+        let rt = &fixture.runtime;
+        let request = PendingApproval::new("inbox", "shell", "{}", Some("task"), Some("run"));
+        rt.events
+            .append(EventEnvelope::new("approval.requested", json!(request)))
+            .unwrap();
+        let log = rt.events.path();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(log)
+            .unwrap()
+            .write_all(b"{\"partial")
+            .unwrap();
+        let before = fs::read(log).unwrap();
+        let weights = rt.project_memory.home().join("meta/learn-weights.json");
+        fs::write(&weights, b"private checkpoint").unwrap();
+        let view =
+            Runtime::open_for_inspection(rt.config.clone(), rt.workspace_root.clone()).unwrap();
+        let report = synthesis::impact::review_inbox(&view).unwrap();
+        assert!(report.notes.is_empty() && report.teams.is_empty() && !report.incomplete);
+        assert!(view
+            .events
+            .read_all()
+            .unwrap()
+            .iter()
+            .any(|e| e.event_type == "approval.requested"));
+        assert!(view
+            .events
+            .append(EventEnvelope::new("unexpected", json!({})))
+            .is_err());
+        assert_eq!(fs::read(log).unwrap(), before);
+        assert_eq!(fs::read(weights).unwrap(), b"private checkpoint");
+        // A complete malformed log record invalidates the task proof, but
+        // should not take the independent pending decisions offline.
+        let note = rt.project_memory.save("政策", "现行文本", None).unwrap();
+        rt.project_memory
+            .propose(
+                project_memory::ProposalInput {
+                    id: note.id.clone(),
+                    updated_at: note.updated_at.to_rfc3339(),
+                    name: "新版".into(),
+                    title: note.title,
+                    content: "修订文本".into(),
+                    proposal_id: None,
+                    version: None,
+                },
+                project_memory::Actor::user("panel"),
+            )
+            .unwrap();
+        fs::write(log, b"corrupted event\n").unwrap();
+        let damaged =
+            Runtime::open_for_inspection(rt.config.clone(), rt.workspace_root.clone()).unwrap();
+        let partial = synthesis::impact::review_inbox(&damaged).unwrap();
+        assert!(partial.incomplete && !partial.warnings.is_empty());
+        assert_eq!(partial.proposals[0].entry_id, note.id);
+        assert!(partial.teams.is_empty());
+        assert_eq!(fs::read(log).unwrap(), b"corrupted event\n");
+        let empty = fixture.root.join("empty");
+        fs::create_dir(&empty).unwrap();
+        let other = Runtime::open_for_inspection(rt.config.clone(), empty.clone()).unwrap();
+        assert!(synthesis::impact::review_inbox(&other)
+            .unwrap()
+            .teams
+            .is_empty());
+        assert!(!other.project_memory.home().exists());
+        assert!(fs::read_dir(empty).unwrap().next().is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Difference } from "./MemoryDifference";
+import { relations, type DeliveryVersion } from "./inboxItems";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
   ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
@@ -27,11 +28,15 @@ type Props = {
 } & ({
   id?: string;
   initialGraph?: boolean;
+  fromInbox?: boolean;
+  delivery?: DeliveryVersion;
   reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
 } | {
   id: string;
   initialGraph?: never;
+  fromInbox?: never;
+  delivery?: never;
   reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean };
   onUpdate?: never;
 });
@@ -142,10 +147,10 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
 export function MemoryTimeline(props: Props) {
   const { token, workspace, id, reference } = props;
   // Retire the entire disclosure before showing a new project or a read-only reference.
-  return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at])} {...props} />;
+  return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGraph, fromInbox, delivery }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [versions, setVersions] = useState<Revision[]>();
   const [query, setQuery] = useState("");
@@ -165,6 +170,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
   const graphHistory = useMemo(() => graph && versions?.filter(row => row.entry.id === graph.id),
     [versions, graph?.id]);
   const [focusRequest, setFocusRequest] = useState(0);
+  const [deliveryTarget, setDeliveryTarget] = useState(delivery);
   const request = useRef<AbortController | null>(null);
   const list = useRef<HTMLOListElement>(null);
 
@@ -231,7 +237,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     setRestored(undefined);
     setPurge("");
     try {
-      const mismatch = "当前项目已变化，请重新打开项目记忆。";
+      const link = change ? undefined : deliveryTarget;
+      const mismatch = link ? "待审记录与记忆版本不一致，请返回待审中心刷新后重试。" : "当前项目已变化，请重新打开项目记忆。";
       if (change && onUpdate) {
         const { row, method } = change;
         const head = latest.get(row.entry.id);
@@ -244,6 +251,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
         if (result.workspace !== workspace || (method === "rollback" && result.entry?.id !== row.entry.id))
           throw new Error(mismatch);
         onUpdate(result, result.entry);
+        setDeliveryTarget(undefined);
         if (method === "rollback") setRestored(result.entry);
         if (id && method === "purge") { onBack(); return; }
         setVersions(undefined);
@@ -255,10 +263,22 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
       // A reply points at the exact version it saw. Never silently substitute
       // today's text or expose a note deleted since the disclosure opened.
-      const selected = reference ? result.versions.find(row => row.version === reference.version
+      let selected = reference ? result.versions.find(row => row.version === reference.version
         && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
       if (reference && (!selected || result.versions[0]?.action === "deleted"))
         throw new Error(reference.update ? "变更时的记忆版本已不可用，请刷新来源。" : "回答时的记忆版本已不可用，请刷新来源。");
+      if (link) {
+        // Receipt links carry the observed head and the earlier version. Do
+        // not substitute the latest text when either side has gone missing.
+        const head = result.versions[0];
+        const matches = result.versions.filter(row => row.version === link.version);
+        if (!head || id !== link.note.id || head.version !== link.note.version ||
+          head.entry.updated_at !== link.note.updated_at || (head.action === "deleted") !== link.note.deleted ||
+          matches.length !== 1 || matches[0].action === "deleted") throw new Error(mismatch);
+        selected = matches[0];
+        setQuery("");
+        setFocusRequest(previous => previous + 1);
+      }
       setVersions(result.versions);
       if (scope && !result.versions.some(row => row.entry.id === scope.id)) {
         setQuery(scope.query);
@@ -268,7 +288,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       setOpen(target ? revisionKey(target) : "");
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
-      if (!signal.aborted) (reference?.onUnavailable ?? setError)(errorText(failure));
+      if (!signal.aborted) {
+        if (deliveryTarget && !change) { setVersions(undefined); setOpen(""); setGraph(undefined); }
+        (reference?.onUnavailable ?? setError)(errorText(failure));
+      }
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -297,7 +320,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     setFocusRequest(previous => previous + 1);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusRequest) return;
     const target = list.current?.querySelector<HTMLButtonElement>('.mt-summary[aria-expanded="true"]');
     target?.focus({ preventScroll: true });
@@ -347,7 +370,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
         </Suspense>}
     </section>;
   }
-  const backLabel = reference ? reference.update ? "返回变更记录" : "返回回答" : scope ? "返回项目时间线" : "返回项目记忆";
+  const backLabel = reference ? reference.update ? "返回变更记录" : "返回回答" : scope ? "返回项目时间线"
+    : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
     <div className="pm-heading">
@@ -405,6 +429,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
                 {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
+                {deliveryTarget && row.version === deliveryTarget.version &&
+                  <span className="mt-current">{relations[deliveryTarget.relation]}</span>}
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>
