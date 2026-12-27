@@ -86,22 +86,26 @@ impl Ledger {
         Ok(owner)
     }
 
-    pub fn query(&self, stop: Option<&str>) -> Result<Option<Queue>> {
+    pub fn query(&self, id: Option<&str>, stop: bool) -> Result<Option<Queue>> {
         if !plain(&self.root, true)? {
             return Ok(None);
         }
         let tx = self.transaction()?;
-        let Some(mut queue) = tx.read()? else {
+        let current = tx.read()?;
+        if let Some(id) = id {
+            if current.as_ref().is_none_or(|q| q.id != id) {
+                ensure!(!stop, "队列已变化，请重新打开当前更新队列");
+                return tx.receipt(id);
+            }
+        }
+        let Some(mut queue) = current else {
             return Ok(None);
         };
-        if let Some(id) = stop {
-            ensure!(id == queue.id, "队列已变化，请重新打开当前更新队列");
-        }
         if queue.live() {
             if let Some(_owner) = tx.try_owner()? {
                 queue.interrupt();
                 tx.write(&mut queue)?;
-            } else if stop.is_some() && queue.status == "running" {
+            } else if stop && queue.status == "running" {
                 queue.stop_pending();
                 tx.write(&mut queue)?;
             }
@@ -111,6 +115,40 @@ impl Ledger {
 }
 
 impl Transaction<'_> {
+    fn receipt_path(&self, id: &str) -> Result<PathBuf> {
+        let key = uuid::Uuid::parse_str(id).context("更新队列编号无效")?;
+        Ok(self.ledger.root.join(format!("receipt-{key}.json")))
+    }
+
+    fn receipt(&self, id: &str) -> Result<Option<Queue>> {
+        let path = self.receipt_path(id)?;
+        if !plain(&path, false)? {
+            return Ok(None);
+        }
+        let saved: Queue =
+            serde_json::from_slice(&fs::read(path)?).context("无法读取更新队列回执")?;
+        Ok(
+            (saved.id == id && saved.workspace == self.ledger.workspace && !saved.live())
+                .then_some(saved),
+        )
+    }
+
+    // A second window can replace current.json before the first owner
+    // observes its final poll. Preserve that terminal result atomically
+    // under the same project transaction, before installing the new queue.
+    pub fn begin(&self, next: &mut Queue) -> Result<()> {
+        if let Some(previous) = self.read()? {
+            ensure!(
+                !previous.live() && previous.id != next.id,
+                "上一批更新尚未收尾"
+            );
+            let path = self.receipt_path(&previous.id)?;
+            plain(&path, false)?;
+            crate::settings::atomic_write(&path, &serde_json::to_vec(&previous)?)?;
+        }
+        self.write(next)
+    }
+
     fn try_owner(&self) -> Result<Option<File>> {
         let file = self.ledger.file("owner.lock")?;
         match file.try_lock_exclusive() {

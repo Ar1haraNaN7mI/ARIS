@@ -519,28 +519,42 @@ enum TeamCmd {
     },
     /// 按上次交付用量预估受影响角色的 KEI 费用，不启动任务
     Estimate {
-        /// 团队 ID。跨团队预估可改用 --memory <MEMORY_ID>
+        /// 团队 ID。跨团队可使用 --memory 或 --inbox
         #[arg(
             value_name = "TEAM_ID",
-            required_unless_present = "memory",
-            conflicts_with = "memory"
+            required_unless_present_any = ["memory", "inbox"],
+            conflicts_with_all = ["memory", "inbox"]
         )]
         id: Option<String>,
         /// 按这条记忆影响的各团队完整更新计划汇总
-        #[arg(long, value_name = "MEMORY_ID")]
+        #[arg(long, value_name = "MEMORY_ID", conflicts_with = "inbox")]
         memory: Option<String>,
+        /// 跨记忆汇总待审中心所有可直接更新的团队，每个团队只计一次
+        #[arg(long)]
+        inbox: bool,
+        /// 仅预估待审中心的指定团队，可重复，按待审中心顺序列出
+        #[arg(
+            long,
+            value_name = "TEAM_ID",
+            requires = "inbox",
+            conflicts_with_all = ["id", "memory"]
+        )]
+        team: Vec<String>,
         /// 使用已配置的 KEI Key 核对上次用量日志，按额度折算美元
         #[arg(long)]
         with_billing: bool,
         #[arg(long)]
         json: bool,
     },
-    /// 选择记忆预估中的团队，按队列并发更新并等待结果
+    /// 选择待审中心或单条记忆预估中的团队，按队列并发更新并等待结果
     Queue(team_queue::Args),
     /// 检查原队列的待办，传入续办计划并选择团队后才派发
     QueueResume(team_queue::resume::Args),
-    /// 查看当前项目最近一次更新队列及每个团队的进度
+    /// 查看当前项目最近一次更新队列，也可按 ID 查询历史结果
     QueueStatus {
+        /// 查看指定批次，省略时显示最近一次队列
+        #[arg(long, value_name = "QUEUE_ID")]
+        id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -591,6 +605,20 @@ enum TeamCmd {
         #[arg(long, value_enum)]
         output: Option<team_output::Format>,
     },
+}
+
+impl TeamCmd {
+    fn inspection_only(&self) -> bool {
+        match self {
+            Self::Impact { .. }
+            | Self::MemoryImpact { .. }
+            | Self::Estimate { .. }
+            | Self::QueueStatus { .. }
+            | Self::QueueStop { .. } => true,
+            Self::QueueResume(args) => args.preview_only(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -1054,9 +1082,30 @@ async fn run(cli: Cli) -> Result<()> {
             kei_failover::run(&config.resolve_outer_home()?, &config.kei, args)?;
         }
         Some(Commands::Team { action }) => {
-            let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
-            apply_cli_overrides(&boot.runtime, &cli)?;
-            run_team_command(boot.runtime, action).await?;
+            let runtime = if action.inspection_only() {
+                // Planning and ledger controls must not wake workers or discover MCP servers.
+                let config = load_app_config(&workspace, config_path.as_ref())?;
+                let runtime = tokio::task::spawn_blocking(move || {
+                    Runtime::open_for_inspection(config, workspace)
+                })
+                .await??;
+                if !matches!(
+                    &action,
+                    TeamCmd::QueueStatus { .. } | TeamCmd::QueueStop { .. }
+                ) {
+                    anyhow::ensure!(
+                        !runtime.tasks.inspection_incomplete(),
+                        "任务日志无法读取，暂时无法核对团队交付。请检查本地任务日志后重试。"
+                    );
+                }
+                apply_overrides(&runtime, &cli, true)?;
+                runtime
+            } else {
+                let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
+                apply_cli_overrides(&boot.runtime, &cli)?;
+                boot.runtime
+            };
+            run_team_command(runtime, action).await?;
         }
         Some(Commands::Computer { action }) => {
             let boot = boot_tui(&workspace, config_path.as_ref(), &cli).await?;
@@ -2103,6 +2152,31 @@ async fn run(cli: Cli) -> Result<()> {
 }
 
 fn apply_cli_overrides(runtime: &Runtime, cli: &Cli) -> Result<()> {
+    apply_overrides(runtime, cli, false)
+}
+
+fn apply_overrides(runtime: &Runtime, cli: &Cli, inspection: bool) -> Result<()> {
+    // The ordinary setters persist these settings and refresh the tool registry.
+    // An inspection only uses process-local overrides.
+    let sandbox = |mode: SandboxMode| {
+        if inspection {
+            let mut settings = runtime.settings.write();
+            settings.sandbox = mode;
+            settings.permissions = mode.to_permission();
+            *runtime.permissions.write() = settings.permissions;
+            Ok(())
+        } else {
+            runtime.set_sandbox(mode)
+        }
+    };
+    let approval = |policy| {
+        if inspection {
+            runtime.settings.write().approval = policy;
+            Ok(())
+        } else {
+            runtime.set_approval(policy)
+        }
+    };
     for ov in &cli.config_override {
         let Some((k, v)) = ov.split_once('=') else {
             anyhow::bail!("invalid --config-override `{ov}` (expected key=value)");
@@ -2169,13 +2243,13 @@ fn apply_cli_overrides(runtime: &Runtime, cli: &Cli) -> Result<()> {
         let Some(mode) = SandboxMode::parse(s) else {
             anyhow::bail!("unknown sandbox `{s}`\n{SANDBOX_HELP}");
         };
-        runtime.set_sandbox(mode)?;
+        sandbox(mode)?;
     }
     if let Some(a) = &cli.ask_for_approval {
         let Some(policy) = ApprovalPolicy::parse(a) else {
             anyhow::bail!("unknown approval `{a}`\n{APPROVAL_HELP}");
         };
-        runtime.set_approval(policy)?;
+        approval(policy)?;
     }
 
     if !cli.add_dir.is_empty() {
@@ -2204,8 +2278,8 @@ fn apply_cli_overrides(runtime: &Runtime, cli: &Cli) -> Result<()> {
     }
 
     if cli.yolo || cli.dangerously_bypass {
-        runtime.set_sandbox(SandboxMode::DangerFullAccess)?;
-        runtime.set_approval(ApprovalPolicy::Never)?;
+        sandbox(SandboxMode::DangerFullAccess)?;
+        approval(ApprovalPolicy::Never)?;
     }
 
     Ok(())
@@ -2994,15 +3068,17 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Estimate {
             id,
             memory,
+            inbox,
+            team,
             with_billing,
             json,
         } => {
-            return team_estimate::show(runtime, id, memory, with_billing, json).await;
+            return team_estimate::show(runtime, id, memory, inbox, team, with_billing, json).await;
         }
         TeamCmd::Queue(args) => return team_queue::run(runtime, args).await,
         TeamCmd::QueueResume(args) => return team_queue::resume::run(runtime, args).await,
-        TeamCmd::QueueStatus { json } => {
-            return team_queue::show(team_queue::status(runtime).await?.as_ref(), json);
+        TeamCmd::QueueStatus { id, json } => {
+            return team_queue::show_status(runtime, id, json).await;
         }
         TeamCmd::QueueStop { id, json } => {
             return team_queue::show(Some(&team_queue::stop(runtime, id).await?), json);

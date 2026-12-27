@@ -2,7 +2,7 @@
 //! Reading a preview does not recover a controller, start a task, or request a key.
 use super::super::Impact;
 use super::{
-    checkpoint, complete_high, current_note, estimate, launch, Item, Ledger, Queue, Request,
+    checkpoint, complete_high, current_note, estimate, launch, Item, Ledger, NoteVersion, Queue,
     Runtime,
 };
 use crate::harness::{admin_workers, Team};
@@ -16,6 +16,8 @@ use tokio::task::spawn_blocking;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResumePlan {
+    #[serde(default)]
+    pub inbox: bool,
     pub id: String,
     pub workspace: String,
     pub memory_id: String,
@@ -27,6 +29,8 @@ pub struct ResumePlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResumeItem {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<NoteVersion>,
     #[serde(default)]
     pub models: Vec<ResumeModel>,
     pub team_id: String,
@@ -84,17 +88,35 @@ pub(in crate::synthesis::impact) fn inspect(
     );
     let _lease = rt.teams.run_lock(&item.team_id)?;
     let team = rt.teams.read(&item.team_id)?;
-    let ticket = checkpoint::Ticket {
-        origin: item.origin.as_deref().unwrap_or(&item.revision),
-        memory_id: &previous.memory_id,
-        latest_updated_at: &previous.latest_updated_at,
-    };
+    let ticket = previous.ticket(item);
     let (plan, retry) = checkpoint::preview(rt, &team, ticket)?;
     Ok((team, plan, retry))
 }
 
+// A request for input ends this queue's ownership of the worker. Only a
+// checkpoint from this dispatch can attribute a subsequent terminal write
+// to it. An ordinary chat continuation starts a separate run.
+fn input_status(rt: &Runtime, item: &Item) -> (&'static str, &'static str) {
+    let Ok(team) = rt.teams.read(&item.team_id) else {
+        return ("blocked", "无法读取原团队记录，请核对会话状态");
+    };
+    if !checkpoint::matches_origin(&team, item.origin.as_deref().unwrap_or(&item.revision)) {
+        return ("blocked", "原团队已另行处理，请到原会话核对最新进度");
+    }
+    if team.status == "waiting_input" || team.agents.iter().any(|a| a.status == "waiting_input") {
+        return ("waiting_input", "请到原团队补充信息");
+    }
+    match team.status.as_str() {
+        "completed" => ("completed", "原团队已经完成"),
+        "running" | "planning" => ("blocked", "原团队正在继续处理，请稍后检查"),
+        "idle" => ("blocked", "原团队已收到消息，请在原会话继续执行"),
+        _ => ("blocked", "原团队已停止等待，请到原会话核对进度"),
+    }
+}
+
 fn summarize(rt: &Runtime, q: &Queue, item: &Item) -> ResumeItem {
     let mut row = ResumeItem {
+        memories: item.memories.clone(),
         models: vec![],
         team_id: item.team_id.clone(),
         name: item.name.clone(),
@@ -111,8 +133,9 @@ fn summarize(rt: &Runtime, q: &Queue, item: &Item) -> ResumeItem {
         return row;
     }
     if item.status == "waiting_input" {
-        row.mode = "waiting_input".into();
-        row.message = "请到原团队补充信息".into();
+        let (mode, message) = input_status(rt, item);
+        row.mode = mode.into();
+        row.message = message.into();
         return row;
     }
     match inspect(rt, q, item) {
@@ -211,6 +234,7 @@ pub async fn preview_resume(rt: Arc<Runtime>, id: String) -> Result<ResumePlan> 
     let expected = previous.id.clone();
     spawn_blocking(move || source(&rt, &expected)).await??;
     Ok(ResumePlan {
+        inbox: previous.inbox,
         id: previous.id,
         workspace: previous.workspace,
         memory_id: previous.memory_id,
@@ -232,16 +256,9 @@ pub async fn resume(rt: Arc<Runtime>, request: ResumeRequest) -> Result<Queue> {
         Ok::<_, anyhow::Error>((lease, previous))
     })
     .await??;
-    let check = Request {
-        memory_id: previous.memory_id.clone(),
-        latest_updated_at: previous.latest_updated_at.clone(),
-        revisions: request.revisions,
-        concurrency: request.concurrency,
-        budget_usd: request.budget_usd,
-    };
-    check.validate()?;
-    let report = estimate::run(rt.clone(), target(&previous, check.revisions), false).await?;
-    let mut next = Queue::from_report(report, check.concurrency, check.budget_usd)?;
+    super::validate_request(&request.revisions, request.concurrency, request.budget_usd)?;
+    let report = estimate::run(rt.clone(), target(&previous, request.revisions), false).await?;
+    let mut next = Queue::from_report(report, request.concurrency, request.budget_usd)?;
     next.resumed_from = Some(previous.id);
     // Keep the original team order and preserve unselected states for another
     // explicit continuation. Each retry is bound to the first approved scope.

@@ -6,9 +6,10 @@ mod reference;
 mod usage;
 
 pub use gateway::official;
+pub use pricing::upper_usd;
 pub use reference::{reference_prices, refresh_reference_prices};
 
-use super::{admin_workers, memory, preview, Impact, Team};
+use super::{admin_workers, memory, preview, queue, Impact, Team};
 use crate::{load_kei_config, KeiConfig, Runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
@@ -20,6 +21,9 @@ use std::{
 /// The local CLI can request the latest state. Interactive callers bind to the
 /// exact version of the preview they have already shown.
 pub enum Target {
+    Inbox {
+        revisions: Vec<Revision>,
+    },
     Team {
         id: String,
         revision: Option<String>,
@@ -49,6 +53,7 @@ pub struct Revision {
 
 #[derive(Serialize)]
 pub struct Report {
+    pub inbox: bool,
     pub workspace: String,
     pub generated_at: String,
     pub memory_id: Option<String>,
@@ -63,6 +68,8 @@ pub struct Report {
 
 #[derive(Serialize)]
 pub struct TeamReport {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<queue::NoteVersion>,
     pub team_id: String,
     pub name: String,
     pub revision: String,
@@ -167,6 +174,7 @@ struct Role {
 
 #[derive(PartialEq)]
 struct TeamPlan {
+    memories: Vec<queue::NoteVersion>,
     id: String,
     name: String,
     revision: String,
@@ -210,6 +218,7 @@ fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result
         });
     }
     Ok(TeamPlan {
+        memories: Vec::new(),
         id: team.id.clone(),
         name: team.name.clone(),
         revision: impact.revision.clone(),
@@ -219,6 +228,7 @@ fn team_plan(team: &Team, impact: &Impact, config: Option<&KeiConfig>) -> Result
 
 #[derive(Default, PartialEq)]
 struct Plan {
+    inbox: bool,
     note: Option<(String, String)>,
     skipped: usize,
     incomplete: bool,
@@ -230,6 +240,19 @@ const CHANGED: &str = "交付、记忆或模型已变化，请重新检查后再
 fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Plan> {
     let mut plan = Plan::default();
     match target {
+        Target::Inbox { revisions } => {
+            queue::validate_selection(revisions)?;
+            plan.inbox = true;
+            for requested in revisions {
+                let team = rt.teams.read(&requested.team_id)?;
+                let (impact, memories, partial) =
+                    queue::inbox::inspect(rt, &team, &requested.revision)?;
+                let mut row = team_plan(&team, &impact, config)?;
+                row.memories = memories;
+                plan.incomplete |= partial;
+                plan.teams.push(row);
+            }
+        }
         Target::Team { id, revision } => {
             let team = rt.teams.read(id)?;
             let impact = preview(rt, &team)?;
@@ -291,15 +314,15 @@ fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Pla
             previous,
             revisions,
         } => {
-            let id = &previous.memory_id;
-            let head = rt.project_memory.delivery_head(id)?;
-            ensure!(
-                memory::timestamp(head.1) == previous.latest_updated_at,
-                CHANGED
-            );
-            let mut seen = HashSet::new();
+            queue::validate_selection(revisions)?;
+            plan.inbox = previous.inbox;
+            if !previous.inbox {
+                plan.note = Some((
+                    previous.memory_id.clone(),
+                    previous.latest_updated_at.clone(),
+                ));
+            }
             for requested in revisions {
-                ensure!(seen.insert(&requested.team_id), "同一团队只能选择一次");
                 let item = previous
                     .items
                     .iter()
@@ -307,10 +330,16 @@ fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Pla
                     .context(CHANGED)?;
                 let (team, impact, _) = super::queue::inspect(rt, previous, item)?;
                 ensure!(impact.revision == requested.revision, CHANGED);
-                plan.teams.push(team_plan(&team, &impact, config)?);
+                let mut row = team_plan(&team, &impact, config)?;
+                row.memories = item.memories.clone();
+                plan.teams.push(row);
             }
-            ensure!(rt.project_memory.delivery_head(id)? == head, CHANGED);
-            plan.note = Some((id.clone(), previous.latest_updated_at.clone()));
+            if let Some((id, stamp)) = &plan.note {
+                ensure!(
+                    memory::timestamp(rt.project_memory.delivery_head(id)?.1) == *stamp,
+                    CHANGED
+                );
+            }
         }
         // A queue may select a subset. Read only those teams in the confirmed
         // order, and prove each one still depends on this specific note.
@@ -342,6 +371,9 @@ fn plan(rt: &Runtime, target: &Target, config: Option<&KeiConfig>) -> Result<Pla
             ensure!(rt.project_memory.delivery_head(id)? == head, CHANGED);
             plan.note = Some((id.clone(), latest_updated_at.clone()));
         }
+    }
+    if plan.inbox {
+        queue::inbox::check_notes(rt, plan.teams.iter().flat_map(|team| &team.memories))?;
     }
     Ok(plan)
 }
@@ -490,6 +522,7 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
             })
             .collect();
         teams.push(TeamReport {
+            memories: team.memories,
             team_id: team.id,
             name: team.name,
             revision: team.revision,
@@ -499,6 +532,7 @@ pub async fn run(runtime: Arc<Runtime>, target: Target, with_billing: bool) -> R
     }
     let (memory_id, latest_updated_at) = planned.note.unzip();
     Ok(Report {
+        inbox: planned.inbox,
         workspace: runtime.workspace_root.to_string_lossy().into_owned(),
         generated_at: chrono::Utc::now().to_rfc3339(),
         memory_id,

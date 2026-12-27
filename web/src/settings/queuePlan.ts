@@ -1,12 +1,15 @@
 import { createContext } from "react";
 
-type Revision = { team_id: string; revision: string };
+export type MemoryStamp = { id: string; updated_at: string };
+export type QueueReturn = "active" | "settled";
+type Revision = { team_id: string; revision: string; memories?: MemoryStamp[] };
 export type Start = {
   memory_id: string; latest_updated_at: string; revisions: Revision[];
-  concurrency: number; budget_usd: number | null; resume_id?: string;
+  concurrency: number; budget_usd: number | null; resume_id?: string; inbox?: boolean;
 };
 export type ResumeItem = {
   team_id: string; name: string; revision: string | null;
+  memories?: MemoryStamp[];
   mode: "retry" | "pending" | "completed" | "waiting_input" | "blocked";
   remaining: string[]; retained: string[]; message: string; high_usd: number | null;
   models?: { name: string; model: string | null; previous_model: string | null }[];
@@ -14,8 +17,33 @@ export type ResumeItem = {
 export type ResumePlan = Omit<Start, "revisions" | "resume_id"> & {
   id: string; workspace: string; items: ResumeItem[];
 };
-type Commands = { locked: boolean; active: boolean; start: (plan: Start) => Promise<boolean> };
+type Commands = {
+  locked: boolean; active: boolean; epoch: number; tags?: Map<string, string>; start: (plan: Start) => Promise<boolean>;
+};
 export const QueueContext = createContext<Commands | null>(null);
+
+export function validMemories(rows?: MemoryStamp[]): rows is MemoryStamp[] {
+  return Array.isArray(rows) && rows.length > 0 && rows.every(row =>
+    typeof row?.id === "string" && row.id.trim() && typeof row.updated_at === "string" && row.updated_at.trim())
+    && new Set(rows.map(row => row.id)).size === rows.length;
+}
+
+export function sameMemories(old?: MemoryStamp[], next?: MemoryStamp[]) {
+  if (!validMemories(old) || !validMemories(next) || old.length !== next.length) return false;
+  const times = new Map(old.map(row => [row.id, row.updated_at]));
+  return next.every(row => times.get(row.id) === row.updated_at);
+}
+
+// The same note may affect several teams, but a batch cannot be based on
+// two different heads of that note.
+export function validInboxTargets(rows: { memories?: MemoryStamp[] }[]) {
+  const stamps = new Map<string, string>();
+  return rows.length > 0 && rows.every(row => validMemories(row.memories) && row.memories.every(note => {
+    if (stamps.has(note.id)) return stamps.get(note.id) === note.updated_at;
+    stamps.set(note.id, note.updated_at);
+    return true;
+  }));
+}
 
 export function canResume(item: ResumeItem) {
   return (item.mode === "retry" || item.mode === "pending") && !!item.revision && item.remaining.length > 0;

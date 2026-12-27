@@ -1,8 +1,11 @@
 //! A bounded queue over confirmed team refreshes in one workspace. A batch
 //! never chooses new roles, accepts file paths, or launches unselected teams.
 pub(crate) mod checkpoint;
+pub(super) mod inbox;
 mod ledger;
 mod resume;
+pub use crate::project_memory::ReferenceKey as NoteVersion;
+pub use inbox::{start_inbox, InboxRequest};
 pub(super) use resume::inspect;
 pub use resume::{preview_resume, resume, ResumeItem, ResumeModel, ResumePlan, ResumeRequest};
 #[cfg(test)]
@@ -31,6 +34,8 @@ pub struct Request {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<NoteVersion>,
     #[serde(default = "initial_selection")]
     pub selected: bool,
     #[serde(default)]
@@ -46,6 +51,8 @@ pub struct Item {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Queue {
+    #[serde(default)]
+    pub inbox: bool,
     #[serde(default)]
     pub resumed_from: Option<String>,
     pub id: String,
@@ -71,28 +78,39 @@ fn now() -> String {
 
 impl Request {
     fn validate(&self) -> Result<()> {
-        ensure!((1..=4).contains(&self.concurrency), "并发团队数应为 1 至 4");
-        ensure!(
-            self.budget_usd.is_none_or(|n| n.is_finite() && n > 0.),
-            "预估费用上限应为正数"
-        );
         ensure!(
             !self.memory_id.trim().is_empty() && !self.latest_updated_at.is_empty(),
             "请先核对当前记忆"
         );
-        ensure!(!self.revisions.is_empty(), "请选择至少一个团队");
-        let mut ids = HashSet::new();
-        for team in &self.revisions {
-            ensure!(
-                uuid::Uuid::parse_str(&team.team_id).is_ok()
-                    && team.revision.len() == 64
-                    && team.revision.bytes().all(|b| b.is_ascii_hexdigit()),
-                "请重新预估所选团队"
-            );
-            ensure!(ids.insert(&team.team_id), "一个团队只能选择一次");
-        }
-        Ok(())
+        validate_request(&self.revisions, self.concurrency, self.budget_usd)
     }
+}
+
+fn validate_request(
+    revisions: &[estimate::Revision],
+    concurrency: usize,
+    budget_usd: Option<f64>,
+) -> Result<()> {
+    ensure!((1..=4).contains(&concurrency), "并发团队数应为 1 至 4");
+    ensure!(
+        budget_usd.is_none_or(|n| n.is_finite() && n > 0.),
+        "预估费用上限应为正数"
+    );
+    validate_selection(revisions)
+}
+
+pub(super) fn validate_selection(revisions: &[estimate::Revision]) -> Result<()> {
+    ensure!(!revisions.is_empty(), "请选择至少一个团队");
+    let mut ids = HashSet::new();
+    for team in revisions {
+        let id = uuid::Uuid::parse_str(&team.team_id).context("请重新预估所选团队")?;
+        ensure!(
+            team.revision.len() == 64 && team.revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "请重新预估所选团队"
+        );
+        ensure!(ids.insert(id), "一个团队只能选择一次");
+    }
+    Ok(())
 }
 
 fn complete_high(totals: &estimate::Totals) -> Option<f64> {
@@ -108,7 +126,8 @@ fn check_budget(high: Option<f64>, limit: Option<f64>) -> Result<()> {
         // The same public prices can sum to 0.3 or 0.30000000000000004.
         ensure!(
             upper <= limit || upper - limit <= upper * 8. * f64::EPSILON,
-            "最新预估上界 ${upper:.8} 超出预估费用上限，请重新估算后再确认"
+            "最新预估上界 {} 超出预估费用上限，请重新估算后再确认",
+            estimate::upper_usd(upper)
         );
     }
     Ok(())
@@ -123,12 +142,28 @@ impl Queue {
         let high_usd = complete_high(&report.totals);
         check_budget(high_usd, budget_usd)?;
         let created_at = now();
+        let (memory_id, latest_updated_at) = if report.inbox {
+            ensure!(
+                report.memory_id.is_none()
+                    && report.latest_updated_at.is_none()
+                    && !report.teams.is_empty()
+                    && report.teams.iter().all(|t| !t.memories.is_empty()),
+                "请重新核对待审中心的团队和记忆"
+            );
+            (String::new(), String::new())
+        } else {
+            (
+                report.memory_id.context("缺少记忆编号")?,
+                report.latest_updated_at.context("缺少记忆版本")?,
+            )
+        };
         Ok(Self {
+            inbox: report.inbox,
             resumed_from: None,
             id: uuid::Uuid::new_v4().to_string(),
             workspace: report.workspace,
-            memory_id: report.memory_id.context("缺少记忆编号")?,
-            latest_updated_at: report.latest_updated_at.context("缺少记忆版本")?,
+            memory_id,
+            latest_updated_at,
             updated_at: created_at.clone(),
             created_at,
             status: "running".into(),
@@ -139,6 +174,7 @@ impl Queue {
                 .teams
                 .into_iter()
                 .map(|t| Item {
+                    memories: t.memories,
                     selected: true,
                     origin: Some(t.revision.clone()),
                     team_id: t.team_id,
@@ -196,12 +232,18 @@ impl Queue {
 }
 
 pub fn status(rt: &Runtime) -> Result<Option<Queue>> {
-    Ledger::new(rt).query(None)
+    Ledger::new(rt).query(None, false)
+}
+
+/// A prior batch is a receipt only. Only the current batch can be stopped
+/// or used as the source for a continuation.
+pub fn status_for(rt: &Runtime, id: &str) -> Result<Option<Queue>> {
+    Ledger::new(rt).query(Some(id), false)
 }
 
 pub fn stop(rt: &Runtime, id: &str) -> Result<Queue> {
     Ledger::new(rt)
-        .query(Some(id))?
+        .query(Some(id), true)?
         .context("本项目没有更新队列")
 }
 
@@ -210,10 +252,10 @@ pub async fn wait(rt: &Runtime, id: &str) -> Result<Queue> {
     let ledger = Ledger::new(rt);
     loop {
         let reader = ledger.clone();
-        let queue = spawn_blocking(move || reader.query(None))
+        let target = id.to_owned();
+        let queue = spawn_blocking(move || reader.query(Some(&target), false))
             .await??
-            .filter(|q| q.id == id)
-            .context("本项目最近的更新队列已变化")?;
+            .context("本项目未找到这次更新的回执")?;
         if !queue.live() {
             return Ok(queue);
         }
@@ -225,16 +267,25 @@ pub async fn wait(rt: &Runtime, id: &str) -> Result<Queue> {
 /// Reuse the official public quote path; never request authenticated logs.
 pub async fn start(rt: Arc<Runtime>, request: Request) -> Result<Queue> {
     request.validate()?;
-    let ledger = Ledger::new(&rt);
-    let owner = ledger.clone();
-    let lease = spawn_blocking(move || owner.acquire()).await??;
     let target = estimate::Target::Selected {
         id: request.memory_id,
         latest_updated_at: request.latest_updated_at,
         revisions: request.revisions,
     };
+    start_selected(rt, target, request.concurrency, request.budget_usd).await
+}
+
+async fn start_selected(
+    rt: Arc<Runtime>,
+    target: estimate::Target,
+    concurrency: usize,
+    budget_usd: Option<f64>,
+) -> Result<Queue> {
+    let ledger = Ledger::new(&rt);
+    let owner = ledger.clone();
+    let lease = spawn_blocking(move || owner.acquire()).await??;
     let report = estimate::run(rt.clone(), target, false).await?;
-    let queue = Queue::from_report(report, request.concurrency, request.budget_usd)?;
+    let queue = Queue::from_report(report, concurrency, budget_usd)?;
     launch(rt, ledger, lease, queue).await
 }
 
@@ -243,7 +294,7 @@ async fn launch(rt: Arc<Runtime>, ledger: Ledger, lease: File, queue: Queue) -> 
     // connection closes while the commit is in the blocking pool.
     spawn_blocking(move || {
         let mut driver = Driver::new(rt, ledger, lease, queue)?;
-        driver.ledger.transaction()?.write(&mut driver.queue)?;
+        driver.ledger.transaction()?.begin(&mut driver.queue)?;
         let result = driver.queue.clone();
         tokio::spawn(async move {
             if let Err(err) = driver.run().await {
@@ -271,6 +322,14 @@ enum Step {
 }
 
 fn current_note(rt: &Runtime, queue: &Queue) -> Result<bool> {
+    // An inbox batch has separate preconditions for each team. A changed
+    // input for one team must not invalidate unrelated pending work.
+    if queue.inbox {
+        return Ok(queue.memory_id.is_empty()
+            && queue.latest_updated_at.is_empty()
+            && !queue.items.is_empty()
+            && queue.items.iter().all(|i| !i.memories.is_empty()));
+    }
     Ok(
         memory::timestamp(rt.project_memory.delivery_head(&queue.memory_id)?.1)
             == queue.latest_updated_at,
@@ -364,19 +423,16 @@ impl Driver {
         // claim, but never causes a second dispatch on restart.
         self.queue.items[index].status = "running".into();
         tx.write(&mut self.queue)?;
-        let item = &mut self.queue.items[index];
+        let item = &self.queue.items[index];
         match self.rt.teams.refresh_tracked(
             self.rt.clone(),
             &item.team_id,
             &item.revision,
-            Some(checkpoint::Ticket {
-                origin: item.origin.as_deref().unwrap_or(&item.revision),
-                memory_id: &self.queue.memory_id,
-                latest_updated_at: &self.queue.latest_updated_at,
-            }),
+            Some(self.queue.ticket(item)),
         ) {
             Ok((_, rx)) => Ok(Step::Started(index, rx)),
             Err(err) => {
+                let item = &mut self.queue.items[index];
                 item.status = "skipped".into();
                 item.message = skip_reason(&err).into();
                 tx.write(&mut self.queue)?;

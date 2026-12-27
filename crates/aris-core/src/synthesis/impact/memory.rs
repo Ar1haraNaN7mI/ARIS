@@ -96,7 +96,9 @@ fn apply(
     reason.relation = Some(relation.into());
     reason.before = Some(timestamp(key.updated_at));
     reason.after = state.target.as_ref().map(|t| timestamp(t.updated_at));
-    if actionable {
+    // A lane can be updating for a different reason. Only an actual
+    // citation or search should force this note into its recheck_versions.
+    if actionable && matches!(relation, "cited" | "searched") {
         reason.target = state.target.clone();
     }
     if relation == "provided" {

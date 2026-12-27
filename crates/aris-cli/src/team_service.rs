@@ -93,6 +93,28 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                     .await??;
             json!({"impact":impact})
         }
+        "teams/estimateInbox" => {
+            use aris_core::synthesis::impact::estimate::{self, Target};
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                revisions: Vec<estimate::Revision>,
+                with_billing: bool,
+            }
+            let Selection {
+                revisions,
+                with_billing,
+            } = serde_json::from_value(params.clone()).context("请先核对待审中心的团队和版本")?;
+            serde_json::to_value(
+                estimate::run(runtime, Target::Inbox { revisions }, with_billing).await?,
+            )?
+        }
+        "teams/startInboxQueue" => {
+            let request =
+                serde_json::from_value(params.clone()).context("请先预估并确认所选团队")?;
+            let queue = aris_core::synthesis::impact::queue::start_inbox(runtime, request).await?;
+            json!({"queue":queue})
+        }
         "teams/estimateRefresh" => {
             use aris_core::synthesis::impact::estimate::{self, Target};
             let billing = params["with_billing"]

@@ -122,6 +122,67 @@ it("rounds the upper bound up and clears old selections on a new estimate", asyn
   expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
 });
 
+function inboxEstimate(rows = teams.slice(0, 2)) {
+  const revisions = rows.map(({ team_id, revision }) => ({ team_id, revision }));
+  const memories = [{ id: memory.memory_id, updated_at: memory.latest_updated_at }];
+  return {
+    view: <RefreshEstimate {...project} target={{ inbox: true, revisions }} teams={rows} />,
+    quote: { ...preview, memory_id: null, latest_updated_at: null, inbox: true,
+      teams: rows.map(team => ({ ...team, memories })) },
+  };
+}
+
+it("keeps inbox opt-outs, concurrency and budget across repricing and failed retries, but never dispatches stale prices", async () => {
+  const batch = inboxEstimate();
+  const changed = inboxEstimate([plan("a", "调研", 0.13), teams[1]]);
+  const saved = { ...queue, inbox: true, memory_id: "", latest_updated_at: "", concurrency: 4, budget_usd: 0.12,
+    high_usd: 0.1, items: [{ ...queue.items[0], memories: batch.quote.teams[0].memories }] };
+  vi.mocked(rpc).mockResolvedValueOnce(batch.quote).mockResolvedValueOnce(changed.quote)
+    .mockRejectedValueOnce(new Error("暂时无法报价")).mockResolvedValueOnce(batch.quote)
+    .mockResolvedValueOnce({ queue: saved });
+  render(batch.view);
+  fireEvent.click(button("预估所选团队用量与费用"));
+  await screen.findByText(/本次派发名单 · 调研、发布/);
+  select("发布");
+  budget("0.12");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "4" } });
+  fireEvent.click(button("重新估算"));
+  expect((await screen.findByRole("alert")).textContent).toContain("超过上限");
+  expect(button("开始更新所选 1 个团队").disabled).toBe(true);
+  fireEvent.click(button("重新估算"));
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+  await screen.findByText(/暂时无法报价/);
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+  fireEvent.click(button("重新估算"));
+  await screen.findByText("本次派发名单 · 调研");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "选择团队 · 发布" }).checked).toBe(false);
+  expect(screen.getByLabelText<HTMLInputElement>("预估费用上限 USD").value).toBe("0.12");
+  expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("4");
+  fireEvent.click(button("开始更新所选 1 个团队"));
+  await screen.findByText("更新中 · 已处理 0/1 个团队");
+  expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/startInboxQueue", {
+    revisions: [{ team_id: "a", revision: "a-rev" }], concurrency: 4, budget_usd: 0.12,
+  }, expect.any(AbortSignal));
+});
+
+it("starts a different inbox team selection with fresh confirmation fields", async () => {
+  const initial = inboxEstimate();
+  const next = inboxEstimate([teams[1]]);
+  vi.mocked(rpc).mockResolvedValueOnce(initial.quote).mockResolvedValueOnce(next.quote);
+  const page = render(initial.view);
+  fireEvent.click(button("预估所选团队用量与费用"));
+  await screen.findByText(/本次派发名单 · 调研、发布/);
+  select("发布");
+  budget("1");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "4" } });
+  page.rerender(next.view);
+  expect(screen.queryByRole("button", { name: /开始更新/ })).toBeNull();
+  fireEvent.click(button("预估所选团队用量与费用"));
+  await screen.findByText("本次派发名单 · 发布");
+  expect(screen.getByLabelText<HTMLInputElement>("预估费用上限 USD").value).toBe("");
+  expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("2");
+});
+
 it("reopens a persisted queue with failure details and links the waiting team in the same project", async () => {
   const open = vi.fn();
   const saved = { ...queue, status: "partial", items: [
@@ -138,7 +199,9 @@ it("reopens a persisted queue with failure details and links the waiting team in
   expect(rpc).toHaveBeenLastCalledWith(project.token, "teams/refreshQueue", {}, expect.any(AbortSignal));
   expect(screen.getByText("缺少源文件")).toBeTruthy();
   expect(screen.getByText("请补充渠道名称")).toBeTruthy();
-  await act(async () => fireEvent.click(button("去补充信息 · 发布")));
+  expect(screen.getByText("本次结束时 · 待补充信息")).toBeTruthy();
+  expect(screen.getByText(/已在原会话补充信息/)).toBeTruthy();
+  await act(async () => fireEvent.click(button("查看团队 · 发布")));
   expect(open).toHaveBeenCalledExactlyOnceWith(project.token, project.workspace, {
     kind: "team", id: "b", origin: {},
   }, undefined, expect.any(AbortSignal));

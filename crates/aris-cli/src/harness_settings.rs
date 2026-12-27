@@ -758,6 +758,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inbox_dispatch_accepts_only_explicit_local_team_revisions_before_any_work() {
+        let f = Fixture::new();
+        let rt = f.runtime();
+        let id = uuid::Uuid::new_v4().to_string();
+        let item = json!({"team_id":id,"revision":"1".repeat(64)});
+        for (method, params) in [
+            ("teams/estimateInbox", json!({"revisions":[]})),
+            (
+                "teams/estimateInbox",
+                json!({"with_billing":false,"revisions":[]}),
+            ),
+            (
+                "teams/estimateInbox",
+                json!({"with_billing":true,"revisions":[item,item]}),
+            ),
+            (
+                "teams/estimateInbox",
+                json!({"with_billing":false,"revisions":[item],"memory_id":"foreign"}),
+            ),
+            (
+                "teams/startInboxQueue",
+                json!({"revisions":[item],"concurrency":1,"memories":[]}),
+            ),
+            (
+                "teams/startInboxQueue",
+                json!({"revisions":[item],"concurrency":1,"budget_usd":0}),
+            ),
+            (
+                "teams/startInboxQueue",
+                json!({"revisions":[item,item],"concurrency":2}),
+            ),
+            (
+                "teams/startInboxQueue",
+                json!({"revisions":[item],"concurrency":1}),
+            ),
+        ] {
+            assert!(
+                crate::team_service::dispatch(rt.clone(), method, &params)
+                    .await
+                    .unwrap()
+                    .is_err(),
+                "{method}: {params}"
+            );
+        }
+        let state = crate::team_service::dispatch(rt.clone(), "teams/refreshQueue", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state, json!({"queue":null}));
+        assert!(rt.teams.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn estimates_bind_to_the_host_note_and_explicit_billing_confirmation() {
         let f = Fixture::new();
         let rt = f.runtime();

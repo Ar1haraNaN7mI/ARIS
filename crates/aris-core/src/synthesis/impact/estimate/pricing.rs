@@ -4,6 +4,30 @@ use super::usage::Usage;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Format a nonnegative quote as a copyable USD budget. As in the web UI,
+/// round up to eight decimals except for noise tolerated by the budget check.
+pub fn upper_usd(value: f64) -> String {
+    if !value.is_finite() || value < 0.0 {
+        return "未完整计价".into();
+    }
+    if value == 0.0 {
+        return "$0.00".into();
+    }
+    let scaled = value * 1e8;
+    let lower = scaled.floor() / 1e8;
+    let upper = if !scaled.is_finite() {
+        value
+    } else if value - lower <= value * 8.0 * f64::EPSILON {
+        lower
+    } else {
+        scaled.ceil() / 1e8
+    };
+    // Keep at least cents and omit thousands separators for --budget-usd.
+    let mut text = format!("${upper:.8}");
+    text.truncate(text.trim_end_matches('0').len().max(text.len() - 6));
+    text
+}
+
 #[derive(Debug)]
 pub(super) struct Catalog(HashMap<String, Option<Rate>>);
 
@@ -209,6 +233,29 @@ impl Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn upper_quotes_round_up_without_charging_for_float_noise() {
+        for (value, expected) in [
+            (0., "$0.00"),
+            (-0., "$0.00"),
+            (0.001000004, "$0.00100001"),
+            (0.00100001, "$0.00100001"),
+            (0.00100001000001, "$0.00100002"),
+            (0.1 + 0.2, "$0.30"),
+            (0.0000000001, "$0.00000001"),
+            (f64::MIN_POSITIVE, "$0.00000001"),
+            (1234.999999999, "$1235.00"),
+        ] {
+            let rendered = upper_usd(value);
+            assert_eq!(rendered, expected);
+            let copied = rendered[1..].parse::<f64>().unwrap();
+            assert!(copied >= value || value - copied <= value * 8.0 * f64::EPSILON);
+        }
+        for value in [-0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(upper_usd(value), "未完整计价");
+        }
+    }
 
     fn catalog() -> Catalog {
         let data = json!({

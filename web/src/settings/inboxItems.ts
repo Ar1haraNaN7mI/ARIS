@@ -1,5 +1,7 @@
 import type { Issue } from "./ProjectMemory";
 import { byline, type Actor } from "./memoryOrigins";
+import { duplicateTags } from "./teamLabels";
+import type { MemoryStamp } from "./queuePlan";
 
 export type Note = { id: string; title: string; version: number; updated_at: string; deleted: boolean };
 export type Candidate = {
@@ -19,6 +21,7 @@ export const statuses = {
 type Role = { agent_id: string; session_id: string };
 type Memory = { id: string; version?: number | null; relation: keyof typeof relations; change: keyof typeof changes };
 export type DeliveryVersion = { note: Note; version: number; relation: Exclude<Memory["relation"], "downstream"> };
+export type HistoryTarget = DeliveryVersion | { dispatch: MemoryStamp; wasActive?: boolean };
 
 export function deliveryVersion(note: Note | undefined, memory: Memory): DeliveryVersion | undefined {
   const { version, relation } = memory;
@@ -111,15 +114,18 @@ export function inboxItems(value: Inbox) {
       search: [issueNames[issue.kind], issue.reason, noteTitle(issue.entry_id), issue.related_id && noteTitle(issue.related_id)].join(" ") });
   }
   const teams = groupTeams(value.teams);
+  const tags = duplicateTags(teams);
   for (const team of teams) {
+    const tag = tags.get(team.team_id);
+    if (tag) team.name += " · " + tag;
     if (!team.revision) warnings.add("部分团队的版本或角色记录不完整，请刷新后再打开交付。");
     const eligible = team.revision && !team.blocked && team.plan.length &&
       team.lanes.some(lane => lane.status === "affected") && !team.lanes.some(lane => lane.status === "active");
     const kind = team.archived ? "archived" : eligible ? "update" : "review";
-    const search = [team.name, team.blocked, filters[kind], ...team.lanes.flatMap(lane =>
+    const search = [team.name, team.team_id, team.blocked, filters[kind], ...team.lanes.flatMap(lane =>
       [lane.name, statuses[lane.status], ...lane.files, ...lane.memories.flatMap(memory =>
         [noteTitle(memory.id), relations[memory.relation], changes[memory.change]])])].join(" ");
     items.push({ key: "team:" + team.team_id, kind, team, search });
   }
-  return { notes, items, warnings: [...warnings], teamCount: teams.length };
+  return { notes, items, tags, warnings: [...warnings], teamCount: teams.length };
 }

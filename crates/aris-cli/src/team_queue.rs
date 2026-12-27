@@ -1,25 +1,28 @@
-//! Start only teams explicitly selected from a project memory estimate.
+//! Start only teams explicitly selected from a memory or inbox estimate.
 pub(crate) mod resume;
 
-use crate::team_estimate::usd;
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     synthesis::impact::{
-        estimate::Revision,
-        queue::{self, Queue, Request},
+        estimate::{upper_usd, Revision},
+        queue::{self, InboxRequest, NoteVersion, Queue, Request},
     },
     Runtime,
 };
 use serde::Deserialize;
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 use tokio::task::spawn_blocking;
 
 #[derive(clap::Args, Clone, Debug)]
 #[command(
-    after_help = "先保存预估  aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n停止派发    aris team queue-stop <QUEUE_ID>"
+    after_help = "待审中心    aris team estimate --inbox --json > plan.json\n单条记忆    aris team estimate --memory <MEMORY_ID> --json > plan.json\n选择团队    aris team queue --plan plan.json --team <TEAM_ID> --team <TEAM_ID>\n查看进度    aris team queue-status\n停止派发    aris team queue-stop <QUEUE_ID>"
 )]
 pub(crate) struct Args {
-    /// 同一项目的 aris team estimate --memory <MEMORY_ID> --json 输出文件
+    /// 同一项目的 aris team estimate --inbox 或 --memory 预估 JSON 文件
     #[arg(long, value_name = "FILE")]
     plan: PathBuf,
     /// 更新指定团队，可多次传入，按预估文件中的顺序入队
@@ -57,8 +60,12 @@ fn budget(value: &str) -> Result<f64, String> {
 #[derive(Deserialize)]
 struct Plan {
     workspace: String,
-    memory_id: String,
-    latest_updated_at: String,
+    #[serde(default)]
+    inbox: bool,
+    #[serde(default)]
+    incomplete: bool,
+    memory_id: Option<String>,
+    latest_updated_at: Option<String>,
     teams: Vec<PlannedTeam>,
 }
 
@@ -66,6 +73,44 @@ struct Plan {
 struct PlannedTeam {
     team_id: String,
     revision: String,
+    #[serde(default)]
+    memories: Vec<NoteVersion>,
+}
+
+enum Dispatch {
+    Memory(Request),
+    Inbox(InboxRequest),
+}
+
+fn validate_memories(teams: &[PlannedTeam]) -> Result<()> {
+    let mut dates = HashMap::new();
+    for team in teams {
+        ensure!(
+            !team.memories.is_empty(),
+            "缺少团队 {} 关联的记忆，请重新预估",
+            team.team_id
+        );
+        let mut seen = HashSet::new();
+        for note in &team.memories {
+            ensure!(
+                !note.id.trim().is_empty()
+                    && seen.insert(&note.id)
+                    && dates
+                        .insert(&note.id, &note.updated_at)
+                        .is_none_or(|v| v == &note.updated_at),
+                "待审中心的记忆编号重复或版本不一致，请重新预估"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn memory_versions(notes: &[NoteVersion]) -> String {
+    notes
+        .iter()
+        .map(|n| format!("{} @ {}", n.id, n.updated_at.to_rfc3339()))
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -86,31 +131,58 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 impl Args {
-    fn request(&self, workspace: &str, bytes: &[u8]) -> Result<Request> {
+    fn request(&self, workspace: &str, bytes: &[u8]) -> Result<Dispatch> {
         let plan: Plan = decode(bytes)
-            .context("请使用 aris team estimate --memory <MEMORY_ID> --json 保存的预估文件")?;
+            .context("请用 aris team estimate --inbox 或 --memory 加 --json 保存预估文件")?;
         ensure!(
             plan.workspace == workspace,
             "预估文件属于其他项目，请在原项目运行或重新预估"
         );
-        ensure!(
-            !plan.memory_id.trim().is_empty() && !plan.latest_updated_at.trim().is_empty(),
-            "缺少项目记忆或更新时间，请重新预估"
-        );
-        Ok(Request {
-            memory_id: plan.memory_id,
-            latest_updated_at: plan.latest_updated_at,
-            revisions: select(&self.team, self.all, plan.teams)?,
-            concurrency: self.concurrency.into(),
-            budget_usd: self.budget_usd,
-        })
+        if plan.inbox {
+            validate_memories(&plan.teams)?;
+        }
+        let revisions = select(
+            &self.team,
+            self.all,
+            plan.teams.into_iter().map(|t| Revision {
+                team_id: t.team_id,
+                revision: t.revision,
+            }),
+        )?;
+        let concurrency = self.concurrency.into();
+        let budget_usd = self.budget_usd;
+        let request = match (plan.inbox, plan.memory_id, plan.latest_updated_at) {
+            (true, None, None) => Dispatch::Inbox(InboxRequest {
+                revisions,
+                concurrency,
+                budget_usd,
+            }),
+            (false, Some(memory_id), Some(latest_updated_at))
+                if !memory_id.trim().is_empty() && !latest_updated_at.trim().is_empty() =>
+            {
+                Dispatch::Memory(Request {
+                    memory_id,
+                    latest_updated_at,
+                    revisions,
+                    concurrency,
+                    budget_usd,
+                })
+            }
+            _ => {
+                anyhow::bail!("需要待审中心或单条记忆的完整预估，请用 --inbox 或 --memory 重新预估")
+            }
+        };
+        if plan.incomplete {
+            eprintln!("预估文件标记了缺失记录，只会派发文件中已选择的团队。");
+        }
+        Ok(request)
     }
 }
 
-fn select(
+pub(crate) fn select(
     teams: &[String],
     all: bool,
-    rows: impl IntoIterator<Item = PlannedTeam>,
+    rows: impl IntoIterator<Item = Revision>,
 ) -> Result<Vec<Revision>> {
     let mut selected = HashSet::new();
     for id in teams {
@@ -127,10 +199,7 @@ fn select(
             "计划中缺少团队版本或团队重复，请重新检查"
         );
         if all || selected.remove(row.team_id.as_str()) {
-            revisions.push(Revision {
-                team_id: row.team_id,
-                revision: row.revision,
-            });
+            revisions.push(row);
         }
     }
     if let Some(id) = selected.iter().next() {
@@ -142,6 +211,30 @@ fn select(
 
 pub(crate) async fn status(runtime: Arc<Runtime>) -> Result<Option<Queue>> {
     spawn_blocking(move || queue::status(&runtime)).await?
+}
+
+pub(crate) async fn show_status(
+    runtime: Arc<Runtime>,
+    id: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let Some(id) = id else {
+        return show(status(runtime).await?.as_ref(), json);
+    };
+    let id = uuid::Uuid::parse_str(id.trim())
+        .context("队列 ID 无效，请提供完整的队列 ID")?
+        .to_string();
+    let batch = spawn_blocking(move || {
+        queue::status_for(&runtime, &id)?
+            .with_context(|| format!("当前项目没有找到队列 {id}。请核对项目和队列 ID。"))
+    })
+    .await??;
+    if json {
+        show(Some(&batch), true)
+    } else {
+        println!("{}", render_status(Some(&batch), true));
+        Ok(())
+    }
 }
 
 pub(crate) async fn stop(runtime: Arc<Runtime>, id: String) -> Result<Queue> {
@@ -157,17 +250,22 @@ pub(crate) async fn run(runtime: Arc<Runtime>, args: Args) -> Result<()> {
         args.request(&workspace.to_string_lossy(), &bytes)
     })
     .await??;
-    let batch = queue::start(runtime.clone(), request).await?;
+    let batch = match request {
+        Dispatch::Memory(request) => queue::start(runtime.clone(), request).await?,
+        Dispatch::Inbox(request) => queue::start_inbox(runtime.clone(), request).await?,
+    };
     wait(runtime, batch, json).await
 }
 
 async fn wait(runtime: Arc<Runtime>, batch: Queue, json: bool) -> Result<()> {
     eprintln!(
-        "更新队列 {} · {} 个团队 · 并发 {}\n{}\n按 Ctrl+C 停止后续派发，已开工的团队继续收尾。另开终端可运行 aris team queue-status",
+        "{}更新队列 {} · {} 个团队 · 并发 {}\n{}\n按 Ctrl+C 停止后续派发，已开工的团队继续收尾。另开终端可运行 aris team queue-status --id {}",
+        if batch.inbox { "待审中心" } else { "" },
         batch.id,
         batch.items.iter().filter(|i| i.selected).count(),
         batch.concurrency,
-        budget_summary(&batch)
+        budget_summary(&batch),
+        batch.id
     );
     let wait = queue::wait(&runtime, &batch.id);
     tokio::pin!(wait);
@@ -215,18 +313,36 @@ fn label(status: &str) -> &str {
 }
 
 fn price(value: Option<f64>) -> String {
-    value.map(usd).unwrap_or_else(|| "未完整计价".into())
+    value.map(upper_usd).unwrap_or_else(|| "未完整计价".into())
+}
+
+// Keep the user's exact cap, even when it has more than eight decimal places.
+fn budget_text(value: Option<f64>) -> String {
+    let Some(limit) = value else {
+        return "未设置".into();
+    };
+    let mut text = format!("${limit}");
+    match text.split_once('.').map(|(_, decimals)| decimals.len()) {
+        None => text.push_str(".00"),
+        Some(1) => text.push('0'),
+        _ => {}
+    }
+    text
 }
 
 fn budget_summary(q: &Queue) -> String {
     format!(
         "启动预估上限 {} · 预算 {} · 实际扣费以 KEI 账单为准",
         price(q.high_usd),
-        q.budget_usd.map(usd).unwrap_or_else(|| "未设置".into())
+        budget_text(q.budget_usd)
     )
 }
 
 fn render(queue: Option<&Queue>) -> String {
+    render_status(queue, false)
+}
+
+fn render_status(queue: Option<&Queue>, by_id: bool) -> String {
     let Some(q) = queue else {
         return "当前项目还没有更新队列。".into();
     };
@@ -243,11 +359,19 @@ fn render(queue: Option<&Queue>) -> String {
             label(&q.status),
             q.concurrency
         ),
-        format!("项目记忆 {} · 队列更新于 {}", q.memory_id, q.updated_at),
+        if q.inbox {
+            format!(
+                "待审中心 · 按团队更新关联记忆 · 队列更新于 {}",
+                q.updated_at
+            )
+        } else {
+            format!("项目记忆 {} · 队列更新于 {}", q.memory_id, q.updated_at)
+        },
         budget_summary(q),
     ];
     if let Some(source) = &q.resumed_from {
         lines.push(format!("续办自 {source} · 本次预估仅含所选团队"));
+        lines.push(format!("查看原队列  aris team queue-status --id {source}"));
     }
     for item in &q.items {
         if item.selected {
@@ -267,6 +391,9 @@ fn render(queue: Option<&Queue>) -> String {
                 label(&item.status)
             ));
         }
+        if q.inbox {
+            lines.push(format!("    关联记忆  {}", memory_versions(&item.memories)));
+        }
         if !item.message.trim().is_empty() {
             lines.push(format!("    {}", item.message));
         }
@@ -283,6 +410,9 @@ fn render(queue: Option<&Queue>) -> String {
             q.id
         )),
         "stopping" => lines.push("已停止后续派发，正在等待已开工的团队收尾。".into()),
+        _ if by_id && q.items.iter().any(|i| i.status != "completed") => {
+            lines.push("仅最近一次队列支持续办，请用 aris team queue-status 查看。".into());
+        }
         _ if q.items.iter().any(|i| i.status != "completed") => {
             lines.push(format!("查看可续办的团队  aris team queue-resume {}", q.id));
         }
@@ -352,20 +482,27 @@ mod tests {
         assert_eq!(all.concurrency, 2);
         assert_eq!(all.budget_usd, None);
         assert!(!all.json);
-        assert_eq!(
-            all.request("project", plan().to_string().as_bytes())
-                .unwrap()
-                .revisions
-                .len(),
-            3
-        );
+        let Dispatch::Memory(request) = all
+            .request("project", plan().to_string().as_bytes())
+            .unwrap()
+        else {
+            panic!("legacy estimate must stay scoped to one note");
+        };
+        assert_eq!(request.revisions.len(), 3);
         assert!(matches!(
             Cli::try_parse_from(["aris", "team", "queue-status", "--json"])
                 .unwrap()
                 .command,
             Some(Commands::Team {
-                action: TeamCmd::QueueStatus { json: true }
+                action: TeamCmd::QueueStatus {
+                    id: None,
+                    json: true
+                }
             })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["aris", "team", "queue-status", "--id", "batch", "--json"]).unwrap().command,
+            Some(Commands::Team { action: TeamCmd::QueueStatus { id: Some(id), json: true } }) if id == "batch"
         ));
         assert!(
             matches!(Cli::try_parse_from(["aris","team","queue-stop","batch"]).unwrap().command,
@@ -393,7 +530,9 @@ mod tests {
         utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         let bom = format!("\u{feff}{text}");
         for bytes in [text.as_bytes(), bom.as_bytes(), &utf16] {
-            let request = args.request("project", bytes).unwrap();
+            let Dispatch::Memory(request) = args.request("project", bytes).unwrap() else {
+                panic!("expected a single-note estimate");
+            };
             assert_eq!(request.memory_id, "note");
             assert_eq!(request.latest_updated_at, "time");
             assert_eq!(request.budget_usd, Some(0.04));
@@ -438,6 +577,68 @@ mod tests {
     }
 
     #[test]
+    fn inbox_dispatch_binds_one_revision_per_selected_team_and_rejects_mixed_scopes() {
+        let mut quote = plan();
+        quote["inbox"] = json!(true);
+        quote["memory_id"] = json!(null);
+        quote["latest_updated_at"] = json!(null);
+        let a = json!({"id":"price","updated_at":"2026-05-04T01:00:00Z"});
+        let b = json!({"id":"brand","updated_at":"2026-05-04T02:00:00Z"});
+        quote["teams"][0]["memories"] = json!([a, b]);
+        quote["teams"][1]["memories"] = json!([a]);
+        quote["teams"][2]["memories"] = json!([b]);
+        let args = parse(&[
+            "--team",
+            "c",
+            "--team",
+            "a",
+            "--budget-usd",
+            "1.5",
+            "--concurrency",
+            "3",
+        ])
+        .unwrap();
+        let request =
+            |quote: &serde_json::Value| args.request("project", quote.to_string().as_bytes());
+        let Dispatch::Inbox(selected) = request(&quote).unwrap() else {
+            panic!("expected an inbox dispatch");
+        };
+        assert_eq!(selected.concurrency, 3);
+        assert_eq!(selected.budget_usd, Some(1.5));
+        assert_eq!(
+            selected
+                .revisions
+                .iter()
+                .map(|r| (&*r.team_id, &*r.revision))
+                .collect::<Vec<_>>(),
+            [("a", "a1"), ("c", "c3")]
+        );
+        assert!(
+            matches!(parse(&["--all"]).unwrap().request("project", quote.to_string().as_bytes()).unwrap(),
+            Dispatch::Inbox(selected) if selected.revisions.len() == 3)
+        );
+        for (key, value) in [
+            ("workspace", json!("other")),
+            ("inbox", json!(false)),
+            ("memory_id", json!("price")),
+            ("latest_updated_at", json!("time")),
+        ] {
+            let mut invalid = quote.clone();
+            invalid[key] = value;
+            assert!(request(&invalid).is_err(), "{key}");
+        }
+        for notes in [
+            json!([]),
+            json!([a, a]),
+            json!([{"id":"price","updated_at":"2026-05-04T03:00:00Z"}]),
+        ] {
+            let mut invalid = quote.clone();
+            invalid["teams"][0]["memories"] = notes;
+            assert!(request(&invalid).is_err());
+        }
+    }
+
+    #[test]
     fn text_explains_waiting_teams_and_stopping_without_losing_unknown_prices() {
         let q: Queue = serde_json::from_value(json!({
             "id":"batch", "workspace":"project", "memory_id":"note","latest_updated_at":"time",
@@ -461,6 +662,50 @@ mod tests {
             assert!(text.contains(expected), "{expected}");
         }
         assert!(render(None).contains("还没有"));
+    }
+
+    #[tokio::test]
+    async fn queue_status_by_id_finds_terminal_receipt_without_falling_back_to_latest() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = aris_core::AppConfig::builtin_default();
+        config.paths.outer_home = root.path().join("outer").display().to_string();
+        let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+        let ledger = rt.workspace_outer.join("refresh-queue");
+        std::fs::create_dir_all(&ledger).unwrap();
+        let previous = uuid::Uuid::new_v4().to_string();
+        let current = uuid::Uuid::new_v4().to_string();
+        let mut receipt = json!({
+            "id":previous, "workspace":rt.workspace_root, "memory_id":"note","latest_updated_at":"time",
+            "created_at":"then", "updated_at":"now", "status":"partial","concurrency":2,
+            "budget_usd":null, "high_usd":null,
+            "items":[
+                {"team_id":"a","name":"甲","revision":"a1","status":"failed","message":"","roles":1,"high_usd":0,"selected":true}
+            ]
+        });
+        let old: Queue = serde_json::from_value(receipt.clone()).unwrap();
+        assert!(!render_status(Some(&old), true).contains("queue-resume"));
+        assert!(render(Some(&old)).contains("queue-resume"));
+        std::fs::write(
+            ledger.join(format!("receipt-{previous}.json")),
+            receipt.to_string(),
+        )
+        .unwrap();
+        receipt["id"] = json!(current);
+        let latest = ledger.join("current.json");
+        std::fs::write(&latest, receipt.to_string()).unwrap();
+        show_status(rt.clone(), Some(previous), true).await.unwrap();
+        let miss = show_status(rt.clone(), Some(uuid::Uuid::new_v4().to_string()), true)
+            .await
+            .unwrap_err();
+        assert!(miss.to_string().contains("没有找到队列"));
+        let malformed = show_status(rt, Some("invalid".into()), false)
+            .await
+            .unwrap_err();
+        assert!(malformed.to_string().contains("ID 无效"));
+        assert_eq!(
+            std::fs::read_to_string(latest).unwrap(),
+            receipt.to_string()
+        );
     }
 
     #[tokio::test]

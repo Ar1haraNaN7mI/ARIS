@@ -178,7 +178,7 @@ fn only_unblocked_plans_contribute_unique_roles_and_estimate_commands() {
     }]);
     provided["plan"] = json!([]);
     data["teams"] = json!([active, active, blocked, archived, provided]);
-    let text = render(&serde_json::from_value(data).unwrap());
+    let text = render(&serde_json::from_value(data.clone()).unwrap());
     for phrase in [
         "可预估更新 · 1 个团队 · 2 个角色",
         "其他待更新角色  editor",
@@ -197,4 +197,9 @@ fn only_unblocked_plans_contribute_unique_roles_and_estimate_commands() {
     assert_eq!(text.matches("aris team estimate").count(), 1);
     assert!(text.contains("aris team estimate ready"));
     assert!(!text.contains("refresh-affected"));
+    let mut additional = data["teams"][0].clone();
+    additional["team_id"] = json!("another");
+    data["teams"].as_array_mut().unwrap().push(additional);
+    let batch = render(&serde_json::from_value(data).unwrap());
+    assert_eq!(batch.matches("aris team estimate --inbox").count(), 1);
 }

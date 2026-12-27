@@ -1,6 +1,6 @@
 //! A read-only preview by default. A saved preview and an explicit selection
 //! are both required to create a new queue.
-use super::{budget, decode, price, select, usd, PlannedTeam};
+use super::{budget, budget_text, decode, memory_versions, price, select, Revision};
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     synthesis::impact::queue::{self, Queue, ResumePlan, ResumeRequest},
@@ -48,19 +48,37 @@ pub(crate) struct Args {
 }
 
 impl Args {
+    pub(crate) fn preview_only(&self) -> bool {
+        self.plan.is_none()
+    }
+
     fn request(&self, source: &Queue, plan: ResumePlan) -> Result<ResumeRequest> {
         ensure!(
             source.id == self.id
                 && plan.id == self.id
                 && plan.workspace == source.workspace
+                && source.inbox == plan.inbox
                 && source.memory_id == plan.memory_id
                 && source.latest_updated_at == plan.latest_updated_at,
             "项目、队列或记忆版本与续办计划不一致，请重新检查"
         );
+        if source.inbox {
+            // An inbox batch has no single note timestamp. Verify the ordered
+            // per-team bindings, including retained work, against its ledger.
+            ensure!(
+                plan.items.len() == source.items.len()
+                    && plan.items.iter().zip(&source.items).all(|(item, saved)| {
+                        item.team_id == saved.team_id
+                            && !item.memories.is_empty()
+                            && item.memories == saved.memories
+                    }),
+                "待审中心的团队或关联记忆版本与续办计划不一致，请重新检查"
+            );
+        }
         let mut eligible = Vec::new();
         for item in plan.items {
             if matches!(item.mode.as_str(), "pending" | "retry") {
-                eligible.push(PlannedTeam {
+                eligible.push(Revision {
                     team_id: item.team_id,
                     revision: item.revision.context("续办计划缺少团队版本，请重新检查")?,
                 });
@@ -116,10 +134,15 @@ pub(crate) async fn run(runtime: Arc<Runtime>, args: Args) -> Result<()> {
 fn render(plan: &ResumePlan) -> String {
     let mut lines = vec![
         format!("续办检查 {} · 仅预览，尚未派发", plan.id),
+        if plan.inbox {
+            "待审中心 · 按各团队原有的记忆版本核对待办".into()
+        } else {
+            format!("项目记忆 {}", plan.memory_id)
+        },
         format!(
             "原队列并发 {} · 预估费用上限 {} · 续办时仅重算所选团队",
             plan.concurrency,
-            plan.budget_usd.map(usd).unwrap_or_else(|| "未设置".into())
+            budget_text(plan.budget_usd)
         ),
     ];
     let mut example = None;
@@ -139,6 +162,9 @@ fn render(plan: &ResumePlan) -> String {
             retry |= item.mode == "retry";
         }
         lines.push(title);
+        if plan.inbox {
+            lines.push(format!("  关联记忆  {}", memory_versions(&item.memories)));
+        }
         if !item.retained.is_empty() {
             lines.push(format!("  保留成果  {}", item.retained.join("、")));
         }
@@ -227,6 +253,10 @@ mod tests {
     #[test]
     fn no_plan_is_preview_only_and_dispatch_requires_an_explicit_selection() {
         assert!(parse(&[]).unwrap().plan.is_none());
+        assert!(TeamCmd::QueueResume(parse(&[]).unwrap()).inspection_only());
+        assert!(
+            !TeamCmd::QueueResume(parse(&["--plan", "file", "--all"]).unwrap()).inspection_only()
+        );
         assert!(parse(&["--json"]).unwrap().json);
         for invalid in [
             &["--plan", "file"][..],
@@ -249,6 +279,61 @@ mod tests {
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn queue_and_resume_upper_quotes_can_be_copied_into_the_budget() {
+        let mut saved = source();
+        let mut preview = plan();
+        saved.high_usd = Some(0.001000004);
+        saved.items[0].high_usd = saved.high_usd;
+        saved.budget_usd = Some(0.001000005);
+        preview.budget_usd = saved.budget_usd;
+        preview.items[0].high_usd = saved.high_usd;
+        assert!(super::super::render(Some(&saved)).contains("启动预估上限 $0.00100001"));
+        assert!(super::super::render(Some(&saved)).contains("预算 $0.001000005"));
+        assert!(render(&preview).contains("预估费用上限 $0.001000005"));
+        assert!(render(&preview).contains("预估上限 $0.00100001"));
+        let shown = price(saved.high_usd);
+        assert!(budget(&shown[1..]).unwrap() >= saved.high_usd.unwrap());
+    }
+
+    #[test]
+    fn inbox_resume_verifies_the_source_and_each_team_memory_before_dispatch() {
+        let mut saved = source();
+        let mut preview = plan();
+        preview.items.truncate(saved.items.len());
+        preview.inbox = true;
+        saved.inbox = true;
+        preview.memory_id.clear();
+        preview.latest_updated_at.clear();
+        saved.memory_id.clear();
+        saved.latest_updated_at.clear();
+        for (row, item) in preview.items.iter_mut().zip(&mut saved.items) {
+            item.memories = serde_json::from_value(json!([
+                {"id": format!("note-{}", row.team_id), "updated_at":"2026-04-03T10:00:00Z"}
+            ]))
+            .unwrap();
+            row.memories = item.memories.clone();
+        }
+        for text in [render(&preview), super::super::render(Some(&saved))] {
+            assert!(text.contains("待审中心"));
+            assert!(text.contains("note-a @ 2026-04-03"));
+            assert!(text.contains("note-b @ 2026-04-03"));
+        }
+        let args = parse(&["--plan", "file", "--team", "a"]).unwrap();
+        let request = args.request(&saved, preview.clone()).unwrap();
+        assert_eq!(request.revisions.len(), 1);
+        assert_eq!(request.revisions[0].revision, "a2");
+        assert_eq!(request.budget_usd, Some(0.5));
+        let mut changed = preview.clone();
+        changed.inbox = false;
+        assert!(args.request(&saved, changed).is_err());
+        let mut changed = preview.clone();
+        changed.items.pop();
+        assert!(args.request(&saved, changed).is_err());
+        preview.items[0].memories[0].updated_at = "2026-04-03T10:00:01Z".parse().unwrap();
+        assert!(args.request(&saved, preview).is_err());
     }
 
     #[test]

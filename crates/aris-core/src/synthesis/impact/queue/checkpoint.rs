@@ -1,6 +1,7 @@
 //! Restore the last published inputs of unfinished lanes for comparison only.
 //! No old answer is copied back into the live team or trusted as a new result.
 use super::super::{self as impact, admin_workers, hash, memory, reuse, Impact, Reason};
+use super::inbox::{self, Source};
 use crate::{harness::Team, Runtime};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -8,9 +9,8 @@ use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ticket<'a> {
-    pub origin: &'a str,
-    pub memory_id: &'a str,
-    pub latest_updated_at: &'a str,
+    pub(super) origin: &'a str,
+    pub(super) source: Source<'a>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,10 +52,20 @@ fn scope(team: &Team, ticket: Ticket<'_>) -> Result<String> {
             )
         })
         .collect::<Vec<_>>();
+    // Keep the original single-note checkpoint digest byte-for-byte. The
+    // empty note id is reserved for the sorted list of confirmed targets.
+    let encoded;
+    let (id, stamp) = match ticket.source {
+        Source::Note { id, updated_at } => (id, updated_at),
+        Source::Inbox(notes) => {
+            encoded = serde_json::to_string(notes)?;
+            ("", encoded.as_str())
+        }
+    };
     Ok(hash(&serde_json::to_vec(&(
         ticket.origin,
-        ticket.memory_id,
-        ticket.latest_updated_at,
+        id,
+        stamp,
         &team.id,
         &team.goal,
         &team.files,
@@ -90,11 +100,7 @@ pub(crate) fn capture(team: &Team, ids: &[String], ticket: Ticket<'_>) -> Result
 /// admission inside the team transaction. Inspection never calls get(), which
 /// would recover a dead coordinator and could enqueue a model review.
 pub(crate) fn preview(rt: &Runtime, team: &Team, ticket: Ticket<'_>) -> Result<(Impact, bool)> {
-    ensure!(
-        memory::timestamp(rt.project_memory.delivery_head(ticket.memory_id)?.1)
-            == ticket.latest_updated_at,
-        CHANGED
-    );
+    ticket.source.check(rt)?;
     ensure!(
         !team.archived && !team.messages.iter().any(|m| m.queued),
         CHANGED
@@ -109,13 +115,21 @@ pub(crate) fn preview(rt: &Runtime, team: &Team, ticket: Ticket<'_>) -> Result<(
         .filter(|c| c.origin == ticket.origin)
     else {
         // Not yet dispatched, including a crash between claiming and dispatch.
-        let (impact, _) = impact::preview_for(rt, team, Some(ticket.memory_id))?;
+        let id = match ticket.source {
+            Source::Inbox(expected) => {
+                let (impact, memories, _) = inbox::inspect(rt, team, ticket.origin)?;
+                ensure!(memories == expected, CHANGED);
+                return Ok((impact, false));
+            }
+            Source::Note { id, .. } => id,
+        };
+        let (impact, _) = impact::preview_for(rt, team, Some(id))?;
         let impact = impact.context(CHANGED)?;
         ensure!(
             impact.revision == ticket.origin && impact.blocked.is_none(),
             CHANGED
         );
-        let summary = memory::summarize(team, &impact, ticket.memory_id)?.context(CHANGED)?;
+        let summary = memory::summarize(team, &impact, id)?.context(CHANGED)?;
         ensure!(
             summary.lanes.iter().any(|a| a.status == "affected"),
             CHANGED
@@ -182,6 +196,16 @@ pub(crate) fn preview(rt: &Runtime, team: &Team, ticket: Ticket<'_>) -> Result<(
     // *not* their versions at the time of the original estimate.
     let mut plan = impact::preview(rt, &shadow)?;
     ensure!(plan.blocked.is_none(), CHANGED);
+    if let Source::Inbox(expected) = ticket.source {
+        // Completed authors may already have absorbed the change. An
+        // unfinished role may not silently add a newly changed note.
+        ensure!(
+            inbox::targets(&plan)
+                .iter()
+                .all(|key| expected.contains(key)),
+            CHANGED
+        );
+    }
     for lane in &mut plan.lanes {
         if ids.contains(&lane.agent_id) {
             ensure!(

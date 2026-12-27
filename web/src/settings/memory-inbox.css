@@ -20,3 +20,17 @@
 .inbox-note > span { margin-right: auto; }
 .inbox-note > button { padding: 3px 0; background: none; color: var(--pm-accent); border: none; font-size: 12px; }
 .inbox-note > button:hover { text-decoration: underline; }
+.inbox-batch {
+  margin-block: 10px;
+  border-inline-start: 2px solid var(--pm-accent);
+  padding: 6px 10px;
+  background: var(--sc-nav);
+  color: var(--sc-text);
+  overflow-wrap: anywhere;
+}
+.inbox-batch .mi-line { margin-bottom: 5px; }
+.inbox-batch .sc-button { min-height: 26px; font-size: 11px; padding: 4px 7px; }
+.inbox-batch .mi-note { color: var(--sc-muted); }
+.inbox-roster { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--pm-accent); }
+.inbox-item .inbox-check { width: 15px; height: 15px; margin: 0; accent-color: var(--pm-accent); cursor: pointer; }
+.inbox-item .inbox-check:disabled { cursor: not-allowed; }

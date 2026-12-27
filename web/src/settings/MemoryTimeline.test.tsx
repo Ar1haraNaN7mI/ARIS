@@ -30,6 +30,41 @@ const writeLabel = "写入当轮模型回执";
 const detail = (path = workspace) => <MemoryTimeline token="current" workspace={path}
   id={created.entry.id} onBack={vi.fn()} onUpdate={vi.fn()} />;
 
+it.each([true, false])("opens the exact dispatch version after a title change (inbox %s)", async inbox => {
+  const stamp = { id: created.entry.id, updated_at: created.entry.updated_at };
+  const queue = {
+    workspace, id: "dispatch", created_at: stamp.updated_at, status: "completed", concurrency: 1,
+    inbox, memory_id: inbox ? "" : stamp.id, latest_updated_at: inbox ? "" : stamp.updated_at,
+    high_usd: null, items: [{ team_id: "art", name: "设计", status: "completed", high_usd: null,
+      roles: 1, memories: inbox ? [stamp] : undefined }],
+  };
+  vi.mocked(rpc).mockResolvedValueOnce(initial).mockResolvedValueOnce({ queue })
+    .mockResolvedValueOnce({ workspace, versions: [edited, created] });
+  render(panel);
+  await screen.findByText(edited.entry.title);
+  fireEvent.click(screen.getByRole("button", { name: "最近更新队列" }));
+  const link = await screen.findByRole("button", { name: "查看派工依据 · 品牌色" });
+  expect(link.textContent).toContain("版本已变更");
+  expect(rpc).toHaveBeenCalledTimes(2);
+  fireEvent.click(link);
+  const badge = await screen.findByText("派工依据");
+  expect(badge.closest("button")?.getAttribute("aria-expanded")).toBe("true");
+  expect(badge.closest("button")?.textContent).toContain("v1");
+  expect(badge.closest("button")?.textContent).toContain(agent.agent_name);
+  expect(screen.getByRole("button", { name: "回滚到 v1" })).toBeTruthy();
+  expect(rpc).toHaveBeenLastCalledWith("current", "projectMemory/history", { id: stamp.id }, expect.any(AbortSignal));
+});
+
+it.each([[edited], [edited, created, created], [deleted, edited, created]])(
+  "never substitutes the current version for a missing, ambiguous or deleted dispatch source %#", async (...versions) => {
+    vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions });
+    render(<MemoryTimeline token="current" workspace={workspace} id={created.entry.id}
+      delivery={{ dispatch: created.entry }} onBack={vi.fn()} onUpdate={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("派工时的记忆版本已不可用");
+    expect(screen.queryByText("当前版本")).toBeNull();
+    expect(screen.queryByText("派工依据")).toBeNull();
+  });
+
 const merged = { ...edited, actor: user, proposal: {
   name: "晴天方案", id: "draft", base_version: 1, version: 2, adjusted: true,
   author: save.actor, creator: { ...agent, agent_name: "初稿作者" },

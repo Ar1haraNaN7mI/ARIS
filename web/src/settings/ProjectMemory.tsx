@@ -9,8 +9,9 @@ import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
 import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
-import type { DeliveryVersion, InboxSearch } from "./inboxItems";
+import type { HistoryTarget, InboxSearch } from "./inboxItems";
 import { ProjectQueue } from "./RefreshQueue";
+import type { QueueReturn } from "./queuePlan";
 import "./project-memory.css";
 
 export type Entry = {
@@ -119,10 +120,13 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
   const [notice, setNotice] = useState("");
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
-  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: DeliveryVersion }>();
+  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget }>();
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
   const [inbox, setInbox] = useState<InboxSearch>();
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [queueReturn, setQueueReturn] = useState<QueueReturn>();
+  // Reopen once, only when returning directly from a dispatch link.
+  useEffect(() => { if (queueReturn) setQueueReturn(undefined); }, [queueReturn]);
   const request = useRef<AbortController | null>(null);
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
@@ -216,7 +220,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     });
   }
 
-  function openTimeline(id?: string, graph = false, delivery?: DeliveryVersion) {
+  function openTimeline(id?: string, graph = false, delivery?: HistoryTarget) {
     clearStatus();
     setRemove(undefined);
     setTimeline({ id, graph, delivery });
@@ -243,7 +247,11 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph} fromInbox={inboxOpen}
     delivery={timeline.delivery}
-    onBack={() => setTimeline(undefined)}
+    onBack={() => {
+      if (timeline.delivery && "dispatch" in timeline.delivery)
+        setQueueReturn(timeline.delivery.wasActive ? "active" : "settled");
+      setTimeline(undefined);
+    }}
     onUpdate={(result, restored) => {
       setSnapshot(result);
       if (restored) {
@@ -254,6 +262,7 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
     }} />;
 
   if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}
+    reopen={queueReturn}
     onBack={() => { setInboxOpen(false); setInbox(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} onProposal={(id, target) => setProposals({ id, target })}
     onEntry={(result, id) => {
@@ -291,6 +300,8 @@ function MemoryEditor({ token, workspace, inject, generate }: Props) {
         </>}
       </p>
       <ProjectQueue token={token} workspace={workspace} titles={snapshot?.entries}
+        reopen={queueReturn}
+        onHistory={(id, target) => openTimeline(id, false, target)}
         blocked={!!pending || !!remove || !!draft}>
       {error && <div className="pm-error" role="alert">
         <span>{error}</span>

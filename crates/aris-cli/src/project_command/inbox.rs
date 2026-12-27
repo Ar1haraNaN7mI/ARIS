@@ -219,6 +219,9 @@ fn append_teams(
         lines.push(format!(
             "\n可预估更新 · {count} 个团队 · {roles} 个角色（已去重）"
         ));
+        if count > 1 {
+            lines.push("  合并预估  aris team estimate --inbox  （可重复加 --team <团队ID> 只选择部分团队）".into());
+        }
         lines.extend(ready);
     }
     for (title, rows) in [

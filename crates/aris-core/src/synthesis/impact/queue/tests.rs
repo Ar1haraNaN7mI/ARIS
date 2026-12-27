@@ -3,6 +3,7 @@ use crate::tests::RuntimeFixture;
 
 fn row(team: &str, status: &str) -> Item {
     Item {
+        memories: Vec::new(),
         selected: true,
         origin: None,
         team_id: team.into(),
@@ -17,6 +18,7 @@ fn row(team: &str, status: &str) -> Item {
 
 fn queue(rt: &Runtime) -> Queue {
     Queue {
+        inbox: false,
         resumed_from: None,
         id: "first".into(),
         workspace: rt.workspace_root.to_string_lossy().into_owned(),
@@ -37,7 +39,58 @@ fn queue(rt: &Runtime) -> Queue {
 }
 
 #[test]
+fn inbox_requests_reject_guessed_inputs_and_aliased_team_ids() {
+    use serde_json::json;
+    let id = uuid::Uuid::new_v4();
+    let single = json!({"team_id":id,"revision":"b".repeat(64)});
+    let mut payload = json!({"revisions":[single],"concurrency":1});
+    let start: InboxRequest = serde_json::from_value(payload.clone()).unwrap();
+    validate_selection(&start.revisions).unwrap();
+    payload["revisions"][0]["memories"] = json!([{"id":"untrusted"}]);
+    assert!(serde_json::from_value::<InboxRequest>(payload).is_err());
+    let mut alias = start.revisions.clone();
+    alias.push(estimate::Revision {
+        team_id: id.simple().to_string(),
+        revision: "b".repeat(64),
+    });
+    assert!(validate_selection(&alias).is_err());
+    assert!(validate_selection(&[]).is_err());
+}
+
+#[tokio::test]
+async fn previous_single_note_queues_remain_readable_without_inbox_fields() {
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let mut old = serde_json::to_value(queue(rt)).unwrap();
+    old.as_object_mut().unwrap().remove("inbox");
+    assert!(old["items"][0].get("memories").is_none());
+    let restored: Queue = serde_json::from_value(old).unwrap();
+    assert!(!restored.inbox);
+    assert!(restored.items.iter().all(|i| i.memories.is_empty()));
+    assert!(matches!(
+        restored.ticket(&restored.items[0]).source,
+        inbox::Source::Note { id: "note", .. }
+    ));
+}
+
+#[test]
 fn queue_budget_uses_the_full_upper_price_and_preserves_free_rates() {
+    for high in [
+        0.001000004,
+        0.30000000000000004,
+        1.0,
+        0.00000000017,
+        3.4456789,
+    ] {
+        let displayed = estimate::upper_usd(high);
+        let pasted: f64 = displayed.trim_start_matches('$').parse().unwrap();
+        assert!(
+            check_budget(Some(high), Some(pasted)).is_ok(),
+            "{displayed}"
+        );
+    }
+    let failure = check_budget(Some(0.001000004), Some(0.001)).unwrap_err();
+    assert!(failure.to_string().contains("$0.00100001"));
     let mut totals = estimate::Totals {
         roles: 2,
         priced_roles: 1,
@@ -90,6 +143,50 @@ fn queue_validation_rejects_ambiguous_or_invalid_selections() {
     assert!(invalid.validate().is_err());
     invalid.revisions.clear();
     assert!(invalid.validate().is_err());
+}
+
+#[tokio::test]
+async fn a_replaced_batch_still_delivers_the_original_result_to_its_waiter() {
+    let fixture = RuntimeFixture::new(Default::default(), false);
+    let rt = &fixture.runtime;
+    let ledger = Ledger::new(rt);
+    let lease = ledger.acquire().unwrap();
+    let mut first = queue(rt);
+    first.id = uuid::Uuid::new_v4().to_string();
+    first.status = "partial".into();
+    first.items[1].status = "failed".into();
+    first.items[2].status = "skipped".into();
+    ledger.transaction().unwrap().begin(&mut first).unwrap();
+    let mut second = queue(rt);
+    second.id = uuid::Uuid::new_v4().to_string();
+    ledger.transaction().unwrap().begin(&mut second).unwrap();
+    // The launching CLI may not run another poll until after replacement.
+    let saved = wait(rt, &first.id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        serde_json::to_value(&first).unwrap()
+    );
+    assert!(stop(rt, &first.id).is_err());
+    assert!(preview_resume(rt.clone(), first.id.clone()).await.is_err());
+    assert!(status_for(rt, "../current").is_err());
+    assert!(status_for(rt, &uuid::Uuid::new_v4().to_string())
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        status_for(rt, &second.id).unwrap().unwrap().status,
+        "running"
+    );
+    let path = rt
+        .workspace_outer
+        .join("refresh-queue")
+        .join(format!("receipt-{}.json", first.id));
+    for field in ["id", "workspace", "status"] {
+        let mut invalid = serde_json::to_value(&first).unwrap();
+        invalid[field] = serde_json::json!("running");
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(status_for(rt, &first.id).unwrap().is_none(), "{field}");
+    }
+    drop(lease);
 }
 
 #[tokio::test]

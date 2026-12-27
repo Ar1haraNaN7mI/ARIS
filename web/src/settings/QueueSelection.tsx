@@ -1,12 +1,19 @@
 import { useContext, useRef, useState, type ReactNode } from "react";
-import { canResume, QueueContext, upperPrice, type ResumeItem, type ResumePlan } from "./queuePlan";
+import { canResume, QueueContext, upperPrice, type MemoryStamp, type ResumeItem, type ResumePlan } from "./queuePlan";
+import { labelTeams } from "./teamLabels";
 
 type Plan = {
-  team_id: string; revision: string; name: string;
+  team_id: string; revision: string; name: string; memories?: MemoryStamp[];
   totals: { roles: number; calls: number; priced_roles: number; high_usd: number | null };
 } | ResumeItem;
+
+export function useQueueFields(selected: { team_id: string }[], concurrency = 2) {
+  return useState(() => ({ ids: selected.map(team => team.team_id), concurrency, amount: "" }));
+}
+
 type Props<T extends Plan> = {
-  memory_id: string; latest_updated_at: string; teams: T[]; pending: boolean;
+  memory_id: string; latest_updated_at: string; teams: T[]; pending: boolean; inbox?: boolean;
+  batch?: ReturnType<typeof useQueueFields>;
   resume?: Pick<ResumePlan, "id" | "concurrency">;
   children: (team: T) => ReactNode;
 };
@@ -15,11 +22,13 @@ function selectable(team: Plan) {
   return "mode" in team ? canResume(team) : !!team.revision;
 }
 
-export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams, pending, children, resume }: Props<T>) {
+export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, teams: rows, pending, children, resume, inbox, batch }: Props<T>) {
   const queue = useContext(QueueContext)!;
-  const [ids, setIds] = useState<string[]>([]);
-  const [concurrency, setConcurrency] = useState(resume?.concurrency ?? 2);
-  const [amount, setAmount] = useState("");
+  const teams = labelTeams(rows, queue.tags);
+  // A single-note quote or a resume preview always starts empty.
+  const local = useQueueFields([], resume?.concurrency);
+  const [fields, setFields] = batch ?? local;
+  const { ids, concurrency, amount } = fields;
   const [submitted, setSubmitted] = useState(false);
   const sending = useRef(false);
   const selected = teams.filter(team => selectable(team) && ids.includes(team.team_id));
@@ -43,8 +52,10 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
     try {
       if (await queue.start({
         memory_id, latest_updated_at, concurrency, budget_usd: budget,
-        ...(resume && { resume_id: resume.id }),
-        revisions: selected.map(({ team_id, revision }) => ({ team_id, revision: revision! })),
+        ...(resume && { resume_id: resume.id }), ...(inbox && { inbox: true }),
+        revisions: selected.map(({ team_id, revision, memories }) => ({
+          team_id, revision: revision!, ...(inbox && { memories }),
+        })),
       })) setSubmitted(true);
     } finally { sending.current = false; }
   }
@@ -53,12 +64,14 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
     <div className="re-note">{resume ? teams.some(selectable)
       ? "勾选要续办的团队。新预算只针对本次勾选的剩余工作，留空表示不设上限。"
       : "目前没有可续办的团队，请查看各团队的状态。"
+      : inbox ? "展开查看角色和费用，确认后只派发勾选的团队。同一批次重新估算会保留勾选、并发数和费用上限。"
       : "勾选要更新的团队，展开可查看每个角色的模型与费用。"}</div>
     <div className={resume ? "rq-list" : undefined}>
       {teams.map(team => <div className="rq-option" key={team.team_id}>
-        <input type="checkbox" aria-label={"选择团队 · " + (team.name || team.team_id)}
+        <input type="checkbox" title={team.team_id} aria-label={"选择团队 · " + (team.name || team.team_id)}
           checked={ids.includes(team.team_id)} disabled={disabled || !selectable(team)}
-          onChange={event => setIds(event.target.checked ? [...ids, team.team_id] : ids.filter(id => id !== team.team_id))} />
+          onChange={event => setFields({ ...fields,
+            ids: event.target.checked ? [...ids, team.team_id] : ids.filter(id => id !== team.team_id) })} />
         {children(team)}
       </div>)}
     </div>
@@ -66,18 +79,21 @@ export function QueueSelection<T extends Plan>({ memory_id, latest_updated_at, t
     {submitted ? <div role="status">已提交，进度见「最近更新队列」。再次更新前请重新估算。</div>
       : !!selected.length && <div className="rq-selection-body">
         <div role="status">
+          {inbox && <div title={selected.map(team => team.team_id).join("、")}>
+            本次{resume ? "续办" : "派发"}名单 · {selected.map(team => team.name || team.team_id).join("、")}
+          </div>}
           已选 {selected.length} 个团队 · {roles} 个角色{!resume && ` · 上次调用 ${calls} 次`}
           <strong>预估上界合计 {upperPrice(high)}</strong>
         </div>
         <div className="rq-options">
           <label>并发团队数
-            <select value={concurrency} disabled={disabled} onChange={event => setConcurrency(Number(event.target.value))}>
+            <select value={concurrency} disabled={disabled} onChange={event => setFields({ ...fields, concurrency: Number(event.target.value) })}>
               {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}</option>)}
             </select>
           </label>
           <label>预估费用上限 USD
             <input type="text" inputMode="decimal" placeholder="选填" disabled={disabled} value={amount}
-              aria-invalid={!!problem} onChange={event => setAmount(event.target.value)}
+              aria-invalid={!!problem} onChange={event => setFields({ ...fields, amount: event.target.value })}
               onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
           </label>
         </div>

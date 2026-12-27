@@ -1,6 +1,6 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Difference } from "./MemoryDifference";
-import { relations, type DeliveryVersion } from "./inboxItems";
+import { relations, type HistoryTarget } from "./inboxItems";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
   ChatBubbleIcon, MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
@@ -29,7 +29,7 @@ type Props = {
   id?: string;
   initialGraph?: boolean;
   fromInbox?: boolean;
-  delivery?: DeliveryVersion;
+  delivery?: HistoryTarget;
   reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
 } | {
@@ -238,7 +238,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
     setPurge("");
     try {
       const link = change ? undefined : deliveryTarget;
-      const mismatch = link ? "待审记录与记忆版本不一致，请返回待审中心刷新后重试。" : "当前项目已变化，请重新打开项目记忆。";
+      const mismatch = link && "dispatch" in link ? "派工时的记忆版本已不可用，请重新核对队列与项目记忆。"
+        : link ? "待审记录与记忆版本不一致，请返回待审中心刷新后重试。" : "当前项目已变化，请重新打开项目记忆。";
       if (change && onUpdate) {
         const { row, method } = change;
         const head = latest.get(row.entry.id);
@@ -268,13 +269,19 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       if (reference && (!selected || result.versions[0]?.action === "deleted"))
         throw new Error(reference.update ? "变更时的记忆版本已不可用，请刷新来源。" : "回答时的记忆版本已不可用，请刷新来源。");
       if (link) {
-        // Receipt links carry the observed head and the earlier version. Do
-        // not substitute the latest text when either side has gone missing.
         const head = result.versions[0];
-        const matches = result.versions.filter(row => row.version === link.version);
-        if (!head || id !== link.note.id || head.version !== link.note.version ||
-          head.entry.updated_at !== link.note.updated_at || (head.action === "deleted") !== link.note.deleted ||
-          matches.length !== 1 || matches[0].action === "deleted") throw new Error(mismatch);
+        // A dispatch pins an exact timestamp, even after another edit or a
+        // rollback. Preserve sub-millisecond precision and never guess a match.
+        const matches = "dispatch" in link
+          ? result.versions.filter(row => row.entry.updated_at === link.dispatch.updated_at)
+          : result.versions.filter(row => row.version === link.version);
+        if (!head || matches.length !== 1 || matches[0].action === "deleted") throw new Error(mismatch);
+        if ("dispatch" in link) {
+          if (id !== link.dispatch.id || head.action === "deleted") throw new Error(mismatch);
+        } else if (id !== link.note.id || head.version !== link.note.version ||
+          head.entry.updated_at !== link.note.updated_at || (head.action === "deleted") !== link.note.deleted) {
+          throw new Error(mismatch);
+        }
         selected = matches[0];
         setQuery("");
         setFocusRequest(previous => previous + 1);
@@ -429,8 +436,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
                 {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
-                {deliveryTarget && row.version === deliveryTarget.version &&
-                  <span className="mt-current">{relations[deliveryTarget.relation]}</span>}
+                {deliveryTarget && ("dispatch" in deliveryTarget
+                  ? row.entry.updated_at === deliveryTarget.dispatch.updated_at && <span className="mt-current">派工依据</span>
+                  : row.version === deliveryTarget.version && <span className="mt-current">{relations[deliveryTarget.relation]}</span>)}
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>

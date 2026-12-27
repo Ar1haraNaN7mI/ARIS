@@ -32,6 +32,20 @@
 .rq-list { overflow: auto; scrollbar-width: thin; max-height: min(28dvh, 260px); margin-block: 5px; }
 .rq-item { border-top: 1px solid var(--rq-line); padding: 6px 0; }
 .rq-item strong { flex: 1 1 120px; }
+.rq-memories { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.rq-history {
+  color: var(--rq-accent);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border: 0;
+  padding: 1px 0;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rq-history:disabled { cursor: default; opacity: .65; }
 .rq-item [data-state] { color: var(--rq-accent); }
 .rq-item [data-state=failed], .rq-item [data-state=waiting_input], .rq-item [data-state=blocked],
 .rq-warning { color: var(--pm-alert, #85531f); }

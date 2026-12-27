@@ -2,20 +2,24 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftIcon, ArrowTopRightIcon, MagnifyingGlassIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { RefreshEstimate } from "../RefreshEstimate";
+import { InboxBatch, useBatchChoice } from "./InboxBatch";
+import { ProjectQueue } from "./RefreshQueue";
+import type { QueueReturn } from "./queuePlan";
 import { byline } from "./memoryOrigins";
 import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import type { ProposalTarget } from "./MemoryProposals";
 import type { Issue, Snapshot } from "./ProjectMemory";
 import {
   changes, deliveryVersion, filters, inboxItems, issueNames, relations, statuses,
-  type Delivery, type DeliveryVersion, type Inbox, type InboxSearch, type Note,
+  type Delivery, type HistoryTarget, type Inbox, type InboxSearch, type Note,
 } from "./inboxItems";
 import "./memory-inbox.css";
 
 type Props = {
   token: string; workspace: string; search: InboxSearch;
+  reopen?: QueueReturn;
   onSearch: (search: InboxSearch) => void; onBack: () => void;
-  onHistory: (id: string, target?: DeliveryVersion) => void; onEntry: (snapshot: Snapshot, id: string) => void;
+  onHistory: (id: string, target?: HistoryTarget) => void; onEntry: (snapshot: Snapshot, id: string) => void;
   onProposal: (id: string, proposal: ProposalTarget) => void;
 };
 type Links = {
@@ -46,9 +50,10 @@ function TeamReview({ team, kind, links, token, workspace, inspect }: {
 }) {
   const memories = team.lanes.flatMap(lane => lane.memories);
   const name = team.name || team.team_id;
+  const choice = useBatchChoice(team);
   return <>
     <div className="mi-line">
-      <span className="inbox-tag">{filters[kind]}</span><strong>{name}</strong>
+      {choice?.checkbox}<span className="inbox-tag">{filters[kind]}</span><strong title={team.team_id}>{name}</strong>
       {kind === "update" && <span>全队 {team.plan.length} 个角色待更新</span>}
       {!team.archived && team.revision && inspect && <button type="button" className="sc-button"
         disabled={links.busy} onClick={() => inspect(team)} aria-label={"查看交付依赖 · " + name}>
@@ -78,7 +83,7 @@ function TeamReview({ team, kind, links, token, workspace, inspect }: {
       <div className="mi-note">仅系统提供表示当时随任务发送，是否采用请核对原文。</div>}
     {[...new Set(memories.map(memory => memory.id))].filter(id => links.notes.has(id))
       .map(id => <NoteLinks key={id} id={id} links={links} />)}
-    {kind === "update" && !links.busy && <>
+    {kind === "update" && !links.busy && !choice?.selected && <>
       <div className="mi-note">估算覆盖全队待更新角色，含其他改动。</div>
       <RefreshEstimate token={token} workspace={workspace} target={{ id: team.team_id, revision: team.revision }}
         teams={[{ team_id: team.team_id, lanes: team.plan }]} />
@@ -90,7 +95,7 @@ export function MemoryInbox(props: Props) {
   return <InboxPanel key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onEntry, onProposal }: Props) {
+function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onEntry, onProposal, reopen }: Props) {
   const [report, setReport] = useState<Inbox>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -116,6 +121,7 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
   }
 
   function load() {
+    if (request.current) return;
     setReport(undefined);
     void run("正在核对本项目的方案、提醒和交付…", async signal => {
       const value = await rpc<Inbox>(token, "projectMemory/inbox", {}, signal);
@@ -162,6 +168,8 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
           placeholder="搜索记忆、方案、作者、团队或文件" onChange={event => onSearch({ ...search, query: event.target.value })} />
       </label>
     </div>
+    <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes}
+      tags={data?.tags} onHistory={onHistory} onFinished={load} reopen={reopen}>
     {pending && <p role="status">{pending}</p>}
     {error && <div className="pm-error" role="alert">{error}</div>}
     {data && <>
@@ -177,6 +185,8 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
       </div>}
       {!visible.length && <p className="pm-empty">{term || search.filter !== "all" ? "没有匹配的待审事项"
         : incomplete ? "已读取的记录中暂无待审事项。" : "本项目暂无待审事项。"}</p>}
+      <InboxBatch token={token} workspace={workspace} search={search}
+        teams={visible.flatMap(item => item.kind === "update" ? [item.team] : [])}>
       {visible.map(item => {
         if (item.kind === "proposals") {
           const proposal = item.proposal;
@@ -213,6 +223,8 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
               inspectMemoryDelivery(token, workspace, team, navigation, signal)))} />
         </article>;
       })}
+      </InboxBatch>
     </>}
+    </ProjectQueue>
   </section>;
 }

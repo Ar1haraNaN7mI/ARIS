@@ -629,6 +629,7 @@ async fn workflow_review_changes_the_next_native_teams_first_wave() {
                 Ok(())
             })
             .unwrap();
+        let started = std::time::Instant::now();
         runtime.teams.start(runtime.clone(), &team.id).unwrap();
         let first = request(&mut rx).await;
         let second = request(&mut rx).await;
@@ -646,7 +647,7 @@ async fn workflow_review_changes_the_next_native_teams_first_wave() {
         if revision == 0 {
             assert_eq!(admitted, ["a", "b"]);
             assert!(policy_event.is_none());
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
         } else {
             assert_eq!(admitted, ["a", "c"]);
             let active: crate::reviewer_policy::ActivePolicy =
@@ -661,8 +662,22 @@ async fn workflow_review_changes_the_next_native_teams_first_wave() {
         second.reply.send("Independent result".into()).unwrap();
         for index in 0..2 {
             let call = request(&mut rx).await;
-            if revision == 0 && index == 1 {
-                tokio::time::sleep(Duration::from_millis(450)).await;
+            if revision == 0 && index == 0 {
+                // Keep C longer than both independent lanes, even on slow disks.
+                // Delaying D alone can leave the two replay policies tied.
+                assert_eq!(worker_packet(&call)["agent_id"], "c");
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let current = runtime.teams.get(&team.id).unwrap();
+                        if current.agents[..2].iter().all(|a| a.status == "completed") {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("both independent lanes finish before C replies");
+                tokio::time::sleep(started.elapsed() + Duration::from_millis(30)).await;
             }
             call.reply.send("Result".into()).unwrap();
         }
@@ -2588,6 +2603,539 @@ mod memory_delivery_refresh {
             assert_eq!(json!(team), json!(rt.teams.read(&team.id).unwrap()));
         }
         server.abort();
+    }
+
+    mod inbox_queue {
+        use super::*;
+        use crate::synthesis::impact::estimate::{run, Revision, Target};
+
+        const CALENDAR: &str = "仓库安排";
+        const FREIGHT_REPLY: &str = "本月运费已核算。【记忆：计费口径】";
+        const CALENDAR_REPLY: &str = "发货时间已确认。【记忆：仓库安排】";
+
+        fn update(rt: &Runtime, previous: &Entry, body: &str) -> Entry {
+            rt.project_memory
+                .save(
+                    &previous.title,
+                    body,
+                    Some((&previous.id, &previous.updated_at.to_rfc3339())),
+                )
+                .unwrap()
+        }
+
+        async fn publish(
+            rt: &Arc<Runtime>,
+            rx: &mut mpsc::Receiver<Request>,
+            name: &str,
+            reply: &str,
+            search_calendar: bool,
+        ) -> Team {
+            let id = start(rt, vec![role(name, &[], DeliveryKind::Final)]);
+            let mut req = request(rx).await;
+            assert_eq!(worker_packet(&req)["agent_id"], name);
+            if search_calendar {
+                worker_tool_reply(req, "calendar", SEARCH, json!({"query": CALENDAR}));
+                req = request(rx).await;
+                assert!(req.body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["tool_call_id"] == "calendar"
+                        && m["content"].to_string().contains(CALENDAR)));
+            }
+            req.reply.send(reply.into()).unwrap();
+            let team = settled(rt, &id).await;
+            assert_eq!(team.status, "completed", "{:?}", team.events);
+            team
+        }
+
+        fn selection(rt: &Runtime, teams: &[&Team]) -> Vec<Revision> {
+            let inbox = review_inbox(rt).unwrap();
+            assert!(!inbox.incomplete, "{:?}", inbox.warnings);
+            teams
+                .iter()
+                .map(|team| {
+                    let row = inbox.teams.iter().find(|t| t.team_id == team.id).unwrap();
+                    Revision {
+                        team_id: team.id.clone(),
+                        revision: row.revision.clone(),
+                    }
+                })
+                .collect()
+        }
+
+        fn batch(revisions: Vec<Revision>, concurrency: usize) -> queue::InboxRequest {
+            queue::InboxRequest {
+                revisions,
+                concurrency,
+                budget_usd: None,
+            }
+        }
+
+        fn keys(notes: &[&Entry]) -> Vec<queue::NoteVersion> {
+            let mut keys: Vec<_> = notes
+                .iter()
+                .map(|n| queue::NoteVersion {
+                    id: n.id.clone(),
+                    updated_at: n.updated_at,
+                })
+                .collect();
+            keys.sort_by(|a, b| a.id.cmp(&b.id));
+            keys
+        }
+
+        fn check_context(req: &Request, notes: &[&Entry]) {
+            // Check the actual current-turn envelope. A title appearing in
+            // another message or an incidental recall is not a bound input.
+            let context: Value = req.body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .filter_map(|m| m["content"].as_str())
+                .find_map(|text| text.split_once("## project_memory\n")?.1.lines().next())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .expect("the worker received project memory");
+            let mut bound: Vec<queue::NoteVersion> =
+                serde_json::from_value(context["recheck_versions"].clone()).unwrap();
+            bound.sort_by(|a, b| a.id.cmp(&b.id));
+            assert_eq!(bound, keys(notes));
+            for note in notes {
+                assert!(context["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == note.id
+                        && item["updated_at"] == json!(note.updated_at)
+                        && item["content"] == note.content));
+            }
+        }
+
+        #[tokio::test]
+        async fn selected_teams_get_one_quote_and_one_dispatch_with_their_own_bound_versions() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let calendar = rt.project_memory.save(CALENDAR, "周一发货", None).unwrap();
+            let passive = rt.project_memory.save("备用地址", "一号仓", None).unwrap();
+            let both = publish(rt, &mut rx, "both", FREIGHT_REPLY, true).await;
+            let single = publish(rt, &mut rx, "single", CALENDAR_REPLY, false).await;
+            let omitted = publish(rt, &mut rx, "omitted", FREIGHT_REPLY, false).await;
+            let freight = edit(rt, &freight, EDIT);
+            let calendar = update(rt, &calendar, "周三发货");
+            update(rt, &passive, "二号仓");
+            let revisions = selection(rt, &[&both, &single]);
+            let report = run(
+                rt.clone(),
+                Target::Inbox {
+                    revisions: revisions.clone(),
+                },
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(
+                report.inbox && report.memory_id.is_none() && report.latest_updated_at.is_none()
+            );
+            assert_eq!(report.teams.len(), 2);
+            assert_eq!(report.totals.roles, 2);
+            // One worker searched then answered. The other only answered.
+            assert_eq!((report.totals.calls, report.totals.attempts), (3, 3));
+            for (row, (team, expected)) in report.teams.iter().zip([
+                (&both, keys(&[&calendar, &freight])),
+                (&single, keys(&[&calendar])),
+            ]) {
+                assert_eq!(row.team_id, team.id);
+                assert_eq!(row.memories, expected);
+                assert_eq!(row.lanes.len(), 1);
+                assert_eq!(row.lanes[0].session_id, team.agents[0].session_id);
+            }
+            assert!(queue::status(rt).unwrap().is_none());
+            assert!(rx.try_recv().is_err());
+
+            let q = queue::start_inbox(rt.clone(), batch(revisions, 2))
+                .await
+                .unwrap();
+            assert!(q.inbox && q.memory_id.is_empty() && q.latest_updated_at.is_empty());
+            // Neither worker can finish before both requests have arrived.
+            let first = request(&mut rx).await;
+            let second = request(&mut rx).await;
+            let active = queue::status(rt).unwrap().unwrap();
+            assert_queue(
+                &active,
+                "running",
+                [(&both, "running"), (&single, "running")],
+            );
+            let mut seen = HashSet::new();
+            for req in [first, second] {
+                let name = worker_packet(&req)["agent_id"].as_str().unwrap().to_owned();
+                assert!(seen.insert(name.clone()));
+                match name.as_str() {
+                    "both" => check_context(&req, &[&freight, &calendar]),
+                    "single" => check_context(&req, &[&calendar]),
+                    _ => panic!("unselected worker {name}"),
+                }
+                req.reply.send("已核对当前规则。".into()).unwrap();
+            }
+            let done = queue_done(rt, &q.id).await;
+            assert_queue(
+                &done,
+                "completed",
+                [(&both, "completed"), (&single, "completed")],
+            );
+            for (item, row) in done.items.iter().zip(&report.teams) {
+                assert_eq!(item.memories, row.memories);
+                assert_eq!(item.roles, 1);
+            }
+            let wire = json!([report, done]).to_string();
+            for private in [EDIT, "周三发货", "二号仓", "loopback-only-credential"] {
+                assert!(!wire.contains(private));
+            }
+            assert_eq!(json!(omitted), json!(rt.teams.read(&omitted.id).unwrap()));
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn an_edit_to_one_pending_teams_note_does_not_stop_the_next_independent_team() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let first = publish(rt, &mut rx, "first", FREIGHT_REPLY, false).await;
+            // The final team's receipt predates this calendar entirely, so
+            // not even a provided-only reference can change its revision.
+            let last = publish(rt, &mut rx, "last", FREIGHT_REPLY, false).await;
+            let calendar = rt.project_memory.save(CALENDAR, "周一发货", None).unwrap();
+            let middle = publish(rt, &mut rx, "middle", CALENDAR_REPLY, false).await;
+            let freight = edit(rt, &freight, EDIT);
+            let calendar = update(rt, &calendar, "周三发货");
+            let revisions = selection(rt, &[&first, &middle, &last]);
+            let q = queue::start_inbox(rt.clone(), batch(revisions.clone(), 1))
+                .await
+                .unwrap();
+            let held = request(&mut rx).await;
+            assert_eq!(worker_packet(&held)["agent_id"], "first");
+            check_context(&held, &[&freight]);
+            update(rt, &calendar, "周六发货");
+            assert_eq!(
+                rt.teams.delivery_impact(rt, &last.id).unwrap().revision,
+                revisions[2].revision
+            );
+            held.reply.send(REVISED.into()).unwrap();
+            let tail = request(&mut rx).await;
+            assert_eq!(worker_packet(&tail)["agent_id"], "last");
+            check_context(&tail, &[&freight]);
+            tail.reply.send(REVISED.into()).unwrap();
+            let done = queue_done(rt, &q.id).await;
+            assert_eq!(done.status, "partial");
+            assert_eq!(done.items.len(), 3);
+            for (item, (team, status)) in done.items.iter().zip([
+                (&first, "completed"),
+                (&middle, "skipped"),
+                (&last, "completed"),
+            ]) {
+                assert_eq!(item.team_id, team.id);
+                assert_eq!(item.status, status);
+            }
+            assert_eq!(done.items[1].memories, keys(&[&calendar]));
+            assert_eq!(json!(middle), json!(rt.teams.read(&middle.id).unwrap()));
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn invalid_selection_never_starts_even_the_first_valid_team() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let first = publish(rt, &mut rx, "first", FREIGHT_REPLY, false).await;
+            let passive = publish(rt, &mut rx, "passive", "仓库已复核。", false).await;
+            let calendar = rt.project_memory.save(CALENDAR, "周一发货", None).unwrap();
+            let last = publish(rt, &mut rx, "last", CALENDAR_REPLY, false).await;
+            edit(rt, &freight, EDIT);
+            let calendar = update(rt, &calendar, "周三发货");
+            let stale = selection(rt, &[&first, &last]);
+            update(rt, &calendar, "周五发货");
+            let current = selection(rt, &[&first, &last]);
+            assert_eq!(current[0].revision, stale[0].revision);
+            assert_ne!(current[1].revision, stale[1].revision);
+            for revisions in [
+                vec![],
+                vec![current[0].clone(), current[0].clone()],
+                selection(rt, &[&first, &passive]),
+                stale,
+            ] {
+                assert!(run(
+                    rt.clone(),
+                    Target::Inbox {
+                        revisions: revisions.clone()
+                    },
+                    false
+                )
+                .await
+                .is_err());
+                assert!(queue::start_inbox(rt.clone(), batch(revisions, 1))
+                    .await
+                    .is_err());
+            }
+            let mut capped = batch(current, 1);
+            capped.budget_usd = Some(10.);
+            assert!(queue::start_inbox(rt.clone(), capped).await.is_err());
+            assert!(queue::status(rt).unwrap().is_none());
+            for team in [&first, &last, &passive] {
+                assert_eq!(json!(team), json!(rt.teams.read(&team.id).unwrap()));
+            }
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn merged_aliases_point_to_one_current_official_target() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let official = setup(rt);
+            for alias in ["计费口径：", "计费口径:"] {
+                rt.project_memory
+                    .save_as(alias, ORIGINAL, None, Actor::agent())
+                    .unwrap();
+            }
+            let team = publish(
+                rt,
+                &mut rx,
+                "author",
+                "两项规则已复核。【记忆：计费口径：】【记忆：计费口径:】",
+                false,
+            )
+            .await;
+            rt.project_memory.organize("alias-review", vec![]).unwrap();
+            let revisions = selection(rt, &[&team]);
+            let impact = rt.teams.delivery_impact(rt, &team.id).unwrap();
+            assert_eq!(
+                impact.lanes[0]
+                    .reasons
+                    .iter()
+                    .filter(|r| r.kind == "memory_merged")
+                    .count(),
+                2
+            );
+            let q = queue::start_inbox(rt.clone(), batch(revisions, 1))
+                .await
+                .unwrap();
+            assert_eq!(q.items[0].memories, keys(&[&official]));
+            let req = request(&mut rx).await;
+            check_context(&req, &[&official]);
+            req.reply.send(FREIGHT_REPLY.into()).unwrap();
+            assert_eq!(queue_done(rt, &q.id).await.status, "completed");
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn waiting_item_tracks_only_its_own_checkpoint_and_never_replays_the_worker() {
+            async fn check(rt: &Arc<Runtime>, id: &str, mode: &str, message: &str) {
+                let plan = queue::preview_resume(rt.clone(), id.to_owned())
+                    .await
+                    .unwrap();
+                let row = &plan.items[0];
+                assert_eq!(row.mode, mode, "{row:?}");
+                assert!(row.message.contains(message), "{row:?}");
+                assert!(row.revision.is_none() && row.high_usd.is_none());
+                assert!(row.remaining.is_empty() && row.models.is_empty());
+            }
+
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let team = publish(rt, &mut rx, "author", FREIGHT_REPLY, false).await;
+            let freight = edit(rt, &freight, EDIT);
+            let revisions = selection(rt, &[&team]);
+            let q = queue::start_inbox(rt.clone(), batch(revisions.clone(), 1))
+                .await
+                .unwrap();
+            let req = request(&mut rx).await;
+            check_context(&req, &[&freight]);
+            req.reply.send(REVISED.into()).unwrap();
+            let mut stale = queue_done(rt, &q.id).await;
+            assert_eq!(stale.status, "completed");
+            assert!(rt
+                .teams
+                .read(&team.id)
+                .unwrap()
+                .refresh_checkpoint
+                .is_some());
+
+            // Emulate a terminal queue receipt that predates the team's
+            // final write. Keep the actual dispatch checkpoint and delivery.
+            stale.status = "partial".into();
+            stale.items[0].status = "waiting_input".into();
+            stale.items[0].message = "请到原团队补充信息后继续".into();
+            let path = rt
+                .workspace_outer
+                .join("refresh-queue")
+                .join("current.json");
+            let ledger = serde_json::to_vec(&stale).unwrap();
+            crate::settings::atomic_write(&path, &ledger).unwrap();
+            check(rt, &q.id, "completed", "已经完成").await;
+
+            let set_state = |status: &str| {
+                rt.teams
+                    .mutate(&team.id, |t| {
+                        t.status = status.into();
+                        t.agents[0].status = status.into();
+                        Ok(())
+                    })
+                    .unwrap();
+            };
+            let lease = rt.teams.run_lock(&team.id).unwrap();
+            set_state("running");
+            check(rt, &q.id, "blocked", "正在继续处理").await;
+            set_state("waiting_input");
+            drop(lease);
+            check(rt, &q.id, "waiting_input", "补充信息").await;
+
+            rt.teams
+                .chat_message(&team.id, Some("author"), "按补充规则完成复核。")
+                .unwrap();
+            check(rt, &q.id, "blocked", "已收到消息").await;
+            assert!(queue::resume(
+                rt.clone(),
+                queue::ResumeRequest {
+                    id: q.id.clone(),
+                    revisions,
+                    concurrency: 1,
+                    budget_usd: None,
+                }
+            )
+            .await
+            .is_err());
+            assert!(rx.try_recv().is_err());
+
+            // A user continuation owns its own run. Even its successful
+            // result must not be counted as a completion of the old queue.
+            rt.teams.start(rt.clone(), &team.id).unwrap();
+            let follow = request(&mut rx).await;
+            check(rt, &q.id, "blocked", "另行处理").await;
+            follow.reply.send("运费已复核。".into()).unwrap();
+            let done = settled(rt, &team.id).await;
+            assert_eq!(done.status, "completed");
+            assert!(done.refresh_checkpoint.is_none());
+            check(rt, &q.id, "blocked", "另行处理").await;
+            assert_eq!(fs::read(path).unwrap(), ledger);
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn stopped_batch_preserves_each_scope_and_retries_only_the_failed_writer() {
+            use crate::synthesis::current_worker_delivery;
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let chain = published(rt, &mut rx).await;
+            let calendar = rt.project_memory.save(CALENDAR, "周一发货", None).unwrap();
+            let first = publish(rt, &mut rx, "calendar", CALENDAR_REPLY, false).await;
+            let freight = edit(rt, &freight, EDIT);
+            let calendar = update(rt, &calendar, "周三发货");
+            let revisions = selection(rt, &[&first, &chain]);
+            let q = queue::start_inbox(rt.clone(), batch(revisions, 1))
+                .await
+                .unwrap();
+            let held = request(&mut rx).await;
+            check_context(&held, &[&calendar]);
+            let stopping = queue::stop(rt, &q.id).unwrap();
+            assert_queue(
+                &stopping,
+                "stopping",
+                [(&first, "running"), (&chain, "cancelled")],
+            );
+            held.reply.send(CALENDAR_REPLY.into()).unwrap();
+            let stopped = queue_done(rt, &q.id).await;
+            assert_queue(
+                &stopped,
+                "stopped",
+                [(&first, "completed"), (&chain, "cancelled")],
+            );
+            let completed = rt.teams.read(&first.id).unwrap();
+            assert_eq!(json!(chain), json!(rt.teams.read(&chain.id).unwrap()));
+
+            // A later change to the completed team's note must not invalidate
+            // the still-pending chain, which never received that note.
+            update(rt, &calendar, "周五发货");
+            let check_plan = |plan: &queue::ResumePlan| {
+                assert!(
+                    plan.inbox && plan.memory_id.is_empty() && plan.latest_updated_at.is_empty()
+                );
+                assert_eq!(plan.items[0].mode, "completed");
+                assert!(plan.items[0].revision.is_none());
+                assert_eq!(plan.items[0].memories, keys(&[&calendar]));
+                assert_eq!(plan.items[1].memories, keys(&[&freight]));
+            };
+            let pending = queue::preview_resume(rt.clone(), stopped.id.clone())
+                .await
+                .unwrap();
+            check_plan(&pending);
+            assert_eq!(pending.items[1].mode, "pending");
+            let resumed = queue::resume(rt.clone(), resume_request(&pending, &chain))
+                .await
+                .unwrap();
+            assert!(resumed.inbox && !resumed.items[0].selected && resumed.items[1].selected);
+            assert_eq!(resumed.resumed_from.as_deref(), Some(stopped.id.as_str()));
+            let source = queue_worker(&mut rx, "a").await;
+            check_context(&source, &[&freight]);
+            source.reply.send(REVISED.into()).unwrap();
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send("LOCAL_TOOL_FIXTURE:{invalid".into())
+                .unwrap();
+            let partial = queue_done(rt, &resumed.id).await;
+            assert_queue(
+                &partial,
+                "partial",
+                [(&first, "completed"), (&chain, "failed")],
+            );
+            let failed = rt.teams.read(&chain.id).unwrap();
+            let author = failed.agents.iter().find(|a| a.id == "a").unwrap();
+            let retained = current_worker_delivery(rt, &failed, author)
+                .unwrap()
+                .unwrap();
+
+            let retry = queue::preview_resume(rt.clone(), partial.id.clone())
+                .await
+                .unwrap();
+            check_plan(&retry);
+            assert_eq!(retry.items[1].mode, "retry");
+            assert_eq!(retry.items[1].remaining, ["b"]);
+            assert!(retry.items[1].retained.iter().any(|id| id == "a"));
+            let last = queue::resume(rt.clone(), resume_request(&retry, &chain))
+                .await
+                .unwrap();
+            assert!(last.inbox && !last.items[0].selected && last.items[1].selected);
+            assert_eq!(last.items[1].roles, 1);
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send("本季度已更新。".into())
+                .unwrap();
+            let finished = queue_done(rt, &last.id).await;
+            assert_queue(
+                &finished,
+                "completed",
+                [(&first, "completed"), (&chain, "completed")],
+            );
+            assert_eq!(finished.items[1].memories, keys(&[&freight]));
+            let done = rt.teams.read(&chain.id).unwrap();
+            let original = done.agents.iter().find(|a| a.id == "a").unwrap();
+            assert_eq!(
+                current_worker_delivery(rt, &done, original)
+                    .unwrap()
+                    .unwrap(),
+                retained
+            );
+            assert_eq!(json!(completed), json!(rt.teams.read(&first.id).unwrap()));
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
     }
 
     #[tokio::test]

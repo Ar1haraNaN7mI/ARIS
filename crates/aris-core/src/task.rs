@@ -563,6 +563,11 @@ struct RunFinishedRecord {
 }
 
 impl TaskStore {
+    /// A damaged local task log prevents validating team delivery receipts.
+    pub fn inspection_incomplete(&self) -> bool {
+        self.inspection_incomplete
+    }
+
     pub fn open(events: std::sync::Arc<dyn EventStore>) -> Result<Self> {
         Self::open_internal(events, None)
     }

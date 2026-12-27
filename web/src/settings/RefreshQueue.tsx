@@ -3,7 +3,9 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import { errorText, rpc } from "../api";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { QueueSelection } from "./QueueSelection";
-import { canResume, format, QueueContext, remainingRoles, upperPrice, type ResumePlan, type Start } from "./queuePlan";
+import { labelTeams } from "./teamLabels";
+import { canResume, format, QueueContext, remainingRoles, sameMemories, upperPrice, validInboxTargets,
+  type MemoryStamp, type QueueReturn, type ResumePlan, type Start } from "./queuePlan";
 import "./refresh-queue.css";
 
 export { QueueContext, upperPrice } from "./queuePlan";
@@ -26,38 +28,54 @@ type Queue = Omit<Start, "revisions" | "resume_id"> & {
   id: string; workspace: string; created_at: string; updated_at: string; status: keyof typeof phases;
   high_usd: number | null; items: Item[]; resumed_from?: string | null;
 };
+const running = (queue?: Queue | null) => queue?.status === "running" || queue?.status === "stopping";
+
+function validScope(value: Queue | ResumePlan) {
+  if (!value.id || !value.items.length || new Set(value.items.map(item => item.team_id)).size !== value.items.length) return false;
+  return value.inbox === true ? value.memory_id === "" && value.latest_updated_at === "" &&
+    value.items.every(item => !!item.team_id) && validInboxTargets(value.items)
+    : !!value.memory_id && !!value.latest_updated_at;
+}
 
 function sameRoster(source: Queue, result: Queue | ResumePlan) {
-  const ids = new Set(result.items.map(item => item.team_id));
-  return result.workspace === source.workspace && result.memory_id === source.memory_id &&
-    result.latest_updated_at === source.latest_updated_at && result.items.length === ids.size &&
-    source.items.length === ids.size && source.items.every(item => ids.has(item.team_id));
+  const rows = new Map(result.items.map(item => [item.team_id, item]));
+  return validScope(result) && !!result.inbox === !!source.inbox &&
+    result.workspace === source.workspace && result.memory_id === source.memory_id &&
+    result.latest_updated_at === source.latest_updated_at && source.items.length === rows.size &&
+    source.items.every(item => rows.has(item.team_id) &&
+      (!source.inbox || sameMemories(item.memories, rows.get(item.team_id)?.memories)));
 }
 
 function matchesStart(queue: Queue, plan: Start, source: Queue | null) {
   const current = queue.items.filter(item => item.selected !== false);
-  const versions = new Map(current.map(item => [item.team_id, item.revision]));
+  const versions = new Map(current.map(item => [item.team_id, item]));
   if (plan.resume_id) {
     if (!source || source.id !== plan.resume_id || queue.resumed_from !== source.id ||
       queue.id === source.id || !sameRoster(source, queue)) return false;
   } else if (queue.resumed_from || current.length !== queue.items.length) return false;
-  return queue.memory_id === plan.memory_id && queue.latest_updated_at === plan.latest_updated_at &&
+  return !!queue.inbox === !!plan.inbox && queue.memory_id === plan.memory_id && queue.latest_updated_at === plan.latest_updated_at &&
     current.length === plan.revisions.length && current.length === versions.size &&
-    plan.revisions.every(item => versions.get(item.team_id) === item.revision);
+    plan.revisions.every(item => versions.get(item.team_id)?.revision === item.revision &&
+      (!plan.inbox || sameMemories(item.memories, versions.get(item.team_id)?.memories)));
 }
 
 type Props = {
   token: string; workspace: string; children: ReactNode; blocked?: boolean;
-  titles?: { id: string; title: string }[];
+  titles?: { id: string; title: string; updated_at?: string; deleted?: boolean }[];
+  onHistory?: (id: string, target: { dispatch: MemoryStamp; wasActive: boolean }) => void;
+  reopen?: QueueReturn;
+  tags?: Map<string, string>;
+  onFinished?: () => void;
 };
 export function ProjectQueue(props: Props) {
   return <QueueScope key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
 // Every estimate in this project shares one queue and a single, opt-in poll.
-function QueueScope({ token, workspace, children, blocked, titles }: Props) {
+function QueueScope({ token, workspace, children, blocked, titles, tags, onHistory, onFinished, reopen }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [expanded, setExpanded] = useState(false);
+  const [epoch, setEpoch] = useState(0);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [resume, setResume] = useState<ResumePlan>();
   const [error, setError] = useState("");
@@ -67,7 +85,9 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
   const call = useRef<AbortController | null>(null);
   const jump = useRef<AbortController | null>(null);
   const heading = useRef<HTMLButtonElement>(null);
-  const active = queue?.status === "running" || queue?.status === "stopping";
+  const active = running(queue);
+  const refreshDue = useRef(false);
+  const returningActive = useRef(reopen === "active");
   const writing = pending === "start" || pending === "stop";
   const locked = !!(pending || jumping || navigation?.busy || blocked);
   useLayoutEffect(() => () => { call.current?.abort(); jump.current?.abort(); }, []);
@@ -81,11 +101,13 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
   }, [blocked, pending]);
 
   async function update(action: "read" | "poll" | "start" | "stop" | "preview", plan?: Start) {
-    if (writing || (action === "poll" && call.current) || (action === "start" && (active || locked))) return false;
+    if (writing || (action === "poll" && call.current) || (action === "start" && (active || locked || call.current))) return false;
     if (action === "preview" && (!queue || active || locked)) return false;
-    if (plan?.resume_id && (!resume || plan.resume_id !== resume.id ||
+    if (plan?.inbox && !validInboxTargets(plan.revisions)) return false;
+    if (plan?.resume_id && (!resume || plan.resume_id !== resume.id || !!resume.inbox !== !!plan.inbox ||
       !plan.revisions.every(revision => resume.items.some(item => canResume(item) &&
-        revision.team_id === item.team_id && revision.revision === item.revision)))) return false;
+        revision.team_id === item.team_id && revision.revision === item.revision &&
+        (!plan.inbox || sameMemories(revision.memories, item.memories)))))) return false;
     call.current?.abort();
     const controller = new AbortController();
     const { signal } = controller;
@@ -95,6 +117,7 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
     setResume(undefined);
     if (action !== "poll") { setPending(action); setJumpError(""); }
     if (action === "start") {
+      setEpoch(n => n + 1);
       if (!plan?.resume_id) setQueue(null);
       heading.current?.focus();
     }
@@ -107,16 +130,25 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
         setResume(preview);
         return true;
       }
-      const method = plan?.resume_id ? "teams/resumeRefreshQueue" : action === "start" ? "teams/startRefreshQueue"
+      const method = plan?.resume_id ? "teams/resumeRefreshQueue" : plan?.inbox ? "teams/startInboxQueue" : action === "start" ? "teams/startRefreshQueue"
         : action === "stop" ? "teams/stopRefreshQueue" : "teams/refreshQueue";
-      const params = plan?.resume_id ? {
-        id: plan.resume_id, revisions: plan.revisions, concurrency: plan.concurrency, budget_usd: plan.budget_usd,
-      } : action === "stop" ? { id: queue?.id } : plan ?? {};
+      // Memory stamps are local consistency guards. The server re-resolves
+      // them from the signed-off revisions rather than trusting client IDs.
+      const params = plan ? {
+        ...(plan.resume_id ? { id: plan.resume_id } : plan.inbox ? {}
+          : { memory_id: plan.memory_id, latest_updated_at: plan.latest_updated_at }),
+        revisions: plan.revisions.map(({ team_id, revision }) => ({ team_id, revision })),
+        concurrency: plan.concurrency, budget_usd: plan.budget_usd,
+      } : action === "stop" ? { id: queue?.id } : {};
       const { queue: result } = await rpc<{ queue: Queue | null }>(token, method, params, signal);
       if (signal.aborted) return false;
-      if ((result && result.workspace !== workspace) || (plan && (!result || !matchesStart(result, plan, queue))) ||
-        (action === "stop" && result?.id !== queue?.id))
+      if ((result && (result.workspace !== workspace || !validScope(result))) ||
+        (plan && (!result || !matchesStart(result, plan, queue))) ||
+        ((action === "stop" || action === "poll") && (!result || !queue || result.id !== queue.id || !sameRoster(queue, result))))
         throw new Error("队列与本次更新不一致，请刷新队列。");
+      if (action === "read" && result?.id !== queue?.id) setEpoch(n => n + 1);
+      if (result && !running(result) && (active || action === "start" || returningActive.current)) refreshDue.current = true;
+      returningActive.current = false;
       setQueue(result && { ...result });
       return true;
     } catch (reason) {
@@ -126,6 +158,18 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
       if (call.current === controller) { call.current = null; setPending(undefined); }
     }
   }
+
+  useEffect(() => {
+    if (reopen) void update("read");
+  }, [reopen]);
+
+  useEffect(() => {
+    // A queue can finish on dispatch or while collapsed. Coalesce terminal
+    // observations until any other local request has released the panel.
+    if (!refreshDue.current || locked || active) return;
+    refreshDue.current = false;
+    onFinished?.();
+  }, [queue, locked, active, onFinished]);
 
   useEffect(() => {
     if (!expanded || !active || pending || error) return;
@@ -165,7 +209,23 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
     }
   }
 
-  const title = titles?.find(entry => entry.id === queue?.memory_id)?.title;
+  function memoryLink(stamp: MemoryStamp, index = 0) {
+    const current = titles?.find(entry => entry.id === stamp.id);
+    if (current?.deleted) return <span key={stamp.id}>记忆已删除</span>;
+    // Inbox only lists notes that still have open review items. A successful
+    // dispatch may remove the last item. Resolve that stamp on click.
+    const changed = current?.updated_at && current.updated_at !== stamp.updated_at;
+    const title = changed ? "现名「" + current.title + "」· 版本已变更" : current?.title || "派工依据 " + (index + 1);
+    if (!onHistory) return <span key={stamp.id}>{title}</span>;
+    return <button key={stamp.id} type="button" className="rq-history" disabled={locked}
+      title={"查看派工时的版本 · " + stamp.updated_at} aria-label={"查看派工依据 · " + (current?.title || (index + 1))}
+      onClick={() => onHistory(stamp.id, { dispatch: stamp, wasActive: active })}>{title}</button>;
+  }
+  function memoryLabels(item: { memories?: MemoryStamp[] }) {
+    if (!queue?.inbox || !item.memories?.length) return null;
+    return <div className="rq-memories"><span>关联 {item.memories.length} 条记忆</span>
+      {titles && item.memories.map(memoryLink)}</div>;
+  }
   const current = queue?.items.filter(item => item.selected !== false) ?? [];
   const finished = current.filter(item => item.status !== "pending" && item.status !== "running").length;
   const resumable = queue && !active && (queue.status !== "completed" ||
@@ -177,7 +237,7 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
       {label}<ArrowTopRightIcon />
     </button>;
   }
-  return <QueueContext.Provider value={{ locked, active, start: plan => update("start", plan) }}>
+  return <QueueContext.Provider value={{ locked, active, epoch, tags, start: plan => update("start", plan) }}>
     <div className="rq-status">
       <div className="rq-line">
         <button type="button" className="rq-toggle" ref={heading} aria-expanded={expanded}
@@ -198,17 +258,21 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
             <strong>{queue.resumed_from && "本次续办 · "}{phases[queue.status]} · 已处理 {finished}/{current.length} 个团队</strong>
             <span>并发 {queue.concurrency} 个团队</span>
           </div>
-          <div>{title && title + " · "}<time dateTime={queue.created_at}>{new Date(queue.created_at).toLocaleString("zh-CN")}</time></div>
+          <div className="rq-memories">
+            {queue.inbox ? "待审中心批量更新" : titles && memoryLink({ id: queue.memory_id, updated_at: queue.latest_updated_at })}
+            <time dateTime={queue.created_at}>{new Date(queue.created_at).toLocaleString("zh-CN")}</time>
+          </div>
           <div>{resume ? "上次" : queue.resumed_from && "本次"}启动时预估上界 {upperPrice(queue.high_usd)}
             {queue.budget_usd != null && " · 预估上限 " + format.format(queue.budget_usd)}</div>
-          {resume ? <QueueSelection memory_id={resume.memory_id} latest_updated_at={resume.latest_updated_at}
+          {resume ? <QueueSelection memory_id={resume.memory_id} latest_updated_at={resume.latest_updated_at} inbox={resume.inbox}
             resume={resume} teams={resume.items} pending={!!pending}>
             {item => <div className="rq-item">
               <div className="rq-line">
-                <strong>{item.name || item.team_id}</strong>
+                <strong title={item.team_id}>{item.name || item.team_id}</strong>
                 <span data-state={item.mode}>{modes[item.mode]}</span>
                 {teamLink(item, item.mode === "waiting_input")}
               </div>
+              {memoryLabels(item)}
               {!!item.retained.length && <div>保留交付 · {item.retained.join("、")}</div>}
               {!!item.remaining.length && <div title={item.models?.length ? "模型变更按上次成功交付的指派 → 本次指派显示" : undefined}>
                 待办角色 · {remainingRoles(item)}
@@ -217,12 +281,14 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
               {item.message && <div>{item.message}</div>}
             </div>}
           </QueueSelection> : <div className="rq-list">
-            {queue.items.map(item => <div className="rq-item" key={item.team_id}>
+            {labelTeams(queue.items, tags).map(item => <div className="rq-item" key={item.team_id}>
               <div className="rq-line">
-                <strong>{item.name || item.team_id}</strong>
-                <span data-state={item.status}>{item.selected === false && "上次状态 · "}{states[item.status]}</span>
-                {teamLink(item, item.status === "waiting_input")}
+                <strong title={item.team_id}>{item.name || item.team_id}</strong>
+                <span data-state={item.status}>{item.selected === false ? "上次状态 · " :
+                  item.status === "waiting_input" ? "本次结束时 · " : ""}{states[item.status]}</span>
+                {teamLink(item, false)}
               </div>
+              {memoryLabels(item)}
               <div>{item.roles} 个角色 · {item.selected === false && "上次"}预估上界 {upperPrice(item.high_usd)}</div>
               {item.message && <div>{item.message}</div>}
             </div>)}
@@ -231,7 +297,10 @@ function QueueScope({ token, workspace, children, blocked, titles }: Props) {
             <button type="button" className="sc-button" disabled={locked}
               onClick={() => void update("preview")}>{resume ? "重新检查未完成任务" : "检查未完成任务"}</button>
             {resume ? <button type="button" className="sc-button" disabled={locked}
-              onClick={() => setResume(undefined)}>返回队列</button> : <span>核对交付与公开价，不启动任务。</span>}
+              onClick={() => setResume(undefined)}>返回队列</button> :
+              <span>{queue.items.some(item => item.status === "waiting_input")
+                ? "已在原会话补充信息？检查后可查看最新进度和剩余费用。"
+                : "核对交付与公开价，不启动任务。"}</span>}
           </div>}
           {queue.status === "running" && current.some(item => item.status === "pending") &&
             <div className="rq-line">
