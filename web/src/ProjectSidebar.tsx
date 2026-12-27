@@ -21,6 +21,7 @@ export type Destination = {
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
     review?: { turn: string; source: PeerMeta };
+    dispatch?: { id: string; turn: string };
   };
 };
 export type ProjectNavigation = {

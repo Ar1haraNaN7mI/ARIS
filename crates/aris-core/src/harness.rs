@@ -2165,13 +2165,19 @@ impl TeamStore {
         let mut in_flight = HashSet::new();
         let mut publication_ran = false;
         let mut final_review = false;
+        let mut causes = followup::Scheduled::new(
+            self.active_runs
+                .lock()
+                .get(id)
+                .is_some_and(|run| run.followup.is_some()),
+        );
         loop {
             let team = self.mutate(id, |t| {
                 if t.status != "cancelling" {
                     if running.is_empty() {
-                        apply_queued_messages(t);
+                        causes.supersede(&apply_queued_messages(t));
                     }
-                    crate::tunnel::schedule(t);
+                    causes.schedule(t);
                 }
                 Ok(())
             })?;
@@ -2457,7 +2463,7 @@ impl TeamStore {
                 let publishing = !turn.cowork_only
                     && turn.agent.delivery == Some(crate::synthesis::DeliveryKind::Final);
                 publication_ran |= publishing;
-                let review = publishing && final_review;
+                let launch = causes.take(&worker_id, publishing && final_review);
                 in_flight.insert(worker_id.clone());
                 let store = self.clone();
                 let runtime = runtime.clone();
@@ -2467,7 +2473,7 @@ impl TeamStore {
                     (
                         worker_id,
                         store
-                            .run_agent(runtime, &id, turn, deadline, review, progress)
+                            .run_agent(runtime, &id, turn, deadline, launch, progress)
                             .await,
                     )
                 });
@@ -2502,7 +2508,7 @@ impl TeamStore {
         id: &str,
         turn: LaneTurn,
         deadline: Option<std::time::Instant>,
-        final_review: bool,
+        launch: followup::Launch,
         progress: Option<Arc<Mutex<Instant>>>,
     ) -> Result<()> {
         let LaneTurn { agent, cowork_only } = turn;
@@ -2566,7 +2572,7 @@ impl TeamStore {
             };
             let mut reused=vec![];
             let checkpoint=session.read().pending_mcp.clone();
-            if let Some(checkpoint)=checkpoint {
+            if let Some(checkpoint)=&checkpoint {
                 // A generated team brief also includes old model text. Only the human's
                 // supplemental message can supply identifiers on a checkpointed turn.
                 prompt=team.messages.iter().filter(|m|m.source.as_deref()==Some("user") &&
@@ -2577,10 +2583,12 @@ impl TeamStore {
                 reused=retained::inputs(&runtime,&team,&agent,input)?;
                 retained::guide(&mut prompt,&reused);
             }
-            if final_review {
+            let supplied = !prompt.trim().is_empty();
+            if launch.final_review {
                 prompt.insert_str(0, "Final publication review: compare updated sources with the prior draft, apply material changes and confirm the publication. Close this check without new peer requests.\n");
             }
             let task = self.prepare_task(&runtime, &team, &agent, &prompt)?;
+            let mcp = checkpoint.map(|c| c.task_id == task.id && c.waiting() && supplied);
             let (tx, mut rx) = mpsc::channel(256);
             let handle = runner
                 .run_team_task(task.id.clone(), session, prompt, tx)
@@ -2656,7 +2664,8 @@ impl TeamStore {
                                 .context("subagent missing")?;
                             current.run_id = run_id;
                             if let Some(active) = &followup {
-                                active.started(team, &agent, &turn_id);
+                                let action = launch.action(team, &agent, &invitations, mcp);
+                                active.started(team, &agent, &turn_id, action);
                             }
                             if !reused.is_empty() {
                                 let event=serde_json::json!({"turn":turn_id,"session_id":agent.session_id,"sources":reused});
@@ -2868,7 +2877,7 @@ fn default_cascade() -> bool {
     true
 }
 
-fn apply_queued_messages(team: &mut Team) {
+fn apply_queued_messages(team: &mut Team) -> HashSet<String> {
     let queued: Vec<_> = team
         .messages
         .iter()
@@ -2876,7 +2885,7 @@ fn apply_queued_messages(team: &mut Team) {
         .map(|message| (message.agent_id.clone(), message.cascade))
         .collect();
     if queued.is_empty() {
-        return;
+        return HashSet::new();
     }
     let mut affected: HashSet<String> = if queued.iter().any(|(target, _)| target.is_none()) {
         team.agents.iter().map(|agent| agent.id.clone()).collect()
@@ -2928,6 +2937,7 @@ fn apply_queued_messages(team: &mut Team) {
         "messages_applied",
         "Queued instructions applied at the next execution boundary",
     );
+    affected
 }
 
 pub(crate) fn validate_graph(agents: &[TeamAgent]) -> Result<()> {

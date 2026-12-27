@@ -72,7 +72,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"]>();
   const originTeam = answerOrigin?.receipt?.team ?? initialTeam;
   const originProject = answerOrigin?.receipt?.workspace ?? project;
-  const [channel, setChannel] = useState<{ project?: string; team: string; id: string; focusMessageId?: string }>();
+  const [channel, setChannel] = useState<{
+    project?: string; team: string; id: string; focusMessageId?: string; fromDispatch?: boolean;
+  }>();
   const [mobileNav, setMobileNav] = useState(false);
   const [details, setDetails] = useState(false);
   const [arrivalRevision, setArrivalRevision] = useState<string>();
@@ -187,9 +189,9 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
   function selectTeam(id: string, agentId = "overview") { setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
   function selectAgent(id: string) { setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
-  function openTunnel(id: string, tunnelId: string, focusMessageId?: string) {
+  function openTunnel(id: string, tunnelId: string, focusMessageId?: string, fromDispatch = false) {
     if (activeTeam?.id !== id) selectTeam(id);
-    setChannel({ id: tunnelId, team: id, project, focusMessageId }); setView("tunnel"); setMobileNav(false);
+    setChannel({ id: tunnelId, team: id, project, focusMessageId, fromDispatch }); setView("tunnel"); setMobileNav(false);
   }
   function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); if (mode !== "home") setBudgetDraft(undefined); }
   function createTeam(draft: TeamDraft) {
@@ -294,10 +296,14 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         </header>
         {activeTeam && data && <ConversationUsage token={data.token} workspace={data.workspace}
           target={{ team_id: activeTeam.id }} selected={conversation?.session_id ?? undefined}
-          navigation={{ team: activeTeam, open: ({ agent, session, turn, kind }) => {
-            selectAgent(agent);
-            setAnswerOrigin({ agent, session, receipt: { kind, turn, team: activeTeam.id, workspace: data.workspace } });
-          } }}
+          navigation={{
+            team: activeTeam,
+            open: ({ agent, session, turn, kind }) => {
+              selectAgent(agent);
+              setAnswerOrigin({ agent, session, receipt: { kind, turn, team: activeTeam.id, workspace: data.workspace } });
+            },
+            openTunnel: (id, message) => openTunnel(activeTeam.id, id, message, true),
+          }}
           toolbar={<TaskBudget token={data.token} workspace={data.workspace} busy={state.busy}
             team={activeTeam} save={state.setBudget} />}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
@@ -310,7 +316,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           <Suspense fallback={<div className="lp-content-scroll" role="status">正在加载对话…</div>}>
           {view === "tunnel" && focusedTunnel
             ? <TeamTunnelThread key={focusedTunnel.id} team={activeTeam} tunnel={focusedTunnel}
-                token={data?.token} focusMessageId={channel?.focusMessageId}
+                token={data?.token} focusMessageId={channel?.focusMessageId} fromDispatch={channel?.fromDispatch}
                 onSelectActor={selectAgent} onSelectTunnel={id => openTunnel(activeTeam.id, id)} />
             : view === "delivery" && data
             ? <Suspense fallback={<p className="lp-delivery-notice" role="status">正在读取最终交付…</p>}>

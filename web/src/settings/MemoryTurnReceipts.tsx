@@ -10,6 +10,7 @@ import { checkMemorySource, type WritingSource } from "./memoryOrigins";
 import { peerReadsBeforeWrite } from "./memoryPeerReads";
 import { sourceTitle } from "../peerSources";
 import { CollaborationIcon } from "../CollaborationIcon";
+import { MemoryDispatch } from "./MemoryDispatch";
 import type { Destination } from "../ProjectSidebar";
 import "../model-receipts.css";
 import "./memory-turn-receipts.css";
@@ -48,7 +49,7 @@ function extract(session: Session & { archived?: boolean }, { sessionId, workspa
 
 export function MemoryTurnReceipts(props: Props) {
   const { token, workspace, sessionId, turnId, assistantId, memoryId, writing } = props;
-  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id, writing?.proposal, props.proposalRef?.id, props.proposalRef?.version];
+  const identity = [token, workspace, sessionId, turnId, assistantId, memoryId, props.updatedAt, writing?.target.kind, writing?.target.id, writing?.agentId, writing?.proposal, props.proposalRef?.id, props.proposalRef?.version];
   return <Disclosure key={JSON.stringify(identity)} {...props} />;
 }
 
@@ -115,6 +116,8 @@ function TurnDetails(props: Props) {
   const summary = receiptSummary(events ?? []);
   return <div className="rc-receipts">
     {!error && props.writing && <div>开工指派模型 <strong>{props.writing.model || "未记录"}</strong></div>}
+    {!error && details && props.writing?.target.kind === "team" && props.writing.agentId &&
+      <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId} />}
     {!error && details && <ConsultedSources {...props} reads={details.reads} />}
     <div className="mi-turn-summary">
       {error ? <span className="rc-failure" role="alert">{error}</span> : events?.length

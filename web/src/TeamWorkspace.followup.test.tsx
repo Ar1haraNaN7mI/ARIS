@@ -55,7 +55,7 @@ function snapshot(id: string, turns: string[]): SessionResult {
   } };
 }
 
-beforeAll(async () => { await Promise.all([import("./ProcessChat"), import("./ReceiptDetails")]); });
+beforeAll(async () => { await Promise.all([import("./ProcessChat"), import("./ReceiptDetails"), import("./TeamTunnel")]); });
 beforeEach(() => {
   localStorage.clear();
   vi.mocked(rpc).mockImplementation(async (_, method) => method === "usage/conversation" ? report : { templates: [] });
@@ -106,6 +106,30 @@ it("round-trips from the team comparison to the original, the second worker turn
   expect(mocks.send).not.toHaveBeenCalled();
   expect(vi.mocked(rpc).mock.calls.filter(call => call[1] === "usage/conversation").map(call => call[2]))
     .toEqual(Array(3).fill({ workspace: report.workspace, team_id: team.id }));
+});
+
+it("locates the invitation which started a collaboration turn in a closed tunnel without sending a new message", async () => {
+  const sender = { ...role, agent_id: "source", session_id: "source-session", turns: ["source-turn"] };
+  const current: Team = {
+    ...team, agents: [...team.agents, { ...team.agents[0], id: sender.agent_id, name: "调研", session_id: sender.session_id }],
+    followups: [{ ...plan, roles: [role, sender] }],
+    tunnels: [{ id: "room", topic: "核对数字", participants: [sender.agent_id, role.agent_id], status: "closed",
+      created_at: at, updated_at: at, messages: [{ id: "ask", seq: 1, from: sender.agent_id, to: role.agent_id,
+        text: "请复核", at, kind: "cowork_invite", session_id: sender.session_id, turn_id: "source-turn", expects_reply: true }] }],
+  };
+  const response = structuredClone(report);
+  response.followups![0].roles[0].activity = {
+    previous: usage(1), previous_models: [], routes: [],
+    turns: [{ id: "edit", kind: "work", links: [], actual: usage(1) },
+      { id: "edit-2", kind: "cowork", links: [{ tunnel_id: "room", message_id: "ask" }], actual: usage(1) }],
+  };
+  vi.mocked(rpc).mockImplementation(async (_, method) => method === "usage/conversation" ? response : { templates: [] });
+  enter(current);
+  await compare();
+  click("查看与调研的协作 · 核对数字");
+  expect((await screen.findByText("本轮协作请求")).closest("article")?.dataset.messageId).toBe("ask");
+  expect(screen.queryByRole("region", { name: "团队用量明细" })).toBeNull();
+  expect(mocks.send).not.toHaveBeenCalled();
 });
 
 it.each(["a different turn", "the wrong stage"])("keeps the original conversation without using a receipt from %s", async mismatch => {

@@ -66,6 +66,148 @@ fn dispatch(rt: &Runtime, extra: bool) -> (String, std::path::PathBuf, Value) {
     (id, path, doc)
 }
 
+fn routed(rt: &Runtime, primary: AttemptReceipt, retry: AttemptReceipt) -> Target {
+    let admin = chat(rt, "plan");
+    rt.model_call("admin", Some("sample"), Some(&admin), Some("plan"))(attempt("other-plan", 1));
+    end(rt, &admin, "plan");
+    let worker = chat(rt, "original");
+    rt.model_call("worker", Some("sample"), Some(&worker), Some("original"))(attempt(
+        "other-receipt",
+        1,
+    ));
+    end(rt, &worker, "original");
+    rt.sessions
+        .get(&worker)
+        .unwrap()
+        .write()
+        .append(start("answer"));
+    let emit = rt.model_call("worker", Some("sample"), Some(&worker), Some("answer"));
+    emit(primary);
+    emit(retry.clone());
+    emit(retry); // duplicated event at the transcript/journal boundary
+    end(rt, &worker, "answer");
+    let Target::Team(id) = team(rt, &admin, &worker) else {
+        unreachable!()
+    };
+    let file = rt.workspace_outer.join("teams").join(&id).join("team.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["followups"] = json!([{
+        "id":"plan-route", "at":"2026-10-01T00:00:00Z", "admin_session":admin, "admin_turn":"plan",
+        "roles":[{"agent_id":"writer","name":"撰稿","session_id":worker,"profile_id":"primary-private",
+            "previous_turn":"original","previous_status":"current","selected":true,"turns":["answer"],
+            "actions":{"answer":{"kind":"work"}}}]
+    }]);
+    std::fs::write(file, doc.to_string()).unwrap();
+    Target::Team(id)
+}
+
+#[tokio::test]
+async fn first_fallback_cost_is_separate_from_the_following_protocol_retry_even_at_the_same_model()
+{
+    let f = fixture();
+    let rt = &f.runtime;
+    let mut primary = attempt("req-a", 1);
+    primary.route = AttemptRoute::Fallback;
+    primary.status = AttemptStatus::Timeout;
+    primary.usage.requested_model = Some("backup".into());
+    primary.skipped_routes.push(aris_llm::SkippedRoute {
+        model: "hidden-cold-route".into(),
+        health: aris_llm::KeiHealth {
+            state: aris_llm::KeiHealthState::Cooldown,
+            reason: aris_llm::KeiFailure::RateLimit,
+            http_status: Some(429),
+            failures: 2,
+            retry_after_secs: 10,
+            last_failure_at_ms: 100,
+        },
+    });
+    let mut retry = attempt("req-b", 2);
+    retry.route = AttemptRoute::ProtocolRetry;
+    let target = routed(rt, primary, retry);
+    let (prepared, lookup) = prepare(rt, target, false, true).unwrap();
+    let (rates, calls) = lookup.fetch_fixture().await;
+    assert_eq!(calls.len(), 2);
+    let report = prepared.finish(&rt.outer_home, rates);
+    let p = &report.followups[0];
+    let activity = &p.roles[0].activity;
+    assert_eq!(p.admin_activity.turns[0].kind, "admin");
+    assert_eq!(p.admin_activity.turns[0].id, "plan");
+    assert_eq!(activity.turns.len(), 1);
+    assert_eq!(activity.turns[0].kind, "work");
+    assert_eq!(activity.turns[0].actual.billed_usd, Some(0.375));
+    assert_eq!(activity.previous_models, ["sample"]);
+    assert_eq!(activity.previous.as_ref().unwrap().attempts, 1);
+    assert_eq!((p.workers.calls, p.workers.attempts), (1, 2));
+    assert_eq!(activity.routes.len(), 2);
+    let first = &activity.routes[0];
+    assert_eq!(
+        (first.route, first.model.as_deref()),
+        (AttemptRoute::Fallback, Some("backup"))
+    );
+    assert_eq!(
+        (
+            first.skipped,
+            first.timeouts,
+            first.failed,
+            first.extra_attempts
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(first.cost.billed_usd, Some(0.125));
+    let second = &activity.routes[1];
+    assert_eq!(second.route, AttemptRoute::ProtocolRetry);
+    assert_eq!(second.extra_attempts, 1);
+    assert_eq!(second.cost.billed_usd, Some(0.25));
+    assert_eq!(activity.extra.attempts, 1);
+    assert_eq!(activity.extra.billed_usd, Some(0.25));
+    assert_eq!(activity.extra.high_usd, None);
+    assert_eq!(p.workers.billed_usd, Some(0.375));
+    let wire = serde_json::to_string(&report).unwrap();
+    for private in [
+        "hidden-cold-route",
+        "req-a",
+        "req-b",
+        "primary-private",
+        "private-provider-id",
+    ] {
+        assert!(!wire.contains(private));
+    }
+}
+
+#[tokio::test]
+async fn a_metered_retry_remains_priced_when_the_failed_initial_attempt_lacks_counters() {
+    let f = fixture();
+    let rt = &f.runtime;
+    let mut primary = attempt("req-a", 1);
+    primary.status = AttemptStatus::Failed;
+    primary.metered = false;
+    primary.usage.input_tokens = None;
+    primary.usage.output_tokens = None;
+    let mut retry = attempt("req-b", 2);
+    retry.route = AttemptRoute::ProtocolRetry;
+    retry.usage.requested_model = Some("sample".into());
+    retry.kei_request_id = None;
+    let target = routed(rt, primary, retry);
+    let (prepared, lookup) = prepare(rt, target, true, true).unwrap();
+    let (rates, calls) = lookup.fetch_fixture().await;
+    assert_eq!(calls.len(), 3);
+    let report = prepared.finish(&rt.outer_home, rates);
+    let p = &report.followups[0];
+    let activity = &p.roles[0].activity;
+    assert_eq!(activity.routes[0].failed, 1);
+    assert_eq!(activity.routes[0].cost.billed_usd, Some(0.125));
+    assert_eq!(activity.routes[0].cost.high_usd, None);
+    assert_eq!(activity.routes[1].cost.billed_usd, None);
+    assert_eq!(activity.extra.matched_attempts, 0);
+    assert_eq!(activity.extra.billed_usd, None);
+    assert_eq!(activity.extra.high_usd, Some(0.01));
+    assert_eq!(p.workers.billed_usd, None);
+    assert_eq!(p.workers.high_usd, None);
+    assert_eq!(p.workers.input_tokens, None);
+    assert_eq!(p.workers.priced_attempts, 1);
+    assert_eq!(p.workers.matched_attempts, 1);
+}
+
 #[tokio::test]
 async fn price_selected_and_skipped_from_separate_deliveries_and_reconcile_only_observed_turns() {
     let f = fixture();
@@ -103,6 +245,10 @@ async fn price_selected_and_skipped_from_separate_deliveries_and_reconcile_only_
     assert_eq!(p.roles[1].actual.billed_usd, Some(0.25));
     assert_eq!(p.roles[0].actual.billed_usd, None);
     assert_eq!(p.roles[0].actual.attempts, 0);
+    assert_eq!(p.roles[1].activity.turns[0].kind, "unknown");
+    assert!(p.roles[1].activity.turns[0].links.is_empty());
+    assert_eq!(p.roles[1].activity.extra.attempts, 0);
+    assert_eq!(p.roles[1].activity.extra.billed_usd, None);
     let text = serde_json::to_string(&report).unwrap();
     for private in [
         "req-a",
@@ -198,6 +344,8 @@ async fn missing_history_session_mismatch_and_duplicate_turns_never_turn_into_ze
     assert!(p.admin.incomplete && p.workers.incomplete);
     assert_eq!(p.workers.attempts, 1);
     assert_eq!(p.workers.matched_attempts, 1);
+    assert_eq!(p.roles[1].activity.routes[0].cost.billed_usd, None);
+    assert_eq!(p.roles[1].activity.routes[0].cost.high_usd, None);
     assert_eq!(p.workers.billed_usd, None);
     assert_eq!(p.workers.high_usd, None);
     doc["followups"][0]["roles"][1]["session_id"] = doc["agents"][1]["session_id"].clone();

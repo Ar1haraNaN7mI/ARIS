@@ -2,6 +2,7 @@ import { createContext } from "react";
 import { rpc } from "../api";
 import type { Destination, ProjectNavigation } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
+import { writingDispatch } from "../followupActions";
 import { peerActivity, sameSource } from "../peerSources";
 import type { DeliveryImpact } from "../useDeliveryImpact";
 
@@ -56,6 +57,13 @@ export function resolveMemoryTunnel(team: Team | undefined, target: Destination)
   const origin = target.origin;
   if (!team || team.archived || target.kind !== "team" || team.id !== target.id
     || !origin?.tunnel || !origin.message) return;
+  if (origin.dispatch) {
+    if (!origin.agent || !origin.session || origin.review || origin.evidence) return;
+    const assignment = writingDispatch(team, origin.agent, origin.session, origin.dispatch.turn);
+    if (!assignment || assignment.id !== origin.dispatch.id ||
+      !assignment.links.some(link => link.tunnel === origin.tunnel && link.message === origin.message)) return;
+    return { id: origin.tunnel, focusMessageId: origin.message, fromDispatch: true };
+  }
   const channel = team.tunnels?.find(item => item.id === origin.tunnel);
   const message = channel?.messages.find(item => item.id === origin.message);
   if (!channel || !message) return;

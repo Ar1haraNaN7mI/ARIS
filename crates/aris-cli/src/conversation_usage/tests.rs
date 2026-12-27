@@ -239,6 +239,7 @@ fn followup_groups_keep_missing_prices_and_explicit_zero_separate() {
     assert!(basis(&group).contains("$0.00"));
     assert_eq!(basis(&Basis::default()), "无角色");
     let plan = Followup {
+        admin_activity: Default::default(),
         id: "dispatch".into(),
         at: "2026-05-01T00:00:00Z".into(),
         selected: group,

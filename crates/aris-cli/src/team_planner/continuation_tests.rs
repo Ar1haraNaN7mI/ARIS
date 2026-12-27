@@ -260,6 +260,20 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
     assert_eq!(old["actual"]["attempts"], 0);
     assert_eq!(old["previous_turn"], source.turn_id);
     assert_eq!(old["previous_status"], "current");
+    assert_eq!(old["activity"]["previous"]["attempts"], 2);
+    assert_eq!(old["activity"]["turns"], json!([]));
+    assert_eq!(old["activity"]["routes"], json!([]));
+    assert_eq!(plan["admin_activity"]["turns"][0]["kind"], "admin");
+    let editor = plan["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["agent_id"] == "b")
+        .unwrap();
+    let work = &editor["activity"]["turns"][0];
+    assert_eq!(work["kind"], "work");
+    assert_eq!(work["actual"]["attempts"], 1);
+    assert_eq!(editor["activity"]["previous"]["attempts"], 1);
     let cold = Runtime::open_for_inspection(runtime.config.clone(), runtime.workspace_root.clone())
         .unwrap();
     assert_eq!(comparisons(&cold, &done).await, plans);
@@ -302,6 +316,7 @@ async fn followup_only_runs_the_editor_and_records_the_original_file_receipt_onc
     assert_eq!(reused[0].agent_id.as_deref(), Some("b"));
     let report: Value = serde_json::from_str(&reused[0].message).unwrap();
     assert_eq!(report["turn"], current.turn_id);
+    assert_eq!(work["id"], current.turn_id);
     assert_eq!(report["session_id"], editor.session_id);
     assert_eq!(
         report["sources"],
@@ -372,6 +387,8 @@ async fn gap_in_chain(repeat_gap: bool) {
     } else {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["admin"]["attempts"], 2);
+        assert_eq!(history[0]["admin"]["calls"], 2);
+        assert_eq!(history[0]["admin_activity"]["extra"]["attempts"], 0);
         assert_eq!(history[0]["selected"]["roles"], 3);
         assert_eq!(history[0]["workers"]["attempts"], 3);
         assert_eq!(history[0]["workers"]["incomplete"], false);

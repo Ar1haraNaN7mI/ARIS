@@ -1,8 +1,10 @@
 //! Price what Admin proposed from the earlier deliveries. Measure what ran
 //! separately: an unassigned role can still accept a co-work invitation.
+mod activity;
 use super::{gateway, history, reference, Catalog, Quote, Summary, Target};
 use crate::harness::{admin_workers, continuation::Continuation, followup, Team};
 use crate::Runtime;
+pub use activity::{Activity, Cost};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -81,6 +83,7 @@ pub struct Followup {
     pub skipped: Basis,
     pub all: Basis,
     pub admin: Summary,
+    pub admin_activity: Activity,
     pub workers: Summary,
     pub roles: Vec<Role>,
 }
@@ -97,6 +100,7 @@ pub struct Role {
     pub fallback_models: Vec<String>,
     pub previous: Basis,
     pub actual: Summary,
+    pub activity: Activity,
 }
 
 #[derive(Default)]
@@ -142,11 +146,13 @@ pub(super) fn compare(
     let mut reports = Vec::with_capacity(plans.len());
     for plan in plans.into_iter().rev() {
         let mut admin = Observed::default();
+        let mut admin_trace = activity::Trace::new(prices, billing, rates);
         let controller = rows
             .iter()
             .find(|r| r.lane.stage == "admin" && r.lane.session_id == plan.admin_session)
             .and_then(|r| r.turns.get(&plan.admin_turn))
             .filter(|e| e.stage == Some("admin"));
+        admin_trace.admin(plan.admin_turn, controller);
         if let Some(turn) = controller {
             admin.observe(turn, prices, billing);
         } else {
@@ -157,19 +163,25 @@ pub(super) fn compare(
         let mut seen = HashSet::new();
         for role in plan.roles {
             let row = worker(rows, &role.agent_id, &role.session_id);
-            let previous = Basis::one(
-                role.previous_turn.as_ref().and_then(|t| row?.turns.get(t)),
-                role.model.as_deref(),
-                &role.fallback_models,
-                prices,
-            );
+            let mut trace = activity::Trace::new(prices, billing, rates);
+            let prior = role.previous_turn.as_ref().and_then(|t| row?.turns.get(t));
+            trace.previous(prior);
+            let previous = Basis::one(prior, role.model.as_deref(), &role.fallback_models, prices);
             let mut actual = Observed::default();
             for id in role.turns {
-                let evidence = row.and_then(|r| r.turns.get(&id)).filter(|e| {
-                    e.stage == Some("worker")
-                        && role.previous_turn.as_ref() != Some(&id)
-                        && seen.insert((role.session_id.clone(), id))
-                });
+                if id.is_empty()
+                    || role.previous_turn.as_ref() == Some(&id)
+                    || !seen.insert((role.session_id.clone(), id.clone()))
+                {
+                    workers.totals.incomplete = true;
+                    actual.totals.incomplete = true;
+                    continue;
+                }
+                let evidence = row
+                    .and_then(|r| r.turns.get(&id))
+                    .filter(|e| e.stage == Some("worker"));
+                let action = row.and_then(|_| role.actions.get(&id));
+                trace.worker(id, action, evidence);
                 if let Some(turn) = evidence {
                     actual.observe(turn, prices, billing);
                     workers.observe(turn, prices, billing);
@@ -188,6 +200,7 @@ pub(super) fn compare(
                 model: role.model,
                 fallback_models: role.fallback_models,
                 previous,
+                activity: trace.finish(actual.totals.incomplete),
                 actual: actual.finish(billing, rates),
             });
         }
@@ -197,6 +210,7 @@ pub(super) fn compare(
             selected: Basis::combine(roles.iter().filter(|r| r.selected)),
             skipped: Basis::combine(roles.iter().filter(|r| !r.selected)),
             all: Basis::combine(roles.iter()),
+            admin_activity: admin_trace.finish(admin.totals.incomplete),
             admin: admin.finish(billing, rates),
             workers: workers.finish(billing, rates),
             roles,

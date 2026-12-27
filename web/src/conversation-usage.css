@@ -70,3 +70,10 @@
 .cu-reestimate { padding-inline-start: 9px; border-left: 1px solid var(--cu-line); }
 .cu-receipt-links { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .cu-followup-body button { margin: 3px 0; }
+.cu-followup-body .cu-change { flex-basis: 100%; padding-inline-start: 19px; font-weight: 400; color: var(--cu-muted); }
+.cu-comparison, .cu-routes { margin-block: 5px; padding-inline-start: 9px; border-left: 1px solid var(--cu-line); }
+.cu-comparison strong, .cu-routes .cu-line > span:first-child { color: var(--cu-accent); }
+.cu-routes .cu-line { padding-block: 1px; }
+.cu-included { padding-inline-start: 10px; color: var(--cu-muted); }
+.cu-turns .cu-receipt-links { align-items: baseline; gap: 1px 9px; }
+.cu-turns .cu-receipt-links button { margin-block: 0; }

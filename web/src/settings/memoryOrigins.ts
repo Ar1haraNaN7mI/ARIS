@@ -85,7 +85,7 @@ export async function checkMemorySource(token: string, workspace: string, target
   if (source.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");
 }
 
-export type WritingSource = { target: { kind: Destination["kind"]; id: string }; model?: string; proposal?: boolean };
+export type WritingSource = { target: { kind: Destination["kind"]; id: string }; agentId?: string; model?: string; proposal?: boolean };
 
 export function writingTurn({ actor: owner, action, proposal }: Revision) {
   if (action !== "created" && action !== "edited") return;
@@ -98,7 +98,7 @@ export function authorTurn(actor: Actor, proposal: boolean) {
   const target = sourceTarget(actor);
   if (!target?.id) return;
   return { sessionId: actor.session_id, turnId: actor.turn_id,
-    writing: { target: { kind: target.kind, id: target.id }, model: actor.model, proposal } };
+    writing: { target: { kind: target.kind, id: target.id }, agentId: actor.agent_id, model: actor.model, proposal } };
 }
 
 // Follow only earlier revisions of this note. The rollback itself belongs

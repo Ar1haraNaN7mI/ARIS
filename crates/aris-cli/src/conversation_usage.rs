@@ -9,6 +9,7 @@ use aris_core::{
 use serde_json::Value;
 use std::sync::Arc;
 
+mod activity;
 #[cfg(test)]
 mod tests;
 
@@ -205,8 +206,12 @@ fn compare(lines: &mut Vec<String>, plan: &Followup, detail: bool, billing: bool
     lines.push("按各角色上次交付的工作量与派工时的主备模型重估。未派角色仍可参与临时协作。".into());
     lines.push("本次续办实际回执 · Admin".into());
     summary(lines, &plan.admin, billing);
+    if detail {
+        activity::details(lines, &plan.admin_activity, &plan.admin, billing);
+    }
     lines.push("本次续办实际回执 · 工作角色".into());
     summary(lines, &plan.workers, billing);
+    activity::highlights(lines, plan, billing);
     if detail {
         for role in &plan.roles {
             let dispatch = if role.selected {
@@ -233,6 +238,7 @@ fn compare(lines: &mut Vec<String>, plan: &Followup, detail: bool, billing: bool
             ));
             lines.push(format!("  重估 · {}", basis(&role.previous)));
             summary(lines, &role.actual, billing);
+            activity::details(lines, &role.activity, &role.actual, billing);
         }
     }
 }

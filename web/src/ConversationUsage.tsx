@@ -133,6 +133,10 @@ function Panel({ token, workspace, target, reading, disabled, selected, toolbar,
       <UsageDetails report={report} selected={selected}
         navigation={navigation && !disabled ? {
           team: navigation.team, open: location => { setOpen(false); navigation.open(location); },
+          openTunnel: navigation.openTunnel && ((id, message) => {
+            setOpen(false);
+            navigation.openTunnel?.(id, message);
+          }),
         } : undefined} />
       {report && <>
         {(report.totals.attempts > 0 || (report.team_id && !!report.followups?.length)) && <>

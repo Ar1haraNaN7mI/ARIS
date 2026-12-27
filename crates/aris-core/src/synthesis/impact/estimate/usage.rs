@@ -32,6 +32,10 @@ pub(super) struct Counter {
 }
 
 impl Counter {
+    pub(super) fn request_count(&self) -> usize {
+        self.usage.request_ids.len()
+    }
+
     pub(super) fn finish(mut self) -> Usage {
         // HTTP attempts are one-based and contiguous within a logical call.
         // A retained backup receipt alone cannot establish the primary's cost.

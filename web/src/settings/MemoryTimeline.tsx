@@ -208,7 +208,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, reference, initialGr
       // Never search a different workspace by conversation title or role name.
       await checkMemorySource(token, workspace, target, signal);
       if (signal.aborted) return;
-      if (target.origin?.evidence || target.origin?.review) {
+      if (target.origin?.evidence || target.origin?.review || target.origin?.dispatch) {
         const { team } = await rpc<{ team: Team }>(token, "teams/get", { id: target.id }, signal);
         if (signal.aborted) return;
         if (team?.archived) throw new Error("来源会话已归档，请先在项目侧栏恢复会话。");

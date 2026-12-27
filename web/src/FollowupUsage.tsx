@@ -1,5 +1,6 @@
 import { ChevronRightIcon } from "@radix-ui/react-icons";
 import { Breakdown, price, priceRange, type Summary } from "./ConversationBreakdown";
+import { FollowupActivity, headline, type Activity } from "./FollowupActivity";
 import { FollowupLinks, type FollowupNavigation } from "./FollowupLinks";
 
 type Basis = {
@@ -13,11 +14,11 @@ const previousStatus = {
 type Role = {
   agent_id: string; session_id: string; name: string; selected: boolean;
   previous_status: keyof typeof previousStatus; model: string | null; fallback_models: string[];
-  previous_turn: string | null; previous: Basis; actual: Summary;
+  previous_turn: string | null; previous: Basis; actual: Summary; activity?: Activity;
 };
 export type Followup = {
   id: string; at: string; selected: Basis; skipped: Basis; all: Basis;
-  admin: Summary; workers: Summary; roles: Role[];
+  admin: Summary; workers: Summary; roles: Role[]; admin_activity?: Activity;
 };
 type Options = { selected?: string; billing: boolean; cached: boolean; navigation?: FollowupNavigation };
 export type FollowupView = { open: boolean; id?: string };
@@ -52,6 +53,11 @@ function roleLabel(roles: Role[], role: Role) {
     ? `${role.name}（${role.agent_id}）` : role.name || role.agent_id;
 }
 
+function RoleChange({ role }: { role: Role }) {
+  const change = headline(role.activity, role.actual);
+  return change ? <span className="cu-change">{change}</span> : null;
+}
+
 function Comparison({ item, cached, billing, selected, navigation }: Options & { item: Followup }) {
   const grouped: [string, Basis][] = [["按需派工", item.selected], ["未派工", item.skipped], ["全员重跑", item.all]];
   const executed: [string, Summary][] = [["执行角色合计", item.workers], ["Admin", item.admin]];
@@ -69,7 +75,10 @@ function Comparison({ item, cached, billing, selected, navigation }: Options & {
       {executed.map(([label, value]) => <details key={label}>
         <summary><ChevronRightIcon aria-hidden="true" /><strong>{label}</strong><span>{actual(value, cached)}</span></summary>
         <Breakdown value={value} cached={cached} billing={billing} />
-        {label === "Admin" && <FollowupLinks navigation={navigation} item={item} />}
+        {label === "Admin" && <>
+          <FollowupActivity activity={item.admin_activity} now={value} billing={billing} cached={cached} />
+          <FollowupLinks navigation={navigation} item={item} billing={billing} cached={cached} />
+        </>}
       </details>)}
     </section>
     <section aria-label="续办角色明细">
@@ -79,6 +88,7 @@ function Comparison({ item, cached, billing, selected, navigation }: Options & {
         <summary><ChevronRightIcon aria-hidden="true" />
           <strong>{roleLabel(item.roles, role)} · {assignment(role)}</strong>
           <span>{actual(role.actual, cached)}</span>
+          <RoleChange role={role} />
         </summary>
         <div className="cu-reestimate">
           <span title={role.previous_turn ? `原交付轮次 ${role.previous_turn}` : undefined}>{previousStatus[role.previous_status]}</span>
@@ -86,7 +96,8 @@ function Comparison({ item, cached, billing, selected, navigation }: Options & {
           <div>历史重估 · {role.previous_status === "new" || !role.previous_turn ? "无可比交付" : estimate(role.previous, cached)}</div>
         </div>
         <Breakdown value={role.actual} cached={cached} billing={billing} />
-        <FollowupLinks navigation={navigation} item={item} role={role} />
+        <FollowupActivity activity={role.activity} now={role.actual} billing={billing} cached={cached} />
+        <FollowupLinks navigation={navigation} item={item} role={role} billing={billing} cached={cached} />
       </details>)}
     </section>
   </>;

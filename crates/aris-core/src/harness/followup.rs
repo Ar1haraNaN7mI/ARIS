@@ -4,7 +4,23 @@ use super::{admin_workers, continuation::Continuation, now, Team, TeamAgent};
 use crate::{synthesis::impact::estimate::official, KeiConfig};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+mod action;
+pub(super) use action::{Launch, Scheduled};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Action {
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Link {
+    pub(crate) tunnel_id: String,
+    pub(crate) message_id: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -29,6 +45,8 @@ pub(crate) struct Role {
     pub(crate) previous_turn: Option<String>,
     pub(crate) previous_status: String,
     pub(crate) turns: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) actions: BTreeMap<String, Action>,
 }
 
 /// Freeze only usable public model identifiers. Do not resolve a key, store
@@ -96,6 +114,7 @@ pub(super) fn record(
                 previous_turn: prior.map(str::to_owned),
                 previous_status: status.into(),
                 turns: Vec::new(),
+                actions: BTreeMap::new(),
             }
         })
         .collect();
@@ -134,7 +153,7 @@ impl ActiveRun {
         })
     }
 
-    pub(super) fn started(&self, team: &mut Team, agent: &TeamAgent, turn: &str) {
+    pub(super) fn started(&self, team: &mut Team, agent: &TeamAgent, turn: &str, action: Action) {
         if turn.is_empty() || !matches!(team.status.as_str(), "running" | "cancelling") {
             return;
         }
@@ -154,6 +173,7 @@ impl ActiveRun {
         };
         if role.previous_turn.as_deref() != Some(turn) && !role.turns.iter().any(|id| id == turn) {
             role.turns.push(turn.into());
+            role.actions.insert(turn.into(), action);
         }
     }
 }
@@ -279,12 +299,13 @@ mod tests {
                 t.status = "running".into();
                 let mut wrong = editor.clone();
                 wrong.session_id = "other-session".into();
-                run.started(t, &wrong, "ignore");
+                run.started(t, &wrong, "ignore", Action::plain("work"));
                 for turn in ["first", "first", "cowork", "continued"] {
-                    run.started(t, editor, turn);
+                    run.started(t, editor, turn, Action::plain("work"));
                 }
+                run.started(t, editor, "first", Action::plain("resume"));
                 t.status = "failed".into();
-                run.started(t, editor, "after-failure");
+                run.started(t, editor, "after-failure", Action::plain("work"));
                 Ok(())
             })
             .unwrap();
@@ -298,14 +319,27 @@ mod tests {
         assert!(ActiveRun::bind(&loaded).is_none());
         let old = loaded.followups[0].clone();
         assert_eq!(old.roles[1].turns, ["first", "cowork", "continued"]);
+        assert_eq!(old.roles[1].actions.len(), 3);
+        assert_eq!(old.roles[1].actions["first"].kind, "work");
+        let mut legacy = serde_json::to_value(&old).unwrap();
+        legacy["roles"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("actions");
+        let legacy = serde_json::from_value::<Plan>(legacy).unwrap();
+        assert!(legacy.roles[1].actions.is_empty());
+        assert!(serde_json::to_value(legacy).unwrap()["roles"][1]
+            .get("actions")
+            .is_none());
         assert!(old.roles[0].turns.is_empty());
         loaded.status = "running".into();
         let mut later = old.clone();
         later.id = "new-request".into();
         later.admin_turn = "later-admin-turn".into();
         later.roles[1].turns.clear();
+        later.roles[1].actions.clear();
         loaded.followups.push(later);
-        run.started(&mut loaded, editor, "wrong-run");
+        run.started(&mut loaded, editor, "wrong-run", Action::plain("work"));
         assert_eq!(loaded.followups[0], old);
         assert!(loaded.followups[1].roles[1].turns.is_empty());
     }

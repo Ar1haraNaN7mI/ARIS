@@ -1392,6 +1392,15 @@ async fn late_peer_and_final_writer_finish_within_one_closeout_reserve() {
 
 #[tokio::test]
 async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknowledgment() {
+    invited_lane(false).await;
+}
+
+#[tokio::test]
+async fn admin_followup_counts_only_actual_work_and_links_the_cowork_invitation() {
+    invited_lane(true).await;
+}
+
+async fn invited_lane(followup: bool) {
     let original = include_str!(
         "../../../outer/bundled-skills/scientific-workflow/references/科研工作流提示词模板.md"
     );
@@ -1428,6 +1437,56 @@ async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknow
         )
         .unwrap();
     runtime.teams.start(runtime.clone(), &team.id).unwrap();
+    if followup {
+        // Give every worker a genuine prior publication and model receipt.
+        for text in [
+            "Base budget ready.",
+            "Prior review ready.",
+            "Budget approved.",
+        ] {
+            request(&mut requests)
+                .await
+                .reply
+                .send(text.into())
+                .unwrap();
+        }
+        assert_eq!(settled(&runtime, &team.id).await.status, "completed");
+        let controller = runtime.sessions.create();
+        controller.write().cwd = Some(runtime.workspace_root.to_string_lossy().into_owned());
+        runtime.sessions.persist_now_result(&controller).unwrap();
+        let admin = super::tests::admin(&controller.read().id);
+        let (reserved, lease) = runtime
+            .teams
+            .reserve_admin(
+                &team.id,
+                admin,
+                runtime.teams.admin_lease(&team.id).unwrap(),
+            )
+            .unwrap();
+        let prior = continuation::inspect(&runtime, &reserved).unwrap();
+        let assignments = admin_workers(&reserved)
+            .map(|agent| AdminAssignment {
+                agent_id: agent.id.clone(),
+                instruction: agent.prompt.clone(),
+            })
+            .collect();
+        runtime
+            .teams
+            .finish_admin_checked(
+                &runtime,
+                &team.id,
+                "capacity-request",
+                "Recheck and publish.",
+                vec![],
+                assignments,
+                Some((&prior, "review-turn")),
+            )
+            .unwrap();
+        runtime
+            .teams
+            .start_admin_reserved(runtime.clone(), &team.id, lease.into(), Some(&prior))
+            .unwrap();
+    }
     let initial = request(&mut requests).await;
     assert_eq!(workflow_copies(&initial), 0);
     initial.reply.send("Base budget checked.".into()).unwrap();
@@ -1556,6 +1615,46 @@ async fn cowork_runs_in_the_invited_lane_and_adoption_finishes_without_an_acknow
         .unwrap();
     assert_eq!(delivery.text, "Approve a refund reserve of 1794.");
     assert!(!delivery.stale);
+    if followup {
+        use crate::synthesis::impact::estimate::conversation::{usage, Target};
+        let report = usage(runtime.clone(), Target::Team(team.id.clone()), false, false)
+            .await
+            .unwrap();
+        assert_eq!(report.followups.len(), 1);
+        let batch = &report.followups[0];
+        assert_eq!(batch.selected.calls, 3);
+        // Finance has its assignment plus four co-work requests, and both
+        // the reviewer and the writer take two requests each.
+        assert_eq!(
+            (
+                batch.workers.turns,
+                batch.workers.calls,
+                batch.workers.attempts
+            ),
+            (4, 9, 9)
+        );
+        let finance = batch
+            .roles
+            .iter()
+            .find(|r| r.agent_id == "finance")
+            .unwrap();
+        assert_eq!(finance.activity.turns.len(), 2);
+        let primary = &finance.activity.turns[0];
+        assert_eq!((primary.kind, primary.actual.calls), ("work", 1));
+        assert!(primary.links.is_empty());
+        let work = &finance.activity.turns[1];
+        assert_eq!((work.kind, work.actual.calls), ("cowork", 4));
+        assert_eq!(work.links.len(), 1);
+        assert_eq!(work.links[0].tunnel_id, finished.tunnels[0].id);
+        assert_eq!(work.links[0].message_id, messages[0].id);
+        assert_eq!(work.id, messages[1].turn_id);
+        assert!(batch
+            .roles
+            .iter()
+            .flat_map(|r| &r.activity.turns)
+            .flat_map(|turn| &turn.links)
+            .all(|link| link.message_id != notice_tunnel.messages[0].id));
+    }
     assert!(requests.try_recv().is_err());
     server.abort();
 }

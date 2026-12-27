@@ -61,11 +61,16 @@ export type TeamBudget = {
   revision: string; started_at: string; limits: BudgetLimits; requests: number; in_flight: number;
   tokens: number; unknown_tokens: number; usd_high: number; unpriced: number; blocked?: string | null;
 };
+export type DispatchAction = {
+  kind: "work" | "final_review" | "cowork" | "consult" | "peer" | "resume" | "admin" | "unknown";
+  links?: { tunnel_id: string; message_id: string }[];
+};
 export type Team = {
   id: string; name: string; goal: string;
   followups?: {
     id: string; admin_session: string; admin_turn: string;
-    roles: { agent_id: string; session_id: string; previous_turn?: string | null; selected: boolean; turns: string[] }[];
+    roles: { agent_id: string; session_id: string; previous_turn?: string | null; selected: boolean; turns: string[];
+      actions?: Record<string, DispatchAction> }[];
   }[];
   usage_budget?: TeamBudget | null;
   pinned?: boolean; archived?: boolean;

@@ -30,9 +30,41 @@ pub(super) struct Evidence {
     pub stage: Option<&'static str>,
     pub usage: Usage,
     pub attempts: Vec<ModelUsage>,
+    pub requests: Vec<Request>,
     pub incomplete: bool,
     // An active turn can have valid receipts so far, even before TurnEnd.
     pub unfinished: bool,
+}
+
+// A physical HTTP request can have an invoice reference, token counters,
+// both or neither. Keep indices into this turn's original evidence only.
+pub(super) struct Request {
+    pub route: aris_llm::AttemptRoute,
+    pub status: aris_llm::AttemptStatus,
+    pub attempt: u32,
+    pub model: Option<String>,
+    pub skipped: usize,
+    pub metered_index: Option<usize>,
+    pub id_index: Option<usize>,
+}
+
+fn requested_model(usage: &ModelUsage) -> Option<String> {
+    // Apply the live transport's identifier rules to historical records too.
+    // Neither the assigned profile nor a provider response names this route.
+    usage
+        .requested_model
+        .as_deref()
+        .filter(|name| {
+            !name.is_empty()
+                && !name.contains("://")
+                && !name.starts_with("//")
+                && !name.to_ascii_lowercase().starts_with("sk-")
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_./:@+~=[]".contains(c))
+                && !crate::project_memory::sensitive(name)
+        })
+        .map(str::to_owned)
 }
 
 #[derive(Default)]
@@ -43,6 +75,8 @@ struct Turn {
     mixed: bool,
     counter: Counter,
     attempts: Vec<ModelUsage>,
+    requests: Vec<Request>,
+    prefix: Vec<Request>,
     missing_prefix: usize,
     unknown_prefix: bool,
     recovered: bool,
@@ -69,11 +103,21 @@ impl Turn {
             || self.missing_prefix > 0
             || (self.unknown_prefix && !self.recovered)
             || (journal_failed && (self.recovered || self.unfinished));
+        // The retained transcript is read first. Restore known earlier
+        // requests in front of it without rearranging either backing array.
+        let requests = if self.prefix.is_empty() {
+            self.requests
+        } else {
+            let mut prefix = self.prefix;
+            prefix.extend(self.requests);
+            prefix
+        };
         Evidence {
             profile: if self.conflict { None } else { self.profile },
             stage: if self.mixed { None } else { self.stage },
             usage,
             attempts: self.attempts,
+            requests,
             incomplete,
             unfinished: self.unfinished,
         }
@@ -150,23 +194,40 @@ impl Scan {
             turn.bind(profile);
         }
         turn.mixed |= *turn.stage.get_or_insert(stage) != stage;
+        let ids = turn.counter.request_count();
         if !turn.counter.add(transport, usage) {
             return;
         }
-        if matches!(origin, Origin::Journal { .. }) {
-            // Replaying the retained tail must not repair a missing prefix.
-            turn.recovered = true;
-            turn.missing_prefix = turn.missing_prefix.saturating_sub(1);
-        }
-        if transport.kei_gateway && transport.metered {
+        let metered_index = (transport.kei_gateway && transport.metered).then(|| {
             // Only retain the fields needed for public pricing across network I/O.
+            let index = turn.attempts.len();
             let mut local = usage.clone();
             local.request_id = None;
             local.gateway_request_id = None;
             local.upstream_request_id = None;
             local.response_id = None;
             turn.attempts.push(local);
+            index
+        });
+        let request = Request {
+            route: transport.route,
+            status: transport.status,
+            attempt: transport.attempt,
+            model: requested_model(usage),
+            skipped: transport.skipped_routes.len(),
+            metered_index,
+            id_index: (turn.counter.request_count() > ids).then_some(ids),
+        };
+        if matches!(origin, Origin::Journal { .. }) {
+            // Replaying the retained tail must not repair a missing prefix.
+            turn.recovered = true;
+            if turn.missing_prefix > 0 {
+                turn.missing_prefix -= 1;
+                turn.prefix.push(request);
+                return;
+            }
         }
+        turn.requests.push(request);
     }
 
     fn read(

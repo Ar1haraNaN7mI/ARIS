@@ -111,6 +111,43 @@ it("separates a user's merge from all original submissions and follows the final
   }, undefined, expect.any(AbortSignal)));
 });
 
+it("traces the writing turn of a restored version to the question and rechecks the exact dispatch before opening", async () => {
+  const restored = { ...edited, entry: { ...created.entry, source: "user", updated_at: deleted.entry.updated_at },
+    action: "rollback", restored_from: 1, version: 3 };
+  const open = vi.fn().mockResolvedValue(undefined);
+  const session = { id: agent.session_id, cwd: workspace, events: [] };
+  const sender = { agent_id: "owner", session_id: "requester", turns: ["question"], selected: true };
+  const writer = { agent_id: agent.agent_id, session_id: agent.session_id, turns: [save.actor.turn_id], selected: false,
+    actions: { [save.actor.turn_id]: { kind: "consult", links: [{ tunnel_id: "room", message_id: "ask" }] } } };
+  const plan = { id: "original", roles: [sender, writer] };
+  const team = { id: agent.team_id, agents: [
+    { id: sender.agent_id, session_id: sender.session_id, name: "主笔" },
+    { id: writer.agent_id, session_id: writer.session_id, name: agent.agent_name },
+  ], followups: [plan], tunnels: [{ id: "room", topic: "品牌配色", participants: [sender.agent_id, writer.agent_id],
+    messages: [{ id: "ask", kind: "question", from: sender.agent_id, to: writer.agent_id, session_id: sender.session_id,
+      turn_id: "question", expects_reply: true }] }] };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restored, edited, save] })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ session }).mockResolvedValueOnce({ team })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ team: { ...team, followups: [{ ...plan, id: "different" }] } })
+    .mockResolvedValueOnce(directory).mockResolvedValueOnce({ team });
+  render(<MemoryNavigation.Provider value={{ busy: false, open }}>{detail()}</MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText(writeLabel));
+  fireEvent.click(await screen.findByText("查看当轮分工"));
+  const jump = await screen.findByText("查看与主笔的协作 · 品牌配色");
+  expect(screen.getByText(/第 1 次续办 · 计划外开工 · 讨论答复/)).toBeTruthy();
+  fireEvent.click(jump);
+  await screen.findByText(/找不到对应的协作通道或消息/);
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(jump);
+  await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith("current", workspace, {
+    kind: "team", id: agent.team_id, origin: { agent: agent.agent_id, session: agent.session_id, tunnel: "room",
+      message: "ask", dispatch: { id: plan.id, turn: save.actor.turn_id } },
+  }, undefined, expect.any(AbortSignal)));
+  expect(vi.mocked(rpc).mock.calls.slice(1).map(call => call[1])).toEqual([
+    "projects/history", "sessions/get", "teams/get", "projects/history", "teams/get", "projects/history", "teams/get",
+  ]);
+});
+
 it("keeps private proposal versions out of answer and update references", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [merged, created] });
   render(<MemoryTimeline token="current" workspace={workspace} id={merged.entry.id} onBack={vi.fn()}
