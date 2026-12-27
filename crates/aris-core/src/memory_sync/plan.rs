@@ -295,6 +295,14 @@ pub fn verify_review_teams(
     requests: &[AcceptedReview],
     revisions: &[estimate::Revision],
 ) -> Result<()> {
+    checked_plan(rt, requests, revisions).map(drop)
+}
+
+fn checked_plan(
+    rt: &Runtime,
+    requests: &[AcceptedReview],
+    revisions: &[estimate::Revision],
+) -> Result<ReviewPlan> {
     ensure!(!revisions.is_empty(), SCOPE);
     let plan = review_plan(rt, requests)?;
     ensure!(
@@ -305,17 +313,17 @@ pub fn verify_review_teams(
     );
     let mut expected = plan
         .teams
-        .into_iter()
-        .map(|t| (t.team_id, t.revision))
+        .iter()
+        .map(|t| (&t.team_id, &t.revision))
         .collect::<BTreeMap<_, _>>();
     ensure!(
         expected.len() == revisions.len()
             && revisions
                 .iter()
-                .all(|r| expected.remove(&r.team_id).as_ref() == Some(&r.revision)),
+                .all(|r| expected.remove(&r.team_id) == Some(&r.revision)),
         SCOPE
     );
-    Ok(())
+    Ok(plan)
 }
 
 pub async fn estimate_accepted(
@@ -324,15 +332,24 @@ pub async fn estimate_accepted(
     revisions: Vec<estimate::Revision>,
     billing: bool,
 ) -> Result<estimate::Report> {
+    Ok(quote_accepted(rt, requests, revisions, billing).await?.0)
+}
+
+pub(crate) async fn quote_accepted(
+    rt: Arc<Runtime>,
+    requests: Vec<AcceptedReview>,
+    revisions: Vec<estimate::Revision>,
+    billing: bool,
+) -> Result<(estimate::Report, ReviewPlan)> {
     let owner = rt.clone();
-    let (requests, revisions) = tokio::task::spawn_blocking(move || -> Result<_> {
-        verify_review_teams(&owner, &requests, &revisions)?;
-        Ok((requests, revisions))
+    let (requests, revisions, plan) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let plan = checked_plan(&owner, &requests, &revisions)?;
+        Ok((requests, revisions, plan))
     })
     .await??;
     let report = estimate::run(rt.clone(), estimate::Target::Inbox { revisions }, billing).await?;
     // A price or billing lookup can be slow. Never keep notes locked over
     // the network, and never present a quote for a since-withdrawn choice.
     tokio::task::spawn_blocking(move || lock_accepted(&rt, &requests).map(drop)).await??;
-    Ok(report)
+    Ok((report, plan))
 }

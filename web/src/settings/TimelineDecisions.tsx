@@ -1,4 +1,5 @@
 import { Timestamp } from "./MergedProposalSources";
+import { ReviewReceipts } from "./ReviewReceipts";
 import type { Revision } from "./memoryOrigins";
 import { decisionLabels, isDecisionLog, type DecisionEvent, type DecisionLog } from "./reviewDecision";
 
@@ -45,7 +46,9 @@ export function matchesDecision(log: DecisionLog, term: string) {
     events.some(event => [event.note, decisionLabels[event.status], via(event)].some(matches));
 }
 
-export function TimelineDecisions({ logs, onOpen }: { logs: DecisionLog[]; onOpen?: (log: DecisionLog) => void }) {
+export function TimelineDecisions({ logs, onOpen, token, workspace, disabled }: {
+  logs: DecisionLog[]; onOpen?: (log: DecisionLog) => void; token: string; workspace: string; disabled: boolean;
+}) {
   return <section className="mt-decisions" aria-label="KEI 复核记录">
     {logs.map(({ check, reviewed_at, version, model, returned_model, events }, index) =>
       <details key={JSON.stringify([reviewed_at, check.id])}>
@@ -67,6 +70,7 @@ export function TimelineDecisions({ logs, onOpen }: { logs: DecisionLog[]; onOpe
             {event.note && <p>{event.note}</p>}
           </li>)}
         </ol>
+        <ReviewReceipts token={token} workspace={workspace} log={logs[index]} disabled={disabled} />
         {onOpen && <button type="button" className="sc-button" aria-label={"在更新中心处理 · " + check.id}
           onClick={() => onOpen(logs[index])}>在更新中心处理</button>}
       </details>)}

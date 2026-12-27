@@ -380,7 +380,7 @@ async fn wait(runtime: Arc<Runtime>, batch: Queue, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn label(status: &str) -> &str {
+pub(crate) fn label(status: &str) -> &str {
     match status {
         "running" => "进行中",
         "stopping" => "停止派发中",

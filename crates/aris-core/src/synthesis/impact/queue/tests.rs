@@ -19,6 +19,7 @@ fn row(team: &str, status: &str) -> Item {
 
 fn queue(rt: &Runtime) -> Queue {
     Queue {
+        reviews: vec![],
         accounting: Default::default(),
         inbox: false,
         resumed_from: None,

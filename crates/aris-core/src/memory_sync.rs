@@ -23,11 +23,11 @@ pub use decisions::{
     DecisionRequest, DecisionStatus, DecisionVia,
 };
 pub use model::Profile;
-pub(crate) use plan::lock_accepted;
 pub use plan::{
     accepted_plan, estimate_accepted, review_plan, verify_review_teams, AcceptedReview, ReviewPlan,
     ReviewRole, ReviewStep, ReviewTeam,
 };
+pub(crate) use plan::{lock_accepted, quote_accepted};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs};

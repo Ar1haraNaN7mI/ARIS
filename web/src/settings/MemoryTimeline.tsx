@@ -513,7 +513,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onDecision, referenc
               setGraph({ id: row.entry.id, version: row.version });
               setPurge(""); setSourceError("");
             }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
-          {expanded && logs && <TimelineDecisions logs={logs} onOpen={current && !busy ? onDecision : undefined} />}
+          {expanded && logs && <TimelineDecisions logs={logs} token={token} workspace={workspace}
+            disabled={busy} onOpen={current && !busy ? onDecision : undefined} />}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
             receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}

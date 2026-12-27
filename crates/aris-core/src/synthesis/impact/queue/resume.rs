@@ -271,6 +271,9 @@ pub async fn resume(rt: Arc<Runtime>, request: ResumeRequest) -> Result<Queue> {
     let report = estimate::run(rt.clone(), target(&previous, request.revisions), false).await?;
     let mut next = Queue::from_report(report, request.concurrency, request.budget_usd)?;
     next.resumed_from = Some(previous.id);
+    // Keep the original input proofs through skipped generations. Each
+    // receipt only attributes outputs to turns started in that generation.
+    next.reviews = super::reviews::continued(previous.reviews);
     // Keep the original team order and preserve unselected states for another
     // explicit continuation. Each retry is bound to the first approved scope.
     let mut selected: HashMap<_, _> = next

@@ -30,6 +30,22 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、保存和复核时间及建议编号"))
             .and_then(|request| aris_core::memory_sync::resolve_check(runtime, request).map_err(internal))
             .and_then(|resolved| serde_json::to_value(resolved).map_err(internal)),
+        "projectMemory/reviewBatches" => serde_json::from_value(params.clone())
+            .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、保存和复核时间及交付建议编号"))
+            .and_then(|pointer| aris_core::synthesis::impact::queue::review_batches(runtime, &pointer).map_err(internal))
+            .and_then(|history| serde_json::to_value(history).map_err(internal)),
+        "projectMemory/reviewDelivery" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                pointer: aris_core::memory_sync::CheckRequest,
+                batch_id: String,
+            }
+            serde_json::from_value::<Selection>(params.clone())
+                .map_err(|_| RpcFailure::invalid_params("请提供原交付建议和批次编号"))
+                .and_then(|selection| aris_core::synthesis::impact::queue::review_delivery(runtime, &selection.pointer, &selection.batch_id).map_err(internal))
+                .and_then(|delivery| serde_json::to_value(delivery).map_err(internal))
+        }
         "projectMemory/reviewPlan" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -856,6 +872,74 @@ mod tests {
         assert_eq!(degraded["decisions_unavailable"], true);
         assert_eq!(degraded["versions"], timeline["versions"]);
         assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
+    }
+
+    #[tokio::test]
+    async fn batch_reads_use_only_the_exact_accepted_review_and_never_accept_paths_or_drafts() {
+        let f = Fixture::new();
+        let memory = &f.runtime().project_memory;
+        let a = memory.save("月报", "按下单日", None).unwrap();
+        let b = memory
+            .save(
+                "月报",
+                "按发货日",
+                Some((&a.id, &a.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let home = memory.home();
+        let at = chrono::Utc::now();
+        let path = home.join("memory-rechecks.json");
+        let receipt = json!({
+            "schema":1,"project":home.file_name().unwrap().to_str().unwrap(),"generation":1,
+            "paused":true,"profile_id":"test","model":"review","budget_usd":1.0,
+            "day":at.date_naive(),"spent_usd":0.1,
+            "watched":{(&a.id):{"after":1,"record":{
+                "version":2,"status":"complete","bindings":{"D1":"a".repeat(64)},
+                "result":{"version":2,"at":at,"model":"review",
+                    "report":"核对月报","estimated_usd":0.1,"reserved":false,
+                    "checks":[{"id":"D1","kind":"delivery","conversation":"核算","role":"主编",
+                        "agent_id":"editor","relation":"direct","versions":[1],"files":["report.md"],
+                        "reason":"月报沿用旧数据","action":"核实统计日期"}]}
+            }}}
+        });
+        std::fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let pointer = json!({"id":a.id,"version":2,"updated_at":b.updated_at,"reviewed_at":at,"check_id":"D1"});
+        f.call(
+            "projectMemory/decideReview",
+            json!({"pointer":pointer,"expected_sequence":0,
+            "status":"accepted","note":"内部备注"}),
+        )
+        .unwrap();
+        let ledger = std::fs::read(&path).unwrap();
+        let batches = "projectMemory/reviewBatches";
+        let delivery = "projectMemory/reviewDelivery";
+        let batch = uuid::Uuid::new_v4().to_string();
+        let listing = f.call(batches, pointer.clone()).unwrap();
+        assert_eq!(listing["pointer"], pointer);
+        assert_eq!(listing["workspace"], json!(f.runtime().workspace_root));
+        assert_eq!(listing["batches"], json!([]));
+        assert!(!listing.to_string().contains("内部备注"));
+        let mut forged = pointer.clone();
+        forged["agent_id"] = json!("editor");
+        let request = json!({"pointer":pointer, "batch_id":batch});
+        assert!(f.call(delivery, request.clone()).is_err());
+        for (method, input) in [
+            (batches, forged.clone()),
+            (batches, request.clone()),
+            (delivery, pointer.clone()),
+            (delivery, json!({"pointer":forged,"batch_id":batch})),
+            (
+                delivery,
+                json!({"pointer":pointer,"batch_id":batch,"path":"report.md"}),
+            ),
+            (
+                delivery,
+                json!({"pointer":pointer,"batch_id":batch,"before":{"text":"替换"}}),
+            ),
+        ] {
+            assert_eq!(f.call(method, input).unwrap_err().code, -32602);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), ledger);
     }
 
     #[tokio::test]

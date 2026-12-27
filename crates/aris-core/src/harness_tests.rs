@@ -3518,15 +3518,12 @@ mod memory_delivery_refresh {
             server.abort();
         }
 
-        #[tokio::test]
-        async fn accepted_review_updates_only_the_confirmed_team_without_replaying_notes() {
+        fn accept_deliveries(
+            rt: &Runtime,
+            freight: &Entry,
+            ids: &[&str],
+        ) -> (Entry, crate::memory_sync::ReviewPlan) {
             use crate::memory_sync::{self, tests, DecisionRequest, DecisionStatus, DecisionVia};
-            let (fixture, mut rx, server) = fixture_with_learning(true).await;
-            let rt = &fixture.runtime;
-            let freight = setup(rt);
-            let first = publish(rt, &mut rx, "first", FREIGHT_REPLY, false).await;
-            let second = publish(rt, &mut rx, "second", FREIGHT_REPLY, false).await;
-
             // Seed a local model receipt. Restore the loopback-only provider
             // before any price lookup, queue execution or worker request.
             let native = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
@@ -3539,8 +3536,8 @@ mod memory_delivery_refresh {
             let mut both = crate::load_kei_config(&rt.outer_home, &rt.config.kei).unwrap();
             both.profiles.extend(native.profiles.clone());
             crate::save_kei_config(&rt.outer_home, &both).unwrap();
-            let current = edit(rt, &freight, EDIT);
-            let checks = tests::settle_checks(rt, &current, &["D1", "D2"]);
+            let current = edit(rt, freight, EDIT);
+            let checks = tests::settle_checks(rt, &current, ids);
             crate::save_kei_config(&rt.outer_home, &native).unwrap();
             rt.update_settings(crate::SettingsPatch {
                 memory_generate: Some(false),
@@ -3560,7 +3557,150 @@ mod memory_delivery_refresh {
                 )
                 .unwrap();
             }
-            let plan = memory_sync::accepted_plan(rt).unwrap();
+            (current, memory_sync::accepted_plan(rt).unwrap())
+        }
+
+        #[tokio::test]
+        async fn accepted_review_preserves_both_file_revisions_after_workspace_changes() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            rt.settings.write().approval = crate::ApprovalPolicy::Never;
+            file_tools(rt);
+            let mut writer = role("author", &[], DeliveryKind::Final);
+            writer.files = vec!["freight.md".into()];
+            let id = start(rt, vec![writer]);
+            worker_tool_reply(
+                request(&mut rx).await,
+                "lookup",
+                SEARCH,
+                json!({"query":TITLE}),
+            );
+            let original = "四月账单\n\n签收日汇总 14 笔。";
+            let revised = "四月账单\n\n出库日汇总 16 笔。";
+            worker_tool_reply(
+                request(&mut rx).await,
+                "first-file",
+                "write_file",
+                json!({"path":"freight.md", "content":original}),
+            );
+            request(&mut rx)
+                .await
+                .reply
+                .send("四月账单已提交。".into())
+                .unwrap();
+            let team = settled(rt, &id).await;
+            assert_eq!(team.status, "completed");
+            let (_, plan) = accept_deliveries(rt, &freight, &["D1"]);
+            let pin = plan.items[0].request.clone();
+            let q = queue::start_accepted(
+                rt.clone(),
+                batch(selection(rt, &[&team]), 1),
+                vec![pin.clone()],
+            )
+            .await
+            .unwrap();
+            worker_tool_reply(
+                request(&mut rx).await,
+                "new-file",
+                "write_file",
+                json!({"path":"freight.md","content":revised}),
+            );
+            request(&mut rx)
+                .await
+                .reply
+                .send("四月账单已修订。".into())
+                .unwrap();
+            assert_eq!(queue_done(rt, &q.id).await.status, "completed");
+            let live_file = rt.workspace_root.join("freight.md");
+            assert_eq!(std::fs::read_to_string(&live_file).unwrap(), revised);
+            std::fs::write(&live_file, "用户未发布的临时草稿").unwrap();
+            let receipt = queue::review_delivery(rt, &pin.pointer, &q.id).unwrap();
+            for (snapshot, body) in [(receipt.before, original), (receipt.after, revised)] {
+                let snap = snapshot.unwrap();
+                assert_eq!(snap.files, ["freight.md"]);
+                assert_eq!(snap.artifacts.len(), 1);
+                assert_eq!(snap.artifacts[0].text, body);
+                assert_eq!(snap.artifacts[0].size_bytes, body.len());
+            }
+            assert_eq!(
+                std::fs::read_to_string(live_file).unwrap(),
+                "用户未发布的临时草稿"
+            );
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn accepted_review_retry_attributes_only_new_work_to_the_resumed_batch() {
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let chain = published(rt, &mut rx).await;
+            let (_, plan) = accept_deliveries(rt, &freight, &["D1", "D2"]);
+            let pointer = |agent: &str| {
+                &plan
+                    .items
+                    .iter()
+                    .find(|item| item.check.agent_id.as_deref() == Some(agent))
+                    .unwrap()
+                    .request
+                    .pointer
+            };
+            let requests = plan.items.iter().map(|i| i.request.clone()).collect();
+            let initial =
+                queue::start_accepted(rt.clone(), batch(selection(rt, &[&chain]), 1), requests)
+                    .await
+                    .unwrap();
+            queue_chain(&mut rx, "LOCAL_TOOL_FIXTURE:{invalid").await;
+            let failed = queue_done(rt, &initial.id).await;
+            assert_eq!(failed.status, "partial");
+            let author = queue::review_delivery(rt, pointer("a"), &initial.id).unwrap();
+            assert_eq!(author.after.unwrap().text, REVISED);
+            let editor = queue::review_delivery(rt, pointer("b"), &initial.id).unwrap();
+            assert!(editor.after.is_none());
+            let preview = queue::preview_resume(rt.clone(), failed.id.clone())
+                .await
+                .unwrap();
+            let retry = queue::resume(rt.clone(), resume_request(&preview, &chain))
+                .await
+                .unwrap();
+            let final_text = "全部环节均已重新核算。";
+            queue_worker(&mut rx, "b")
+                .await
+                .reply
+                .send(final_text.into())
+                .unwrap();
+            let done = queue_done(rt, &retry.id).await;
+            assert_eq!(done.status, "completed");
+            let a = queue::review_batches(rt, pointer("a")).unwrap();
+            assert_eq!(a.batches.len(), 1);
+            assert_eq!(a.batches[0].id, initial.id);
+            assert!(queue::review_delivery(rt, pointer("a"), &retry.id).is_err());
+            let b = queue::review_batches(rt, pointer("b")).unwrap();
+            assert_eq!(b.batches.len(), 2);
+            assert_eq!(b.batches[0].id, retry.id);
+            assert_eq!(b.batches[0].resumed_from.as_ref(), Some(&initial.id));
+            assert_eq!(b.batches[0].roles, 1);
+            let resumed = queue::review_delivery(rt, pointer("b"), &retry.id).unwrap();
+            assert_eq!(json!(resumed.before), json!(editor.before));
+            assert_eq!(resumed.after.unwrap().text, final_text);
+            let usage = batch_usage(rt, &done).await;
+            assert_eq!(usage.totals.actual.calls, 1);
+            assert_eq!(usage.teams[0].lanes[0].agent_id, "b");
+            assert!(rx.try_recv().is_err());
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn accepted_review_updates_only_the_confirmed_team_without_replaying_notes() {
+            use crate::memory_sync::{self, DecisionRequest, DecisionStatus, DecisionVia};
+            let (fixture, mut rx, server) = fixture_with_learning(true).await;
+            let rt = &fixture.runtime;
+            let freight = setup(rt);
+            let first = publish(rt, &mut rx, "first", FREIGHT_REPLY, false).await;
+            let second = publish(rt, &mut rx, "second", FREIGHT_REPLY, false).await;
+            let (current, plan) = accept_deliveries(rt, &freight, &["D1", "D2"]);
             assert_eq!(plan.teams.len(), 2);
             let chosen = plan
                 .items
@@ -3586,12 +3726,123 @@ mod memory_delivery_refresh {
                 assert!(!req.body.to_string().contains(private));
                 assert!(!json!(q).to_string().contains(private));
             }
-            req.reply.send(FREIGHT_REPLY.into()).unwrap();
+            let pointer = &chosen.request.pointer;
+            let other = &plan
+                .items
+                .iter()
+                .find(|i| i.team_id.as_ref() == Some(&second.id))
+                .unwrap()
+                .request
+                .pointer;
+            let active = queue::review_batches(rt, pointer).unwrap();
+            assert_eq!(active.batches.len(), 1);
+            assert_eq!(active.batches[0].status, "running");
+            assert!(!active.batches[0].after_available);
+            assert!(queue::review_batches(rt, other).unwrap().batches.is_empty());
+            assert!(queue::review_delivery(rt, other, &q.id).is_err());
+            let updated = "已经按出库日核算本月运费。【记忆：计费口径】";
+            req.reply.send(updated.into()).unwrap();
             assert_eq!(queue_done(rt, &q.id).await.status, "completed");
             assert!(rx.try_recv().is_err());
             let remaining = memory_sync::accepted_plan(rt).unwrap();
             assert_eq!(remaining.teams.len(), 1);
             assert_eq!(remaining.teams[0].team_id, second.id);
+            let pinned = queue::review_delivery(rt, pointer, &q.id).unwrap();
+            assert_eq!(pinned.before.as_ref().unwrap().text, FREIGHT_REPLY);
+            assert_eq!(pinned.after.as_ref().unwrap().text, updated);
+            assert_eq!(pinned.batch.team_id, first.id);
+            assert_eq!(pinned.batch.team_status, "completed");
+            assert_eq!(pinned.batch.sequence, 1);
+            let root = rt.workspace_outer.join("refresh-queue");
+            let raw = std::fs::read_to_string(root.join("current.json")).unwrap();
+            for private in [
+                "项目私密跟进备注",
+                "核对文中统计依据。",
+                updated,
+                FREIGHT_REPLY,
+            ] {
+                assert!(!raw.contains(private));
+                assert!(!json!(queue::review_batches(rt, pointer).unwrap())
+                    .to_string()
+                    .contains(private));
+            }
+            assert!(!json!(queue::status(rt).unwrap())
+                .to_string()
+                .contains("reviews"));
+
+            // A later decision, a fresh edit and even a new publication on the
+            // same lane must not change the two versions behind this receipt.
+            memory_sync::decide_review(
+                rt,
+                DecisionRequest {
+                    pointer: pointer.clone(),
+                    expected_sequence: 1,
+                    status: DecisionStatus::Completed,
+                    note: None,
+                },
+                DecisionVia::Cli,
+            )
+            .unwrap();
+            let latest = edit(rt, &current, LATEST);
+            let rerun = queue::start_inbox(rt.clone(), batch(selection(rt, &[&first]), 1))
+                .await
+                .unwrap();
+            let req = request(&mut rx).await;
+            check_context(&req, &[&latest]);
+            req.reply
+                .send("之后的另一份月报。【记忆：计费口径】".into())
+                .unwrap();
+            assert_eq!(queue_done(rt, &rerun.id).await.status, "completed");
+            let history = queue::review_batches(rt, pointer).unwrap();
+            assert_eq!(history.batches.len(), 1);
+            assert!(!history.incomplete);
+            assert_eq!(history.batches[0].id, q.id);
+            assert!(queue::review_delivery(rt, pointer, &rerun.id).is_err());
+            let later = queue::review_delivery(rt, pointer, &q.id).unwrap();
+            assert_eq!(json!(pinned), json!(later));
+            let reopened =
+                crate::Runtime::open_for_inspection(rt.config.clone(), rt.workspace_root.clone())
+                    .unwrap();
+            assert_eq!(
+                json!(pinned),
+                json!(queue::review_delivery(&reopened, pointer, &q.id).unwrap())
+            );
+            let mut fake = pointer.clone();
+            fake.reviewed_at += chrono::Duration::nanoseconds(1);
+            assert!(queue::review_batches(rt, &fake).is_err());
+            // Losing one publication can never substitute today's draft.
+            let files = rt
+                .workspace_outer
+                .join("teams")
+                .join(&first.id)
+                .join("deliveries");
+            let saved = std::fs::read_dir(files)
+                .unwrap()
+                .flatten()
+                .find(|f| {
+                    f.file_name().to_string_lossy().starts_with("run-")
+                        && std::fs::read_to_string(f.path()).unwrap().contains(updated)
+                })
+                .unwrap();
+            std::fs::write(saved.path(), b"{}").unwrap();
+            let partial = queue::review_delivery(rt, pointer, &q.id).unwrap();
+            assert!(partial.after.is_none() && partial.before.is_some());
+            std::fs::write(root.join("receipt-invalid.json"), b"{}").unwrap();
+            assert!(queue::review_batches(rt, pointer).unwrap().incomplete);
+            let state = memory_sync::snapshot(rt).unwrap();
+            memory_sync::configure(
+                rt,
+                memory_sync::Selection {
+                    revision: state.revision,
+                    paused: false,
+                    profile_id: None,
+                    model: None,
+                    budget_usd: None,
+                    note_ids: vec![],
+                },
+            )
+            .unwrap();
+            assert!(queue::review_delivery(rt, pointer, &q.id).is_err());
             server.abort();
         }
 

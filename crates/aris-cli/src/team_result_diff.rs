@@ -30,7 +30,7 @@ fn urls(doc: &Value) -> Result<BTreeSet<&str>> {
 
 // Anchor on exact lines in increasing order. This keeps the work linear
 // even for large tables, and a complete rewrite still shows both texts.
-fn hunks(out: &mut Vec<String>, before: &str, after: &str) {
+pub(crate) fn hunks(out: &mut Vec<String>, before: &str, after: &str) {
     let a: Vec<_> = before.split('\n').collect();
     let b: Vec<_> = after.split('\n').collect();
     let mut positions: HashMap<_, std::collections::VecDeque<usize>> = HashMap::new();

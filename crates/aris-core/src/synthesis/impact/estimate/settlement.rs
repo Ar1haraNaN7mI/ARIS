@@ -67,6 +67,12 @@ pub(in crate::synthesis::impact) struct Scope {
 }
 
 impl Scope {
+    pub(in crate::synthesis::impact) fn includes(&self, agent: &str, session: &str) -> bool {
+        self.plan
+            .iter()
+            .any(|p| p.agent_id == agent && p.session_id == session)
+    }
+
     pub(in crate::synthesis::impact) fn new(team: &TeamReport) -> Self {
         Self {
             plan: team

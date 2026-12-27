@@ -6,6 +6,7 @@ mod ledger;
 mod order;
 use order::SourceOrder;
 mod resume;
+mod reviews;
 use super::estimate::settlement::Scope;
 pub use super::estimate::settlement::{
     usage, Counts, LaneUsage, TeamUsage, UsageReport, UsageSummary,
@@ -15,6 +16,10 @@ pub use crate::project_memory::ReferenceKey as NoteVersion;
 pub use inbox::{start_inbox, InboxRequest};
 pub(super) use resume::inspect;
 pub use resume::{preview_resume, resume, ResumeItem, ResumeModel, ResumePlan, ResumeRequest};
+pub use reviews::{
+    review_batches, review_delivery, DeliverySnapshot, ReviewArtifact, ReviewBatch, ReviewBatches,
+    ReviewDelivery,
+};
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +68,8 @@ pub struct Queue {
     // Saved only inside the project ledger, never returned by status/stop.
     #[serde(skip)]
     pub(super) accounting: std::collections::BTreeMap<String, Scope>,
+    #[serde(skip)]
+    reviews: Vec<reviews::Binding>,
     #[serde(default)]
     pub inbox: bool,
     #[serde(default)]
@@ -170,6 +177,7 @@ impl Queue {
             )
         };
         Ok(Self {
+            reviews: vec![],
             accounting: report
                 .teams
                 .iter()
@@ -308,7 +316,7 @@ async fn start_selected(
 }
 
 /// Review requests are preconditions on the user's initial selection, not
-/// additional model instructions. Keep them out of persisted queue data.
+/// additional model instructions. Only opaque references enter the ledger.
 pub async fn start_accepted(
     rt: Arc<Runtime>,
     request: InboxRequest,
@@ -318,14 +326,17 @@ pub async fn start_accepted(
     let ledger = Ledger::new(&rt);
     let owner = ledger.clone();
     let lease = spawn_blocking(move || owner.acquire()).await??;
-    let report = crate::memory_sync::estimate_accepted(
-        rt.clone(),
-        accepted.clone(),
-        request.revisions,
-        false,
-    )
-    .await?;
-    let queue = Queue::from_report(report, request.concurrency, request.budget_usd)?;
+    let (report, plan) =
+        crate::memory_sync::quote_accepted(rt.clone(), accepted.clone(), request.revisions, false)
+            .await?;
+    let owner = rt.clone();
+    let queue = spawn_blocking(move || -> Result<_> {
+        let bindings = reviews::bind(&owner, &report, &plan)?;
+        let mut queue = Queue::from_report(report, request.concurrency, request.budget_usd)?;
+        queue.reviews = bindings;
+        Ok(queue)
+    })
+    .await??;
     commit_queue(rt, ledger, lease, queue, Some(accepted)).await
 }
 
@@ -558,6 +569,13 @@ impl Driver {
                         "interrupted".into()
                     };
                     self.completed(i, status);
+                    if !self.queue.reviews.is_empty() {
+                        self = spawn_blocking(move || {
+                            reviews::settle(&self.rt, &mut self.queue, i);
+                            self
+                        })
+                        .await?;
+                    }
                 }
                 Ok(Step::Skipped) => (),
                 Ok(Step::Finished) => return Ok(()),

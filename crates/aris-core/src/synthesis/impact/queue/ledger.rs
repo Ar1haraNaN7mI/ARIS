@@ -30,14 +30,18 @@ struct Saved {
     queue: Queue,
     #[serde(default)]
     accounting: BTreeMap<String, super::Scope>,
+    #[serde(default)]
+    reviews: Vec<super::reviews::Binding>,
 }
 
 fn decode(bytes: &[u8]) -> Result<Queue> {
     let Saved {
         mut queue,
         accounting,
+        reviews,
     } = serde_json::from_slice(bytes)?;
     queue.accounting = accounting;
+    queue.reviews = reviews;
     Ok(queue)
 }
 
@@ -47,10 +51,13 @@ fn encode(queue: &Queue) -> Result<Vec<u8>> {
         #[serde(flatten)]
         queue: &'a Queue,
         accounting: &'a BTreeMap<String, super::Scope>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        reviews: &'a Vec<super::reviews::Binding>,
     }
     Ok(serde_json::to_vec(&Record {
         queue,
         accounting: &queue.accounting,
+        reviews: &queue.reviews,
     })?)
 }
 
@@ -145,6 +152,68 @@ impl Ledger {
             }
         }
         Ok(Some(queue))
+    }
+
+    // A history disclosure must never acquire the controller lease, recover
+    // an interrupted run, create a directory or republish a queue. The owner
+    // archives the old current record before replacing it. Read current first.
+    pub(super) fn inspect(
+        &self,
+        only: Option<&str>,
+        mut visit: impl FnMut(Queue) -> Result<()>,
+    ) -> Result<bool> {
+        if !plain(&self.root, true)? {
+            return Ok(false);
+        }
+        let mut incomplete = false;
+        let mut current = None;
+        let read = |path: &Path| -> Result<Queue> {
+            ensure!(plain(path, false)?, "找不到批次");
+            let queue = decode(&fs::read(path)?)?;
+            ensure!(queue.workspace == self.workspace, "批次属于其他项目");
+            ensure!(
+                uuid::Uuid::parse_str(&queue.id)?.to_string() == queue.id,
+                "批次编号无效"
+            );
+            Ok(queue)
+        };
+        let file = self.root.join("current.json");
+        if file.try_exists()? {
+            match read(&file) {
+                Ok(queue) => {
+                    current = Some(queue.id.clone());
+                    if only.is_none_or(|id| id == queue.id) {
+                        incomplete |= visit(queue).is_err();
+                        if only.is_some() {
+                            return Ok(incomplete);
+                        }
+                    }
+                }
+                Err(_) => incomplete = true,
+            }
+        }
+        for entry in fs::read_dir(&self.root)? {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("receipt-"))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if only.is_some_and(|o| o != id) || current.as_deref() == Some(id) {
+                continue;
+            }
+            match read(&entry.path()) {
+                Ok(queue) if queue.id == id && !queue.live() => incomplete |= visit(queue).is_err(),
+                _ => incomplete = true,
+            }
+        }
+        Ok(incomplete)
     }
 }
 

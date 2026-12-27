@@ -1,5 +1,6 @@
 //! Edit the stored project policy against a single local snapshot. Only the
 //! scheduler can start a review, and only for a version after opt-in.
+mod receipts;
 use anyhow::{ensure, Context, Result};
 use aris_core::{
     memory_sync::{
@@ -13,7 +14,7 @@ use std::{collections::HashSet, io::Write};
 #[derive(clap::Args, Clone, Debug)]
 #[command(
     group = clap::ArgGroup::new("policy").args(["watch", "unwatch", "pause", "resume", "profile", "budget_usd", "off"])
-        .multiple(true).conflicts_with_all(["check", "decisions", "decide", "expected_sequence", "comment", "plan"]),
+        .multiple(true).conflicts_with_all(["check", "decisions", "decide", "expected_sequence", "comment", "plan", "batches", "batch"]),
     after_help = "省略修改选项时，仅查看本地设置、记忆 ID、KEI 档案和最近复核结果。
 首次开启  aris memory sync --watch <NOTE_ID> --profile <PROFILE_ID> --budget-usd 0.20
 增减记忆  aris memory sync --watch <NOTE_ID> --unwatch <OTHER_ID>
@@ -22,6 +23,8 @@ use std::{collections::HashSet, io::Write};
 记录采纳  aris memory sync --check <NOTE_ID> 4 A1 --decide accepted --expected-sequence 0 --comment 已核对
 查看计划  aris memory sync --plan
 查看记录  aris memory sync --decisions <NOTE_ID>
+更新批次  aris memory sync --batches <NOTE_ID> 4 D1
+对比改稿  aris memory sync --batches <NOTE_ID> 4 D1 --batch <BATCH_ID>
 
 每条建议有独立的处理序号。首次处理用 0，后续请用 aris memory sync 显示的最新序号。处理只写入本地记录，记忆正文、文件和任务保持原样。
 
@@ -67,6 +70,13 @@ pub(crate) struct Options {
     /// 在本机核对已采纳建议，列出原回答和团队完整更新范围。只读，不派工
     #[arg(long, conflicts_with_all = ["check", "decisions", "decide", "expected_sequence", "comment"])]
     plan: bool,
+    /// 从历史记录查一条已采纳交付建议的更新批次，支持旧版记忆
+    #[arg(long, value_names = ["NOTE_ID", "VERSION", "CHECK_ID"], num_args = 3, action = clap::ArgAction::Set,
+        conflicts_with_all = ["check", "decisions", "decide", "expected_sequence", "comment", "plan"])]
+    batches: Vec<String>,
+    /// 对比所选批次留存的原稿、更新稿及文件内容。与 --batches 同用
+    #[arg(long, requires = "batches", value_name = "BATCH_ID", value_parser = crate::team_queue::queue_id)]
+    batch: Option<String>,
     /// 输出所选结果的 JSON
     #[arg(long)]
     json: bool,
@@ -74,6 +84,15 @@ pub(crate) struct Options {
 
 impl Options {
     pub(super) fn run(self, runtime: &Runtime, out: impl Write) -> Result<()> {
+        if !self.batches.is_empty() {
+            return receipts::show(
+                runtime,
+                out,
+                &self.batches,
+                self.batch.as_deref(),
+                self.json,
+            );
+        }
         if self.plan {
             return write_plan(out, &memory_sync::accepted_plan(runtime)?, self.json);
         }
@@ -380,6 +399,13 @@ fn write_decision(mut out: impl Write, log: &DecisionLog, json: bool) -> Result<
         if let Some(note) = &event.note {
             writeln!(out, "    备注  {note}")?;
         }
+    }
+    if receipts::was_accepted(log) {
+        writeln!(
+            out,
+            "  更新批次  aris memory sync --batches {} {} {}",
+            log.id, log.version, c.id
+        )?;
     }
     Ok(())
 }
@@ -753,6 +779,46 @@ mod tests {
     }
 
     #[test]
+    fn delivery_receipts_require_a_single_read_only_selection() {
+        let base = &["--batches", "note", "v4", "D1"][..];
+        let id = "3a535bdb-a0df-4a1d-83ac-6f1b84ac65c3";
+        let one = &["--batch", id][..];
+        assert!(parse(one).is_err());
+        assert!(parse(&base[..3]).is_err());
+        let read = parse(&[base, one, &["--json"]].concat()).unwrap();
+        assert!(read.json);
+        assert_eq!(read.batches, ["note", "v4", "D1"]);
+        assert_eq!(read.batch.as_deref(), Some(id));
+        for invalid in [
+            base,
+            &["--batch", "../receipt"],
+            &["--batch", id, "--batch", id],
+            &["--plan"],
+            &["--decisions", "note"],
+            &["--check", "note", "4", "D1"],
+            &[
+                "--check",
+                "note",
+                "4",
+                "D1",
+                "--decide",
+                "completed",
+                "--expected-sequence",
+                "1",
+            ],
+            &["--watch", "other"],
+            &["--unwatch", "note"],
+            &["--profile", "kei"],
+            &["--budget-usd", "1"],
+            &["--pause"],
+            &["--resume"],
+            &["--off"],
+        ] {
+            assert!(parse(&[base, invalid].concat()).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
     fn decision_flags_require_an_explicit_check_sequence_and_single_action() {
         let check = &["--check", "a", "v4", "A1"][..];
         let plan = &["--plan"][..];
@@ -1075,13 +1141,16 @@ mod tests {
             "generation": 1, "paused": true, "profile_id": "kei", "model": "review",
             "budget_usd": 1.0, "day": Utc::now().date_naive(), "spent_usd": 0.2,
             "watched": {(id): {"after": 1, "record": {
-                "version": 2, "status": "complete", "bindings": {"A1": "a".repeat(64)},
+                "version": 2, "status": "complete", "bindings": {"A1": "a".repeat(64), "D1":"b".repeat(64)},
                 "result": {
                     "version": 2, "at": Utc::now(), "model": "review", "returned_model": "actual",
                     "report": "日期有变化", "estimated_usd": 0.2, "reserved": false,
                     "checks": [{"id":"A1", "kind":"answer", "conversation":"月报整理", "role":"助手",
                         "relation":"searched", "versions":[1],"files":[],
-                        "reason":"原文仍按签收日", "action":"改按入库日核算"}]
+                        "reason":"原文仍按签收日", "action":"改按入库日核算"},
+                        {"id":"D1","kind":"delivery","conversation":"月报整理","role":"主编",
+                        "agent_id":"editor","relation":"direct","versions":[1],"files":["report.md"],
+                        "reason":"原稿仍按签收日","action":"修订文件"}]
                 }
             }}}
         });
@@ -1126,7 +1195,7 @@ mod tests {
         assert!(report["items"][0]["unavailable"].is_string());
         assert_eq!(report["teams"], json!([]));
         assert!(run(&["--plan"]).unwrap().contains("暂不可用"));
-        assert_eq!(std::fs::read(path).unwrap(), saved);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
         let complete = |sequence| {
             run(&[
                 check,
@@ -1142,6 +1211,31 @@ mod tests {
         );
         assert_eq!(memory.list().unwrap(), [head.clone()]);
         assert_eq!(memory_sync::snapshot(&rt).unwrap().spent_usd, 0.2);
+        let initial = run(&[
+            "--check",
+            id,
+            "2",
+            "D1",
+            "--decide",
+            "accepted",
+            "--expected-sequence",
+            "0",
+            "--comment",
+            "仅本机查看",
+        ])
+        .unwrap();
+        assert!(initial.contains(&format!("aris memory sync --batches {id} 2 D1")));
+        run(&[
+            "--check",
+            id,
+            "2",
+            "D1",
+            "--decide",
+            "completed",
+            "--expected-sequence",
+            "1",
+        ])
+        .unwrap();
         memory
             .save(
                 "月报",
@@ -1152,9 +1246,54 @@ mod tests {
         assert!(complete("2").is_err());
         let history: Value =
             serde_json::from_str(&run(&["--decisions", id, "--json"]).unwrap()).unwrap();
-        assert_eq!(history[0]["version"], 2);
-        assert_eq!(history[0]["events"][0], log["events"][0]);
-        assert_eq!(history[0]["events"][1]["status"], "completed");
+        let answer = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["check"]["id"] == "A1")
+            .unwrap();
+        assert_eq!(answer["version"], 2);
+        assert_eq!(answer["events"][0], log["events"][0]);
+        assert_eq!(answer["events"][1]["status"], "completed");
+        // A later edit must not rebind the old D1 to a different version.
+        let ledger = std::fs::read(&path).unwrap();
+        let batches = run(&["--batches", id, "v2", "D1", "--json"]).unwrap();
+        assert!(!batches.contains("仅本机查看"));
+        let batches: Value = serde_json::from_str(&batches).unwrap();
+        assert_eq!(batches["pointer"]["id"], id);
+        assert_eq!(batches["pointer"]["version"], 2);
+        assert_eq!(
+            batches["pointer"]["updated_at"],
+            serde_json::json!(head.updated_at)
+        );
+        assert_eq!(
+            batches["pointer"]["reviewed_at"],
+            receipt["watched"][id]["record"]["result"]["at"]
+        );
+        assert_eq!(batches["pointer"]["check_id"], "D1");
+        assert_eq!(batches["batches"], serde_json::json!([]));
+        assert!(run(&["--batches", id, "2", "D1"])
+            .unwrap()
+            .contains("暂无可核对的更新批次"));
+        for (version, check) in [
+            ("3", "D1"),
+            ("2", "D2"),
+            ("2", "A1"),
+            ("2", "D01"),
+            ("bad", "D1"),
+        ] {
+            assert!(run(&["--batches", id, version, check]).is_err());
+        }
+        assert!(run(&[
+            "--batches",
+            id,
+            "2",
+            "D1",
+            "--batch",
+            "3a535bdb-a0df-4a1d-83ac-6f1b84ac65c3"
+        ])
+        .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), ledger);
         let text = run(&["--decisions", id]).unwrap();
         for token in [
             "v2 · A1",

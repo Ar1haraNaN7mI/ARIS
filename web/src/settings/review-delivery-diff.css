@@ -1,0 +1,15 @@
+.review-delivery-diff .rdd-note {
+  color: var(--rcg-hint);
+  margin-block: 4px;
+  font-size: 11px;
+}
+.review-delivery-diff .rdd-texts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 6px 12px;
+}
+.review-delivery-diff .rdd-texts > div { min-width: 0; }
+.review-delivery-diff .rdd-texts pre { user-select: text; }
+.review-delivery-diff small + small { margin-inline-start: 12px; }
+.review-delivery-diff .mt-difference { user-select: text; }
+.review-delivery-diff .rcg-entry > button { white-space: pre-wrap; }

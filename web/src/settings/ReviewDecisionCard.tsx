@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { CheckCircledIcon, CheckIcon, ChevronRightIcon, ClockIcon, CrossCircledIcon, DotIcon, ResetIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { ReviewReceipts } from "./ReviewReceipts";
 import type { ReviewCheck } from "./reviewCheck";
 import type { SyncState } from "./MemorySync";
 import {
@@ -167,6 +168,7 @@ export function ReviewDecisionCard({ note, review, check, previous, controls, di
           onClick={() => void run("refresh")}>{pending === "refresh" ? "读取中…" : "核对最新记录"}</button>
       </div>}
       {notice && <div role="status">{notice}</div>}
+      {previous && <ReviewReceipts token={token} workspace={workspace} log={previous} disabled={locked || owner} />}
       {previous && <ol aria-label={"处理记录 · " + check.id}>
         {previous.events.slice().reverse().map(event => <li key={event.sequence}>
           <strong>{decisionLabels[event.status]}</strong> · 用户{event.via === "cli" ? "（命令行）" : "（面板）"}
