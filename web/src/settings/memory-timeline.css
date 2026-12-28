@@ -1,6 +1,18 @@
 .mt .pm-heading { margin-bottom: 15px; }
 .mt .pm-toolbar, .mt-origin { margin-bottom: 12px; }
 .mt-filters { flex-wrap: wrap; }
+.mt-labels { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.mt-labels > span {
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--sc-selected);
+  color: var(--pm-accent);
+}
+.mt-labels [data-match] { box-shadow: inset 0 0 0 1px currentColor; }
+.mt-label-notice { overflow-wrap: anywhere; }
 .mt-filters label { flex: 2 1 190px; }
 .mt-filters select.sc-input {
   flex: 1 1 116px;

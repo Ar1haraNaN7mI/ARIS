@@ -4,6 +4,8 @@ import { MemoryRange } from "./MemoryRange";
 import { MergeReview } from "./MergeReview";
 import { publishedInputs } from "./mergeReviewUsage";
 import { timelineModels } from "./timelineModels";
+import { labelIndex, labelOptions, relabel, saveVersionLabels, type LabelHistory } from "./labelHistory";
+import { VersionLabels } from "./VersionLabels";
 import { actionLabels, allChanges, changes, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
@@ -24,7 +26,7 @@ import type { Entry, Snapshot } from "./ProjectMemory";
 import "./project-memory.css";
 import "./memory-timeline.css";
 
-type History = {
+type History = LabelHistory & {
   workspace: string; versions: Revision[]; unavailable_entries?: number;
   decisions?: DecisionLog[]; decisions_unavailable?: boolean;
 };
@@ -135,7 +137,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const activeId = id ?? scope?.id;
   const [open, setOpen] = useState("");
   const [purge, setPurge] = useState("");
-  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source">();
+  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source" | "labels">();
+  const [labelNotice, setLabelNotice] = useState("");
+  const [editingLabels, setEditingLabels] = useState(false);
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -170,6 +174,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const scoped = useMemo(() => scope ? versions?.filter(row => row.entry.id === scope.id) : versions, [versions, scope]);
   const options = useMemo(() => historyOptions(scoped ?? []), [scoped]);
   const models = useMemo(() => timelineModels(reference ? [] : scoped ?? []), [scoped, !!reference]);
+  const labels = useMemo(() => labelIndex(reference ? undefined : history), [history, !!reference]);
+  const tags = useMemo(() => labelOptions(labels, scoped ?? []), [labels, scoped]);
   const decisions = useMemo(() => indexDecisions(versions ?? [],
     !reference && pending !== "history" && !error && !history?.decisions_unavailable ? history?.decisions : undefined),
     [history, versions, reference, error, pending]);
@@ -194,19 +200,50 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     let rows = scoped;
     if (scoped && term) {
       rows = filterRevisions(scoped, term);
-      if (shownDecisions.size) {
+      if (shownDecisions.size || labels.byRow.size) {
         const matches = new Set(rows);
-        rows = scoped.filter(row => matches.has(row) || shownDecisions.get(row)?.some(log => matchesDecision(log, term)));
+        rows = scoped.filter(row => matches.has(row) || shownDecisions.get(row)?.some(log => matchesDecision(log, term)) ||
+          labels.byRow.get(row)?.some(label => label.toLocaleLowerCase().includes(term)));
       }
     }
     if (filters.accepted) rows = rows?.filter(row => shownDecisions.has(row));
     if (filters.model) rows = rows?.filter(row => models.byRow.get(row)?.has(filters.model));
+    if (filters.label) rows = rows?.filter(row => {
+      const values = labels.byRow.get(row);
+      return filters.label === "*" ? !!values?.length : values?.includes(filters.label.slice(1));
+    });
     return filters.writer || filters.action ? rows?.filter(row => matchesChange(row, filters)) : rows;
-  }, [scoped, query, filters, shownDecisions, models]);
+  }, [scoped, query, filters, shownDecisions, models, labels]);
   function clearFilters() {
     setFilters(allChanges);
     setQuery("");
     setPurge("");
+  }
+
+  function applyLabels(row: Revision, values: string[], notice: string) {
+    setHistory(current => current === history && current?.versions.includes(row)
+      ? relabel(current, row, values) : current);
+    setLabelNotice("「" + row.entry.title + "」v" + row.version + " · " + notice);
+  }
+
+  async function editLabels(row: Revision, values: string[], expected: string[]) {
+    if (request.current || reference || !labels.enabled || labels.unavailable.has(row.entry.id) ||
+        history?.workspace !== workspace || !history.versions.includes(row) || error)
+      throw new Error("版本记录已变化，请重新打开这条记忆。");
+    const controller = request.current = new AbortController();
+    setPending("labels");
+    setLabelNotice("");
+    setPurge("");
+    try {
+      await saveVersionLabels(token, workspace, row, expected, values, controller.signal);
+      controller.signal.throwIfAborted();
+      applyLabels(row, values, values.length ? "标签已保存" : "标签已清空");
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setPending(undefined);
+      }
+    }
   }
 
   async function openSource(target: Destination) {
@@ -247,6 +284,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     setSourceError("");
     setError("");
     setNotice("");
+    setLabelNotice("");
     setRestored(undefined);
     setPurge("");
     try {
@@ -337,7 +375,19 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         setScope(undefined);
       }
       const target = scope ? result.versions.find(row => row.entry.id === scope.id) : id ? selected : undefined;
-      setOpen(target ? revisionKey(target) : "");
+      const editing = !change && !reference && editingLabels && open
+        ? result.versions.find(row => revisionKey(row) === open) : undefined;
+      if (editing && (filters.label || query)) {
+        // A concurrent removal can make the draft disappear from its own
+        // search results. Keep the editor open until the user resolves it.
+        const values = labelIndex(result).byRow.get(editing) ?? [];
+        if (filters.label && !(filters.label === "*" ? values.length : values.includes(filters.label.slice(1))))
+          setFilters(current => ({ ...current, label: "" }));
+        const term = query.trim().toLocaleLowerCase();
+        if (term && !values.some(s => s.toLocaleLowerCase().includes(term)) &&
+            !filterRevisions(result.versions, term).includes(editing)) setQuery("");
+      }
+      setOpen(editing ? open : target ? revisionKey(target) : "");
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
       if (!signal.aborted) {
@@ -380,6 +430,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   }, [focusRequest]);
 
   function focusEntry(row: Revision) {
+    setLabelNotice("");
     setScope({ id: row.entry.id, query, key: revisionKey(row), filters });
     clearFilters();
     showVersion(row);
@@ -388,6 +439,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   function returnToFeed() {
     if (!scope) return;
     setScope(undefined);
+    setLabelNotice("");
     setQuery(scope.query);
     setFilters(scope.filters);
     setOpen(scope.key);
@@ -465,15 +517,17 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
     </div>}
-    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || models.options.length > 0 || filters.action || filters.writer || filters.model || filters.accepted) && <div className="pm-toolbar mt-filters">
+    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || models.options.length > 0 || tags.length > 0 ||
+      filters.action || filters.writer || filters.model || filters.label || filters.accepted) && <div className="pm-toolbar mt-filters">
       <label>
         <MagnifyingGlassIcon />
         <input className="sc-input" type="search" aria-label="搜索记忆历史"
-          placeholder={decisions.size ? "搜索记忆、会话、智能体或复核记录" : "搜索标题、内容、会话或智能体"} value={query}
+          placeholder={tags.length ? "搜索标签、内容、会话或智能体" : decisions.size ?
+            "搜索记忆、会话、智能体或复核记录" : "搜索标题、内容、会话或智能体"} value={query} disabled={pending === "labels"}
           onChange={e => { setQuery(e.target.value); setPurge(""); }} />
       </label>
       {([["writer", "修改人", options.writers], ["action", "操作", options.actions],
-        ["model", "参与模型", models.options]] as const).map(([key, label, items]) =>
+        ["model", "参与模型", models.options], ["label", "标签", tags]] as const).map(([key, label, items]) =>
         (items.length > (key === "model" ? 0 : 1) || filters[key]) && <select key={key} className="sc-input" aria-label={"按" + label + "筛选历史"}
           value={filters[key]} disabled={busy}
           onChange={event => { setFilters({ ...filters, [key]: event.currentTarget.value }); setPurge(""); }}>
@@ -486,7 +540,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         onClick={() => { setFilters({ ...filters, accepted: !filters.accepted }); setPurge(""); }}>
         当前已采纳 · {accepted.count} 条
       </button>}
-      {(query || filters.writer || filters.action || filters.model || filters.accepted) && <button type="button" className="sc-button"
+      {(query || filters.writer || filters.action || filters.model || filters.label || filters.accepted) && <button type="button" className="sc-button"
         onClick={clearFilters} disabled={busy}>清除筛选</button>}
       {filters.model && <div className="mt-model-caption" role="status">
         {filters.model} · 匹配 {visible?.length ?? 0} 个版本。按写入和投稿时记录的模型筛选，确认和回滚沿用原稿来源。
@@ -510,6 +564,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       有 {missing} 条记忆的版本记录暂时无法读取。{versions?.length
         ? "其余记忆仍可查看和回滚。" : "请检查项目的记忆历史文件后刷新时间线。"}
     </p>}
+    {labelNotice && <div role="status" className="pm-notice mt-label-notice">{labelNotice}</div>}
+    {!!labels.unavailable.size && (!activeId || labels.unavailable.has(activeId)) &&
+      <p className="mi-warning" role="status">部分标签暂时无法读取。版本仍可查看和回滚。</p>}
     {!error && history?.decisions_unavailable && <p className="sc-description" role="status">
       暂时无法读取复核记录，仍可查看记忆版本。
     </p>}
@@ -523,6 +580,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const key = revisionKey(row);
         const logs = shownDecisions.get(row);
         const expanded = open === key;
+        const versionTags = labels.byRow.get(row);
+        const labelError = labels.unavailable.has(row.entry.id);
         const contributions = filters.model ? models.byRow.get(row)?.get(filters.model) : undefined;
         const head = latest.get(row.entry.id)!;
         const current = head === row;
@@ -552,6 +611,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
                 <ChevronRightIcon aria-hidden="true" />
               </span>
               {(!activeId || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
+              {!!versionTags?.length && <span className="mt-labels">
+                {versionTags.map(name => <span key={name} data-match={filters.label === "#" + name || undefined}>{name}</span>)}
+              </span>}
+              {labelError && <span className="mi-warning">标签不可用</span>}
               <span>{byline(row.actor)}</span>
               {!!contributions?.length && <span className="mt-model-origin">
                 {contributions[0]}{contributions.length > 1 && " · 共 " + contributions.length + " 处"}
@@ -565,6 +628,12 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {expanded && !deleted && labels.enabled && !labelError &&
+            <VersionLabels key={JSON.stringify([key, row.entry.updated_at])}
+              labels={versionTags ?? []} suggestions={labels.suggestions}
+              version={row.version} disabled={busy || !!error} onEditing={setEditingLabels}
+              onAdopt={latest => applyLabels(row, latest, "已同步最新标签")}
+              onSave={(values, expected) => editLabels(row, values, expected)} />}
           {expanded && contributions && contributions.length > 1 && <details className="mt-model-details">
             <summary>{filters.model} 的全部参与记录</summary>
             {contributions.map((line, index) => <div key={index}>{line}</div>)}
