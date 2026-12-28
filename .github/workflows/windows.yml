@@ -1,0 +1,72 @@
+name: Windows native checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.*"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Use crates.io on hosted runners
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath .cargo/config.toml) {
+            Move-Item -LiteralPath .cargo/config.toml -Destination .cargo/local-only.toml
+          }
+          rustc -Vv
+          cargo -V
+          "RUST_VERSION=$(rustc -V | ForEach-Object { $_.Split(' ')[1] })" >> $env:GITHUB_ENV
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: windows-tests-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run core and service unit tests
+        run: cargo test --locked -p aris-core --lib -p aris-cli --bin aris --no-fail-fast
+  package:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the Windows entry points
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath .cargo/config.toml) {
+            Move-Item -LiteralPath .cargo/config.toml -Destination .cargo/local-only.toml
+          }
+          cargo build --locked --release -p aris-cli --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash target/release/aris.exe, target/release/aris-desktop.exe | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" | Tee-Object -FilePath target/release/SHA256SUMS -Append
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aris-native-${{ github.sha }}
+          path: |
+            target/release/aris.exe
+            target/release/aris-desktop.exe
+            target/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
