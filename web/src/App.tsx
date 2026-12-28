@@ -20,18 +20,45 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const switching = useRef(false);
+  const currentView = useRef(view);
+  currentView.current = view;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const navigation: ProjectNavigation = {
     busy, expanded, setExpanded,
     async open(token, path, target, name, signal) {
-      if (switching.current || signal?.aborted) return;
+      if (signal?.aborted) return;
+      if (switching.current) {
+        if (target?.origin?.branchDraft) throw new Error("正在切换项目，稍后再打开分支草稿。");
+        return;
+      }
       switching.current = true;
       setBusy(true);
       setError("");
       try {
         const pending = target?.origin?.resultInbox;
         let boot: Bootstrap;
-        if (pending) {
+        if (target?.origin && "branchDraft" in target.origin) {
+          const draft = target.origin.branchDraft;
+          if (currentView.current !== view || !token || !path || !view.boot ||
+              token !== view.boot.token || path !== view.boot.workspace || draft?.workspace !== path ||
+              name !== undefined || target.kind !== "team" || target.id !== null ||
+              Object.keys(target.origin).length !== 1 || typeof draft.text !== "string" || !draft.text.trim())
+            throw new Error("分支草稿只能在当前项目的新会话打开，请重新打开项目记忆。");
+          if (view.target.origin?.branchDraft)
+            throw new Error("已有分支草稿正在编辑，请先发送或返回原草稿。");
+          // Stay on the verified project. Opening a directory here would change
+          // the active workspace and could route an old dialog into another project.
+          const next: typeof view = {
+            boot: view.boot,
+            target: { kind: "team", id: null, origin: { branchDraft: { workspace: path, text: draft.text } } },
+            revision: view.revision + 1,
+          };
+          // Invalidate a duplicate click even before React mounts the new composer.
+          currentView.current = next;
+          setExpanded(old => ({ ...old, [path]: true }));
+          setView(next);
+          return;
+        } else if (pending) {
           const owner = inboxTarget(pending.item);
           if (name !== undefined || view.boot?.token !== token || view.boot.workspace !== path || pending.workspace !== path ||
               target?.kind !== "team" || target.id !== owner.team_id || target.origin?.agent !== owner.agent_id ||
@@ -75,7 +102,9 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     ? <Suspense fallback={<p role="status">正在打开对话…</p>}>
       <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} initialOrigin={target.origin} />
     </Suspense>
-    : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
+    : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin}
+      onLeaveBranch={target.origin?.branchDraft ? () =>
+        setView(old => old === view ? { ...old, target: { kind: "team", id: null } } : old) : undefined} />;
   return <><AttentionContext.Provider value={attention}>
     <ResultInboxScope key={JSON.stringify([boot?.workspace, boot?.token])}>
       <MemoryNavigation.Provider value={{ ...navigation, standaloneChat: target.kind === "chat" }}>

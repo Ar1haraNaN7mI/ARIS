@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ActivityLogIcon, BellIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
-  LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
+  LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, Share2Icon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import type { AttentionDestination, SuggestionTarget } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { MemoryBranches } from "./MemoryBranches";
+import type { BranchLink } from "./memoryOrigins";
 import { MemoryMilestones } from "./MemoryMilestones";
 import type { RestoreLink } from "./milestoneHistory";
 import { MemoryReading } from "./MemoryNavigation";
@@ -132,7 +134,8 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   const [notice, setNotice] = useState("");
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
-  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget; restore?: RestoreLink }>();
+  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget; restore?: RestoreLink; branch?: BranchLink }>();
+  const [branches, setBranches] = useState(false);
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
   // A reminder seeds normal navigation once. Returning to the main list or
   // changing projects must not recreate its filters.
@@ -279,6 +282,18 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     }} />
   </MemoryReading.Provider>;
 
+  if (branches && !timeline && snapshot) return <MemoryReading.Provider value={inject ?? snapshot.inject}>
+    <MemoryBranches token={token} workspace={workspace} entries={snapshot.entries}
+      onBack={() => { setBranches(false); refresh(); }}
+      onUpdate={result => {
+        setSnapshot(result);
+        setExpanded("");
+        setQuery("");
+        setFilter("all");
+      }}
+      onHistory={branch => setTimeline({ branch })} />
+  </MemoryReading.Provider>;
+
   if (milestones && !timeline && !updates && snapshot) return <MemoryMilestones token={token} workspace={workspace}
     initialSuggestion={typeof milestones === "object" ? milestones : undefined}
     entries={snapshot.entries} onBack={() => {
@@ -308,14 +323,16 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     }} />;
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
-    restoreLink={timeline.restore}
+    restoreLink={timeline.restore} branchLink={timeline.branch}
     onBatchUpdates={inboxOpen || updates ? undefined : restore => {
+      setBranches(false);
       setUpdates({ filter: "all", query: "", note: "", restore });
       setTimeline(undefined);
     }}
     fromInbox={inboxOpen} fromUpdates={!!updates}
     delivery={timeline.delivery}
     onDecision={inboxOpen ? undefined : log => {
+      setBranches(false);
       setMilestones(false);
       const { id, version, updated_at } = log;
       if (!updates || updates.conversation || updates.restore) openUpdates(id);
@@ -392,6 +409,12 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
         {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
           <ActivityLogIcon />时间线
         </button>}
+        {!draft && <button type="button" className="sc-button" title="核对并合并同一分支下的所有备选方案"
+          disabled={!!pending || !snapshot} onClick={() => {
+            clearStatus();
+            setRemove(undefined);
+            setBranches(true);
+          }}><Share2Icon />记忆分支</button>}
         {!draft && <button type="button" className="sc-button" title="保存多条记忆的版本，查看差异并一起恢复"
           disabled={!!pending || !snapshot} onClick={() => {
             clearStatus();

@@ -66,6 +66,7 @@ export function ProposalSource({ source, proposal, ...props }: SourceProps & {
     draft: proposal };
   return <div className="mt-evidence mt-contribution" role="group" aria-label={"合并来源 · " + proposal.name}>
     <strong>「{proposal.name}」 · 基于正式版 v{proposal.base_version} · 第 {proposal.version} 稿</strong>
+    {proposal.branch && <span>{proposal.branch_batch ? "合并分支" : "方案所属分支"} · {proposal.branch}</span>}
     <span>起草人 · {byline(proposal.creator)}</span>
     <span>最后提交者 · {byline(proposal.author)}</span>
     <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>

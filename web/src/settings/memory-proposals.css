@@ -7,6 +7,14 @@
 .mp-tools .sc-button { font-size: 12px; padding: 5px 9px; min-height: 28px; }
 .mp-review { margin-top: 12px; border-top: 1px solid var(--sc-line); padding-top: 6px; }
 .mp-review > .mp-tools strong { color: var(--pm-accent); }
+.mp-branch { display: grid; min-width: 0; gap: 5px; }
+.mp-branch-input { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; }
+.mp-branch-input label { flex: 1 1 150px; }
+.mp-branch .sc-input { width: 100%; min-width: 0; }
+.mp-branch .sc-button { font-size: 12px; min-height: 33px; padding: 5px 9px; }
+.mp-branch-tag, .mp-move { color: var(--pm-accent); overflow-wrap: anywhere; }
+.mp-branch-tag { background: var(--sc-nav); border-radius: 5px; padding: 1px 7px; }
+.mp-move { display: block; font-size: 12px; }
 .mp-review > .pm-actions { margin-top: 10px; }
 .mp-review > .pm-actions .sc-danger { margin-right: auto; }
 .mp-history .mi-toggle { padding-left: 0; }

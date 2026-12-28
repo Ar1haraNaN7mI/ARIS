@@ -1,0 +1,10 @@
+.mb-team { margin-block: 12px; }
+.mb-brief { border-inline-start: 2px solid var(--pm-accent); padding-inline-start: 12px; margin-top: 12px; }
+.mb-brief .sc-field { display: grid; gap: 5px; margin-block: 10px; }
+.mb-brief textarea.sc-input { min-height: 76px; resize: vertical; padding-block: 7px; }
+.mb-picks { max-height: min(26dvh, 224px); overflow: auto; border-block: 1px solid var(--sc-line); }
+.mb-picks label, .mb-peer { display: flex; gap: 8px; align-items: center; padding: 7px 4px; overflow-wrap: anywhere; }
+.mb-picks label:hover { background: var(--sc-hover); }
+.mb-picks label:has(:checked) { background: var(--sc-selected); }
+.mb-brief input[type="checkbox"] { accent-color: var(--pm-accent); flex-shrink: 0; }
+.mb-peer { margin-top: 7px; }

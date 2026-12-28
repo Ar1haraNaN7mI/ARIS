@@ -37,6 +37,7 @@ export type Destination = {
     review?: { turn: string; source: PeerMeta };
     proposalReview?: { turn: string; target: ProposalReviewTarget };
     draftInvitation?: { target: ProposalReviewTarget; profile: string; workspace: string; focus: string };
+    branchDraft?: { workspace: string; text: string };
     dispatch?: { id: string; turn: string };
   };
 };

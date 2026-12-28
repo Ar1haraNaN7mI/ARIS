@@ -15,7 +15,10 @@ import {
   MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import { byline, checkMemorySource, contentTrace, filterRevisions, proposalSources, type Revision } from "./memoryOrigins";
+import {
+  branchOrigin, byline, checkMemorySource, contentTrace, filterRevisions, inBranchBatch, proposalSources,
+  resolveBranch, type BranchLink, type Revision,
+} from "./memoryOrigins";
 import { ConfirmationSource, OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
@@ -48,6 +51,7 @@ type Props = {
   fromUpdates?: boolean;
   delivery?: HistoryTarget;
   restoreLink?: RestoreLink;
+  branchLink?: BranchLink;
   reference?: never;
   onUpdate: (snapshot: Snapshot, restored?: Entry) => void;
 } | {
@@ -57,6 +61,7 @@ type Props = {
   fromUpdates?: never;
   delivery?: never;
   restoreLink?: never;
+  branchLink?: never;
   reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void;
     update?: boolean; fromThread?: boolean; snapshot?: Entry };
   onUpdate?: never;
@@ -147,10 +152,10 @@ export function MemoryTimeline(props: Props) {
   const { token, workspace, id, reference } = props;
   // Retire the entire disclosure before showing a new project or a read-only reference.
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at,
-    reference?.snapshot !== undefined, props.delivery, props.restoreLink])} {...props} />;
+    reference?.snapshot !== undefined, props.delivery, props.restoreLink, props.branchLink])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, onBatchUpdates, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, onBatchUpdates, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink, branchLink }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [loaded, setHistory] = useState<History>();
   const snapshot = reference?.snapshot;
@@ -184,7 +189,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     [versions, graph?.id]);
   const [focusRequest, setFocusRequest] = useState(0);
   const [deliveryTarget, setDeliveryTarget] = useState(delivery);
-  const [related, setRelated] = useState<RestoreLink>();
+  const [related, setRelated] = useState<RestoreLink | BranchLink>();
   const relatedChanged = useRef(false);
   const request = useRef<AbortController | null>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -253,6 +258,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     }
     const batch = filters.batch;
     if (batch) rows = rows?.filter(row => belongsTo(row, batch));
+    const branch = filters.branch;
+    if (branch) rows = rows?.filter(row => inBranchBatch(row, branch));
     if (filters.accepted) rows = rows?.filter(row => shownDecisions.has(row));
     if (filters.model) rows = rows?.filter(row => models.byRow.get(row)?.has(filters.model));
     if (filters.label) rows = rows?.filter(row => {
@@ -428,6 +435,11 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         setFilters({ ...allChanges, batch: match.mark });
         restoredFocus = match.focus;
       }
+      if (!history && branchLink && !change && !reference && !id) {
+        restoredFocus = resolveBranch(result.versions, branchLink);
+        if (!restoredFocus) throw new Error("无法核对这次分支合并的版本，请刷新时间线或返回查看记忆历史。");
+        setFilters({ ...allChanges, branch: { name: branchLink.name, batch: branchLink.batch } });
+      }
       setHistory(reference ? { workspace, versions: result.versions } : result);
       if (scope && !result.versions.some(row => row.entry.id === scope.id)) {
         setQuery(scope.query);
@@ -528,21 +540,22 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     prior.version + 1 === saved.version && prior.entry.updated_at === receipt?.previousStamp ? prior : undefined;
   const busy = !!pending;
   function showBatch(row: Revision) {
-    const mark = restoreOrigin(row);
+    const mark = restoreOrigin(row) ?? branchOrigin(row);
     if (!mark || reference || busy) return;
     if (id) {
       relatedChanged.current = false;
-      setRelated({ ...mark, stamps: [{ id: row.entry.id, updated_at: row.entry.updated_at }] });
+      setRelated({ ...mark, fromTimeline: true, stamps: [{ id: row.entry.id, updated_at: row.entry.updated_at }] });
       return;
     }
     setScope(undefined);
     clearFilters();
-    setFilters({ ...allChanges, batch: mark });
+    setFilters("name" in mark ? { ...allChanges, branch: mark } : { ...allChanges, batch: mark });
     setOpen(revisionKey(row));
     setFocusRequest(previous => previous + 1);
   }
 
-  if (related && id && !reference) return <MemoryTimeline token={token} workspace={workspace} restoreLink={related}
+  if (related && id && !reference) return <MemoryTimeline token={token} workspace={workspace}
+    {...("name" in related ? { branchLink: related } : { restoreLink: related })}
     onUpdate={(next, entry) => { relatedChanged.current = true; onUpdate(next, entry); }}
     onRestoredHead={onRestoredHead} onDecision={onDecision} onBatchUpdates={onBatchUpdates}
     onLabelsChanged={(row, values) => {
@@ -585,6 +598,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const backLabel = fromSnapshot ? "返回快照预览"
     : reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
     : restoreLink ? restoreLink.batch ? "返回版本历史" : restoreLink.fromTimeline ? "返回项目记忆" : "返回项目快照"
+    : branchLink ? branchLink.fromTimeline ? "返回版本历史" : "返回记忆分支"
     : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
@@ -616,8 +630,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       <label>
         <MagnifyingGlassIcon />
         <input className="sc-input" type="search" aria-label="搜索记忆历史"
-          placeholder={tags.length ? "搜索标签、内容、会话或智能体" : decisions.size ?
-            "搜索记忆、会话、智能体或复核记录" : "搜索标题、内容、会话或智能体"} value={query} disabled={pending === "labels"}
+          placeholder={tags.length ? "搜索标签、内容、分支或会话" : decisions.size ?
+            "搜索记忆、分支、会话或复核记录" : "搜索标题、内容、分支或智能体"} value={query} disabled={pending === "labels"}
           onChange={e => { setQuery(e.target.value); setPurge(""); }} />
       </label>
       {([["writer", "修改人", options.writers], ["action", "操作", options.actions],
@@ -634,8 +648,13 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         onClick={() => { setFilters({ ...filters, accepted: !filters.accepted }); setPurge(""); }}>
         当前已采纳 · {accepted.count} 条
       </button>}
-      {(query || filters.writer || filters.action || filters.model || filters.label || filters.batch || filters.accepted) && <button type="button" className="sc-button"
+      {(query || filters.writer || filters.action || filters.model || filters.label || filters.batch || filters.branch || filters.accepted) && <button type="button" className="sc-button"
         onClick={clearFilters} disabled={busy}>清除筛选</button>}
+      {filters.branch && <div className="mt-model-caption" role="status">
+        分支「{filters.branch.name}」同批合并 · 匹配 {visible?.length ?? 0} 条记忆
+        <button type="button" className="sc-button mt-release-batch" disabled={busy}
+          onClick={() => setFilters({ ...filters, branch: undefined })}>退出批次</button>
+      </div>}
       {filters.batch && <div className="mt-model-caption" role="status">
         同批快照恢复 · 匹配 {visible?.length ?? 0} 条记忆
         {onBatchUpdates && batchUpdates && !missing && <button type="button" className="sc-button mt-release-batch"
@@ -684,6 +703,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const logs = shownDecisions.get(row);
         const expanded = open === key;
         const mark = !reference && restoreOrigin(row);
+        const branch = !reference && branchOrigin(row);
         const versionTags = labels.byRow.get(row);
         const labelError = labels.unavailable.has(row.entry.id);
         const contributions = filters.model ? models.byRow.get(row)?.get(filters.model) : undefined;
@@ -703,6 +723,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               <span className="mt-line">
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
+                {branch && <span className="mt-current">分支 · {branch.name}</span>}
                 {referenced && <span className="mt-current">{fromSnapshot ? "快照中的版本" : reference?.update ? "变更记录中的版本" :
                   reference?.fromThread ? "提问时的随稿版本" : "回答时的版本"}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
@@ -737,6 +758,13 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               onClick={() => showBatch(row)}>查看同批恢复</button>}
             <details><summary>快照与恢复批次</summary>
               <div>快照 ID　{mark.id}</div><div>批次 ID　{mark.batch}</div>
+            </details>
+          </div>}
+          {expanded && branch && <div className="mt-batch">
+            {!filters.branch && <button type="button" className="sc-button" disabled={busy || !!error}
+              onClick={() => showBatch(row)}>查看同批合并</button>}
+            <details><summary>分支与合并批次</summary>
+              <div>分支名　{branch.name}</div><div>批次 ID　{branch.batch}</div>
             </details>
           </div>}
           {expanded && !deleted && labels.enabled && !labelError &&

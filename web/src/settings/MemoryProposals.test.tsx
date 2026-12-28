@@ -87,7 +87,7 @@ it("loads a single note only after selection, compares drafts and saves a named 
   await screen.findByText(/已保存方案/);
   expect(input("选择备选方案").value).toBe("p3");
   expect(rpc).toHaveBeenNthCalledWith(3, "t", "projectMemory/propose", {
-    id: "r", updated_at: current.updated_at, name: "Retail", title: "零售", content: current.content,
+    workspace, id: "r", updated_at: current.updated_at, name: "Retail", title: "零售", content: current.content,
   }, expect.any(AbortSignal));
   click("新建方案");
   enter("方案名称", "retail");
@@ -110,7 +110,7 @@ it("guards edits with both revisions, retaining typed text for review after an i
   expect(screen.queryByLabelText("方案名称")).toBeNull();
   enter("方案内容", "自己的草稿");
   click("保存方案");
-  const expected = { id: "r", updated_at: current.updated_at, proposal_id: "p1", version: 2, name: first.name,
+  const expected = { workspace, id: "r", updated_at: current.updated_at, proposal_id: "p1", version: 2, name: first.name,
     title: draft.title, content: "自己的草稿" };
   await screen.findByText(/并发修改/);
   expect(rpc).toHaveBeenNthCalledWith(2, "t", "projectMemory/propose", expected, expect.any(AbortSignal));
@@ -123,6 +123,93 @@ it("guards edits with both revisions, retaining typed text for review after an i
   await screen.findByText(/已保存方案/);
   expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/propose",
     { ...expected, updated_at: "new-time", version: 3 }, expect.any(AbortSignal));
+});
+
+it("creates a branch without loading suggestions and keeps case and internal spaces intact", async () => {
+  const branch = "Growth  Q1";
+  const item = { ...first, id: "p3", name: "新增", branch, versions: [{ ...draft, version: 1, branch }] };
+  vi.mocked(rpc).mockResolvedValueOnce(view).mockResolvedValueOnce({ ...view, proposals: [...view.proposals, item] });
+  await choose();
+  click("新建方案");
+  enter("方案名称", item.name);
+  enter("分支名（可选）", "  " + branch + "  ");
+  expect(button("保存方案").disabled).toBe(true);
+  enter("方案标题", draft.title);
+  enter("方案内容", draft.content);
+  click("保存方案");
+  await screen.findByText(/已保存方案，加入分支/);
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/propose", {
+    workspace, id: current.id, updated_at: current.updated_at, name: item.name,
+    title: draft.title, content: draft.content, branch,
+  }, expect.any(AbortSignal));
+  expect(input("选择备选方案").value).toBe(item.id);
+});
+
+it("moves a draft into an existing branch and back without changing its text, keeping per-version attribution", async () => {
+  const branch = "秋季调整";
+  const joined = { ...first, branch, versions: [{ ...draft, branch, version: 3 }, ...first.versions] };
+  const left = { ...first, versions: [{ ...draft, version: 4 }, ...joined.versions] };
+  vi.mocked(rpc).mockResolvedValueOnce(view)
+    .mockResolvedValueOnce({ workspace, branches: [{ name: branch, count: 2, proposals: 3, deleted: 0 }] })
+    .mockResolvedValueOnce({ ...view, proposals: [joined] })
+    .mockResolvedValueOnce({ ...view, proposals: [left] });
+  await choose();
+  click("编辑方案");
+  expect(rpc).toHaveBeenCalledTimes(1);
+  click("选择已有分支");
+  await screen.findByRole("option", { name: "秋季调整 · 2 条记忆" });
+  expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/branches", { workspace }, expect.any(AbortSignal));
+  enter("选择已有分支", branch);
+  expect(input("分支名（可选）").value).toBe(branch);
+  expect(screen.getByText(/保存后会生成新稿/)).toBeTruthy();
+  const expected = { workspace, id: current.id, updated_at: current.updated_at, proposal_id: first.id,
+    name: first.name, title: draft.title, content: draft.content };
+  click("保存方案");
+  await screen.findByText("分支 · 秋季调整");
+  expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/propose", { ...expected, branch, version: 2 }, expect.any(AbortSignal));
+  click("编辑方案");
+  enter("分支名（可选）", " 秋季调整 ");
+  expect(button("保存方案").disabled).toBe(true);
+  click("清空");
+  click("保存方案");
+  await screen.findByText(/已保存方案，移出分支/);
+  expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/propose", { ...expected, branch: "", version: 3 }, expect.any(AbortSignal));
+  fireEvent.click(screen.getByText("查看方案修改记录"));
+  expect(screen.getByText("移出分支「秋季调整」")).toBeTruthy();
+  enter("选择方案稿次", "1");
+  expect(screen.getByText("加入分支「秋季调整」")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(4);
+});
+
+it("protects a concurrent edit during a branch-only move and ignores foreign project options", async () => {
+  const incoming = { ...draft, version: 3, content: "新的统计范围" };
+  const updated = { ...first, versions: [incoming, ...first.versions] };
+  const branch = "第一批";
+  const moved = { ...updated, branch, versions: [{ ...incoming, version: 4, branch }, ...updated.versions] };
+  vi.mocked(rpc).mockResolvedValueOnce(view)
+    .mockResolvedValueOnce({ workspace: "/other", branches: [{ name: "外部项目", count: 2 }] })
+    .mockRejectedValueOnce(new Error("旧稿"))
+    .mockResolvedValueOnce({ ...view, proposals: [updated] })
+    .mockResolvedValueOnce({ ...view, proposals: [moved] });
+  await choose();
+  click("编辑方案");
+  click("选择已有分支");
+  await screen.findByText(/暂时无法读取当前项目的分支/);
+  expect(screen.queryByText(/外部项目/)).toBeNull();
+  enter("分支名（可选）", branch);
+  click("保存方案");
+  await screen.findByText(/旧稿/);
+  click("刷新并核对");
+  await screen.findByText(/正式版或方案已更新/);
+  click("已核对，保留草稿继续编辑");
+  expect(input("方案内容").value).toBe(incoming.content);
+  expect(input("分支名（可选）").value).toBe(branch);
+  click("保存方案");
+  await screen.findByText(/已保存方案，加入分支/);
+  expect(rpc).toHaveBeenLastCalledWith("t", "projectMemory/propose", expect.objectContaining({
+    workspace, branch, version: 3, content: incoming.content,
+  }), expect.any(AbortSignal));
 });
 
 it("shows the server's three-way preview and scans affected deliveries only after merging", async () => {

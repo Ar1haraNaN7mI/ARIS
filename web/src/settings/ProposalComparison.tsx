@@ -42,6 +42,8 @@ export function ProposalHistory({ versions, baseline, label, scope }: {
   const [previous, setPrevious] = useState(false);
   const version = versions[index] ?? versions[0];
   const older = versions[index + 1];
+  const from = older?.branch || "";
+  const to = version?.branch || "";
   const comparePrevious = previous && older;
   if (!version) return null;
   return <div className="mp-history">
@@ -53,7 +55,7 @@ export function ProposalHistory({ versions, baseline, label, scope }: {
         <select className="sc-input" aria-label="选择方案稿次" value={index}
           onChange={event => setIndex(Number(event.currentTarget.value))}>
           {versions.map((item, i) => <option key={item.version} value={i}>
-            第 {item.version} 稿 · {byline(item.actor)}
+            第 {item.version} 稿 · {byline(item.actor)}{item.branch && " · " + item.branch}
           </option>)}
         </select>
         {older && <button type="button" className="sc-button" onClick={() => setPrevious(!previous)}>
@@ -61,6 +63,12 @@ export function ProposalHistory({ versions, baseline, label, scope }: {
         </button>}
       </div>
       <Submission version={version} scope={index > 0 ? scope : undefined} />
+      {(from || to) && <span className="mp-move">
+        {older && from !== to
+          ? from && to ? "分支变更 · 「" + from + "」 → 「" + to + "」"
+            : from ? "移出分支「" + from + "」" : "加入分支「" + to + "」"
+          : "所属分支 · " + to}
+      </span>}
       <ProposalComparison before={comparePrevious || baseline} after={version}
         labels={[comparePrevious ? "第 " + older.version + " 稿" : label, "第 " + version.version + " 稿"]} />
     </>}

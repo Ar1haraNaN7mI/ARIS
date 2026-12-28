@@ -21,7 +21,9 @@ export type Actor = {
     topic: string; from_name: string; to_name: string; at: string;
   };
 };
-export type ProposalVersion = Pick<Entry, "title" | "content" | "updated_at"> & { version: number; actor: Actor };
+export type ProposalVersion = Pick<Entry, "title" | "content" | "updated_at"> & {
+  version: number; actor: Actor; branch?: string;
+};
 
 // Only pending, single-author team drafts can be shared through the agent tool.
 // Missing older submissions cannot prove that all edits belonged to the author.
@@ -36,7 +38,7 @@ export function canInviteReviewer(versions: ProposalVersion[] | undefined, lates
 
 export type MergedProposal = {
   id: string; name: string; base_version: number; version: number; creator: Actor; author: Actor;
-  adjusted: boolean; versions?: ProposalVersion[];
+  adjusted: boolean; versions?: ProposalVersion[]; branch?: string; branch_batch?: string;
 };
 export type Revision = {
   entry: Entry;
@@ -54,6 +56,35 @@ export type Revision = {
 export function proposalSources(row: Revision): MergedProposal[] {
   if (row.proposals?.length) return row.proposals;
   return row.proposal ? [row.proposal] : [];
+}
+
+export type BranchBatch = { name: string; batch: string };
+export type BranchLink = BranchBatch & { stamps: { id: string; updated_at: string }[]; fromTimeline?: boolean };
+
+// A draft may be merged on its own while assigned to a branch. Only the
+// recorded batch identifies an actual multi-note merge, never the name.
+export function branchOrigin(row: Revision): BranchBatch | undefined {
+  if (row.action !== "edited" || row.actor.kind !== "user") return;
+  const sources = proposalSources(row);
+  const { branch, branch_batch } = sources[0] ?? {};
+  if (typeof branch === "string" && branch.trim() && typeof branch_batch === "string" && branch_batch.trim() &&
+    sources.every(p => p.branch === branch && p.branch_batch === branch_batch))
+    return { name: branch, batch: branch_batch };
+}
+
+export function inBranchBatch(row: Revision, mark: BranchBatch) {
+  const origin = branchOrigin(row);
+  return origin?.batch === mark.batch && origin.name === mark.name;
+}
+
+export function resolveBranch(rows: Revision[], link: BranchLink) {
+  const stamps = new Map(link.stamps.map(s => [s.id, s.updated_at]));
+  if (!stamps.size || stamps.size !== link.stamps.length) return;
+  const group = rows.filter(row => inBranchBatch(row, link));
+  if (new Set(group.map(row => row.entry.id)).size !== group.length ||
+      (!link.fromTimeline && group.length !== stamps.size)) return;
+  const matching = group.filter(({ entry }) => stamps.get(entry.id) === entry.updated_at);
+  if (matching.length === stamps.size) return matching[0];
 }
 
 const channels = { panel: "项目记忆面板", cli: "命令行", chat: "独立聊天", team: "协作会话", legacy: "旧版" };
@@ -236,8 +267,9 @@ export function filterRevisions(rows: Revision[], term: string) {
     if (!found.has(source)) {
       const fields = [source.entry.title, source.entry.content, ...actorKeywords(source.actor)];
       found.set(source, fields.some(matches) || proposalSources(source).some(proposal =>
-        [proposal.name, proposal.id, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
-        proposal.versions?.some(version => actorKeywords(version.actor).some(matches))));
+        [proposal.name, proposal.id, proposal.branch, proposal.branch_batch,
+          ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
+        proposal.versions?.some(version => matches(version.branch) || actorKeywords(version.actor).some(matches))));
     }
     return found.get(source) ||
       (row.action === "rollback" && row.milestone &&

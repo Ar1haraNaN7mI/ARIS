@@ -1,0 +1,40 @@
+.mb-panel .pm-heading { margin-bottom: 10px; }
+.mb-panel .pm-actions { margin-top: 12px; }
+.mb-panel .pm-notice, .mb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mb-row { padding: 10px 0; border-top: 1px solid var(--sc-line); }
+.mb-row > div { min-width: 0; flex: 1 1 160px; }
+.mb-members {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 4px;
+  margin-bottom: 12px;
+  max-height: min(28dvh, 220px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.mb-members button {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 7px 10px;
+  min-width: 0;
+  background: var(--sc-nav);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--sc-text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.mb-members button:hover { background: var(--sc-hover); }
+.mb-members button[aria-pressed="true"] { border-color: var(--pm-accent); background: var(--sc-selected); }
+.mb-members span { font-size: 11px; }
+.mb-members span:not(.mp-warning), .mb-panel summary { color: var(--pm-accent); }
+.mb-panel summary { cursor: pointer; padding-block: 3px; }

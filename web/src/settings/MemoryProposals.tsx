@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { ProposalComparison, ProposalHistory, Submission } from "./ProposalComparison";
-import { ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
+import { branchChange, ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
 import { JointProposalMerge } from "./JointProposalMerge";
 import { RefreshProposals } from "./AuthorRequestPanel";
 import type { Entry, Snapshot } from "./ProjectMemory";
@@ -39,6 +39,7 @@ function Review({ view, proposal, busy, edit, token, workspace }: {
   return <div className="mp-review">
     <div className="mp-tools">
       <strong>{proposal.name} · 第 {latest.version} 稿</strong>
+      {(proposal.branch ?? latest.branch) && <span className="mp-branch-tag">分支 · {proposal.branch ?? latest.branch}</span>}
       <span>起草于 v{proposal.base_version}</span>
       {!!proposal.preview.conflicts.length && <span className="mp-warning">合并时需处理冲突</span>}
     </div>
@@ -61,12 +62,14 @@ function Review({ view, proposal, busy, edit, token, workspace }: {
   </div>;
 }
 
-function payload(id: string, draft: Draft) {
+function payload(workspace: string, id: string, draft: Draft) {
   const { proposal_id, version, updated_at, action, name, title, content } = draft;
   const identity = proposal_id ? { id, proposal_id, version } : { id };
   if (action === "discardProposal") return { ...identity, confirm: true };
   const text = { ...identity, updated_at, title: title.trim(), content };
-  return action === "mergeProposal" ? { ...text, confirm: true } : { ...text, name: name.trim() };
+  if (action === "mergeProposal") return { ...text, confirm: true };
+  const branch = branchChange(draft);
+  return { ...text, workspace, name: name.trim(), ...(branch !== undefined && { branch }) };
 }
 
 export function MemoryProposals(props: Props) {
@@ -96,7 +99,7 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
     try {
       const mismatch = "项目或记忆已变化，请重新打开备选方案。";
       if (write?.action === "mergeProposal") {
-        const result = await rpc<Snapshot & { entry: Entry }>(token, "projectMemory/mergeProposal", payload(id, write), signal);
+        const result = await rpc<Snapshot & { entry: Entry }>(token, "projectMemory/mergeProposal", payload(workspace, id, write), signal);
         if (signal.aborted) return;
         if (result.workspace !== workspace || result.entry?.id !== id ||
           !result.entries?.some(item => item.id === id && item.updated_at === result.entry.updated_at)) throw new Error(mismatch);
@@ -104,11 +107,13 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
         return;
       }
       const result = await rpc<Proposals>(token, "projectMemory/" + (write?.action ?? "proposals"),
-        write ? payload(id, write) : target ? { id, proposal_id: selected || target.id } : { id }, signal);
+        write ? payload(workspace, id, write) : target ? { id, proposal_id: selected || target.id } : { id }, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace || result.current?.id !== id || !result.current.updated_at ||
         !Array.isArray(result.proposals) || result.proposals.some(item => !item.id || !item.versions?.[0]?.version ||
-          !item.base || !Array.isArray(item.preview?.conflicts))) throw new Error(mismatch);
+          !item.base || !Array.isArray(item.preview?.conflicts) ||
+          (item.branch != null && typeof item.branch !== "string") ||
+          item.versions.some(v => v.branch != null && typeof v.branch !== "string"))) throw new Error(mismatch);
       if (target && !view) {
         const match = result.proposals.find(item => item.id === target.id);
         if (match?.versions[0].version !== target.version || match.base_version !== target.base_version ||
@@ -116,6 +121,12 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
           result.current.updated_at !== target.current_updated_at)
           throw new Error("这份方案或正式版已更新，请返回待审中心重新核对。");
       }
+      const saved = write && result.proposals.find(item => write.proposal_id
+        ? item.id === write.proposal_id : item.name === write.name.trim());
+      const move = write?.action === "propose" ? branchChange(write) : undefined;
+      if (move !== undefined && (!saved || (saved.branch ?? saved.versions[0].branch ?? "") !== move ||
+        saved.versions[0].version !== (write?.version ?? 0) + 1))
+        throw new Error("分支变更与返回的稿次不一致，请刷新并核对最新方案。");
       setView(result);
       if (!target || write) onChange(result.current, result.proposals.length);
       // A read may advance either revision. Keep the draft and its original
@@ -123,10 +134,9 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
       if (write) {
         setDraft(undefined);
         const discarded = write.action === "discardProposal";
-        const saved = result.proposals.find(item => write.proposal_id
-          ? item.id === write.proposal_id : item.name === write.name.trim());
         setSelected(saved?.id ?? "");
-        setNotice(discarded ? "已放弃「" + write.name + "」。" : "已保存方案，正式记忆保持原样。");
+        setNotice(discarded ? "已放弃「" + write.name + "」。" : move === undefined ? "已保存方案，正式记忆保持原样。"
+          : move ? "已保存方案，加入分支「" + move + "」。" : "已保存方案，移出分支「" + write.initial?.branch + "」。");
       }
     } catch (failure) {
       if (!signal.aborted) setError(errorText(failure) || "读取或保存失败，请刷新后重试。");
@@ -171,7 +181,7 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
       {!target && <div className="mp-tools">
         {active && <select className="sc-input" aria-label="选择备选方案" disabled={busy} value={active.id}
           onChange={event => { setSelected(event.target.value); setNotice(""); }}>
-          {view.proposals.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {view.proposals.map(item => <option key={item.id} value={item.id}>{item.name}{item.branch && " · " + item.branch}</option>)}
         </select>}
         <button type="button" className="sc-button" disabled={busy || !!error}
           onClick={() => edit(startDraft(view))}><PlusIcon />新建方案</button>

@@ -1,7 +1,10 @@
 import { restoreOrigin, type RestoreBatch } from "./milestoneHistory";
-import { proposalSources, type Actor, type Revision } from "./memoryOrigins";
+import { proposalSources, type Actor, type BranchBatch, type Revision } from "./memoryOrigins";
 
-export type HistoryFilters = { writer: string; action: string; model: string; label: string; accepted: boolean; batch?: RestoreBatch };
+export type HistoryFilters = {
+  writer: string; action: string; model: string; label: string; accepted: boolean;
+  batch?: RestoreBatch; branch?: BranchBatch;
+};
 export const allChanges: HistoryFilters = { writer: "", action: "", model: "", label: "", accepted: false };
 
 export const actionLabels = {

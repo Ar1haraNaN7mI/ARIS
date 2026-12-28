@@ -57,9 +57,10 @@ const TeamComposer = lazy(() => import("./TeamComposer").then(({ TeamComposer })
 
 export { templateDraft };
 
-export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, initialTeam, initialOrigin }: {
+export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, initialTeam, initialOrigin, onLeaveBranch }: {
   navigation?: ProjectNavigation; initialTeam?: string | null; initialData?: Bootstrap;
   initialOrigin?: Destination["origin"];
+  onLeaveBranch?: () => void;
   latestProfile?: Profile; onChat: (data?: Bootstrap) => void;
 }) {
   const harness = useHarness(initialData, latestProfile, false);
@@ -91,6 +92,17 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [createOpen, setCreateOpen] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
   const [quickGoal, setQuickGoal] = useState("");
+  // A navigation seeds one temporary composer. Never read or write the
+  // project's ordinary draft from this slot, even after a successful send.
+  const [branchDraft, setBranchDraft] = useState(() => {
+    const draft = initialOrigin?.branchDraft;
+    if (initialTeam === null && initialData?.token && initialData.workspace &&
+        draft?.workspace === initialData.workspace && draft.text.trim())
+      return { ...draft, token: initialData.token };
+  });
+  const connection = data ?? initialData;
+  const branch = branchDraft && connection?.token === branchDraft.token &&
+    connection.workspace === branchDraft.workspace ? branchDraft : undefined;
   const [initialTemplate, setInitialTemplate] = useState<TeamTemplate>();
   const [savedDraft, setSavedDraft] = useState<TeamDraft>();
   const [budgetDraft, setBudgetDraft] = useState<{ scope: string; limits: BudgetLimits }>();
@@ -251,13 +263,42 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     }
     if (initialTeam && !saved) setLocalError("此会话已移除或不属于当前项目。");
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
-  function selectTeam(id: string, agentId = "overview") { setInboxFocus(undefined); setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
+  function leaveBranch() {
+    if (!branchDraft) return;
+    onLeaveBranch?.();
+    setBranchDraft(undefined);
+    setSavedDraft(undefined);
+    setCreateOpen(false);
+    setInitialTemplate(undefined);
+    setTemplateId("");
+    setBudgetDraft(undefined);
+    setNewProfile("");
+  }
+  useEffect(() => {
+    if (branchDraft && !branch) leaveBranch();
+  }, [branchDraft, branch]);
+  function selectTeam(id: string, agentId = "overview") {
+    leaveBranch();
+    setInboxFocus(undefined); setAnswerOrigin(undefined); restored.current = project;
+    rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false);
+  }
   function selectAgent(id: string) { setInboxFocus(undefined); setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
   function openTunnel(id: string, tunnelId: string, focusMessageId?: string, fromDispatch = false) {
     if (activeTeam?.id !== id) selectTeam(id);
     setChannel({ id: tunnelId, team: id, project, focusMessageId, fromDispatch }); setView("tunnel"); setMobileNav(false);
   }
-  function newChat() { restored.current = project; rememberConversation(project); state.select(undefined); setMode("home"); setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); if (mode !== "home") setBudgetDraft(undefined); }
+  function newChat() {
+    leaveBranch();
+    restored.current = project; rememberConversation(project); state.select(undefined); setMode("home");
+    setSelection("overview"); setView("chat"); setMobileNav(false); setLocalError(""); if (mode !== "home") setBudgetDraft(undefined);
+  }
+  function chooseRecentModel(id: string) {
+    if (branch) {
+      setMode("home");
+      setLocalError("");
+    } else newChat();
+    setNewProfile(id);
+  }
   function createTeam(draft: TeamDraft) {
     return state.create(budget ? { ...draft, budget } : draft);
   }
@@ -348,7 +389,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     </aside>
     <main className="aw-main">
       {(localError || state.error || harness.connectionError) && <div className="aw-global-error" role="alert"><span>{localError || state.error || harness.connectionError}</span><button className="aw-icon" aria-label="重试连接" onClick={() => { setLocalError(""); state.retry(); }}><ReloadIcon /></button></div>}
-      {mode === "models" ? <><div className="aw-page-header"><div><span>工作区 / 设置</span><h1>模型与连接</h1></div><button className="aw-button" onClick={() => setMode(team ? "team" : "home")}>返回聊天</button>{savedDraft && <button className="aw-button primary" onClick={() => setCreateOpen(true)}>继续编辑团队</button>}</div><div className="aw-settings-body">{data && <KeiSettingsPanel token={data.token} onChanged={state.refreshConfig} />}</div></> : <>
+      {mode === "models" ? <><div className="aw-page-header"><div><span>工作区 / 设置</span><h1>模型与连接</h1></div><button className="aw-button" onClick={() => setMode(team && !branch ? "team" : "home")}>返回聊天</button>{savedDraft && <button className="aw-button primary" onClick={() => setCreateOpen(true)}>继续编辑团队</button>}</div><div className="aw-settings-body">{data && <KeiSettingsPanel token={data.token} onChanged={state.refreshConfig} />}</div></> : <>
         <ProcessRelay teams={state.teams} profiles={config?.profiles || []} selectedTeamId={activeTeam?.id} selectedAgentId={conversation?.id} onSelect={selectTeam} onOpenTunnel={openTunnel} />
         <header className="lp-conversation-head">
           <span className="lp-thread-tag">{activeTeam ? activeTeam.name : "新会话"}</span>
@@ -484,13 +525,20 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             <p className="template-model-hint" role="status">{selectedTemplate.builtin
               ? "顶部模型未就绪，内置模板将优先使用各角色的默认模型，再选择其他可用档案。"
               : fixedModelHint}</p>}
-          <MessageComposer key={newDraftKey || "new-chat"} draftKey={newDraftKey} newChat initialText={quickGoal} onDraftChange={setQuickGoal} running={false} busy={state.busy} onSend={sendNewGoal}
+          {branch && <div className="aw-compose-footer" role="status">
+            <span>项目记忆分支草稿仅在此页保留，发送后开始起草。</span>
+            <button type="button" className="aw-button" disabled={state.busy || navigation?.busy} onClick={newChat}>返回原草稿</button>
+          </div>}
+          <MessageComposer key={branch ? "branch-draft" : newDraftKey || "new-chat"} draftKey={branch ? undefined : newDraftKey}
+          newChat initialText={branch?.text ?? quickGoal}
+          onDraftChange={branch ? text => setBranchDraft(old => old && { ...old, text }) : setQuickGoal}
+          running={false} busy={state.busy || !!navigation?.busy} onSend={sendNewGoal}
           preview={data && !selectedTemplate ? { token: data.token, workspace: data.workspace } : undefined}
           toolbar={<><select aria-label="选择工作流模板" value={templateId} onChange={(event) => setTemplateId(event.target.value)}><option value="">自动安排</option>{templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select><button type="button" className="lp-compose-action" onClick={() => startDraft(selectedTemplate)}>自定义</button>{newBudget}</>} />{state.busy && <div className="lp-planning">正在接收消息…</div>}</div></>}
       </>}
     </main>
     {mode !== "models" && <WorkspaceTrajectory teams={state.teams} activeTeamId={activeTeam?.id} selectedAgentId={view === "tunnel" ? undefined : conversation?.id} profiles={config?.profiles || []} sessions={activity.sessions} token={data?.token} workspace={data?.workspace} onSelectAgent={selectTeam} onOpenTunnel={openTunnel} />}
-    <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => { newChat(); setNewProfile(model.id); }}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
+    <footer className="lp-footer"><span>最近</span><div>{modelChoices(profiles).slice(0, 8).map((model) => <button key={model.id} title={modelRouteLabel(model, profiles).title} onClick={() => chooseRecentModel(model.id)}><ModelGlyph family={model.family} /></button>)}</div><small>{state.teams.length} 条任务线 · {state.teams.filter(teamIsActive).length} 个运行中</small></footer>
     <Dialog.Root open={!!details && !moved} onOpenChange={setDetails}>
       <Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" />
         <Dialog.Content className="lp-details-dialog" aria-describedby={undefined}>
@@ -501,8 +549,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
-    <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
-      <TeamComposer selectedProfile={mode === "team" ? undefined : newProfile} budget={newBudget} key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={quickGoal || readDraft(newDraftKey)} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await createTeam(draft); if (created) { setBudgetDraft(undefined); setCreateOpen(false); selectTeam(created.id); } }} />
+    <Dialog.Root open={createOpen && (!branchDraft || !!branch)} onOpenChange={setCreateOpen}><Dialog.Portal><Dialog.Overlay className="aw-dialog-overlay" /><Dialog.Content className="aw-create-dialog" aria-describedby="aw-create-description"><header><div><Dialog.Title>模板与智能体</Dialog.Title><Dialog.Description id="aw-create-description">调整任务分工、依赖和每位智能体固定使用的模型。</Dialog.Description></div><Dialog.Close className="aw-icon" aria-label="关闭团队配置"><Cross1Icon /></Dialog.Close></header><div className="aw-create-scroll"><Suspense fallback={<div role="status" className="lp-empty-chat">正在打开团队配置…</div>}>
+      <TeamComposer selectedProfile={mode === "team" ? undefined : newProfile} budget={newBudget} key={draftVersion} token={data?.token} config={config} busy={state.busy} initialGoal={branch?.text ?? (quickGoal || readDraft(newDraftKey))} initialTemplate={initialTemplate} initialDraft={savedDraft} onDraftChange={setSavedDraft} onConfigure={() => { setCreateOpen(false); setMode("models"); }} onCreate={async (draft) => { const created = await createTeam(draft); if (created) { setBudgetDraft(undefined); setCreateOpen(false); selectTeam(created.id); } }} />
     </Suspense></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </div>;
 }
