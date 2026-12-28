@@ -158,7 +158,7 @@ export function SettingsCenter({
   const [ui, patchUi] = useUiPreferences();
   const [selected, setSelected] = useState("general");
   const [search, setSearch] = useState("");
-  const [reviewEditing, setReviewEditing] = useState(false);
+  const [reviewEditing, setReviewEditing] = useState<boolean | "fade">(false);
   const [attention, setAttention] = useState<AttentionDestination>();
   useEffect(() => watchAttentionOpen(destination => {
     if (open || reviewEditing || !data?.workspace || destination.workspace !== data.workspace) return;
@@ -220,8 +220,8 @@ export function SettingsCenter({
     discardReview?: boolean;
     action: () => void | Promise<void>;
   }>();
-  const reviewEditingChanged = useCallback((editing: boolean) => {
-    setReviewEditing(editing);
+  const reviewEditingChanged = useCallback((editing: boolean, kind?: "fade") => {
+    setReviewEditing(editing && (kind ?? true));
     // A search result may have opened this page without setting selected.
     if (editing) setSelected("project-memory");
     else setConfirmation(previous => previous?.discardReview ? undefined : previous);
@@ -265,8 +265,8 @@ export function SettingsCenter({
     if (!reviewEditing || section === "project-memory") return proceed();
     setConfirmation({
       discardReview: true,
-      title: "放弃未保存的处理记录？",
-      text: "离开后，这条复核建议的处理方式和备注草稿将丢失。",
+      title: reviewEditing === "fade" ? "放弃未保存的淡出设置？" : "放弃未保存的处理记录？",
+      text: reviewEditing === "fade" ? "离开后，刚填的淡出天数将丢失。" : "离开后，这条复核建议的处理方式和备注草稿将丢失。",
       action: () => {
         setConfirmation(undefined);
         proceed();

@@ -16,6 +16,7 @@ const reasons = {
   id: "指定记忆", title: "标题匹配", content: "正文匹配", concept: "同义或跨语言匹配",
   project_alias: "项目缩写", merged: "合并前的记忆", background: "会话或任务背景",
   recent: "最近更新", required: "任务必读",
+  pinned: "当前版本常驻", recalled: "已淡出，本轮直接命中",
 };
 type Item = MemoryPointer & {
   title: string; version: number; reasons: (keyof typeof reasons)[]; needs_confirmation: boolean;

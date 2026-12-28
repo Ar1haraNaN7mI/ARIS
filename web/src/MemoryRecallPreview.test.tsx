@@ -79,6 +79,19 @@ it("keeps settings text search local and previews the whole project only on requ
   expect(rpc).toHaveBeenCalledTimes(2);
 });
 
+it("shows pins and direct hits on faded memories separately", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...result, items: [
+    { ...item, reasons: ["pinned"] },
+    { ...item, id: "older", title: "较早的统计要求", reasons: ["concept", "recalled"] },
+  ] });
+  render(<MemoryRecallPreview {...current} />);
+  open();
+  await screen.findByText("当前版本常驻");
+  expect(screen.getByText("已淡出，本轮直接命中")).toBeTruthy();
+  expect(screen.getByText("同义或跨语言匹配")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
 it("shows matching reasons and only loads a read-only version when asked", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(result).mockResolvedValueOnce({ workspace, versions: [version] });
   render(<MemoryRecallPreview {...current} />);

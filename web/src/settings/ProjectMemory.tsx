@@ -5,6 +5,10 @@ import {
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { MemoryRecallPreview } from "../MemoryRecallPreview";
+import {
+  checkPolicyReceipt, FadeEditor, matchesPolicy, ModeBadge, ModeControl, policyIndex, PolicyTools,
+  type EditingNotice, type FadeDraft, type PolicyChange, type RecallFilter, type RecallPolicy,
+} from "./MemoryRecallPolicy";
 import type { AttentionDestination, SuggestionTarget } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
@@ -44,14 +48,16 @@ type Review = { reviewed_at?: string | null; issues: Issue[] };
 export type Snapshot = {
   entries: Entry[]; workspace: string; inject: boolean; generate: boolean; review?: Review | null;
   proposal_counts?: Record<string, number>;
+  recall_policy?: RecallPolicy;
+  recall_policy_unavailable?: boolean;
 };
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
 type Props = {
   token: string; workspace: string; inject?: boolean; generate?: boolean;
   attention?: AttentionDestination;
-  onReviewEditing?: (editing: boolean) => void;
+  onReviewEditing?: EditingNotice;
 };
-type Operation = "read" | "save" | "delete" | "dismiss";
+type Operation = "read" | "save" | "delete" | "dismiss" | "policy";
 const filters = { all: "全部", pending: "待确认", merged: "已合并" };
 type Filter = keyof typeof filters;
 const types = {
@@ -74,6 +80,9 @@ function revise(snapshot: Snapshot, id: string, entry?: Entry): Snapshot {
   const review = snapshot.review;
   return {
     ...snapshot, entries,
+    // A partial receipt does not attest to the new policy revision.
+    recall_policy: undefined,
+    recall_policy_unavailable: !!snapshot.recall_policy || snapshot.recall_policy_unavailable,
     review: review && { ...review, issues: review.issues.filter(item => item.entry_id !== id && item.related_id !== id) },
   };
 }
@@ -129,6 +138,9 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [mode, setMode] = useState<RecallFilter>("all");
+  const [fade, setFade] = useState<FadeDraft>();
+  const [policyFailed, setPolicyFailed] = useState(false);
   const [draft, setDraft] = useState<Draft>();
   const [remove, setRemove] = useState<Entry>();
   const [pending, setPending] = useState<Operation>();
@@ -160,14 +172,16 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   const scope = workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace;
 
   const rows = useMemo(() => memoryRows(snapshot), [snapshot]);
+  const policy = useMemo(() => !policyFailed ? policyIndex(snapshot, workspace) : undefined,
+    [snapshot, workspace, policyFailed]);
   const groups = useMemo(() => ({
     all: rows, pending: rows.filter(row => row.pending), merged: rows.filter(row => row.merged),
   }), [rows]);
   const visible = useMemo(() => {
     const text = query.trim().toLocaleLowerCase();
-    return groups[filter].filter(({ entry }) => !text ||
-      [entry.title, entry.content].some(field => field.toLocaleLowerCase().includes(text)));
-  }, [groups, query, filter]);
+    return groups[filter].filter(({ entry }) => matchesPolicy(policy, entry.id, mode) && (!text ||
+      [entry.title, entry.content].some(field => field.toLocaleLowerCase().includes(text))));
+  }, [groups, query, filter, policy, mode]);
 
   function clearStatus() {
     setError("");
@@ -192,17 +206,24 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     }
   }
 
-  function refresh(issue?: Issue) {
-    setRemove(undefined);
-    void run(issue ? "dismiss" : "read", async signal => {
+  async function loadSnapshot(signal: AbortSignal, issue?: Issue) {
+    try {
       const result = issue
         ? await rpc<Snapshot>(token, "projectMemory/dismiss", { id: issue.id }, signal)
         : await rpc<Snapshot>(token, "projectMemory/list", {}, signal);
       if (signal.aborted) return;
       if (result.workspace !== workspace) throw new Error("项目目录已变化，请重新打开项目记忆。");
       setSnapshot(result);
+      setPolicyFailed(false);
       if (issue) setNotice(issue.kind === "merged" ? "已撤销合并，两条记忆可独立使用" : "已忽略这条提醒，原文保留");
-    });
+    } catch (failure) {
+      if (snapshot?.recall_policy && !signal.aborted) setPolicyFailed(true);
+      throw failure;
+    }
+  }
+  function refresh(issue?: Issue) {
+    setRemove(undefined);
+    void run(issue ? "dismiss" : "read", signal => loadSnapshot(signal, issue));
   }
   const needsList = !snapshot && !inboxOpen && !updates && !timeline && !proposals;
   useEffect(() => { if (needsList) refresh(); }, [needsList]);
@@ -214,8 +235,33 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   }, []);
 
   const latest = draft?.id ? snapshot?.entries.find(row => row.id === draft.id) : undefined;
+  const editingRule = latest && policy?.items.get(latest.id);
   const changed = !!draft?.id && latest?.updated_at !== draft.updated_at;
   const valid = draft && draft.title.trim() && draft.content.trim() && !changed && !pending;
+
+  function changePolicy(change: PolicyChange) {
+    if (!policy || pending || remove || draft) return;
+    if (change.action === "mode") {
+      const rule = policy.items.get(change.id);
+      if (fade || !rule || rule.updated_at !== change.updated_at || rule.mode === change.mode ||
+          (change.mode === "pinned" && rule.blocked)) return;
+    } else if (!fade || change.fade_days === policy.fade_days) return;
+    void run("policy", async signal => {
+      try {
+        const result = await rpc<Snapshot>(token, "projectMemory/setRecallPolicy",
+          { workspace, revision: policy.revision, ...change }, signal);
+        if (signal.aborted) return;
+        const message = checkPolicyReceipt(result, workspace, policy.revision, change);
+        setSnapshot(result);
+        setFade(undefined);
+        setNotice(message);
+      } catch (failure) {
+        // The server may have saved successfully before a read or transport failure.
+        if (!signal.aborted) setPolicyFailed(true);
+        throw failure;
+      }
+    });
+  }
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -227,12 +273,14 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       if (signal.aborted) return;
       setSnapshot(revise(snapshot, result.entry.id, result.entry));
       setFilter("all");
+      setMode("all");
       setExpanded(result.entry.id);
       setQuery("");
       setDraft(undefined);
       if (draft.id && draft.id === result.entry.id && draft.updated_at !== result.entry.updated_at)
         setRevised(result.entry);
       setNotice("已保存到当前项目");
+      if (snapshot.recall_policy) await loadSnapshot(signal);
     });
   }
 
@@ -247,6 +295,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setRemove(undefined);
       setExpanded("");
       setNotice("已删除这条项目记忆");
+      if (snapshot.recall_policy) await loadSnapshot(signal);
     });
   }
 
@@ -277,6 +326,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setExpanded(entry.id);
       setQuery("");
       setFilter("all");
+      setMode("all");
       setRevised(entry);
       setNotice("已将「" + name + "」合并到正式记忆。");
       setInboxOpen(false);
@@ -293,6 +343,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
           setExpanded("");
           setQuery("");
           setFilter("all");
+          setMode("all");
         }}
         onHistory={branch => setTimeline({ branch })} />
     </Suspense>
@@ -318,6 +369,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setExpanded("");
       setQuery("");
       setFilter("all");
+      setMode("all");
     }}
     onHistory={(id, restored) => {
       setMilestones(true);
@@ -357,6 +409,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
         setExpanded(restored.id);
         setQuery("");
         setFilter("all");
+        setMode("all");
       }
     }}
     onRestoredHead={(id, current) => {
@@ -390,6 +443,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setSnapshot(result);
       setExpanded(id);
       setFilter("all");
+      setMode("all");
       setQuery(result.entries.find(item => item.id === id)?.title ?? "");
       setInboxOpen(false);
     }} />
@@ -402,24 +456,24 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
           <h3>{scope}</h3>
           <span className="pm-path" title={workspace}>{workspace}</span>
         </div>
-        {!draft && <button type="button" className="sc-button inbox-entry" disabled={!!pending} onClick={() => {
+        {!draft && !fade && <button type="button" className="sc-button inbox-entry" disabled={!!pending} onClick={() => {
           clearStatus();
           setRemove(undefined);
           setInbox(inbox ?? { filter: "all", query: "" });
           setInboxOpen(true);
         }}><BellIcon />{inbox ? "返回待审中心" : "待审中心"}</button>}
-        {!draft && <button type="button" className="sc-button" title="跨会话核对记忆版本与受影响的交付"
+        {!draft && !fade && <button type="button" className="sc-button" title="跨会话核对记忆版本与受影响的交付"
           disabled={!!pending} onClick={() => openUpdates()}><UpdateIcon />更新中心</button>}
-        {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
+        {!draft && !fade && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
           <ActivityLogIcon />时间线
         </button>}
-        {!draft && <button type="button" className="sc-button" title="核对并合并同一分支下的所有备选方案"
+        {!draft && !fade && <button type="button" className="sc-button" title="核对并合并同一分支下的所有备选方案"
           disabled={!!pending || !snapshot} onClick={() => {
             clearStatus();
             setRemove(undefined);
             setBranches(true);
           }}><Share2Icon />记忆分支</button>}
-        {!draft && <button type="button" className="sc-button" title="保存多条记忆的版本，查看差异并一起恢复"
+        {!draft && !fade && <button type="button" className="sc-button" title="保存多条记忆的版本，查看差异并一起恢复"
           disabled={!!pending || !snapshot} onClick={() => {
             clearStatus();
             setRemove(undefined);
@@ -438,16 +492,19 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       <ProjectQueue token={token} workspace={workspace} titles={snapshot?.entries}
         reopen={queueReturn}
         onHistory={(id, target) => openTimeline(id, false, target)}
-        blocked={!!pending || !!remove || !!draft}>
+        blocked={!!pending || !!remove || !!draft || !!fade}>
       {error && <div className="pm-error" role="alert">
         <span>{error}</span>
         <button type="button" className="sc-button" onClick={() => refresh()}>刷新列表</button>
       </div>}
       {notice && <p className="pm-notice" role="status">{notice}</p>}
+      {!policy && !error && !pending && (policyFailed || snapshot?.recall_policy_unavailable || snapshot?.recall_policy || fade) &&
+        <p className="pm-notice" role="status">记忆使用设置暂不可用，请刷新项目记忆。仍可编辑原文。</p>}
       {revised && !draft && <MemoryDeliveries auto token={token} workspace={workspace} current={revised}
         busy={!!pending} onRefresh={() => refresh()} />}
       {pending === "read" && !snapshot && <p className="sc-description" role="status">正在读取项目记忆…</p>}
-      {draft ? (
+      {fade ? <FadeEditor initial={fade} current={policy} busy={!!pending} onReviewEditing={onReviewEditing}
+        save={changePolicy} cancel={() => { setFade(undefined); clearStatus(); }} /> : draft ? (
         <form className="pm-editor" onSubmit={save}>
           <label>记忆标题
             <input className="sc-input" autoFocus required disabled={!!pending} value={draft.title}
@@ -459,6 +516,8 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
               placeholder="写下长期有效的约定、已确认的事实或决定。"
               value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} />
           </label>
+          {!changed && editingRule?.mode === "pinned" && <small>保存新版本后将恢复自动匹配，需重新设置常驻。</small>}
+          {!changed && editingRule?.mode === "search_only" && <small>保存新版本后仍为仅检索。</small>}
           {changed && <div className="pm-conflict" role="alert">
             {latest ? <>
               <strong>这条记忆已更新，请对照最新内容修改草稿。</strong>
@@ -495,12 +554,20 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
             <PlusIcon />添加记忆
           </button>
         </div>
-        {snapshot.review && <div className="pm-filters" role="group" aria-label="按整理结果筛选记忆">
-          {(Object.keys(filters) as Filter[]).map(key => <button type="button" key={key}
-            aria-pressed={filter === key} disabled={!!pending} onClick={() => {
-              setFilter(key); setRemove(undefined); clearStatus();
-            }}>{filters[key]} <span>{groups[key].length}</span></button>)}
-          {snapshot.review.reviewed_at && <small>上次整理 {formatTime(snapshot.review.reviewed_at)}</small>}
+        {(snapshot.review || policy) && <div className="pm-filter-row">
+          {snapshot.review && <div className="pm-filters" role="group" aria-label="按整理结果筛选记忆">
+            {(Object.keys(filters) as Filter[]).map(key => <button type="button" key={key}
+              aria-pressed={filter === key} disabled={!!pending} onClick={() => {
+                setFilter(key); setRemove(undefined); clearStatus();
+              }}>{filters[key]} <span>{groups[key].length}</span></button>)}
+            {snapshot.review.reviewed_at && <small>上次整理 {formatTime(snapshot.review.reviewed_at)}</small>}
+          </div>}
+          {policy && <PolicyTools index={policy} filter={mode} busy={!!pending || !!remove}
+            onFilter={next => { setMode(next); clearStatus(); }}
+            onEdit={() => {
+              clearStatus();
+              setFade({ revision: policy.revision, fade_days: policy.fade_days });
+            }} />}
         </div>}
         <div className="pm-list" aria-label="已保存的项目记忆">
           {!visible.length && <p className="pm-empty">
@@ -511,6 +578,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
           </p>}
           {visible.map(({ entry: row, notices }) => {
             const open = expanded === row.id;
+            const rule = policy?.items.get(row.id);
             const count = snapshot.proposal_counts?.[row.id] ?? 0;
             return <article key={row.id} className="pm-item">
               <button className="pm-summary" type="button" aria-expanded={open} disabled={!!pending}
@@ -518,6 +586,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
                 <ChevronRightIcon />
                 <span>{row.title}
                   <small>{sourceLabels.get(row.source) ?? row.source} · <time dateTime={row.updated_at}>{formatTime(row.updated_at)}</time>
+                    <ModeBadge rule={rule} />
                     {count > 0 && <span className="pm-kind">{count} 个待合并方案</span>}
                     {[...new Set(notices.map(({ issue }) => issue.kind))].map(kind =>
                       <span className="pm-kind" key={kind} data-kind={kind}>{types[kind].title}</span>)}
@@ -526,6 +595,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
               </button>
               {open && <div className="pm-detail">
                 <p>{row.content}</p>
+                {rule && <ModeControl rule={rule} busy={!!pending || !!remove} save={changePolicy} formatTime={formatTime} />}
                 {notices.map(({ issue, other }) => <MemoryNotice key={issue.id} issue={issue} other={other}
                   busy={!!pending || !!remove} dismiss={refresh} />)}
                 {!!notices.length && row.source === "user" && <small className="pm-protected">由你设置，自动整理会保留原文。</small>}
