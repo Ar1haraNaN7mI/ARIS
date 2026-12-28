@@ -27,8 +27,10 @@ export function canRecover(team?: Team): team is Team {
 }
 
 export function recoveryStamp(team: Team) {
-  return JSON.stringify([team.status, team.admin?.request_id, team.usage_budget?.revision, team.events.length,
-    team.events.at(-1)?.at, recoveryMembers(team).map(a => [a.id, a.session_id, a.run_id, a.status, a.profile_id, a.depends_on])]);
+  return JSON.stringify([team.status, team.archived, team.admin?.session_id, team.admin?.request_id, team.admin?.phase,
+    team.usage_budget?.revision, team.events.length, team.events.at(-1)?.at, recoveryMembers(team).map(a =>
+      [a.id, a.session_id, a.subagent_id, a.task_id, a.run_id, a.status, a.profile_id, a.depends_on,
+        !!(a.requires_vision || a.model_choice?.requires_vision)])]);
 }
 
 const text = (s: unknown): s is string => typeof s === "string" && !!s.trim();

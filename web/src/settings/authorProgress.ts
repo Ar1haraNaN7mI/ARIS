@@ -11,7 +11,7 @@ import { sameSubmitter } from "./mergeReviewUsage";
 import type { Proposals } from "./ProposalDraft";
 
 export type AuthorAttempt = {
-  message: TeamMessage; author: string; round?: AuthorRound;
+  message: TeamMessage; author: string; round?: AuthorRound; route?: AttemptRecord["route"];
   newer?: ProposalVersion; changed: boolean; unavailable: boolean;
   outcome?: AuthorOutcome; error?: string; evidenceProblem?: string; usageTurn?: string;
 };
@@ -65,7 +65,7 @@ async function transcript(token: string, input: AuthorInput, signal: AbortSignal
 function readAttempt(record: AttemptRecord, author: TeamAgent, input: AuthorInput,
     events?: SessionEvent[], versions: ProposalVersion[] = []): AuthorAttempt {
   const { message, usageTurn, outcome, error } = record;
-  const base = { author: author.name || author.id, message, outcome, error, usageTurn, changed: false, unavailable: false };
+  const base = { author: author.name || author.id, route: record.route, message, outcome, error, usageTurn, changed: false, unavailable: false };
   if (!events || message.queued) return base;
   const sent = dispatchedInput(input, message)!;
   const [round] = authorRounds(sent, message, events, versions);

@@ -1,12 +1,13 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { Cross1Icon, ReloadIcon, ResumeIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon, ChevronUpIcon, Cross1Icon, ReloadIcon, ResumeIcon } from "@radix-ui/react-icons";
 import { useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "./api";
 import { budgetProgress } from "./budgetLimits";
+import { KeiImport } from "./KeiImport";
 import { keiChanged, readKei } from "./keiSync";
 import { canCopy, createRecoveryProfile, previewRecovery, recoveryMembers, recoveryStamp,
   type RecoveryPlan, type RecoveryRequest } from "./laneRecovery";
-import { modelChoices, modelRouteLabel, profileProblem, usableProfiles } from "./modelChoices";
+import { modelChoices, profileProblem, recoveryBackupOrder, recoveryId as canonical, recoveryProfiles, recoveryRoutes } from "./modelChoices";
 import type { KeiConfig, ModelProfile, Team } from "./teamTypes";
 import "./task-budget.css";
 import "./team-recovery.css";
@@ -16,15 +17,20 @@ type Props = {
   busy: boolean; toolbar?: boolean; configure: () => void;
   recover: (request: RecoveryRequest) => Promise<Team | undefined>;
 };
-type Snapshot = { plan: RecoveryPlan; stamp: string; revision?: string };
+type Snapshot = { plan: RecoveryPlan; stamp: string; revision?: string; routes: Map<string, string> };
 
-const canonical = (id: string) => id === "codex" ? "gpt" : id;
+function snapshotOf(plan: RecoveryPlan, stamp: string, config?: KeiConfig): Snapshot {
+  return { plan, stamp, revision: config?.revision, routes: recoveryRoutes(config) };
+}
 
 function Controls({ token, workspace, team, config, selected, busy, toolbar, configure, recover }: Props) {
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [choices, setChoices] = useState(new Map<string, string>());
   const [keyLane, setKeyLane] = useState<string>();
+  const [importOpen, setImportOpen] = useState(false);
+  const [importActive, setImportActive] = useState(false);
+  const [retry, setRetry] = useState<"import" | "run">();
   const [pending, setPending] = useState<"read" | "key" | "run">();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -38,27 +44,34 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
   const latest = useRef({ stamp, revision });
   useLayoutEffect(() => { latest.current = { stamp, revision }; });
   useLayoutEffect(() => () => active.current?.abort(), []);
-  const locked = busy || !!pending;
+  const locked = busy || !!pending || importActive;
   const saving = pending === "key" || pending === "run";
   const stale = snapshot && (snapshot.stamp !== stamp || snapshot.revision !== revision);
-  const plan = !stale && snapshot?.plan;
+  const plan = !stale && !retry && snapshot?.plan;
   const lanes = plan ? plan.lanes.slice().sort((a, b) => Number(b.agent_id === selected) - Number(a.agent_id === selected)) : [];
   const period = team.usage_budget;
   const blocked = (plan && plan.blocked) || period?.blocked || (period?.in_flight ? "仍有未结算请求，请核对任务预算。" : "");
-  const ready = usableProfiles(config);
+  const ready = recoveryProfiles(config);
   const resuming = new Set(lanes.map(lane => lane.agent_id));
   const rows = lanes.map(lane => {
     const member = members.find(a => a.id === lane.agent_id);
     const waitingFor = member?.depends_on.filter(id => resuming.has(id)).map(name) || [];
-    const id = choices.get(lane.agent_id) || canonical(lane.profile_id);
-    const options = modelChoices(ready.filter(p => !lane.requires_vision || p.vision), id);
-    const source = config?.profiles.find(p => p.id === id);
+    const id = choices.get(lane.agent_id) ?? canonical(lane.profile_id);
+    const sources = config?.profiles?.filter(p => p.id === id);
+    const source = sources?.length === 1 ? sources[0] : undefined;
+    // Older snapshots only advertised a configured gateway. Leave the
+    // original assignment retryable, but do not offer unverified switches.
+    const legacy = config?.profile_status === undefined && config?.configured && source?.model.trim() &&
+      id === canonical(lane.profile_id) && (!lane.requires_vision || source.vision);
+    const options = legacy && source ? [source] :
+      modelChoices(ready.filter(p => !lane.requires_vision || p.vision), id);
     const available = options.some(p => p.id === id);
-    const problem = !source ? "档案已移除" : lane.requires_vision && !source.vision ? "需支持视觉输入" :
+    const problem = id === "" ? "档案内容已变化，请重新选择" :
+      !source ? (sources?.length ? "档案 ID 重复" : "档案已移除") : lane.requires_vision && !source.vision ? "需支持视觉输入" :
       profileProblem(config?.profile_status?.[id]) || "档案未就绪";
     return { lane, id, source, options, available, problem, waitingFor };
   });
-  const canRun = plan && revision && !blocked && !locked && !keyLane && !!rows.length && rows.every(r => r.available);
+  const canRun = plan && revision?.trim() && !blocked && !locked && !keyLane && !!rows.length && rows.every(r => r.available);
 
   function cancel() {
     active.current?.abort();
@@ -66,24 +79,59 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
     setPending(undefined);
     setSnapshot(undefined);
     setKeyLane(undefined);
+    setImportOpen(false);
+    setImportActive(false);
+    setRetry(undefined);
     setChoices(new Map());
     setNotice("");
     setError("");
   }
 
-  async function inspect() {
-    if (active.current || busy) return;
-    cancel();
+  async function inspect(importSignal?: AbortSignal) {
+    if (active.current || (!importSignal && (busy || importActive)) || importSignal?.aborted) return;
+    const sync = !!importSignal || retry === "import";
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    importSignal?.addEventListener("abort", abort, { once: true });
     active.current = controller;
+    setKeyLane(undefined);
+    setNotice("");
+    setError("");
     setPending("read");
     try {
+      // Join the read published by KeiImport. A failed refresh can be retried
+      // without starting another authorization or writing another local Key.
+      const current = sync ? await readKei(token) : config;
+      controller.signal.throwIfAborted();
+      if (sync && !current?.revision?.trim()) throw new Error();
+      if (latest.current.stamp !== stamp || (importSignal && snapshot?.stamp !== stamp)) return;
       const plan = await previewRecovery(token, workspace, team, controller.signal);
-      if (!controller.signal.aborted) setSnapshot({ plan, stamp, revision });
+      controller.signal.throwIfAborted();
+      if (latest.current.stamp !== stamp) return;
+      const next = snapshotOf(plan, stamp, current);
+      const keep = new Map<string, string>();
+      if (snapshot?.stamp === stamp) {
+        for (const lane of plan.lanes) {
+          const id = choices.get(lane.agent_id) ?? canonical(lane.profile_id);
+          keep.set(lane.agent_id, snapshot.routes.get(id) === next.routes.get(id) ? id : "");
+        }
+      }
+      setChoices(keep);
+      setSnapshot(next);
+      setRetry(undefined);
+      if (sync) setNotice("已同步 KEI 模型和最新分工。");
     } catch (e) {
-      if (!controller.signal.aborted) setError(errorText(e));
+      if (!controller.signal.aborted) {
+        if (sync) setRetry("import");
+        setError(sync ? "模型已导入，暂时无法同步档案或分工。请重新核对，无需再次导入。" : errorText(e));
+      }
     } finally {
-      if (active.current === controller) { active.current = null; setPending(undefined); }
+      importSignal?.removeEventListener("abort", abort);
+      if (active.current === controller) {
+        active.current = null;
+        setPending(undefined);
+        if (importSignal) { setImportActive(false); setImportOpen(false); }
+      }
     }
   }
 
@@ -111,7 +159,7 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
         throw new Error();
       }
       keiChanged(token, saved.config);
-      setSnapshot({ plan, stamp, revision: saved.config.revision });
+      setSnapshot(snapshotOf(plan, stamp, saved.config));
       choose(agent, saved.profile_id);
       setNotice("已保存独立档案并选中。确认继续后才会应用到任务。");
     } catch {
@@ -141,10 +189,11 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
       if (controller.signal.aborted) return;
       if (!result) throw new Error("没有收到继续执行的确认，请重新核对。");
       setOpen(false);
+      cancel();
     } catch (e) {
       if (!controller.signal.aborted) {
         setError(errorText(e));
-        setSnapshot(undefined);
+        setRetry("run");
         void readKei(token, true).catch(() => {});
       }
     } finally {
@@ -172,8 +221,19 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
         <Dialog.Description>{team.name} · 沿用原会话和工作文件。可直接重试，也可先更换模型档案。</Dialog.Description>
         {pending === "read" && <p role="status">正在核对分工…</p>}
         {error && <p role="alert">{error}</p>}
-        {notice && <p role="status">{notice}</p>}
-        {stale && <p role="alert">任务或模型设置已变更，请重新核对本次分工。</p>}
+        {notice && !stale && <p role="status">{notice}</p>}
+        {stale && !retry && !importActive && <p role="alert">任务或模型设置已变更，请重新核对本次分工。</p>}
+        {(importOpen || (plan && !blocked)) && <div className="lr-import">
+          <button type="button" disabled={locked || !!keyLane} aria-expanded={importOpen}
+            onClick={() => setImportOpen(!importOpen)}>
+            {importOpen ? <ChevronUpIcon /> : <ChevronDownIcon />}在此导入 KEI 模型
+          </button>
+          {importOpen && <>
+            <p>导入会更新本机各项目共用的网关 Key。仅给一个角色换 Key，请在该角色下选择「使用新 Key」。</p>
+            <KeiImport token={token} disabled={busy || !!pending || !!keyLane || (!importActive && (!plan || !!blocked))}
+              onActive={setImportActive} onCompleted={inspect} />
+          </>}
+        </div>}
         {plan && <>
           {!!plan.retained.length && <p className="lr-retained">保留已完成的工作 · {plan.retained.map(name).join("、")}</p>}
           {period && <div className="lr-budget">任务预算 · {budgetProgress(period.limits, period)
@@ -193,9 +253,9 @@ function Controls({ token, workspace, team, config, selected, busy, toolbar, con
               </span>}
               <select value={id} disabled={locked || !!blocked || !!keyLane} aria-label={label + " 的模型档案"}
                 onChange={e => choose(lane.agent_id, e.target.value)}>
-                {!available && <option disabled value={id}>{id} · {problem}</option>}
+                {!available && <option disabled value={id}>{id && id + " · "}{problem}</option>}
                 {options.map(p => <option value={p.id} key={p.id}>
-                  {p.name || p.id} · {p.model} [{p.id}]{modelRouteLabel(p, ready).suffix}
+                  {p.name || p.id} · {p.model} [{p.id}]{p.fallback_profile_ids?.length ? " · 备用 " + recoveryBackupOrder(p, ready) : ""}
                 </option>)}
               </select>
               <div className="tb-line"><span className={available ? "" : "tb-warning"}>

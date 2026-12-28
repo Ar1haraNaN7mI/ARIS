@@ -51,9 +51,11 @@ export function authorFlow(team: Team, drafts: Map<Team["events"][number], Draft
     let attempts;
     try { attempts = authorAttempts(input, team); } catch { continue; }
     for (const [i, attempt] of attempts.entries()) {
-      const { startedAt, finishedAt, message } = attempt;
+      const { startedAt, finishedAt, message, route, routeAt } = attempt;
       if (startedAt === undefined || message.queued) continue;
       requests.set(message.id, message);
+      if (routeAt !== undefined) mirrors.add(routeAt);
+      const selected = route && `本次选用 ${route.model} · 档案 ${route.profileId}`;
       const tag = `第 ${target.version} 稿` + (i ? ` · 第 ${i + 1} 次` : "");
       const base = { author, messageId: message.id, review: { tunnelId: review.tunnelId, messageId: review.messageId } };
       const purpose = review.verdict === "question" ? "答疑" : "核对修改建议";
@@ -62,7 +64,7 @@ export function authorFlow(team: Team, drafts: Map<Team["events"][number], Draft
       rows.set(startedAt, { ...base, action: i ? "author_retry" : "author_request", failed: false,
         latest: finishedAt === undefined ? latest : undefined,
         title: `${i ? "续办审阅" : "转交审阅"} · ${tag}`,
-        detail: `${purpose}\n${review.text}` });
+        detail: [purpose, selected, review.text].filter(Boolean).join("\n") });
       const before = startedAt - (i ? 2 : 1), mirror = team.events[before];
       if (mirror?.kind === "user_message" && mirror.agent_id === author.id && mirror.message === message.text)
         mirrors.add(before);
@@ -73,7 +75,7 @@ export function authorFlow(team: Team, drafts: Map<Team["events"][number], Draft
       rows.set(finishedAt, { ...base, action: success ? "author_done" : "author_stopped", failed: !success,
         latest,
         title: `${outcome[attempt.outcome]} · ${tag}`,
-        detail: [`${purpose} · 原交付已保留`, attempt.error].filter(Boolean).join("\n") });
+        detail: [`${purpose} · 原交付已保留`, selected, attempt.error].filter(Boolean).join("\n") });
     }
   }
   for (const [i, event] of team.events.entries()) {

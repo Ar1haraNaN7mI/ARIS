@@ -1,14 +1,16 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
-import { keiChanged } from "./keiSync";
+import { keiChanged, readKei } from "./keiSync";
 import { canCopy, canRecover, previewRecovery, type RecoveryPlan, type RecoveryRequest } from "./laneRecovery";
 import { TeamRecovery } from "./TeamRecovery";
 import type { KeiConfig, ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { useTeams } from "./useTeams";
 
 vi.mock("./api", async original => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
-vi.mock("./keiSync", () => ({ keiChanged: vi.fn(), readKei: vi.fn(async () => ({})), watchKei: () => () => {} }));
+vi.mock("./keiSync", () => ({
+  keiChanged: vi.fn(), readKei: vi.fn(async () => ({})), watchKei: () => () => {}, attachImport: () => () => {},
+}));
 
 const profile = (id: string, vision = true): ModelProfile => ({
   id, name: "KEI", family: "gpt", model: "shared-model", vision,
@@ -56,11 +58,22 @@ async function show() {
   click(/修复并继续/);
   await screen.findByLabelText("review 的模型档案");
 }
+const start = "从 KEIAPI 一键导入";
+const pendingAuth = {status:"pending",url:"https://kei-code.com/import",import_id:"auth",remaining_secs:90};
+async function authorize() {
+  vi.spyOn(window,"open").mockReturnValue(null);
+  vi.mocked(rpc).mockResolvedValueOnce({status:"idle"}).mockResolvedValueOnce(pendingAuth);
+  click("在此导入 KEI 模型");
+  await screen.findByRole("button",{name:start});
+}
+function calls(method: string) {
+  return vi.mocked(rpc).mock.calls.filter(([,m]) => method === m);
+}
 beforeEach(() => {
   vi.mocked(rpc).mockResolvedValue(plan);
   props.recover.mockResolvedValue(running);
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 it("previews only on demand, scopes membership, enforces vision, and sends a single explicit change", async () => {
   render(<TeamRecovery {...props} />);
@@ -76,6 +89,26 @@ it("previews only on demand, scopes membership, enforces vision, and sends a sin
   click(confirm);
   expect(props.recover).toHaveBeenCalledExactlyOnceWith({...request,changes:[{agent_id:"review",profile_id:"backup"}]});
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("keeps the original on gateway-only snapshots without offering unverified alternatives", async () => {
+  const legacy = { ...config, profile_status: undefined };
+  render(<TeamRecovery {...props} config={legacy} />);
+  await show();
+  expect(Array.from(select("review").options, row => row.value)).toEqual(["original"]);
+  expect(Array.from(select("copy").options, row => row.value)).toEqual(["original"]);
+  click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(props.recover).toHaveBeenCalledExactlyOnceWith(request);
+});
+
+it("requires explicit readiness if the snapshot includes a partial status list", async () => {
+  const partial = { ...config, profile_status: { backup: config.profile_status!.backup } };
+  render(<TeamRecovery {...props} config={partial} />);
+  await show();
+  expect(select("review").selectedOptions[0].disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: confirm }).disabled).toBe(true);
+  expect(props.recover).not.toHaveBeenCalled();
 });
 
 it("shows only unfinished dependencies and discards order hints when the graph changes", async () => {
@@ -149,6 +182,202 @@ it("keeps an expired budget visible and prevents a dispatch", async () => {
   expect(screen.getByText(/任务预算 ·/).textContent).toContain("剩余 0");
   expect(screen.getByRole("alert").textContent).toContain("团队请求数已达上限");
   expect(screen.queryByRole("button",{ name:confirm })).toBeNull();
+  expect(screen.queryByText("在此导入 KEI 模型")).toBeNull();
+});
+
+it("imports in place, keeps the selected worker and explicit choices, and only submits the rechecked revisions", async () => {
+  const usage_budget = {revision:"r",started_at:team.created_at,limits:{max_requests:5},requests:2,in_flight:0,
+    tokens:0,usd_high:0,unknown_tokens:0,unpriced:0};
+  const budgeted = {...props,team:{...team,usage_budget}};
+  const view = render(<TeamRecovery {...budgeted} />);
+  await show();
+  fireEvent.change(select("review"),{target:{value:"backup"}});
+  await authorize();
+  expect(screen.getByText(/共用的网关 Key/)).toBeTruthy();
+  let finish!: (value:unknown) => void;
+  vi.mocked(readKei).mockResolvedValueOnce(saved);
+  vi.mocked(rpc).mockImplementationOnce(() => new Promise(done => {finish=done;}))
+    .mockResolvedValueOnce({...plan,revision:"plan-2"});
+  click(start);
+  await screen.findByText("等待 KEI API 确认");
+  expect(button(confirm).disabled).toBe(true);
+  expect(button("review 使用新 Key").disabled).toBe(true);
+  expect(select("copy").disabled).toBe(true);
+  view.rerender(<TeamRecovery {...budgeted} config={saved} />);
+  await act(async () => finish({status:"completed"}));
+  await screen.findByText("已同步 KEI 模型和最新分工。");
+  expect(keiChanged).toHaveBeenCalledExactlyOnceWith("local");
+  expect(readKei).toHaveBeenCalledExactlyOnceWith("local");
+  expect(calls("teams/recovery")).toHaveLength(2);
+  expect(calls("kei/import/start")).toHaveLength(1);
+  expect(calls("kei/recoveryKey")).toHaveLength(0);
+  expect(screen.getAllByRole("combobox")[0]).toBe(select("review"));
+  expect(select("review").value).toBe("backup");
+  expect(select("copy").value).toBe("original");
+  expect(Array.from(select("review").options,x=>x.value)).toEqual(["original","backup","new-key"]);
+  expect(screen.getByText(/任务预算 ·/).textContent).toContain("剩余 3");
+  expect(props.configure).not.toHaveBeenCalled();
+  expect(props.recover).not.toHaveBeenCalled();
+  fireEvent.change(select("copy"),{target:{value:"new-key"}});
+  click(confirm);
+  expect(props.recover).toHaveBeenCalledExactlyOnceWith({...request,revision:"plan-2",config_revision:"second",
+    changes:[{agent_id:"copy",profile_id:"new-key"},{agent_id:"review",profile_id:"backup"}]});
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("requires an explicit choice if a shortcut changes model or an imported profile loses access", async () => {
+  const changed: KeiConfig = {...saved,profile_status:{...saved.profile_status,
+    original:{state:"ready",key_source:"gateway",model:"different"},
+    backup:{state:"missing_key",key_source:"profile"}}};
+  const view = render(<TeamRecovery {...props} />);
+  await show();
+  fireEvent.change(select("review"),{target:{value:"backup"}});
+  await authorize();
+  vi.mocked(readKei).mockResolvedValueOnce(changed);
+  vi.mocked(rpc).mockResolvedValueOnce({status:"completed"});
+  click(start);
+  await waitFor(() => expect(calls("teams/recovery")).toHaveLength(2));
+  view.rerender(<TeamRecovery {...props} config={changed} />);
+  expect(select("review").value).toBe("backup");
+  expect(select("review").selectedOptions[0].textContent).toContain("缺少独立 Key");
+  expect(select("copy").value).toBe("");
+  expect(select("copy").selectedOptions[0].textContent).toContain("请重新选择");
+  fireEvent.change(select("review"),{target:{value:"new-key"}});
+  expect(button(confirm).disabled).toBe(true);
+  fireEvent.change(select("copy"),{target:{value:"original"}});
+  expect(button(confirm).disabled).toBe(false);
+  expect(props.recover).not.toHaveBeenCalled();
+});
+
+it("shares one config read with the workspace and rejects a late preview after another settings edit", async () => {
+  const sync = await vi.importActual<typeof import("./keiSync")>("./keiSync");
+  const missing: KeiConfig = {...config,profile_status:{...config.profile_status,
+    original:{state:"missing_key",key_source:"gateway"}}};
+  const ready: KeiConfig = {...saved,profile_status:{...saved.profile_status,
+    original:{state:"ready",key_source:"gateway",model:"shared-model",protocol:"responses"}}};
+  const view = render(<TeamRecovery {...props} config={missing} />);
+  const release = sync.watchKei("local",next=>view.rerender(<TeamRecovery {...props} config={next} />),true);
+  try {
+    await show();
+    expect(button(confirm).disabled).toBe(true);
+    await authorize();
+    let finish!: (value:unknown) => void;
+    vi.mocked(keiChanged).mockImplementationOnce(sync.keiChanged);
+    vi.mocked(readKei).mockImplementationOnce(sync.readKei);
+    vi.mocked(rpc).mockResolvedValueOnce({status:"completed"}).mockResolvedValueOnce(ready)
+      .mockImplementationOnce(() => new Promise(done=>{finish=done;}));
+    click(start);
+    await waitFor(() => expect(calls("teams/recovery")).toHaveLength(2));
+    expect(calls("kei/config")).toHaveLength(1);
+    act(()=>sync.keiChanged("local",{...ready,revision:"third"}));
+    await act(async ()=>finish(plan));
+    expect(screen.getByRole("alert").textContent).toContain("任务或模型设置已变更");
+    expect(screen.queryByRole("button",{name:confirm})).toBeNull();
+    click("重新核对");
+    await screen.findByRole("button",{name:confirm});
+    expect(select("review").value).toBe("original");
+    expect(button(confirm).disabled).toBe(false);
+    expect(calls("kei/import/start")).toHaveLength(1);
+    expect(props.recover).not.toHaveBeenCalled();
+  } finally { release(); }
+});
+
+it("keeps an independent copy through a failed refresh and run retry without repeating either write", async () => {
+  const view = render(<TeamRecovery {...props} />);
+  await show();
+  click("review 使用新 Key");
+  expect(button("在此导入 KEI 模型").disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("KEI API Key"),{target:{value:"fixture-only"}});
+  vi.mocked(rpc).mockResolvedValueOnce({workspace:plan.workspace,profile_id:"new-key",config:saved});
+  click("保存独立档案");
+  await waitFor(() => expect(keiChanged).toHaveBeenCalledWith("local",saved));
+  view.rerender(<TeamRecovery {...props} config={saved} />);
+  await authorize();
+  const current = {...saved,revision:"third"};
+  vi.mocked(readKei).mockRejectedValueOnce(Error("fixture-only")).mockResolvedValueOnce(current);
+  vi.mocked(rpc).mockResolvedValueOnce({status:"completed"});
+  click(start);
+  await screen.findByText(/无需再次导入/);
+  expect(document.body.textContent).not.toContain("fixture-only");
+  expect(screen.queryByRole("button",{name:confirm})).toBeNull();
+  view.rerender(<TeamRecovery {...props} config={current} />);
+  click("重新核对");
+  await screen.findByRole("button",{name:confirm});
+  expect(select("review").value).toBe("new-key");
+  props.recover.mockRejectedValueOnce(Error("任务状态已变化"));
+  click(confirm);
+  await screen.findByText("任务状态已变化");
+  click("重新核对");
+  await screen.findByRole("button",{name:confirm});
+  expect(select("review").value).toBe("new-key");
+  expect(calls("kei/import/start")).toHaveLength(1);
+  expect(calls("kei/recoveryKey")).toHaveLength(1);
+  expect(props.recover).toHaveBeenCalledExactlyOnceWith({...request,config_revision:"third",
+    changes:[{agent_id:"review",profile_id:"new-key"}]});
+});
+
+it("resumes a pending authorization and allows cancellation without creating another one", async () => {
+  render(<TeamRecovery {...props} />);
+  await show();
+  vi.mocked(rpc).mockResolvedValueOnce(pendingAuth).mockResolvedValueOnce({status:"idle"});
+  click("在此导入 KEI 模型");
+  await screen.findByText("等待 KEI API 确认");
+  click("取消等待");
+  await screen.findByText(/已取消等待/);
+  expect(calls("kei/import/cancel")[0][2]).toEqual({import_id:"auth"});
+  expect(calls("kei/import/start")).toHaveLength(0);
+  expect(button(confirm).disabled).toBe(false);
+  expect(props.recover).not.toHaveBeenCalled();
+});
+
+it("prevents retry with duplicate IDs or profiles whose readiness cannot be verified", async () => {
+  const invalid: KeiConfig = {...saved,profiles:[...saved.profiles,profile("original")],
+    profile_status:{original:{state:"ready",key_source:"gateway"}}};
+  const view = render(<TeamRecovery {...props} />);
+  await show();
+  await authorize();
+  vi.mocked(readKei).mockResolvedValueOnce(invalid);
+  vi.mocked(rpc).mockResolvedValueOnce({status:"completed"});
+  click(start);
+  await waitFor(() => expect(calls("teams/recovery")).toHaveLength(2));
+  view.rerender(<TeamRecovery {...props} config={invalid} />);
+  expect(button(confirm).disabled).toBe(true);
+  expect(select("review").selectedOptions[0].textContent).toContain("档案 ID 重复");
+  expect(Array.from(select("review").options,x=>x.value)).toEqual(["original"]);
+  expect(screen.queryByRole("button",{name:"review 使用新 Key"})).toBeNull();
+  expect(props.recover).not.toHaveBeenCalled();
+});
+
+it("drops a delayed import recheck when a role is rebuilt or the user switches projects", async () => {
+  const view = render(<TeamRecovery {...props} />);
+  await show();
+  fireEvent.change(select("review"),{target:{value:"backup"}});
+  await authorize();
+  let finish!: (value:unknown) => void;
+  vi.mocked(readKei).mockResolvedValueOnce(saved);
+  vi.mocked(rpc).mockResolvedValueOnce({status:"completed"})
+    .mockImplementationOnce(() => new Promise(done => {finish=done;}));
+  click(start);
+  await waitFor(() => expect(calls("teams/recovery")).toHaveLength(2));
+  const rebound = {...team,agents:team.agents.map(a=>a.id==="review"?{...a,subagent_id:"new"}:a)};
+  view.rerender(<TeamRecovery {...props} config={saved} team={rebound} />);
+  await act(async () => finish(plan));
+  expect(screen.queryByRole("button",{name:confirm})).toBeNull();
+  click("重新核对");
+  await screen.findByRole("button",{name:confirm});
+  expect(select("review").value).toBe("original");
+  await authorize();
+  vi.mocked(rpc).mockImplementationOnce(() => new Promise(done => {finish=done;}));
+  click(start);
+  await screen.findByText("等待 KEI API 确认");
+  const status = calls("kei/import/status").at(-1)![3];
+  view.rerender(<TeamRecovery {...props} workspace="/elsewhere" token="different" />);
+  expect(status?.aborted).toBe(true);
+  await act(async () => finish({status:"completed"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls("teams/recovery")).toHaveLength(3);
+  expect(keiChanged).toHaveBeenCalledOnce();
+  expect(props.recover).not.toHaveBeenCalled();
 });
 
 it("invalidates choices and typed secrets if the run or configuration changes", async () => {

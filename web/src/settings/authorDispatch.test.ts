@@ -47,7 +47,7 @@ function fixture(verdict: "question" | "revise" = "revise") {
   const effective = { permissions: "auto", memory_inject: true, memory_generate: true };
   const sent: TeamMessage = { id: "dispatch", agent_id: "a", source: "user", queued: false, cascade: false,
     at, text: authorMessage(input) };
-  const capabilities: { proposal_followup?: boolean; proposal_followup_retry?: boolean } = { proposal_followup: true };
+  const capabilities: { proposal_followup?: boolean; proposal_followup_retry?: boolean; proposal_followup_route?: boolean } = { proposal_followup: true };
   const receipt = { accepted: true, team: { ...structuredClone(team), status: "running", dispatch_agent_ids: ["a"], messages: [sent] } };
   const started = { kind: "proposal_followup", agent_id: "a", at, message: sent.id };
   receipt.team.events.push(started);
@@ -89,6 +89,66 @@ it.each(["question", "revise"] as const)("rechecks and explicitly dispatches one
   expect(f.sent.text.includes("project_memory_propose")).toBe(verdict === "revise");
   expect(vi.mocked(rpc).mock.calls.filter(c => c[1] === "teams/inspect")).toHaveLength(2);
   expect(rpc).toHaveBeenCalledWith("local", "projectMemory/proposals", { id: "note", proposal_id: "cash" }, f.controller.signal);
+});
+
+function alternate() {
+  const f = fixture();
+  f.capabilities.proposal_followup_route = true;
+  const choice = { profileId: "backup", model: "replacement", revision: "one" };
+  f.config.profile_status!.a.state = "missing_key";
+  f.config.profiles.push({ id: choice.profileId, name: "备用", model: "", family: "gpt", vision: true });
+  f.config.profile_status!.backup = { state: "ready", key_source: "profile", model: choice.model };
+  const route = { message_id: f.sent.id, session_id: "sa", original_profile_id: "a", profile_id: "backup", model: choice.model };
+  const emit = (patch = {}) => f.receipt.team.events.push({ ...f.started,
+    kind: "proposal_followup_route", message: JSON.stringify({ ...route, ...patch }) });
+  const select = () => prepareAuthorRequest("local", f.input, f.controller.signal, undefined, choice);
+  return { ...f, select, emit, choice };
+}
+
+it("uses the approved route for just one request and keeps the assigned profile and prompt intact", async () => {
+  const f = alternate();
+  const preview = await f.select();
+  f.choice.profileId = "edited";
+  expect(preview.choice?.profileId).toBe("backup");
+  expect(Object.isFrozen(preview.choice)).toBe(true);
+  f.emit();
+  expect(await f.send(preview)).toEqual(f.sent);
+  expect(writes()[0][2]).toMatchObject({ profile_id: "a", route_profile_id: "backup", model: "replacement",
+    message: f.sent.text, session_id: "sa", task_id: "task-a" });
+  await expect(f.prepare()).rejects.toThrow(/模型不可用/);
+  expect(writes()).toHaveLength(1);
+});
+
+it.each([
+  ["older server", f => { delete f.capabilities.proposal_followup_route; }],
+  ["changed revision", f => { f.config.revision = "two"; }],
+  ["choice repointed", f => { f.config.profile_status!.backup.model = "another"; }],
+  ["Key removed", f => { f.config.profile_status!.backup.state = "missing_key"; }],
+  ["duplicated ID", f => { f.config.profiles.push(f.config.profiles[1]); }],
+  ["needs vision", f => { f.author.requires_vision = true; f.config.profiles[1].vision = false; }],
+  ["assignment replaced", f => { f.author.profile_id = "backup"; }],
+] as [string, (f: ReturnType<typeof alternate>) => void][])("drops a stale choice before the write for %s", async (_, change) => {
+  const f = alternate();
+  const preview = await f.select();
+  change(f);
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(0);
+});
+
+it.each([
+  ["missing", f => {}], ["duplicate", f => { f.emit(); f.emit(); }],
+  ["wrong author", f => { f.emit({ original_profile_id: "other" }); }],
+  ["other session", f => { f.emit({ session_id: "wrong" }); }],
+  ["different model", f => { f.emit({ model: "different" }); }],
+  ["wrong profile", f => { f.emit({ profile_id: "a" }); }],
+  ["wrong dispatch", f => { f.emit({ message_id: "unknown" }); }],
+] as [string, (f: ReturnType<typeof alternate>) => void][])("only allows inspection of a %s route receipt after dispatch", async (_, change) => {
+  const f = alternate();
+  const preview = await f.select();
+  change(f);
+  await expect(f.send(preview)).rejects.toBeInstanceOf(AuthorSendUncertain);
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(1);
 });
 
 it("requires retention support even before showing the confirmation and never falls back to a regular follow-up", async () => {

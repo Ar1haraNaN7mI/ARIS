@@ -8,6 +8,8 @@ export type AttemptRecord = {
   message: TeamMessage; outcome?: AuthorOutcome; error?: string; usageTurn?: string;
   receipt?: Record<string, unknown>; retryable: boolean;
   startedAt?: number; finishedAt?: number;
+  route?: { originalProfileId: string; profileId: string; model: string };
+  routeAt?: number;
 };
 
 const mismatch = "本次转交的处理回执不一致，请刷新记录或到原会话核对。";
@@ -38,7 +40,7 @@ export function authorAttempts(input: AuthorNotice, team: Team): AttemptRecord[]
   const reset = () => { link = started = preserved = false; turn = undefined; index++; };
   for (const [i, event] of team.events.entries()) {
     const { kind } = event;
-    if (!["proposal_followup", "proposal_followup_retry", "proposal_followup_turn",
+    if (!["proposal_followup", "proposal_followup_retry", "proposal_followup_turn", "proposal_followup_route",
       "proposal_retention_finished", "consultation_preserved"].includes(kind)) continue;
     const data: Record<string, unknown> | undefined =
       kind === "proposal_followup" ? { message_id: event.message } : parseObject(event.message);
@@ -66,6 +68,13 @@ export function authorAttempts(input: AuthorNotice, team: Team): AttemptRecord[]
     // Older clients logged a consultation, but no retention or turn marker.
     if (kind === "consultation_preserved") { preserved = true; continue; }
     verify(started && data.session_id === author.session_id);
+    if (kind === "proposal_followup_route") {
+      verify(!turn && !preserved && !current.route && hasText(data.original_profile_id) &&
+        hasText(data.profile_id) && hasText(data.model));
+      current.route = { originalProfileId: data.original_profile_id, profileId: data.profile_id, model: data.model };
+      current.routeAt = i;
+      continue;
+    }
     if (kind === "proposal_followup_turn") {
       verify(!turn && hasText(data.task_id) && hasText(data.run_id) && hasText(data.turn_id) &&
         !turns.has(data.turn_id));

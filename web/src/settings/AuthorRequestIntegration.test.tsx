@@ -94,7 +94,7 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
       sync: { reset: true, event_count: events.length, cursor: "end" } };
   }
   const loadSession = vi.fn(() => reply());
-  const capabilities: { proposal_followup?: boolean; proposal_followup_retry?: boolean } = {
+  const capabilities: { proposal_followup?: boolean; proposal_followup_retry?: boolean; proposal_followup_route?: boolean } = {
     proposal_followup: true, proposal_followup_retry: true,
   };
   function beginTurn(turn_id: string, task_id: string, run_id: string) {
@@ -113,6 +113,13 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
       agent_id: writer.id, message: JSON.stringify(data) });
   }
   const inbox = vi.fn<() => Inbox>();
+  const kei = { configured: true, revision: "config-v2", profiles: [
+    { id: writer.profile_id, name: "写作", family: "gpt", model },
+    { id: "other-profile", name: "备用", family: "gemini", model: "kei-backup", fallback_profile_ids: [writer.profile_id] },
+  ], profile_status: {
+    [writer.profile_id]: { state: "ready", key_source: "gateway", model },
+    "other-profile": { state: "ready", key_source: "profile", model: "kei-backup" },
+  } };
   vi.mocked(rpc).mockImplementation(async (_, method, params) => {
     switch (method) {
       case "projectMemory/inbox": return inbox();
@@ -127,8 +134,8 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
         })) }] };
       case "projects/history": return { workspace, conversations: [{ id: team.id, kind: "team", archived: false }] };
       case "settings/get": return { effective: { permissions: "auto", memory_inject: true, memory_generate: true } };
-      case "kei/config": return { configured: true, revision: "config-v2", profiles: [{ id: writer.profile_id, name: "写作", family: "gpt", model }],
-        profile_status: { [writer.profile_id]: { state: "ready", key_source: "gateway", model } } };
+      case "kei/config": return structuredClone(kei);
+      case "kei/import/status": return { status: "idle" };
       case "teams/inspect": return { workspace, team: structuredClone(team), ...capabilities };
       case "sessions/get": return loadSession();
       case "teams/answerProposal": {
@@ -144,6 +151,12 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
         if (params?.retry_of) team.events.push({ kind: "proposal_followup_retry", at: stamp, agent_id: writer.id,
           message: JSON.stringify({ message_id: id, retry_of: params.retry_of }) });
         team.events.push({ kind: "proposal_followup", at: stamp, agent_id: writer.id, message: id });
+        if (capabilities.proposal_followup_route) team.events.push({
+          kind: "proposal_followup_route", at: stamp, agent_id: writer.id, message: JSON.stringify({
+            message_id: id, session_id: writer.session_id, original_profile_id: writer.profile_id,
+            profile_id: params?.route_profile_id ?? writer.profile_id, model: params?.model,
+          }),
+        });
         team.status = "running";
         team.dispatch_agent_ids = [writer.id];
         if (lostResponse === true || (lostResponse === "retry" && params?.retry_of)) throw new Error("响应中断");
@@ -152,7 +165,7 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
       default: throw new Error("Unexpected RPC: " + method);
     }
   });
-  return { notice, review, team, loadSession, reply, finish, beginTurn, capabilities, inbox };
+  return { notice, review, team, loadSession, reply, finish, beginTurn, capabilities, inbox, kei };
 }
 
 async function preview(joint = false) {
@@ -205,6 +218,67 @@ it.each(["question", "revise"] as const)("routes one %s to the original author a
   if (joint) expect(screen.getByRole<HTMLInputElement>("radio", { name: "内容冲突 1 · 回款" }).checked).toBe(true);
   expect(writes()).toHaveLength(1);
   expect(props.onMerged).not.toHaveBeenCalled();
+});
+
+it("previews an alternate profile for a healthy author and allows cancellation with no dispatch", async () => {
+  const f = setup("question");
+  f.capabilities.proposal_followup_route = true;
+  await preview();
+  fireEvent.click(button("仅本次换模型"));
+  const select = await screen.findByLabelText("本次使用的模型档案");
+  fireEvent.change(select, { target: { value: "other-profile" } });
+  fireEvent.click(button("使用此档案预览"));
+  const summary = await screen.findByText(/本次档案.*other-profile/);
+  expect(summary.textContent).toContain("原作者仍绑定 [writer-profile]");
+  expect(screen.getByText(/备用顺序.*kei-writing-test/)).toBeTruthy();
+  fireEvent.click(button("仅本次换模型"));
+  const retained = await screen.findByLabelText<HTMLSelectElement>("本次使用的模型档案");
+  expect(retained.value).toBe("other-profile");
+  fireEvent.click(button("使用此档案预览"));
+  const next = await screen.findByText(/本次档案.*other-profile/);
+  fireEvent.click(within(next.closest<HTMLElement>(".ar-summary")!).getByRole("button", { name: "取消" }));
+  expect(screen.queryByText(/本次档案/)).toBeNull();
+  expect(writes()).toHaveLength(0);
+  expect(screen.getByLabelText<HTMLInputElement>("合并后标题").value).toBe(edit);
+});
+
+it("preserves the first receipt and retries after the original profile loses its Key", async () => {
+  const f = setup("question");
+  f.capabilities.proposal_followup_route = true;
+  fireEvent.click(await preview());
+  const progress = await screen.findByRole("button", { name: "查看处理进度" });
+  f.finish("failed");
+  f.loadSession.mockImplementation(() => {
+    const snapshot = f.reply();
+    snapshot.session.events = [];
+    snapshot.sync.event_count = 0;
+    return snapshot;
+  });
+  f.kei.profile_status["writer-profile"].state = "missing_key";
+  f.kei.revision = "config-v3";
+  fireEvent.click(progress);
+  fireEvent.click(await screen.findByRole("button", { name: "预览续办" }));
+  const select = await screen.findByLabelText<HTMLSelectElement>("本次使用的模型档案");
+  expect(select.value).toBe("");
+  expect(Array.from(select.options, row => row.value)).toEqual(["", "other-profile"]);
+  expect(select.textContent).toContain("[writer-profile] 未就绪");
+  fireEvent.change(select, { target: { value: "other-profile" } });
+  fireEvent.click(button("使用此档案预览"));
+  const confirm = await screen.findByRole("button", { name: "确认续办" });
+  expect(screen.getByText(/本次选用 kei-writing-test/)).toBeTruthy();
+  expect(writes()).toHaveLength(1);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(button("查看处理进度").hasAttribute("disabled")).toBe(false));
+  expect(writes()).toHaveLength(2);
+  expect(writes()[1][2]).toMatchObject({ profile_id: "writer-profile", route_profile_id: "other-profile",
+    model: "kei-backup", session_id: author.session_id, retry_of: "dispatch", revision: "config-v3" });
+  expect(screen.queryByText(/转交回执暂时无法核对/)).toBeNull();
+  f.finish("cancelled");
+  fireEvent.click(button("查看处理进度"));
+  expect((await screen.findByText(/本次选用 kei-backup/)).textContent).toContain("原档案 [writer-profile]");
+  expect(screen.getByText(/本次选用 kei-writing-test/)).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("合并后标题").value).toBe(edit);
+  expect(f.team.agents[0].profile_id).toBe("writer-profile");
 });
 
 it("drops the old project's pending confirmation when switching workspaces", async () => {

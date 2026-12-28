@@ -22,6 +22,24 @@
 .lr-trigger:disabled { cursor: default; opacity: .6; }
 .lr-dialog.tb-dialog { width: min(560px, calc(100vw - 24px)); }
 .lr-dialog .lr-retained, .lr-dialog [role=status] { color: var(--tb-accent); }
+.lr-import { margin: 8px 0; }
+.lr-import > button { padding: 3px 6px; }
+.lr-import .kei-import {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: color-mix(in srgb, var(--tb-accent) 6%, transparent);
+  border: 1px solid var(--tb-line);
+  border-radius: 8px;
+  margin: 0;
+  padding: 9px 10px;
+}
+.lr-import .kei-import strong { color: var(--tb-ink); }
+.lr-import .kei-import p { font: inherit; color: var(--tb-muted); margin: 2px 0; }
+.lr-import .kei-import a { color: var(--tb-accent); }
+.lr-import .inline-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.lr-import .solid-button { color: white; background: #127d93; border-color: #127d93; }
 .lr-budget { margin: 8px 0; font-variant-numeric: tabular-nums; }
 .lr-row {
   display: grid;

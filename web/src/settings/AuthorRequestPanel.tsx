@@ -1,8 +1,11 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRightIcon, EnvelopeClosedIcon, ReloadIcon, ResumeIcon } from "@radix-ui/react-icons";
 import { errorText } from "../api";
+import { recoveryId } from "../modelChoices";
 import { GroupedTurnUsage } from "../GroupedTurnUsage";
-import { AuthorAlreadySent, AuthorSendUncertain, prepareAuthorRequest, sendAuthorRequest, type AuthorPreview } from "./authorDispatch";
+import { AuthorAlreadySent, AuthorModelUnavailable, AuthorSendUncertain, prepareAuthorRequest, sendAuthorRequest,
+  type AuthorModelChoice, type AuthorPreview } from "./authorDispatch";
+import { AuthorModelPicker } from "./AuthorModelPicker";
 import { readAuthorProgress, type AuthorAttempt, type AuthorProgress } from "./authorProgress";
 import { authorMessage, type AuthorInput, type TeamMessage } from "./authorRequest";
 import { MemoryReading } from "./MemoryNavigation";
@@ -59,6 +62,7 @@ export function AuthorCardProgress({ token, workspace, latest, initial, disabled
 function Request({ token, input: source, published, disabled, messages, canSend: permitted, fromChat = false, initial }:
     Props & { canSend: boolean; fromChat?: boolean; initial?: AuthorProgress }) {
   const [preview, setPreview] = useState<AuthorPreview>();
+  const [picker, setPicker] = useState<{ original: string; vision: boolean; initial?: AuthorModelChoice }>();
   const [message, setMessage] = useState(messages?.at(-1));
   const [uncertain, setUncertain] = useState(false);
   const [progress, setProgress] = useState<AuthorProgress | undefined>(initial);
@@ -78,12 +82,14 @@ function Request({ token, input: source, published, disabled, messages, canSend:
 
   useLayoutEffect(() => () => { request.current?.abort(); request.current = null; }, []);
   useLayoutEffect(() => {
-    if (!disabled) return;
+    if (!disabled && canSend) return;
+    setPicker(undefined);
     setPreview(undefined);
+    if (!disabled) return;
     request.current?.abort();
-  }, [disabled]);
+  }, [disabled, canSend]);
 
-  async function perform(kind: Action) {
+  async function perform(kind: Action, choice?: AuthorModelChoice) {
     if (busy || request.current || (kind !== "read" && (!canSend || (submitted && !retryOf))) ||
         (kind === "send" && (!preview || preview.retryOf !== retryOf))) return;
     const controller = request.current = new AbortController();
@@ -94,11 +100,12 @@ function Request({ token, input: source, published, disabled, messages, canSend:
     setPreview(undefined);
     // Once a retry may have reached the service, the previous receipt no
     // longer authorizes another attempt. Resolve it with a fresh ledger read.
-    if (kind !== "prepare") setProgress(undefined);
+    if (kind !== "prepare") { setPicker(undefined); setProgress(undefined); }
     try {
       if (kind === "prepare") {
-        const value = await prepareAuthorRequest(token, input, signal, retryOf);
+        const value = await prepareAuthorRequest(token, input, signal, retryOf, choice);
         signal.throwIfAborted();
+        setPicker(undefined);
         setPreview(value);
       } else if (kind === "send" && preview) {
         const value = await sendAuthorRequest(token, input, preview, signal);
@@ -110,6 +117,12 @@ function Request({ token, input: source, published, disabled, messages, canSend:
       }
     } catch (failure) {
       if (request.current !== controller) return;
+      if (kind === "prepare" && !signal.aborted && failure instanceof AuthorModelUnavailable) {
+        setPicker({ original: failure.original, vision: failure.vision });
+        setError(failure.message);
+        return;
+      }
+      setPicker(undefined);
       if (retryOf) setProgress(undefined);
       if (failure instanceof AuthorAlreadySent || failure instanceof AuthorSendUncertain) {
         setUncertain(true); setError(failure.message);
@@ -123,7 +136,7 @@ function Request({ token, input: source, published, disabled, messages, canSend:
 
   return <div className="ar-request" aria-busy={!!action} data-inline={fromChat || undefined}>
     <div className="ar-actions">
-      {submitted ? <>
+      {picker ? null : submitted ? <>
         {message && !uncertain && (!fromChat || progress) && <span>{previous.length ? "第 " + (previous.length + 1) + " 次转交" : "已转交"} · <Time message={message} /></span>}
         <button type="button" className="mi-toggle" disabled={busy} onClick={() => void perform("read")}>
           <ReloadIcon aria-hidden="true" />{progress ? "刷新处理进度" : "查看处理进度"}</button>
@@ -139,11 +152,23 @@ function Request({ token, input: source, published, disabled, messages, canSend:
       <Evidence token={token} input={input} attempt={progress} disabled={busy} />
       {previous.length > 0 && <AttemptUsage token={token} input={input} attempts={[...previous, progress]} disabled={busy} />}
       {progress.retryHint && <div>{progress.retryHint}</div>}
-      {retryOf && !preview && <button type="button" className="mi-toggle" disabled={busy} onClick={() => void perform("prepare")}>
+      {retryOf && !preview && !picker && <button type="button" className="mi-toggle" disabled={busy} onClick={() => void perform("prepare")}>
         <ResumeIcon aria-hidden="true" />预览续办</button>}
     </>}
+    {picker && canSend && <AuthorModelPicker token={token} workspace={input.workspace} {...picker}
+      disabled={busy} onSelect={choice => void perform("prepare", choice)}
+      onCancel={() => { if (!busy) { setPicker(undefined); setError(""); } }} />}
     {preview && <div className="ar-summary">
       <strong>{preview.teamName} · {preview.author} · {preview.model}</strong>
+      {preview.canChoose && <div className="ar-actions">
+        <span>本次档案 [{preview.choice?.profileId ?? recoveryId(preview.profileId)}] · {preview.keySource}
+          {preview.choice && preview.choice.profileId !== recoveryId(preview.profileId) && <> · 原作者仍绑定 [{preview.profileId}]</>}</span>
+        <button type="button" className="mi-toggle" disabled={busy} onClick={() => {
+          setPreview(undefined);
+          setPicker({ original: preview.profileId, vision: preview.vision, initial: preview.choice });
+        }}>仅本次换模型</button>
+      </div>}
+      {preview.backups && <div>备用顺序（按配置） · {preview.backups}</div>}
       {preview.retryOf && <div>从第 {previous.length + 1} 次转交续办，原作者会重新核对同一条意见。此前的处理记录和用量单独保留。</div>}
       <div>{revise ? "核实建议，按需续写第 " + target.version + " 稿。新稿仍由你确认合并。" :
         "请作者说明依据，保留第 " + target.version + " 稿。"}{!fromChat && " 当前编辑留在本页。"}</div>
@@ -207,6 +232,8 @@ function Evidence({ token, input, attempt, disabled, number }: {
     <div role={number ? undefined : "status"}><strong>{author}</strong> · {outcome ? outcomeLabels[outcome] : message.queued ? "等待开工" :
       !round ? "尚未匹配到处理轮次。开工后可刷新，精简记录可能缺少指派原文。" :
       round.ended ? "本轮已结束" : "已开工"}</div>
+    {attempt.route && <div>本次选用 {attempt.route.model} · 档案 [{attempt.route.profileId}]
+      {attempt.route.profileId !== recoveryId(attempt.route.originalProfileId) && <> · 原档案 [{attempt.route.originalProfileId}]</>}</div>}
     {error && <div className="mi-warning" dir="auto">{error}</div>}
     {evidenceProblem && <div role="alert" className="mi-warning">{evidenceProblem}</div>}
     {outcome === "completed" && !round && !evidenceProblem && <div>尚未匹配到本次转交的会话轮次。</div>}

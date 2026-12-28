@@ -104,6 +104,23 @@ it("shows one anchored request and result per attempt with direct links back to 
   expect(view.queryByText(answer)).toBeNull();
 });
 
+it("shows the second dispatch's model on its own chat cards, keeping raw configuration out of chat and lanes", () => {
+  const props = fixture();
+  const { team, sessions } = props;
+  const after = team.events.findIndex(e => e.kind === "proposal_followup" && e.message === next.id);
+  team.events.splice(after + 1, 0, { kind: "proposal_followup_route", at: at(9), agent_id: writer.id,
+    message: JSON.stringify({ session_id: writer.session_id, message_id: next.id, original_profile_id: writer.profile_id,
+      profile_id: "writer-backup", model: "new-model" }) });
+  const list = conversationEntries(team, sessions, writer.id).filter(entry => entry.followup);
+  expect(list).toHaveLength(4);
+  for (const row of list.slice(0, 2)) expect(row.followup!.detail).not.toContain("new-model");
+  for (const row of list.slice(2)) expect(row.followup!.detail).toContain("本次选用 new-model · 档案 writer-backup");
+  const view = render(<TeamTimeline {...props} />);
+  expect(view.container.textContent).not.toMatch(/original_profile_id|proposal_followup_route/);
+  const nodes = projectWorkspaceTrace([team], [], team.id, sessions).lanes.flatMap(l => l.nodes);
+  expect(JSON.stringify(nodes)).not.toContain("original_profile_id");
+});
+
 it("does not present the retained report as a live reply while the author is working", () => {
   const { team, sessions } = fixture(true);
   const items = conversationEntries(team, sessions, writer.id);

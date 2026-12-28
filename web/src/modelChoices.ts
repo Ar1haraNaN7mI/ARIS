@@ -1,5 +1,43 @@
 import type { KeiConfig, KeiProfileStatus, ModelProfile } from "./teamTypes";
 
+// Codex is a legacy reference to the gpt shortcut. It is not a second
+// selectable endpoint even if an old config also has a physical codex row.
+export const recoveryId = (id: string) => id === "codex" ? "gpt" : id;
+
+// Imported shortcuts keep their IDs across model changes and Key rotations.
+// Compare effective models and endpoints, without storing any credential data.
+export function recoveryRoutes(config?: KeiConfig): Map<string, string> {
+  const routes = new Map<string, string>();
+  if (!Array.isArray(config?.profiles)) return routes;
+  for (const p of config.profiles) {
+    const status = config.profile_status?.[p.id];
+    // Status omits the resolved protocol while a Key is missing. The explicit
+    // protocol and inputs to automatic protocol selection remain in the profile.
+    routes.set(p.id, JSON.stringify([p.family, status?.model?.trim() || p.model.trim(),
+      p.protocol, p.base_url ?? config.base_url, !!p.vision, p.fallback_profile_ids ?? []]));
+  }
+  return routes;
+}
+
+// A recovery starts a new request for an existing session. Require a single
+// matching ID and explicit readiness, including when only the Key changed.
+export function recoveryProfiles(config?: KeiConfig, vision = false): ModelProfile[] {
+  if (!Array.isArray(config?.profiles)) return [];
+  const ids = new Map<string, number>();
+  for (const { id } of config.profiles) ids.set(id, (ids.get(id) ?? 0) + 1);
+  return usableProfiles(config).filter(p => p.id.trim() && recoveryId(p.id) === p.id && ids.get(p.id) === 1 && p.model.trim() &&
+    config.profile_status?.[p.id]?.state === "ready" && (!vision || p.vision));
+}
+
+// Show the configured order even if a backup has lost its Key. The native
+// resolver still checks the effective gateway and de-duplicates endpoints.
+export function recoveryBackupOrder(profile: ModelProfile, ready: ModelProfile[]) {
+  return (profile.fallback_profile_ids ?? []).map(id => {
+    const backup = ready.find(p => p.id === recoveryId(id) && (!profile.vision || p.vision));
+    return backup ? backup.model + " [" + id + "]" : "[" + id + "] 未就绪";
+  }).join(" → ");
+}
+
 export function profileProblem(status?: KeiProfileStatus): string {
   switch (status?.state) {
     case "missing_key": return status.key_source === "profile" ? "缺少独立 Key" : "缺少网关 Key";

@@ -73,7 +73,8 @@ export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row
       continue;
     }
     if (event.kind === "proposal_retention_started" || event.kind === "proposal_followup_turn" ||
-        event.kind === "proposal_followup_retry" || event.kind === "proposal_followup") continue;
+        event.kind === "proposal_followup_retry" || event.kind === "proposal_followup_route" ||
+        event.kind === "proposal_followup") continue;
     if (event.kind === "proposal_retention_finished") {
       rows.push({ index, event: { ...event, kind: "proposal_unverified", agent_id: null, message: "原作者处理记录不完整，无法核对本次结果。" } });
       continue;
