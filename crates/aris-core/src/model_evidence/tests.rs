@@ -393,6 +393,25 @@ fn dispatched_categories_survive_goal_references_and_keep_old_ratings_stable() {
 }
 
 #[test]
+fn large_directives_keep_their_category_when_synthesis_pages_the_brief() {
+    let index = crate::synthesis::context_reference("never-open.jsonl", &"x".repeat(3000), 2);
+    let mut directive = index.clone();
+    directive["id"] = json!("message");
+    let mut brief = json!({
+        "type":"aris.brief","agent_id":"a","role":"研究员",
+        "assignment_ref":"goal","goal":index,"assignment_category":"coding",
+        "instructions":[directive]
+    });
+    assert_eq!(brief_category(&brief.to_string(), "a"), Some("coding"));
+    brief["instructions"][0]["source"] = json!("tool");
+    assert_eq!(brief_category(&brief.to_string(), "a"), None);
+    brief["instructions"] = index;
+    assert_eq!(brief_category(&brief.to_string(), "a"), Some("coding"));
+    brief["instructions"]["part_count"] = json!(0);
+    assert_eq!(brief_category(&brief.to_string(), "a"), None);
+}
+
+#[test]
 fn explicit_role_comes_before_assignment_content() {
     for (role, prompt, expected) in [
         ("QA", "Implement a parser", "review"),

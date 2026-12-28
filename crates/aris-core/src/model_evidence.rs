@@ -383,26 +383,52 @@ fn brief_category(outcome: &str, agent: &str) -> Option<&'static str> {
     if brief["type"] != "aris.brief" || brief["agent_id"] != agent {
         return None;
     }
-    let role = brief["role"].as_str()?;
+    let role = &brief["role"];
     let prompt = if brief["assignment_ref"] == "goal" {
-        nonempty(&brief["goal"])?
+        &brief["goal"]
     } else {
-        nonempty(&brief["assignment"])?
+        &brief["assignment"]
     };
     // Ratings include the category in their publication digest. Keep older
     // briefs on the original role-first rule instead of reclassifying them
     // after an upgrade. Only the core's targeted assignment carries this key.
     if let Some(saved) = brief.get("assignment_category") {
-        let kind = saved.as_str()?;
-        let last = brief["instructions"].as_array()?.last()?;
-        if last["to"] != agent
-            || !matches!(last["source"].as_str(), Some("user" | "admin"))
+        let kind = category::canonical(saved.as_str()?)?;
+        // Synthesis can page a long instruction, a whole list, or the
+        // original role/goal. The category was frozen before pagination.
+        if (!role.is_string() && !indexed_field(role))
+            || (nonempty(prompt).is_none() && !indexed_field(prompt))
         {
             return None;
         }
-        return category::canonical(kind);
+        let instructions = &brief["instructions"];
+        if !indexed_field(instructions) {
+            let last = instructions.as_array()?.last()?;
+            let directed = last["to"] == agent
+                && matches!(last["source"].as_str(), Some("user" | "admin"));
+            let paged = indexed_field(last)
+                && nonempty(&last["id"]).is_some()
+                && last.get("to").is_none()
+                && last.get("source").is_none();
+            if !directed && !paged {
+                return None;
+            }
+        }
+        return Some(kind);
     }
-    Some(category(role, prompt))
+    Some(category(role.as_str()?, nonempty(prompt)?))
+}
+
+// Only recognize ARIS's reference envelope. Never open paths from a log.
+fn indexed_field(value: &Value) -> bool {
+    value.is_object()
+        && value["encoding"] == "jsonl-utf8-parts"
+        && nonempty(&value["content_path"]).is_some()
+        && value["part_count"].as_u64().is_some_and(|n| n > 0)
+        && value["size_bytes"].as_u64().is_some_and(|n| n > 0)
+        && value["sha256"]
+            .as_str()
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn summarize(
