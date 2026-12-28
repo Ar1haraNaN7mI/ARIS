@@ -1,7 +1,8 @@
-//! A review notice may be returned to its original author once. Only the
-//! server-side dispatch event grants the focused consultation its tool scope.
+//! A notice has a single dispatch chain. Each explicit retry consumes exactly
+//! one unsuccessful predecessor under the same lease as the first dispatch.
 use super::{
-    apply_queued_messages, consultation, new_id, now, Team, TeamAgent, TeamMessage, TeamStore,
+    apply_queued_messages, consultation, new_id, now, proposal_retention, Team, TeamAgent,
+    TeamMessage, TeamStore,
 };
 use crate::{project_memory, synthesis, Runtime};
 use anyhow::{ensure, Context, Result};
@@ -30,6 +31,9 @@ pub struct ProposalFollowup {
     pub message: String,
     pub review_text: String,
     pub review_read_at: String,
+    /// The most recent *dispatch* id, never the reviewer notice id.
+    #[serde(default)]
+    pub retry_of: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,14 +243,19 @@ impl ProposalFollowup {
         );
         // Include messages sent by older clients before the server event
         // existed. A later official edit cannot make this notice new again.
-        ensure!(
-            !team
-                .messages
-                .iter()
-                .any(|m| m.source.as_deref() == Some("user")
+        let prior: Vec<_> = team
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m.source.as_deref() == Some("user")
                     && !m.cascade
                     && m.agent_id.as_ref() == Some(&self.agent_id)
-                    && Plan::parse(&m.text).is_some_and(|prior| plan.same_notice(&prior))),
+                    && Plan::parse(&m.text).is_some_and(|prior| plan.same_notice(&prior))
+            })
+            .collect();
+        ensure!(
+            self.retry_of.as_deref() == prior.last().map(|(_, m)| m.id.as_str()),
             "这条意见已发给原作者，请查看处理进度。"
         );
         ensure!(
@@ -302,6 +311,10 @@ impl ProposalFollowup {
                 !chat.archived && chat.id == self.session_id && chat.pending_mcp.is_none(),
                 STALE
             );
+            if !prior.is_empty() {
+                ensure!(prior.iter().all(|(_, m)| m.text == self.message), STALE);
+                proposal_retention::check_retry(rt, team, author, &prior, &chat.events)?;
+            }
         }
         plan.check_notice(team, self)?;
         synthesis::consultation_turn(rt, team, author)?;
@@ -342,6 +355,14 @@ impl ProposalFollowup {
             scientific_workflow,
         });
         TeamStore::event(team, Some(&self.agent_id), "user_message", &self.message);
+        if let Some(previous) = &self.retry_of {
+            TeamStore::event(
+                team,
+                Some(&self.agent_id),
+                "proposal_followup_retry",
+                &json!({"message_id":id,"retry_of":previous}).to_string(),
+            );
+        }
         TeamStore::event(team, Some(&self.agent_id), "proposal_followup", &id);
         ensure!(
             consultation::requested(team, 1).is_some(),

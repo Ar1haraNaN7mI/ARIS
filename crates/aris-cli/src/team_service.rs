@@ -114,7 +114,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 "当前项目已切换，请在原项目查看分工"
             );
             let team = runtime.teams.inspection(&runtime, string(params, "id")?)?;
-            json!({"team": team, "proposal_followup":true})
+            json!({"team": team, "proposal_followup":true, "proposal_followup_retry":true})
         }
         "teams/answerProposal" => {
             let mut params = params.clone();

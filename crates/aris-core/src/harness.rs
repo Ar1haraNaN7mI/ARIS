@@ -3011,7 +3011,10 @@ impl TeamStore {
                                 .iter_mut()
                                 .find(|candidate| candidate.id == agent.id)
                                 .context("subagent missing")?;
-                            current.run_id = run_id;
+                            current.run_id = run_id.clone();
+                            if let Some(plan) = &consultation {
+                                plan.record_turn(team, &agent, &task.id, run_id.as_deref(), &turn_id);
+                            }
                             recovery::turn(team, &agent, &turn_id);
                             if let Some(active) = &followup {
                                 let action = launch.action(team, &agent, &invitations, mcp);

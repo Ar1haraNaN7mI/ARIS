@@ -135,14 +135,48 @@ impl Plan {
     pub(super) fn prompt(&self, team: &Team, agent: &TeamAgent) -> String {
         let request = team.messages.iter().rev().find(|m| m.id == self.message);
         if self.proposal.is_some() {
-            return format!("只处理本轮审阅意见。先用 agent_tunnel 的 read 和 project_memory_search 取回指定意见和稿件，收到回执后再决定如何答复。仅允许按本轮指派续写指定备选稿。\n{}",
-                json!({"type":"aris.brief","agent_id":agent.id,"name":agent.name,
-                    "instructions":[{"id":self.message,"source":"user","to":agent.id,
-                        "at":request.map(|m| &m.at),"text":request.map(|m| &m.text)}]}));
+            let mut packet = json!({"type":"aris.brief","agent_id":agent.id,"name":agent.name,
+                "instructions":[{"id":self.message,"source":"user","to":agent.id,
+                    "at":request.map(|m| &m.at),"text":request.map(|m| &m.text)}]});
+            let mut resume = "";
+            if let Some(link) = team
+                .events
+                .iter()
+                .rev()
+                .filter(|e| {
+                    e.kind == "proposal_followup_retry" && e.agent_id.as_ref() == Some(&agent.id)
+                })
+                .filter_map(|e| serde_json::from_str::<Value>(&e.message).ok())
+                .find(|link| link["message_id"] == self.message)
+            {
+                packet["retry_of"] = link["retry_of"].clone();
+                resume = "用户已确认续办 retry_of 对应的未完成指派。沿用原会话中已有的分析，重新核对当前回执后只补齐未完成的工作。\n";
+            }
+            return format!("{resume}只处理本轮审阅意见。先用 agent_tunnel 的 read 和 project_memory_search 取回指定意见和稿件，收到回执后再决定如何答复。仅允许按本轮指派续写指定备选稿。\n{packet}");
         }
         format!("This is a discussion only. Keep the existing publication and all files unchanged. Follow this user's current request using project_results and agent_tunnel. Report the actual outcome in chat.\n{}",
             json!({"type":"aris.brief","agent_id":agent.id,"name":agent.name,
                 "instructions":[{"id":self.message,"source":"user","text":request.map(|m| &m.text)}]}))
+    }
+
+    pub(super) fn record_turn(
+        &self,
+        team: &mut Team,
+        agent: &TeamAgent,
+        task: &str,
+        run: Option<&str>,
+        turn: &str,
+    ) {
+        if self.proposal.is_some() {
+            let identity = json!({"message_id":self.message, "session_id":agent.session_id,
+                "task_id":task, "run_id":run, "turn_id":turn});
+            super::TeamStore::event(
+                team,
+                Some(&agent.id),
+                "proposal_followup_turn",
+                &identity.to_string(),
+            );
+        }
     }
 
     pub(super) fn receipt(

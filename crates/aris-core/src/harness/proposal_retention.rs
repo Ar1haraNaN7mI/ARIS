@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 #[cfg(test)]
 mod tests;
+mod retry;
+pub(super) use retry::check_retry;
 
 const OPEN: &str = "proposal_retention_started";
 const CLOSE: &str = "proposal_retention_finished";
