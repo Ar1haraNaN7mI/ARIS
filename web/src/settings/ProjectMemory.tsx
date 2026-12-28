@@ -4,6 +4,7 @@ import {
   LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, Share2Icon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { MemoryRecallPreview } from "../MemoryRecallPreview";
 import type { AttentionDestination, SuggestionTarget } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
@@ -485,9 +486,10 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
         <div className="pm-toolbar">
           <label>
             <MagnifyingGlassIcon />
-            <input type="search" className="sc-input" aria-label="搜索项目记忆" placeholder="搜索标题或内容"
+            <input type="search" className="sc-input" aria-label="搜索项目记忆" placeholder="搜索标题或内容，或输入任务预览"
               value={query} onChange={event => { setQuery(event.target.value); setRemove(undefined); clearStatus(); }} />
           </label>
+          <MemoryRecallPreview settings token={token} workspace={workspace} query={query} disabled={!!pending} />
           <button type="button" className="sc-button sc-primary" disabled={!!pending}
             onClick={() => { clearStatus(); setRemove(undefined); setDraft({ title: "", content: "" }); }}>
             <PlusIcon />添加记忆

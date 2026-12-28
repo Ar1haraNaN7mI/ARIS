@@ -443,6 +443,34 @@ it("routes a no-role home message through admin exactly once without a second ru
   expect(mocks.admin).toHaveBeenCalledTimes(1); expect(mocks.run).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled();
   expect(mocks.harness).toHaveBeenCalledWith(undefined, undefined, false);
 });
+it.each(["new", "admin", "worker"])("previews only the selected %s target without submitting", async target => {
+  const scope = target === "new" ? {} : target === "admin" ? { team_id: base.id }
+    : { team_id: base.id, agent_id: worker.id, session_id: worker.session_id };
+  vi.mocked(rpc).mockImplementation(async (_token, method) => method === "projectMemory/previewRecall"
+    ? { ...scope, workspace: "/workspace", enabled: true, total: 0, items: [] } : { templates: [] });
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={target === "new" ? null : base.id} />);
+  if (target === "worker") fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  const input = screen.getByLabelText<HTMLTextAreaElement>(
+    target === "new" ? "新消息" : target === "admin" ? "发送给整个团队" : "发送给 Research");
+  fireEvent.change(input, { target: { value: "  核对口径  " } });
+  expect(vi.mocked(rpc).mock.calls.some(([, method]) => method === "projectMemory/previewRecall")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "记忆预览" }));
+  await screen.findByText("当前项目暂无可自动提供的记忆。");
+  expect(rpc).toHaveBeenCalledWith("test", "projectMemory/previewRecall",
+    { workspace: "/workspace", query: "核对口径", ...scope }, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", { name: "关闭记忆预览" }));
+  expect(input.value).toBe("  核对口径  ");
+  expect(mocks.admin).not.toHaveBeenCalled();
+  expect(mocks.message).not.toHaveBeenCalled();
+});
+it.each(["running", "waiting_input"])("blocks directed memory preview during %s", status => {
+  const team = { ...base, status };
+  mocks.state = { ...mocks.state, team, teams: [team] };
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id} />);
+  fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  fireEvent.change(screen.getByLabelText("发送给 Research"), { target: { value: "核对口径" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "记忆预览" }).disabled).toBe(true);
+});
 it("only passes the applied limits on creation of a blank admin task", async () => {
   render(<TeamWorkspace onChat={vi.fn()} initialTeam={null} />);
   fireEvent.change(screen.getByLabelText("新消息"), { target: { value: "Review the market" } });
@@ -467,6 +495,7 @@ it("attaches the budget to a template team before its first run", async () => {
   await screen.findByRole("option", { name: "发布模板" });
   fireEvent.change(screen.getByLabelText("选择工作流模板"), { target: { value: template.id } });
   expect(screen.queryByRole("button", { name: "派工预览" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "记忆预览" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "任务预算" }));
   fireEvent.change(screen.getByLabelText("Token 上限"), { target: { value: "12000" } });
   fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value: "0.3" } });

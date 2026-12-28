@@ -1,5 +1,6 @@
 import { readDraft, saveDraft } from "./workspaceConversations";
 import { WorkflowPreview } from "./WorkflowPreview";
+import { MemoryRecallPreview, type RecallTarget } from "./MemoryRecallPreview";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRightIcon, ArrowUpIcon, ChatBubbleIcon, CheckIcon, CodeIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { type Team, type TeamAgent } from "./teamTypes";
@@ -29,7 +30,16 @@ import { RecoveryDetails } from "./RecoveryDetails";
 import { RecoveryIcon } from "./RecoveryIcon";
 import type { RecoveryBinding } from "./recoveryTrace";
 
-export function MessageComposer({ agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, preview, onDraftChange, draftKey, newChat = false, initialText = "", recipientLabel = "整个团队", reviewDraft }: { agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean; onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode; preview?: { token: string; workspace: string; teamId?: string }; draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string; recipientLabel?: string; reviewDraft?: { session: string | null; text: string } }) {
+export function MessageComposer({
+  agent, agents, files = [], running, busy, onSend, onTargetChange, toolbar, preview, recall, onDraftChange,
+  draftKey, newChat = false, initialText = "", recipientLabel = "整个团队", reviewDraft,
+}: {
+  agent?: TeamAgent; agents?: TeamAgent[]; files?: string[]; running: boolean; busy: boolean;
+  onSend: (text: string) => Promise<unknown>; onTargetChange?: (id?: string) => void; toolbar?: ReactNode;
+  preview?: { token: string; workspace: string; teamId?: string }; recall?: RecallTarget & { disabled?: boolean };
+  draftKey?: string; onDraftChange?: (text: string) => void; newChat?: boolean; initialText?: string;
+  recipientLabel?: string; reviewDraft?: { session: string | null; text: string };
+}) {
   const [text, setText] = useState(() => readDraft(draftKey) || initialText);
   const [filesOpen, setFilesOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -74,6 +84,7 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
     {filesOpen && <div className="lp-file-picker" role="listbox" aria-label="引用共享文件">{files.length ? files.map((path) => <button type="button" role="option" aria-selected={false} key={path} onClick={() => insertFile(path)}>{path}</button>) : <span>当前会话暂无共享文件</span>}</div>}
     <div className="aw-compose-footer"><span className="lp-key-hint">↵ 发送</span><button type="button" className="lp-compose-action" onClick={() => setFilesOpen((value) => !value)}>@ 引用文件</button>{agents && onTargetChange && <select aria-label="消息接收者" value={agents.some((member) => member.id === agent?.id) ? agent!.id : ""} onChange={(event) => onTargetChange(event.target.value || undefined)}><option value="">{recipientLabel}</option>{agents.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>}{toolbar}
       {preview && <WorkflowPreview {...preview} goal={text} disabled={busy || sending || !text.trim()} />}
+      {recall && <MemoryRecallPreview {...recall} query={text} disabled={busy || sending || running || !!recall.disabled} />}
       {running && <span className="lp-queue-hint">发送后排队</span>}<button type="submit" className="lp-send" aria-label="发送并继续执行" disabled={busy || sending || !text.trim()}><ArrowUpIcon /></button></div>
   </form>;
 }

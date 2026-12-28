@@ -17,6 +17,8 @@ import { useUiPreferences, shouldSend } from "./uiPreferences";
 import { unlockNotificationAudio } from "./notifications";
 import { useHarness } from "./useHarness";
 import { WorkflowReview } from "./WorkflowReview";
+import { MemoryRecallPreview } from "./MemoryRecallPreview";
+import { isRunningState } from "./events";
 import type { Bootstrap, Profile } from "./types";
 import { pendingMcpInput } from "./types";
 import { appendReviewDraft } from "./memoryTrace";
@@ -114,6 +116,7 @@ export function ChatWorkspace({
     return meter(live?.receipts?.length ? [...(session?.events ?? []), ...live.receipts] : session?.events);
   }, [currentId, data?.workspace, snapshot?.session, live?.receipts]);
   const pending = !live?.running && pendingMcpInput(snapshot);
+  const activeSession = sessions?.find(item => item.id === currentId);
   const prepareReview = data && currentId && snapshot?.session.id === currentId && !pending &&
     !harness.submitting && !navigation?.busy && !live?.running ? (text: string) => {
       setDraft(appendReviewDraft(draft, text));
@@ -121,7 +124,7 @@ export function ChatWorkspace({
     } : undefined;
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(currentId, currentId, snapshot, jump, snapshot, live, {
     token: data?.token, workspace: initialData?.workspace ?? data?.workspace,
-    archived: sessions?.find(item => item.id === currentId)?.archived,
+    archived: activeSession?.archived,
     onPrepareReview: prepareReview,
   });
   const hasMessages = events.some((event) => event.type === "assistant_message"
@@ -219,7 +222,7 @@ export function ChatWorkspace({
         <main className="conversation">
           <div className="conversation-top">
             <span className="pr-chat-title" title={currentId}>
-              {sessions?.find(session => session.id === currentId)?.name || "新会话"}
+              {activeSession?.name || "新会话"}
             </span>
             <span className="subtle">
               {live?.running ? live.status : "独立聊天"}
@@ -390,6 +393,10 @@ export function ChatWorkspace({
                   <span className="composer-divider" />
                   {data?.model.name || "等待连接"}
                 </span>
+                {data && <MemoryRecallPreview token={data.token} workspace={data.workspace} sessionId={currentId}
+                  query={draft} disabled={!!pending || harness.submitting || !!navigation?.busy || !!live?.running ||
+                    isRunningState(snapshot?.state) || !!activeSession?.archived ||
+                    (!!currentId && (harness.loadingSession || snapshot?.session.id !== currentId))} />}
                 {live?.running ? (
                   <button
                     className="send-button stop-button"

@@ -63,7 +63,7 @@ type Props = {
   restoreLink?: never;
   branchLink?: never;
   reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void;
-    update?: boolean; fromThread?: boolean; snapshot?: Entry };
+    update?: boolean; fromThread?: boolean; previewTitle?: string; previewBase?: { version: number; updated_at: string }; snapshot?: Entry };
   onUpdate?: never;
 });
 
@@ -91,12 +91,12 @@ function snapshotMatches(history: History, workspace: string, snapshot: Entry, v
         row.entry.source, row.entry.updated_at].every(field => typeof field === "string" && field.length > 0));
 }
 
-function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed }: SourceProps & {
+function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed, initialBase }: SourceProps & {
   row: Revision; before?: Revision; history: Revision[];
-  sourceError?: string; reviewed?: boolean;
+  sourceError?: string; reviewed?: boolean; initialBase?: number;
 }) {
   const { entry } = row;
-  const [compare, setCompare] = useState<number>();
+  const [compare, setCompare] = useState<number | undefined>(initialBase);
   const [compareCurrent, setCompareCurrent] = useState(!!reviewed);
   const earlier = useMemo(() => history.filter(item => item.entry.id === entry.id &&
     item.version < row.version && item.action !== "deleted"), [history, entry.id, row.version]);
@@ -152,7 +152,7 @@ export function MemoryTimeline(props: Props) {
   const { token, workspace, id, reference } = props;
   // Retire the entire disclosure before showing a new project or a read-only reference.
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at,
-    reference?.snapshot !== undefined, props.delivery, props.restoreLink, props.branchLink])} {...props} />;
+    reference?.snapshot !== undefined, reference?.previewTitle, reference?.previewBase?.version, reference?.previewBase?.updated_at, props.delivery, props.restoreLink, props.branchLink])} {...props} />;
 }
 
 function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, onBatchUpdates, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink, branchLink }: Props) {
@@ -394,8 +394,16 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       // today's text or expose a note deleted since the disclosure opened.
       let selected = reference ? result.versions.find(row => row.version === reference.version
         && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
-      if (reference && (!selected || (!fromSnapshot && result.versions[0]?.action === "deleted")))
-        throw new Error((reference.update ? "变更" : reference.fromThread ? "提问" : "回答") + "时的记忆版本已不可用，请刷新来源。");
+      if (reference && (!selected || (!fromSnapshot && result.versions[0]?.action === "deleted") ||
+          (reference.previewTitle !== undefined && selected.entry.title !== reference.previewTitle)))
+        throw new Error(reference.previewTitle !== undefined ? "预览时的记忆版本已不可用，请重新预览。"
+          : (reference.update ? "变更" : reference.fromThread ? "提问" : "回答") + "时的记忆版本已不可用，请刷新来源。");
+      const previous = reference?.previewBase;
+      if (reference && previous && (previous.version >= reference.version ||
+          !result.versions.some(v => v.version === previous.version && v.entry.updated_at === previous.updated_at &&
+            v.action !== "deleted"))) {
+        throw new Error("上次预览的版本已不可用，请重新预览。");
+      }
       if (link) {
         const head = result.versions[0];
         // A dispatch pins an exact timestamp, even after another edit or a
@@ -595,8 +603,12 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         </Suspense>}
     </section>;
   }
-  const backLabel = fromSnapshot ? "返回快照预览"
-    : reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
+  const referenceLabels = fromSnapshot ? { back: "返回快照预览", name: "快照", badge: "快照中的版本" }
+    : reference?.previewTitle !== undefined ? { back: "返回记忆预览", name: "预览", badge: "预览时的版本" }
+    : reference?.update ? { back: "返回变更记录", name: "变更", badge: "变更记录中的版本" }
+    : reference?.fromThread ? { back: "返回稿件协商", name: "随稿", badge: "提问时的随稿版本" }
+    : { back: "返回回答", name: "回答", badge: "回答时的版本" };
+  const backLabel = reference ? referenceLabels.back : scope ? "返回项目时间线"
     : restoreLink ? restoreLink.batch ? "返回版本历史" : restoreLink.fromTimeline ? "返回项目记忆" : "返回项目快照"
     : branchLink ? branchLink.fromTimeline ? "返回版本历史" : "返回记忆分支"
     : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
@@ -620,7 +632,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           {hasCreation ? "查看创建记录" : "查看最早记录"}
         </button>
         {citedVersion && <button className="sc-button" type="button" disabled={busy}
-          onClick={() => showVersion(citedVersion)}>回到{fromSnapshot ? "快照" : reference?.fromThread ? "随稿" : reference?.update ? "变更" : "回答"}版本 v{citedVersion.version}</button>}
+          onClick={() => showVersion(citedVersion)}>回到{referenceLabels.name}版本 v{citedVersion.version}</button>}
         <button className="sc-button" type="button" disabled={busy}
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
@@ -724,8 +736,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
                 {branch && <span className="mt-current">分支 · {branch.name}</span>}
-                {referenced && <span className="mt-current">{fromSnapshot ? "快照中的版本" : reference?.update ? "变更记录中的版本" :
-                  reference?.fromThread ? "提问时的随稿版本" : "回答时的版本"}</span>}
+                {referenced && <span className="mt-current">{referenceLabels.badge}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
                 {logs && <span className="mt-current">复核记录 {logs.reduce((n, log) => n + log.events.length, 0)} 条</span>}
                 {sourceVersion && <span className="mt-current">原稿依据</span>}
@@ -787,6 +798,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           {expanded && logs && <TimelineDecisions logs={logs} token={token} workspace={workspace}
             disabled={busy} onOpen={current && !busy ? onDecision : undefined} />}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
+            initialBase={referenced ? reference?.previewBase?.version : undefined}
             receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={(!reference || fromSnapshot) && navigation ? openSource : undefined}
             busy={busy || !!navigation?.busy} sourceError={sourceError} />}

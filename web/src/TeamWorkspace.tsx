@@ -560,6 +560,12 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               running={!!running && !!agent && !adminBusy} busy={state.busy || !!adminBusy || (!agent && running)}
               onTargetChange={(id) => selectAgent(id || "overview")}
               preview={data && !agent && !running ? { token: data.token, workspace: data.workspace, teamId: activeTeam.id } : undefined}
+              recall={data && (!agent || agent.session_id) ? {
+                token: data.token, workspace: data.workspace, teamId: activeTeam.id,
+                agentId: agent?.id, sessionId: agent?.session_id ?? undefined,
+                disabled: !!pending || !!activeTeam.archived || activeTeam.status === "waiting_input" || agent?.status === "waiting_input" ||
+                  !!navigation?.busy || !!state.pollError,
+              } : undefined}
               onSend={sendFollowUp} />}
           </div>}
         </> : <><div className="lp-empty-chat"><Emblem size={30} /><p>开始一个新的会话</p><span>直接提问或交代任务，ARIS 会按需协作。</span>{!profiles.length && <button className="aw-button" onClick={() => setMode("models")}>连接 KEI API</button>}</div><div className="lp-composer-wrap">
@@ -576,6 +582,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           onDraftChange={branch ? text => setBranchDraft(old => old && { ...old, text }) : setQuickGoal}
           running={false} busy={state.busy || !!navigation?.busy} onSend={sendNewGoal}
           preview={data && !selectedTemplate ? { token: data.token, workspace: data.workspace } : undefined}
+          recall={data && !selectedTemplate ? { token: data.token, workspace: data.workspace } : undefined}
           toolbar={<><select aria-label="选择工作流模板" value={templateId} onChange={(event) => setTemplateId(event.target.value)}><option value="">自动安排</option>{templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}</select><button type="button" className="lp-compose-action" onClick={() => startDraft(selectedTemplate)}>自定义</button>{newBudget}</>} />{state.busy && <div className="lp-planning">正在接收消息…</div>}</div></>}
       </>}
     </main>

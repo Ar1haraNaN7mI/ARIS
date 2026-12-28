@@ -188,14 +188,15 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   </div>;
 }
 
-function HistoryButton({ token, workspace, pointer, version, onUnavailable, update, fromThread, heading }: {
+export function HistoryButton({ token, workspace, pointer, version, onUnavailable, update, fromThread, previewTitle, previewBase, heading }: {
   token: string; workspace: string; pointer: Pointer; version: number; onUnavailable: (reason: string) => void;
-  update: boolean; fromThread?: boolean; heading: string;
+  update?: boolean; fromThread?: boolean; previewTitle?: string; previewBase?: { version: number; updated_at: string }; heading: string;
 }) {
   const [open, setOpen] = useState(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}>
     <Dialog.Trigger type="button" className="mr-history">
-      <CounterClockwiseClockIcon aria-hidden="true" />版本历史 · v{version}
+      <CounterClockwiseClockIcon aria-hidden="true" />{previewBase
+        ? `对比 v${previewBase.version} → v${version}` : `版本历史 · v${version}`}
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="sc-overlay mr-overlay" />
@@ -203,7 +204,7 @@ function HistoryButton({ token, workspace, pointer, version, onUnavailable, upda
         <Dialog.Title className="mr-dialog-title">{heading} · v{version}</Dialog.Title>
         <Suspense fallback={<span role="status">正在打开版本历史…</span>}>
           <MemoryTimeline token={token} workspace={workspace} id={pointer.id} onBack={() => setOpen(false)}
-            reference={{ version, updated_at: pointer.updated_at, onUnavailable, update, fromThread }} />
+            reference={{ version, updated_at: pointer.updated_at, onUnavailable, update, fromThread, previewTitle, previewBase }} />
         </Suspense>
       </Dialog.Content>
     </Dialog.Portal>

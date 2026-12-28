@@ -1,5 +1,5 @@
 import { hasText, parseObject } from "../peerSources";
-import { compareAt } from "../recordTime";
+import { compareAt, validRecordTime as validBranchTime } from "../recordTime";
 import {
   exactWorker, isDraftEvent, proposalActivities, verdictLabels, type ProposalRead, type ProposalReviewTarget,
 } from "../proposalReviews";
@@ -33,14 +33,7 @@ type Decision = Pick<ProgressRow, "status" | "label">;
 type Activity = { row: ProposalRead; target: ProposalReviewTarget; event: Team["events"][number] };
 const validVersion = (n: number | undefined): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
 const singleLine = (s: string) => hasText(s) && s === s.trim() && !/[\p{Cc}\u2028\u2029]/u.test(s);
-export function validBranchTime(value: string) {
-  if (!hasText(value) || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
-      !Number.isFinite(Date.parse(value))) return false;
-  // Date.parse normalizes February 30. Check the calendar day separately,
-  // retaining the original zone and sub-millisecond precision for the RPC.
-  const day = value.slice(0, 10);
-  return new Date(day).toISOString().slice(0, 10) === day;
-}
+export { validBranchTime };
 const blocked = (label: string): Decision => ({ status: "blocked", label });
 const targetKey = (id: string, proposal: string, version: number, stamp: string, agent?: string, session?: string) =>
   JSON.stringify([id, proposal, version, stamp, agent, session]);

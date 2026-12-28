@@ -26,7 +26,10 @@
   font: 11px/1.6 var(--mono, monospace);
 }
 .pm-section .sc-description { margin-bottom: 16px; }
-.pm-toolbar label { min-width: 0; flex: 1; position: relative; }
+.pm-toolbar { flex-wrap: wrap; }
+.pm-toolbar label { min-width: 0; flex: 1 1 220px; position: relative; }
+.pm-toolbar .sc-button { margin-left: auto; }
+.pm-toolbar .sc-button + .sc-button { margin-left: 0; }
 .pm-toolbar .sc-input { padding: 7px 10px 7px 31px; }
 .pm-toolbar label > svg {
   position: absolute;
@@ -157,6 +160,7 @@
 @media (max-width: 600px) {
   .pm-list { max-height: 48dvh; }
   .pm-toolbar { gap: 6px; }
+  .pm-toolbar label { flex-basis: 100%; }
   .pm-toolbar .sc-button { padding: 7px 9px; }
   .pm-editor { padding: 11px; }
   .pm-detail { margin-left: 8px; }

@@ -67,6 +67,6 @@ export function BranchFollowupComposer({ request, team, plan, token, workspace, 
     {notice && <p className="model-warning" role="alert">{notice}</p>}
     <MessageComposer initialText={request.text} recipientLabel="原起草团队" files={team.files}
       busy={disabled || checking} running={false} onDraftChange={onEdit} onSend={submit}
-      preview={{ token, workspace, teamId: team.id }} />
+      preview={{ token, workspace, teamId: team.id }} recall={{ token, workspace, teamId: team.id, disabled: team.archived }} />
   </div>;
 }
