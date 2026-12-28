@@ -505,15 +505,31 @@ impl ProjectMemory {
 
     /// One exact note ID or the whole project. Never sent to a model.
     pub fn history(&self, id: Option<&str>) -> Result<Vec<Revision>> {
-        let (_lock, state) = self.locked_catalog()?;
         if let Some(id) = id {
+            let (_lock, state) = self.locked_catalog()?;
             let mut rows = self.revisions(id, &state)?;
             rows.reverse();
             return Ok(rows);
         }
+        self.project_history(false).map(|(rows, _)| rows)
+    }
+
+    /// For browsing only. Omit an unreadable note's entire history, never
+    /// presenting an older revision as its head. Count notes, not revisions.
+    pub fn timeline(&self) -> Result<(Vec<Revision>, usize)> {
+        self.project_history(true)
+    }
+
+    fn project_history(&self, skip_unreadable: bool) -> Result<(Vec<Revision>, usize)> {
+        let (_lock, state) = self.locked_catalog()?;
         let mut rows = Vec::new();
+        let mut unavailable = 0;
         for id in state.heads.keys() {
-            rows.extend(self.revisions(id, &state)?);
+            match self.revisions(id, &state) {
+                Ok(versions) => rows.extend(versions),
+                Err(_) if skip_unreadable => unavailable += 1,
+                Err(error) => return Err(error),
+            }
         }
         rows.extend(
             state
@@ -523,7 +539,7 @@ impl ProjectMemory {
                 .map(Revision::legacy),
         );
         rows.sort_by_key(|r| std::cmp::Reverse((r.entry.updated_at, r.version)));
-        Ok(rows)
+        Ok((rows, unavailable))
     }
 
     fn commit_revision(
@@ -775,6 +791,7 @@ mod tests {
         fs::write(&path, &original).unwrap();
         let baseline = store.history(None).unwrap();
         assert_eq!(baseline, [Revision::legacy(&old)]);
+        assert_eq!(store.timeline().unwrap(), (baseline.clone(), 0));
         assert_eq!(fs::read(&path).unwrap(), original);
         let v2 = store
             .save_as(
@@ -866,6 +883,65 @@ mod tests {
         assert!(store.history(Some(&a.id)).is_err());
         assert_eq!(store.history(None).unwrap().len(), 3);
         assert_eq!(store.list().unwrap(), [b]);
+    }
+
+    #[test]
+    fn timeline_isolates_a_broken_head_and_keeps_deleted_neighbors_restorable() {
+        let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+        let store = &fixture.runtime.project_memory;
+        let first = store.save("受众", "个人", None).unwrap();
+        let edited = store
+            .save("受众", "团队", Some((&first.id, &rev_of(&first))))
+            .unwrap();
+        let other = store.save("主色", "天青色", None).unwrap();
+        store.delete(&other.id, &rev_of(&other)).unwrap();
+        assert_eq!(store.timeline().unwrap(), (store.history(None).unwrap(), 0));
+
+        // Corrupt only v2 without changing the committed length. The intact
+        // v1 must not surface as a fallback for either browsing or rollback.
+        let path = store.log_path(&first.id);
+        let mut bytes = fs::read(&path).unwrap();
+        let second = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        bytes[second] = b'!';
+        fs::write(path, bytes).unwrap();
+        assert!(store.history(None).is_err());
+        assert!(store.history(Some(&first.id)).is_err());
+        assert!(store
+            .rollback(&first.id, 1, &rev_of(&edited), Actor::user("panel"))
+            .is_err());
+
+        let (rows, unavailable) = store.timeline().unwrap();
+        assert_eq!(unavailable, 1);
+        assert_eq!(rows, store.history(Some(&other.id)).unwrap());
+        assert_eq!(rows[0].action, "deleted");
+        let stamp = rev_of(&rows[0].entry);
+        let restored = store
+            .rollback(&other.id, 1, &stamp, Actor::user("panel"))
+            .unwrap();
+        assert_eq!(restored.content, other.content);
+        let (rows, unavailable) = store.timeline().unwrap();
+        assert_eq!(unavailable, 1);
+        assert_eq!(rows[0].entry, restored);
+        assert_eq!(rows[0].restored_from, Some(1));
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn timeline_counts_every_missing_or_truncated_note_but_propagates_catalog_errors() {
+        let fixture = RuntimeFixture::new(SessionSettings::default(), true);
+        let store = &fixture.runtime.project_memory;
+        assert_eq!(store.timeline().unwrap(), (vec![], 0));
+        let live = store.save("受众", "团队", None).unwrap();
+        let deleted = store.save("主色", "天青色", None).unwrap();
+        store.delete(&deleted.id, &rev_of(&deleted)).unwrap();
+        fs::remove_file(store.log_path(&live.id)).unwrap();
+        fs::write(store.log_path(&deleted.id), b"short").unwrap();
+        assert_eq!(store.timeline().unwrap(), (vec![], 2));
+        assert!(store.history(None).is_err());
+        assert!(store.history(Some(&deleted.id)).is_err());
+
+        fs::write(store.home().join("notes.json"), b"{").unwrap();
+        assert!(store.timeline().is_err());
     }
 
     #[test]

@@ -21,7 +21,10 @@ import type { Entry, Snapshot } from "./ProjectMemory";
 import "./project-memory.css";
 import "./memory-timeline.css";
 
-type History = { workspace: string; versions: Revision[]; decisions?: DecisionLog[]; decisions_unavailable?: boolean };
+type History = {
+  workspace: string; versions: Revision[]; unavailable_entries?: number;
+  decisions?: DecisionLog[]; decisions_unavailable?: boolean;
+};
 const MemoryGraph = lazy(() => import("./MemoryGraph"));
 type Props = {
   token: string;
@@ -117,6 +120,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const navigation = useContext(MemoryNavigation);
   const [history, setHistory] = useState<History>();
   const versions = history?.versions;
+  const missing = history?.unavailable_entries ?? 0;
   const [query, setQuery] = useState("");
   // Keep the project-wide search intact when following a renamed entry.
   // Only the view changes. The full feed still guards mutations and diffs.
@@ -275,7 +279,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       if (change?.method === "rollback") {
         const restoredId = change.row.entry.id;
         const head = result.versions.find(row => row.entry.id === restoredId);
-        onRestoredHead?.(restoredId, head && head.action !== "deleted" ? head.entry : undefined);
+        // An omitted log is not a deletion. Keep the write receipt until
+        // the next successful read identifies the head unambiguously.
+        if (head || !result.unavailable_entries)
+          onRestoredHead?.(restoredId, head && head.action !== "deleted" ? head.entry : undefined);
       }
       // A reply points at the exact version it saw. Never silently substitute
       // today's text or expose a note deleted since the disclosure opened.
@@ -412,7 +419,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       </div>
       {error ? <p role="alert" className="pm-error">{error}</p>
         : pending === "history" || !graphHistory ? <p role="status">正在读取版本历史…</p>
-        : !head || !selected ? <p role="status">这条记忆没有可查的版本。</p>
+        : !head || !selected ? <p role="status">{missing > 0
+          ? "暂时无法核对这条记忆的版本，请刷新关系图。" : "这条记忆没有可查的版本。"}</p>
         : <Suspense fallback={<p role="status">正在打开关系图…</p>}>
           <MemoryGraph key={JSON.stringify([token, workspace, head.entry.id, head.entry.updated_at])}
             token={token} workspace={workspace} history={graphHistory} selected={selected} busy={busy}
@@ -486,13 +494,18 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           <CounterClockwiseClockIcon />撤销本次回滚 · 恢复 v{undoTarget.version}</button>}
       </div>}
     </div>}
+    {!error && !activeId && missing > 0 && <p className="mi-warning" role="status">
+      有 {missing} 条记忆的版本记录暂时无法读取。{versions?.length
+        ? "其余记忆仍可查看和回滚。" : "请检查项目的记忆历史文件后刷新时间线。"}
+    </p>}
     {!error && history?.decisions_unavailable && <p className="sc-description" role="status">
       暂时无法读取复核记录，仍可查看记忆版本。
     </p>}
     {saved && !reference && <MemoryDeliveries auto token={token} workspace={workspace} current={saved.entry}
       busy={busy} onRefresh={() => void load()} />}
     {!versions && busy && <p className="sc-description" role="status">正在读取版本历史…</p>}
-    {visible?.length === 0 && <p className="pm-empty">{versions?.length ? "没有匹配的版本" : "暂无记忆历史"}</p>}
+    {visible?.length === 0 && (!!versions?.length || !missing) &&
+      <p className="pm-empty">{versions?.length ? "没有匹配的版本" : "暂无记忆历史"}</p>}
     {!!visible?.length && <ol ref={list} className="mt-list">
       {visible.map(row => {
         const key = revisionKey(row);

@@ -1091,12 +1091,30 @@ it("names the restored note and hides undo while search shows only a different n
   expect(rpc).toHaveBeenCalledTimes(5);
 });
 
+it("distinguishes unreadable histories from an empty project and clears the warning after a complete refresh", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({ workspace, versions: [], unavailable_entries: 2 })
+    .mockResolvedValueOnce({ workspace, versions: [deleted, edited, created], unavailable_entries: 1 })
+    .mockResolvedValueOnce({ workspace, versions: [deleted, edited, created, legacy] });
+  render(panel);
+  await openTimeline();
+  expect(await screen.findByText(/有 2 条记忆的版本记录暂时无法读取/)).toBeTruthy();
+  expect(screen.queryByText("暂无记忆历史")).toBeNull();
+  expect(screen.queryByText(/回滚到 v/)).toBeNull();
+  fireEvent.click(screen.getByLabelText("刷新时间线"));
+  expect(await screen.findByText(/有 1 条记忆的版本记录暂时无法读取/)).toBeTruthy();
+  expect(screen.getByText("回滚到 v2").closest("button")?.disabled).toBe(false);
+  fireEvent.click(screen.getByLabelText("刷新时间线"));
+  expect(await screen.findByText(legacy.entry.title)).toBeTruthy();
+  expect(screen.queryByText(/版本记录暂时无法读取/)).toBeNull();
+});
+
 it("restores a deleted note with the selected version, leaving the deletion in the feed", async () => {
   const restored = { version: 4, action: "rollback", restored_from: 2, actor: user,
     entry: { ...edited.entry, updated_at: "2026-10-09T07:20:05Z" } };
-  vi.mocked(rpc).mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [deleted, edited, created] })
+  vi.mocked(rpc).mockResolvedValueOnce(empty).mockResolvedValueOnce({ workspace, versions: [deleted, edited, created], unavailable_entries: 1 })
     .mockResolvedValueOnce({ ...initial, entry: restored.entry, entries: [restored.entry] })
-    .mockResolvedValueOnce({ workspace, versions: [restored, deleted, edited, created] })
+    .mockResolvedValueOnce({ workspace, versions: [restored, deleted, edited, created], unavailable_entries: 1 })
     .mockResolvedValueOnce({ workspace, id: restored.entry.id, latest_updated_at: restored.entry.updated_at,
       latest_version: 4, incomplete: false, deleted: false, teams: [] });
   render(panel);

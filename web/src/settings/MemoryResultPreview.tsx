@@ -4,6 +4,7 @@ import { errorText, rpc } from "../api";
 import { hasText } from "../peerSources";
 import { readReceipt } from "../resultRead";
 import { projection } from "../ProjectResultReceipt";
+import { SourceEdition } from "../SourceEdition";
 import { samePublication } from "../resultDocument";
 import type { ResultSource, SessionEvent, SessionResult } from "../types";
 import type { ImpactRow } from "./MemoryImpact";
@@ -11,7 +12,7 @@ import { checkMemorySource } from "./memoryOrigins";
 
 type Props = {
   token: string; workspace: string; row: ImpactRow; memoryId: string;
-  source: ResultSource; stamp?: string; disabled: boolean;
+  source: ResultSource; stamp?: string; disabled: boolean; hideEdition?: boolean;
 };
 
 // Read the copy in the reader's transcript. Fetching the publisher's current
@@ -73,5 +74,9 @@ function Receipt(props: Props) {
     return () => controller.abort();
   }, []); // Disclosure is keyed by the reader, answer, memory and publication.
   if (error) return <div role="alert" className="mi-warning">{error}</div>;
-  return body ? <div className="project-result-receipt">{body}</div> : <span role="status">正在核对当轮成果…</span>;
+  return body ? <div className="project-result-receipt">
+    {body}
+    {!props.hideEdition && <SourceEdition token={props.token} workspace={props.workspace}
+      source={props.source} disabled={props.disabled} />}
+  </div> : <span role="status">正在核对当轮成果…</span>;
 }

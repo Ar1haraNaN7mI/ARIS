@@ -282,11 +282,19 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
     } else {
         None
     };
-    let versions = runtime.project_memory.history(id).map_err(internal)?;
+    let include_decisions = params.get("references_only").is_none();
+    let (versions, unavailable) = if id.is_none() && include_decisions {
+        runtime.project_memory.timeline().map_err(internal)?
+    } else {
+        (runtime.project_memory.history(id).map_err(internal)?, 0)
+    };
     // Chat references never need private workflow notes. Keep version
     // browsing and rollback available even if the optional ledger is damaged.
     let mut result = json!({"workspace":runtime.workspace_root,"versions":versions});
-    if params.get("references_only").is_none() {
+    if unavailable > 0 {
+        result["unavailable_entries"] = json!(unavailable);
+    }
+    if include_decisions {
         match aris_core::memory_sync::decisions_for_versions(runtime, &versions) {
             Ok(logs) if !logs.is_empty() => result["decisions"] = json!(logs),
             Ok(_) => {}
@@ -1040,6 +1048,24 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("内部处理备注"));
+        // A damaged sibling log must not hide the verified decisions on a.
+        let healthy = history(json!({}));
+        assert!(healthy.get("unavailable_entries").is_none());
+        let sibling = memory.save("其他记忆", "另一项目规则", None).unwrap();
+        use sha2::{Digest, Sha256};
+        let key = Sha256::digest(sibling.id.as_bytes());
+        let log = home.join("versions").join(format!("{key:x}.jsonl"));
+        std::fs::write(&log, b"short").unwrap();
+        let partial = history(json!({}));
+        assert_eq!(partial["unavailable_entries"], 1);
+        assert_eq!(partial["versions"], healthy["versions"]);
+        assert_eq!(partial["decisions"], healthy["decisions"]);
+        assert_eq!(partial["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(history(json!({"id":a.id})), healthy);
+        for params in [json!({"id":sibling.id}), json!({"references_only":true})] {
+            assert!(f.call("projectMemory/history", params).is_err());
+        }
+        assert_eq!(std::fs::read(log).unwrap(), b"short");
         std::fs::write(&path, b"{broken").unwrap();
         let degraded = history(json!({"id":a.id}));
         assert_eq!(degraded["decisions_unavailable"], true);

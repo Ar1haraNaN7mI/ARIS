@@ -348,6 +348,32 @@ fn actor_line(actor: &Actor) -> String {
     parts.join(" · ")
 }
 
+fn show_history(
+    store: &ProjectMemory,
+    id: Option<&str>,
+    json: bool,
+    mut out: impl Write,
+    mut warnings: impl Write,
+) -> Result<()> {
+    let (versions, unavailable) = match id {
+        Some(id) => (store.history(Some(id))?, 0),
+        None => store.timeline()?,
+    };
+    if unavailable > 0 {
+        writeln!(
+            warnings,
+            "有 {unavailable} 条项目记忆的历史暂时无法读取，已跳过。"
+        )?;
+    }
+    if json {
+        serde_json::to_writer(&mut out, &versions)?;
+        writeln!(out)?;
+    } else if unavailable == 0 || !versions.is_empty() {
+        write_history(out, &versions)?;
+    }
+    Ok(())
+}
+
 fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
     if versions.is_empty() {
         writeln!(out, "暂无项目记忆历史。")?;
@@ -643,16 +669,13 @@ fn run_memory(
                 write_impact(out, &report)?;
             }
         }
-        MemoryCmd::History { id, json } => {
-            let versions = store.history(id.as_deref())?;
-            let mut out = std::io::stdout().lock();
-            if json {
-                serde_json::to_writer(&mut out, &versions)?;
-                writeln!(out)?;
-            } else {
-                write_history(out, &versions)?;
-            }
-        }
+        MemoryCmd::History { id, json } => show_history(
+            &store,
+            id.as_deref(),
+            json,
+            std::io::stdout().lock(),
+            std::io::stderr(),
+        )?,
         MemoryCmd::Proposals {
             id,
             proposal_id,
@@ -1061,6 +1084,43 @@ mod tests {
         assert_eq!(text.matches("原文确认  v2").count(), 2);
         assert!(origins[1].contains("v3") && !origins[1].contains("渠道研究员"));
         assert!(text.contains("v6  回滚至 v4") && text.contains("v2  用户确认"));
+    }
+
+    #[test]
+    fn partial_timeline_warns_on_stderr_and_keeps_json_an_array() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
+        let show = |id: Option<&str>, json| {
+            let (mut out, mut warnings) = (Vec::new(), Vec::new());
+            show_history(&store, id, json, &mut out, &mut warnings).unwrap();
+            (
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(warnings).unwrap(),
+            )
+        };
+        let bad = store.save("损坏项", "旧版", None).unwrap();
+        let log = std::fs::read_dir(store.home().join("versions"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(show(None, false).1.is_empty());
+        std::fs::write(log, b"short").unwrap();
+        assert_eq!(show(None, true).0, "[]\n");
+        assert!(show(None, false).0.is_empty());
+        let good = store.save("可读项", "保留正文", None).unwrap();
+        let (json, warning) = show(None, true);
+        assert_eq!(json, show(Some(&good.id), true).0);
+        assert_eq!(
+            serde_json::from_str::<Vec<Revision>>(&json).unwrap()[0].entry,
+            good
+        );
+        assert!(warning.contains("1 条项目记忆"));
+        let (plain, notice) = show(None, false);
+        assert_eq!(notice, warning);
+        assert!(plain.contains("保留正文") && !plain.contains("损坏项"));
+        assert!(show_history(&store, Some(&bad.id), true, Vec::new(), Vec::new()).is_err());
     }
 
     #[test]

@@ -7,6 +7,8 @@ import type { Destination } from "../ProjectSidebar";
 import { groupRows, impactFilters, matchesImpact, MemoryActivity, useMemoryImpact, type Filter, type ImpactRow } from "./MemoryImpact";
 import { byline, contentTrace, proposalSources, sourceTarget, type MergedProposal, type Revision } from "./memoryOrigins";
 import { ConfirmationSource, ProposalSource } from "./MergedProposalSources";
+import { MemoryPublicationTrail, ReadingBadges } from "./MemoryPublicationMap";
+import { publicationTrail, recipientKey, type Report, type Status, type Trail } from "./memoryPublicationTrail";
 import "./memory-graph.css";
 
 type Props = {
@@ -26,7 +28,7 @@ function branches(groups: Group[]) {
   const index = new Map<string, Branch>();
   for (const group of groups) {
     const row = group[1][0];
-    const key = JSON.stringify([row.kind, row.id, row.session_id, row.agent_id]);
+    const key = recipientKey(row);
     const branch = index.get(key);
     if (branch) branch.groups.push(group);
     else index.set(key, { key, groups: [group] });
@@ -75,8 +77,8 @@ function Source({ source, selected, onSource, sourceError, busy, expanded, choos
   </div>;
 }
 
-function Receiver({ branch, active, disabled, onSelect }: {
-  branch: Branch; active: boolean; disabled: boolean; onSelect: () => void;
+function Receiver({ branch, active, disabled, onSelect, statuses }: {
+  branch: Branch; active: boolean; disabled: boolean; onSelect: () => void; statuses?: Set<Status>;
 }) {
   const { groups } = branch;
   const [row] = groups[0][1];
@@ -100,12 +102,13 @@ function Receiver({ branch, active, disabled, onSelect }: {
         {groups.some(([, items]) => items.some(item => item.via_results?.length)) && <b>经项目成果</b>}
         {groups.some(([, items]) => items.some(item => item.provided)) && <span>系统提供</span>}
       </span>
+      <ReadingBadges statuses={statuses} />
     </button>
   </div>;
 }
 
-function VersionMap({ props, groups, jump, checkedAt }: {
-  props: Props; groups: Group[]; jump?: (row: ImpactRow) => void; checkedAt: Date;
+function VersionMap({ props, groups, plan, jump, checkedAt }: {
+  props: Props; groups: Group[]; plan?: Trail; jump?: (row: ImpactRow) => void; checkedAt: Date;
 }) {
   const { history, selected, busy, onHistory, token, workspace } = props;
   const { source, confirmation } = useMemo(() => contentTrace(selected, history), [selected, history]);
@@ -116,6 +119,18 @@ function VersionMap({ props, groups, jump, checkedAt }: {
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(batch);
   const [limit, setLimit] = useState(batch);
+  const [report, setReport] = useState<Report>();
+  const byReader = useMemo(() => {
+    const map = new Map<string, Set<Status>>();
+    if (report && plan) for (const route of plan.routes) {
+      const state = report.states.get(route.key);
+      if (!state) continue;
+      const statuses = map.get(route.recipient) ?? new Set<Status>();
+      statuses.add(state);
+      map.set(route.recipient, statuses);
+    }
+    return map;
+  }, [plan, report]);
   const term = query.trim().toLocaleLowerCase();
   const indirect = groups.some(([, rows]) => rows.some(row => row.via_results?.length));
   const filtered = useMemo(() => groups.filter(([, rows]) => rows.some(row =>
@@ -127,6 +142,10 @@ function VersionMap({ props, groups, jump, checkedAt }: {
   function reset() { setKey(""); setLimit(batch); setShown(batch); }
   const stamp = new Date(entry.updated_at);
   return <>
+    {plan && plan.routes.length > 0 && <MemoryPublicationTrail plan={plan} token={token} busy={busy}
+      scope={{ workspace, id: entry.id, updatedAt: history[0].entry.updated_at, head: history[0].version,
+        version: selected.version, stamp: entry.updated_at }}
+      jump={jump} refresh={props.onRefresh} report={report} setReport={setReport} />}
     {!!groups.length && <div className="mg-filter">
       <label><MagnifyingGlassIcon /><input className="sc-input" type="search" aria-label="搜索接收者"
         disabled={busy} placeholder={indirect ? "会话、角色、模型或来源文件" : "会话、智能体或模型"} value={query}
@@ -152,7 +171,7 @@ function VersionMap({ props, groups, jump, checkedAt }: {
       </div>
       {recipients.length ? <div className="mg-tree">
         {recipients.slice(0, shown).map(branch => <Receiver branch={branch} key={branch.key}
-          active={branch === selectedBranch} disabled={busy}
+          active={branch === selectedBranch} disabled={busy} statuses={byReader.get(branch.key)}
           onSelect={() => { setKey(key === branch.key ? "" : branch.key); setLimit(batch); }} />)}
       </div> : <p role="status" className="mg-empty">{groups.length ? "未找到符合筛选的接收者" : "本版暂无接收记录"}</p>}
     </div>
@@ -186,6 +205,9 @@ export default function MemoryGraph(props: Props) {
   const { data, failure, stale, locked, jump } = useMemoryImpact({ token, workspace, current: head.entry, busy }, true);
   const groups = useMemo(() => groupRows(data?.rows.filter(row => row.version === selected.version) ?? []),
     [data, selected.version]);
+  // Preserve the original receipt order for comparison, independent of active-first sorting and UI filters.
+  const plan = useMemo(() => data && !data.deleted ? publicationTrail(data.rows, selected.version) : undefined,
+    [data, selected.version]);
   if (stale || (data && (data.latest_version !== head.version || data.deleted !== (head.action === "deleted"))))
     return <div className="pm-error" role="alert">记忆版本已变化，请刷新关系图。
       <button type="button" className="sc-button" disabled={locked} onClick={onRefresh}>重新读取</button></div>;
@@ -203,7 +225,7 @@ export default function MemoryGraph(props: Props) {
           </option>)}
         </select>
       </label>
-      <VersionMap key={selected.version} props={{ ...props, busy: locked }} groups={groups}
+      <VersionMap key={selected.version} props={{ ...props, busy: locked }} groups={groups} plan={plan}
         jump={jump} checkedAt={data.checkedAt} />
     </> : !failure && <p role="status">正在查找接收过这条记忆的会话…</p>}
   </div>;
