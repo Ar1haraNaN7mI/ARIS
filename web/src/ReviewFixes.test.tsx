@@ -24,6 +24,10 @@ const done: ReviewFix = {
   ...first, id: "prior", status: "delivered", title: "旧稿引文", detail: "补充出处。",
   model: "older-model", batch_id: "prior-batch", request_id: "q1", turn_id: "delivered-1",
 };
+const recheck = {
+  state: "resolved", reason: "改动中找到了对应引文。", path: "资料/原表.md", line: 7, quote: "本季度收入 38 万元。",
+  turn_id: done.turn_id, request_id: done.request_id, batch_id: done.batch_id,
+};
 const preview: FixPreview = {
   ...scope, preview_id: "preview", blocked: null,
   items: [first, other, followup, done, { ...other, id: "d", status: "blocked", title: "归档数据", reason: "档案已停用" }],
@@ -153,4 +157,128 @@ it("rejects mismatched projects, authors, stale previews and incorrect batch mem
   for (const ids of [[], ["prior"], ["d"], ["a", "unknown"]])
     await expect(sendFixes("local", scope, preview, new Set(ids), signal)).rejects.toThrow();
   expect(call).not.toHaveBeenCalled();
+});
+
+it("counts only verified checks, keeps original work and opens the shared receipt once", async () => {
+  const onReceipt = vi.fn();
+  call.mockResolvedValueOnce({ ...preview, preview_id: null, items: [
+    { ...done, recheck: { ...recheck, side: "before" } },
+    { ...done, id: "item2", title: "核对价格", recheck: {
+      ...recheck, state: "partial", reason: "还有一处价格差异。", quote: null, line: 20, path: null, side: "after",
+    } },
+    { ...done, id: "item3", title: "答复协商", recheck: {
+      ...recheck, state: "pending", reason: "仍缺交稿日期。", quote: null, line: null, path: null,
+    } },
+    { ...done, id: "item4", title: "历史项目", recheck: null },
+  ] });
+  render(<ReviewFixes {...props} onReceipt={onReceipt} />);
+  open();
+  const summary = within(await screen.findByLabelText("交回复查"));
+  for (const label of ["已复查 3/4 项", "已解决 1 项", "部分解决 1 项", "仍待处理 1 项"])
+    expect(summary.getByText(label)).toBeTruthy();
+  expect(summary.getByText(/原始来源/)).toBeTruthy();
+  expect(screen.getByText(done.title)).toBeTruthy();
+  expect(screen.getAllByText("修订 · 已交回")).toHaveLength(4);
+  for (const text of [recheck.reason, "原稿 · 资料/原表.md · 第 7 行", recheck.quote, "交付稿 · 正文 · 第 20 行", "仍缺交稿日期。"])
+    expect(screen.getByText(text)).toBeTruthy();
+  fireEvent.click(button("查看回执"));
+  expect(onReceipt.mock.calls).toEqual([[done.agent_id, done.session_id, done.turn_id]]);
+});
+
+it("drops malformed and unrelated rechecks without discarding the original delivery", async () => {
+  const raw = [
+    undefined, null, {}, [], "bad",
+    ...[{ turn_id: "wrong" }, { request_id: "wrong" }, { batch_id: "wrong" }, { state: "__proto__" },
+      { reason: " " }, { path: {} }, { line: 0 }, { line: 1.2 }, { line: "7" }, { quote: [] }, { side: "bad" },
+      { quote: undefined }, { path: undefined }, { line: undefined }].map(change => ({ ...recheck, ...change })),
+  ];
+  const items = raw.map((value, i) => ({ ...done, id: `malformed-${i}`, recheck: value }));
+  call.mockResolvedValueOnce({ ...preview, items: [
+    ...items,
+    { ...done, id: "missing", request_id: null, recheck: { ...recheck, request_id: null } },
+    { ...done, id: "waiting", request_id: "q2", status: "running", recheck: { ...recheck, request_id: "q2" } },
+    { ...first, recheck },
+  ] });
+  const current = await loadFixes("local", scope, new AbortController().signal);
+  expect(current.items.filter(item => item.status === "delivered")).toHaveLength(raw.length + 1);
+  expect(current.items.some(row => row.recheck)).toBe(false);
+});
+
+it("refreshes only expanded reviews, supersedes a stale read and keeps unchanged selections", async () => {
+  let finish!: (result: unknown) => void;
+  call.mockResolvedValueOnce(preview).mockImplementationOnce(() => new Promise(r => { finish = r; }))
+    .mockResolvedValueOnce({ ...preview, preview_id: "next", items: [first, { ...other, model: "new-model" }, { ...done, recheck }] });
+  const panel = (key: string) => <ReviewFixes {...props} refreshKey={key} />;
+  const view = render(panel("queued"));
+  view.rerender(panel("ready"));
+  expect(call).not.toHaveBeenCalled();
+  open();
+  await screen.findByText(first.title);
+  fireEvent.click(box(first.title));
+  fireEvent.click(box(other.title));
+  view.rerender(panel("running"));
+  expect(call).toHaveBeenCalledTimes(2);
+  view.rerender(panel("complete"));
+  await screen.findByText(recheck.reason);
+  expect(call.mock.calls[1][3]?.aborted).toBe(true);
+  await act(async () => finish(preview));
+  expect(box(first.title).checked).toBe(true);
+  expect(box(other.title).checked).toBe(false);
+  expect(screen.getByText("new-model")).toBeTruthy();
+  expect(screen.getByText("资料/原表.md · 第 7 行")).toBeTruthy();
+  view.rerender(panel("complete"));
+  expect(call.mock.calls.map(([, method]) => method)).toEqual(Array(3).fill("teams/reviewFixes"));
+});
+
+it("coalesces refreshes behind one in-flight dispatch without cancelling or resubmitting it", async () => {
+  let finish!: (result: unknown) => void;
+  call.mockResolvedValueOnce(preview).mockImplementationOnce(() => new Promise(r => { finish = r; }))
+    .mockResolvedValueOnce({ ...preview, items: [{ ...done, recheck }, other] });
+  const view = render(<ReviewFixes {...props} refreshKey="before" />);
+  open();
+  await screen.findByText(first.title);
+  fireEvent.click(box(first.title));
+  fireEvent.click(button("确认派发"));
+  view.rerender(<ReviewFixes {...props} refreshKey="running" />);
+  view.rerender(<ReviewFixes {...props} refreshKey="complete" />);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(call.mock.calls[1][3]?.aborted).toBe(false);
+  await act(async () => finish({ ...reply, items: ["a"] }));
+  await screen.findByText(recheck.reason);
+  expect(button("确认派发").disabled).toBe(true);
+  expect(call.mock.calls.map(([, method]) => method)).toEqual([
+    "teams/reviewFixes", "teams/applyReviewFixes", "teams/reviewFixes",
+  ]);
+});
+
+it("opens the provided update plan only after delivery and without a second fetch", async () => {
+  const plan = { revision: "e".repeat(64), additional: 0,
+    lanes: [{ agent_id: "summary", session_id: "final", name: "汇总人", final_assembly: true }] };
+  const onFollowups = vi.fn();
+  call.mockResolvedValueOnce({ ...preview, items: [first], followups: plan })
+    .mockResolvedValueOnce({ ...preview, items: [done], followups: plan });
+  render(<ReviewFixes {...props} onFollowups={onFollowups} />);
+  open();
+  await screen.findByText(first.title);
+  expect(screen.queryByText("查看更新计划")).toBeNull();
+  fireEvent.click(button("刷新进度"));
+  await screen.findByText(done.title);
+  expect(onFollowups).not.toHaveBeenCalled();
+  fireEvent.click(button("查看更新计划"));
+  expect(onFollowups).toHaveBeenCalledWith(plan);
+  expect(call.mock.calls.map(([, method]) => method)).toEqual(["teams/reviewFixes", "teams/reviewFixes"]);
+});
+
+it("keeps independently verified work available when a legacy figure cannot be attributed", async () => {
+  call.mockResolvedValueOnce({ ...preview, skipped_figures: 2, items: [followup] })
+    .mockResolvedValueOnce({ ...preview, skipped_figures: 1, items: [], preview_id: null });
+  render(<ReviewFixes {...props} />);
+  open();
+  await screen.findByText(/有 2 项旧数字差异/);
+  fireEvent.click(box(followup.title));
+  expect(button("确认派发").disabled).toBe(false);
+  fireEvent.click(button("刷新进度"));
+  await screen.findByText(/有 1 项旧数字差异/);
+  expect(screen.queryByText(/没有需要原作者跟进/)).toBeNull();
+  expect(screen.queryByText("确认派发")).toBeNull();
 });

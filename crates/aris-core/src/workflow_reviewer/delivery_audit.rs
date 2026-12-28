@@ -1,7 +1,7 @@
 //! Evidence for the local delivery checklist stays with this review. No
 //! additional model call, shared memory entry, file edit or agent wakeup.
 mod discussions;
-mod figures;
+pub(super) mod figures;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +20,18 @@ use std::collections::BTreeMap;
 pub(super) struct Scope {
     authors: Vec<Author>,
     discussions: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) fix_rechecks: Vec<Value>,
+}
+
+impl Scope {
+    pub(super) fn figure_prefix(&self, name: &str) -> String {
+        if self.authors.len() > 1 && project_results::shareable(name) {
+            format!("{name} · ")
+        } else {
+            String::new()
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -95,10 +107,12 @@ pub(super) fn capture(
             });
         }
     }
+    let fix_rechecks = super::repairs::capture(runtime, team, span, &in_round);
     let discussions = discussions::inspect(team, in_round);
-    (!authors.is_empty() || !discussions.is_empty()).then_some(Scope {
+    (!authors.is_empty() || !discussions.is_empty() || !fix_rechecks.is_empty()).then_some(Scope {
         authors,
         discussions,
+        fix_rechecks,
     })
 }
 
@@ -257,11 +271,7 @@ pub(super) fn inspect(
             report.revisions.push(r);
         }
         if let Some(source) = source {
-            let prefix = if scope.authors.len() > 1 && project_results::shareable(&agent.name) {
-                format!("{} · ", agent.name)
-            } else {
-                String::new()
-            };
+            let prefix = scope.figure_prefix(&agent.name);
             report.publication(&source, &agent.files, &prefix);
         } else if author.turn.is_some() {
             report.skipped_files += agent.files.len();

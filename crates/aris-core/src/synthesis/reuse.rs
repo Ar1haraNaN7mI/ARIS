@@ -71,6 +71,29 @@ fn bound_to_completed_run(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> 
             .is_some_and(|r| r.id == run_id && r.state == RunState::Completed)
 }
 
+// A historical follow-up must still satisfy the file contract of its original
+// assignment, even after the author's latest slot has been replaced.
+pub(crate) fn verified_files(agent: &TeamAgent, source: &DeliverySource) -> bool {
+    let mut paths = HashSet::new();
+    for file in &source.artifacts {
+        if !agent.files.contains(&file.path)
+            || !paths.insert(file.path.as_str())
+            || file.event_id.is_empty()
+            || file.size_bytes != file.text.len()
+            || hash(file.text.as_bytes()) != file.sha256
+            || (!file.reused && (file.task_id != source.task_id || file.run_id != source.run_id))
+        {
+            return false;
+        }
+    }
+    agent.delivery.is_none()
+        || agent
+            .files
+            .iter()
+            .filter(|path| is_text_output(path))
+            .all(|path| paths.contains(path.as_str()))
+}
+
 // The immutable per-turn copy and the replaceable latest slot are published
 // from exactly the same serialization. Check both before forwarding anything.
 pub(super) fn verified_receipt(
@@ -114,25 +137,7 @@ pub(super) fn verified_receipt(
     {
         return Ok(None);
     }
-    let mut paths = HashSet::new();
-    for file in &source.artifacts {
-        if !agent.files.contains(&file.path)
-            || !paths.insert(file.path.as_str())
-            || file.event_id.is_empty()
-            || file.size_bytes != file.text.len()
-            || hash(file.text.as_bytes()) != file.sha256
-            || (!file.reused && (file.task_id != source.task_id || file.run_id != source.run_id))
-        {
-            return Ok(None);
-        }
-    }
-    if agent.delivery.is_some()
-        && agent
-            .files
-            .iter()
-            .filter(|path| is_text_output(path))
-            .any(|path| !paths.contains(path.as_str()))
-    {
+    if !verified_files(agent, source) {
         return Ok(None);
     }
     // Older file deliveries have no stored turn metadata. Recover only the

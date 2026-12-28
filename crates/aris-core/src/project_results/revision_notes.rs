@@ -7,22 +7,27 @@ use std::collections::HashMap;
 const HEADING: &str = "## 修订说明 · ";
 const INVALID_NOTES: &str = "修订对照缺少稿件或清单。";
 
+fn is_heading(line: &str) -> bool {
+    line.trim_end().strip_prefix(HEADING).is_some_and(|tag| {
+        tag.len() == 12
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
 // A quotation can also appear in the explanation itself. Separate the
 // appendix before doing any matching. Preserve the full text on the wire.
 fn split<'a>(text: &'a str, expected: Option<&str>) -> (&'a str, Option<&'a str>, Option<usize>) {
-    let mut candidates = text.split('\n').enumerate().filter(|(_, line)| {
-        let heading = line.trim_end();
-        heading.strip_prefix(HEADING).is_some_and(|tag| {
-            tag.len() == 12
-                && tag
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }) && expected.is_none_or(|wanted| wanted == heading)
-    });
-    let Some((index, _)) = candidates.next() else {
+    let mut candidates = text
+        .split('\n')
+        .enumerate()
+        .filter(|(_, line)| is_heading(line));
+    let Some((index, line)) = candidates.next() else {
         return (text, None, None);
     };
-    if candidates.next().is_some() {
+    // A leftover checklist must never serve as evidence for another batch.
+    if expected.is_some_and(|wanted| wanted != line.trim_end() || candidates.next().is_some()) {
         return (text, None, None);
     }
     let offset = if index == 0 {
@@ -167,20 +172,27 @@ pub(crate) fn revision_body(original: &str) -> (&str, Option<usize>) {
     let (old, previous, old_header) = split(original, None);
     // Old checklists may have different lengths. Avoid removing a heading in
     // ordinary prose unless the rest is a recognizable, numbered appendix.
-    if previous.is_none_or(|s| {
-        !s.lines().any(|line| line.trim_start().starts_with("1. "))
-            || !s
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .all(|line| {
-                    line.trim().split_once(". ").is_some_and(|(num, value)| {
-                        num.parse::<usize>().is_ok()
-                            && ["已删除 · ", "已修改 · ", "已符合 · ", "待确认 · "]
-                                .iter()
-                                .any(|p| value.starts_with(p))
-                    })
-                })
-    }) {
+    let mut numbered = false;
+    for line in previous
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+    {
+        if numbered && is_heading(line) {
+            numbered = false;
+            continue;
+        }
+        if !line.trim().split_once(". ").is_some_and(|(num, value)| {
+            num.parse::<usize>().is_ok()
+                && ["已删除 · ", "已修改 · ", "已符合 · ", "待确认 · "]
+                    .iter()
+                    .any(|p| value.starts_with(p))
+        }) {
+            return (original, None);
+        }
+        numbered |= line.trim_start().starts_with("1. ");
+    }
+    if !numbered {
         return (original, None);
     }
     (old, old_header)

@@ -4,10 +4,12 @@ use super::*;
 use crate::harness::{admin_workers, validate_graph};
 use crate::project_memory::ReferenceKey;
 pub mod estimate;
+mod followups;
 mod inbox;
 mod memory;
 pub mod queue;
 mod updates;
+pub(crate) use followups::review_followups;
 pub use inbox::{review_inbox, InboxLane, InboxLink, InboxRole, InboxTeam, ReviewInbox};
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
 pub use updates::{memory_updates, MemoryReader, MemoryUpdates};
@@ -144,12 +146,33 @@ fn links(source: &DeliverySource) -> std::collections::BTreeSet<(&str, &str)> {
         .collect()
 }
 
-/// A repeated call can give an identical answer with different event IDs.
-/// Compare the public content and provenance links, retaining the old receipt.
-pub(super) fn same_content(a: &DeliverySource, b: &DeliverySource) -> bool {
+/// Only a new publication can add or replace a revision appendix. Two copies
+/// of one receipt must agree verbatim, including any checklist on that turn.
+fn same_text(a: &DeliverySource, b: &DeliverySource) -> bool {
+    if a.text == b.text {
+        return true;
+    }
+    let (Some(old_run), Some(new_run)) = (&a.run_id, &b.run_id) else {
+        return false;
+    };
+    if old_run.is_empty()
+        || new_run.is_empty()
+        || old_run == new_run
+        || a.turn_id.is_empty()
+        || b.turn_id.is_empty()
+        || a.turn_id == b.turn_id
+    {
+        return false;
+    }
+    let (old, old_heading) = crate::project_results::revision_body(&a.text);
+    let (new, new_heading) = crate::project_results::revision_body(&b.text);
+    (old_heading.is_some() || new_heading.is_some())
+        && old.trim_end_matches(['\r', '\n']) == new.trim_end_matches(['\r', '\n'])
+}
+
+fn same_inputs(a: &DeliverySource, b: &DeliverySource) -> bool {
     a.session_id == b.session_id
         && a.agent_id == b.agent_id
-        && a.text == b.text
         && a.artifacts.len() == b.artifacts.len()
         && a.artifacts.iter().all(|file| {
             b.artifacts.iter().any(|now| {
@@ -159,17 +182,20 @@ pub(super) fn same_content(a: &DeliverySource, b: &DeliverySource) -> bool {
         && links(a) == links(b)
 }
 
+/// A repeated call can give an identical answer with different event IDs.
+/// Compare the public content and provenance links, retaining the old receipt.
+pub(crate) fn same_content(a: &DeliverySource, b: &DeliverySource) -> bool {
+    same_text(a, b) && same_inputs(a, b)
+}
+
 fn compare_source(lane: &mut Lane, old: &DeliverySource, now: &DeliverySource, manual: bool) {
     let id = old.agent_id.as_str();
     if old.session_id != now.session_id {
         lane.unknown("source_unavailable", Some(id));
         return;
     }
-    let equal = if manual {
-        old.text == now.text
-    } else {
-        same_content(old, now)
-    };
+    let text_equal = same_text(old, now);
+    let equal = text_equal && (manual || same_inputs(old, now));
     if old.task_id == now.task_id && old.run_id == now.run_id {
         if !equal || old.turn_id != now.turn_id || old.event_id != now.event_id {
             lane.unknown("unverified", Some(id));
@@ -218,7 +244,7 @@ fn compare_source(lane: &mut Lane, old: &DeliverySource, now: &DeliverySource, m
             }
         }
     }
-    if !changed_files || old.text != now.text {
+    if !changed_files || !text_equal {
         lane.changed(reason);
     }
 }

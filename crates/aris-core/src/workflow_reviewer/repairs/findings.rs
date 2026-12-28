@@ -29,7 +29,11 @@ fn figures(
     audit: &Value,
     result: &mut Vec<Candidate>,
 ) -> Result<()> {
-    let figures = delivery_audit::attributed_figures(rt, sub, input, audit).context(MISSING)?;
+    // If an old review no longer has enough publications to recover author
+    // IDs, keep the other independently verified requests available.
+    let Some(figures) = delivery_audit::attributed_figures(rt, sub, input, audit) else {
+        return Ok(());
+    };
     for (i, row) in figures.iter().enumerate() {
         let name = field(row, "label")?;
         let turn = field(row, "turn_id")?;
@@ -45,6 +49,18 @@ fn figures(
             places.push(format!("{path} 第 {line} 行 · {value}"));
         }
         ensure!(places.len() >= 2, MISSING);
+        let owner = agent(input.team.as_ref().context(MISSING)?, author).context(MISSING)?;
+        let prefix = input
+            .audit
+            .as_ref()
+            .context(MISSING)?
+            .figure_prefix(&owner.name);
+        let mut occurrences = row["occurrences"].clone();
+        for point in occurrences.as_array_mut().context(MISSING)? {
+            point["path"] = json!(field(point, "path")?
+                .strip_prefix(&prefix)
+                .context(MISSING)?);
+        }
         let task = work(
             sub,
             "figure",
@@ -54,7 +70,7 @@ fn figures(
                 "逐处核对来源和口径，修正有依据的差异。若口径不同，请注明。\n{}",
                 places.join("\n")
             ),
-            Value::Null,
+            json!({"label":name,"occurrences":occurrences}),
         );
         result.push(Candidate {
             agent_id: author.into(),
@@ -219,8 +235,18 @@ fn revisions(
             });
             let (detail, evidence) = if let Some(p) = verified {
                 let item = &p["plan"]["items"][i];
+                let original = &index.as_ref().context(MISSING)?["entries"][i];
+                let files = p["after"]["files"].as_array().context(MISSING)?;
+                let target = match original["path"].as_str() {
+                    Some(path) if files.iter().any(|f| f["path"] == path) => Some(path),
+                    None if files.is_empty() => Some("正文"),
+                    _ => None,
+                };
                 let mut lines =
                     vec!["核对原协商与已采纳的答复，检查现稿并补充改动依据。".to_owned()];
+                if let Some(path) = target {
+                    lines.push(format!("原核对位置 · {path}"));
+                }
                 for (key, v) in [
                     ("原要求", &p["plan"]["instruction"]),
                     ("本条说明", &item["note"]),
@@ -239,7 +265,8 @@ fn revisions(
                 (
                     lines.join("\n"),
                     json!({"tunnel_id":item["tunnel_id"],"question_id":item["question_id"],
-                    "reply_id":item["reply_id"],"message_id":item["message_id"]}),
+                    "reply_id":item["reply_id"],"message_id":item["message_id"],"original_state":entry["state"],
+                    "original_target":target}),
                 )
             } else {
                 issue = Some(MISSING);

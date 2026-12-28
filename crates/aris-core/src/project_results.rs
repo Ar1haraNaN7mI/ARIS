@@ -23,8 +23,8 @@ mod revision;
 mod revision_notes;
 pub use comparison::{compare, link};
 pub use readers::readers;
+pub(crate) use revision::{matching_worker_turns, worker_turns, WorkerDispatch};
 pub use revision::{revision_pair, revision_turns};
-pub(crate) use revision::{worker_turns, WorkerDispatch};
 pub(crate) use revision_notes::revision_body;
 pub use revision_notes::revision_index;
 

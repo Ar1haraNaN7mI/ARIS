@@ -19,7 +19,7 @@ pub mod impact;
 mod reuse;
 pub(crate) use reuse::{
     historical_result, rating_result, reusable_peer_result, reusable_result, reusable_url,
-    reusable_with_memory,
+    reusable_with_memory, verified_files,
 };
 
 // Transport granularity for offset-based reads. There is no maximum page count.
@@ -304,14 +304,26 @@ pub(crate) fn review_turn(
 /// roles. An unrelated later peer exchange must not invalidate the author's
 /// draft. Recheck both immutable provenance and the actual files to be edited.
 pub(crate) fn review_fix_turn(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<String> {
-    let (snapshot, _) = reuse::verified_receipt(runtime, team, agent)?
+    Ok(review_fix_baseline(runtime, team, agent)?.id)
+}
+
+pub(crate) fn review_fix_baseline(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<ReviewTurn> {
+    let (snapshot, digest) = reuse::verified_receipt(runtime, team, agent)?
         .with_context(|| format!("{} 的原始交付或任务归属无法核对，请刷新复盘。", agent.name))?;
     ensure!(
         !source_changed(runtime, team, &snapshot.owner, true),
         "{} 的交付文件已经变化，请先核对当前内容。",
         agent.name
     );
-    Ok(snapshot.owner.turn_id)
+    Ok(ReviewTurn {
+        id: snapshot.owner.turn_id,
+        at: snapshot.at,
+        digest,
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -1422,6 +1422,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
         "policy_evaluation":evaluation,"rule_evaluations":rules,
         "assist_advice":assist_advice,
         "delivery_audit":delivery_audit,
+        "fix_rechecks":input.audit.as_ref().map(|s|s.fix_rechecks.as_slice()).unwrap_or_default(),
         "memory_review":memory_review,
         "excluded_by_memory_clear":if retain_learning {None}else{cleared_at},
         "finished_at":Utc::now(),"evidence":compact_trace(&json!(input.facts))

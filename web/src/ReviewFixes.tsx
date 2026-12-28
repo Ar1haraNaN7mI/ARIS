@@ -2,13 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowRightIcon, ChevronRightIcon, PaperPlaneIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText } from "./api";
 import { CollaborationIcon } from "./CollaborationIcon";
-import { kinds, loadFixes, sendFixes, statuses, type FixPreview, type ReviewFix } from "./reviewFixModel";
+import { ReviewFollowups, type FollowupPlan } from "./ReviewFollowups";
+import { kinds, loadFixes, recheckLabels, sendFixes, statuses, type FixPreview, type FixRecheck, type ReviewFix } from "./reviewFixModel";
 import "./review-fixes.css";
 
 type Props = {
   token: string; workspace: string; teamId: string; reviewId: string; disabled: boolean;
-  label?: string;
+  label?: string; refreshKey?: string;
   onReceipt?: (agent: string, session: string, turn: string) => void;
+  onFollowups?: (plan: FollowupPlan) => void;
 };
 
 export function ReviewFixes(props: Props) {
@@ -32,7 +34,51 @@ function byAuthor(items: ReviewFix[]) {
   return Array.from(groups.values());
 }
 
-function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原作者跟进", onReceipt }: Props) {
+function keepSelection(selected: Set<string>, previous: FixPreview | undefined, next: FixPreview) {
+  const keep = new Set<string>();
+  if (!previous || !selected.size) return keep;
+  const prior = new Map(previous.items.map(item => [item.id, item]));
+  for (const item of next.items) {
+    const old = prior.get(item.id);
+    if (selected.has(item.id) && old?.status === "open" && item.status === "open" &&
+        old.session_id === item.session_id && authorKey(old) === authorKey(item) &&
+        old.agent_name === item.agent_name && old.kind === item.kind && old.title === item.title && old.detail === item.detail)
+      keep.add(item.id);
+  }
+  return keep;
+}
+
+function RecheckSummary({ delivered }: { delivered: ReviewFix[] }) {
+  const counts = { resolved: 0, partial: 0, pending: 0 };
+  for (const row of delivered) if (row.recheck) counts[row.recheck.state]++;
+  const total = counts.resolved + counts.partial + counts.pending;
+  if (!total) return null;
+  return <section className="wr-rechecks" aria-label="交回复查" aria-live="polite">
+    <div className="wr-fixes-bar">
+      <strong>已复查 {total}/{delivered.length} 项</strong>
+      <span>已解决 {counts.resolved} 项</span>
+      <span>部分解决 {counts.partial} 项</span>
+      <span>仍待处理 {counts.pending} 项</span>
+    </div>
+    <p className="wr-model">“已解决”表示这一项通过了复查。事实准确性请结合原始来源判断。</p>
+  </section>;
+}
+
+function Recheck({ check }: { check: FixRecheck }) {
+  const side = check.side === "before" ? "原稿" : check.side === "after" ? "交付稿" : "";
+  const location = check.path || check.line || check.quote
+    ? [side, check.path ?? "正文", check.line && `第 ${check.line} 行`].filter(Boolean).join(" · ") : "";
+  return <div className="wr-fix-check" data-state={check.state}>
+    <div className="wr-fixes-bar">
+      <strong>{recheckLabels[check.state]}</strong>
+      {location && <span className="wr-model">{location}</span>}
+    </div>
+    <p>{check.reason}</p>
+    {check.quote && <blockquote>{check.quote}</blockquote>}
+  </div>;
+}
+
+function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原作者跟进", refreshKey, onReceipt, onFollowups }: Props) {
   const scope = { workspace, team_id: teamId, review_id: reviewId };
   const [preview, setPreview] = useState<FixPreview>();
   const [selected, select] = useState(new Set<string>());
@@ -40,8 +86,11 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState("");
   const active = useRef<AbortController | null>(null);
+  const panel = useRef<HTMLDetailsElement>(null);
+  const seenRefresh = useRef(refreshKey);
   const groups = byAuthor(preview?.items ?? []);
   const available = preview?.items.filter(item => item.status === "open") ?? [];
+  const delivered = preview?.items.filter(item => item.status === "delivered") ?? [];
   const recipients = new Set(available.filter(item => selected.has(item.id)).map(item => item.agent_id)).size;
   const canSend = !!preview?.preview_id && !preview.blocked && !disabled && !pending;
 
@@ -51,6 +100,15 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
     previous?.abort();
   }
   useLayoutEffect(() => cancel, []);
+  // Coalesce review updates during a write. A newer read supersedes an old
+  // read, but never aborts or replays a dispatch.
+  useLayoutEffect(() => {
+    if (seenRefresh.current === refreshKey || pending === "send") return;
+    seenRefresh.current = refreshKey;
+    if (!panel.current?.open) return;
+    if (pending === "read") cancel();
+    void run("read");
+  }, [refreshKey, pending]);
 
   function toggleItem(id: string) {
     if (!canSend || active.current) return;
@@ -66,19 +124,19 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
     const { signal } = controller;
     setPending(mode);
     setError("");
-    if (!send) {
-      setReceipt("");
-      setPreview(undefined);
-      select(new Set());
-    }
     function finish(failure?: string) {
       if (active.current !== controller) return;
       active.current = null;
       setPending(undefined);
       if (failure) {
-        setPreview(undefined);
-        select(new Set());
-        setError(send ? failure + " 请先刷新进度核对派发结果。" : failure);
+        if (send) {
+          setPreview(undefined);
+          select(new Set());
+          setError(failure + " 请先刷新进度核对派发结果。");
+        } else {
+          if (preview) setPreview({ ...preview, preview_id: null, followups: undefined });
+          setError(failure + (preview ? " 当前显示上次读取的清单。" : ""));
+        }
       }
     }
     // An aborted POST may already have reached the scheduler. Discard the
@@ -92,13 +150,16 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
       if (send && preview) {
         const batch = await sendFixes(token, scope, preview, selected, signal);
         if (active.current !== controller) return;
-        setPreview({ ...preview, preview_id: null, items: preview.items.map(item => selected.has(item.id)
+        setPreview({ ...preview, preview_id: null, followups: undefined, items: preview.items.map(item => selected.has(item.id)
           ? { ...item, status: "sent", batch_id: batch } : item) });
         setReceipt(`已向 ${recipients} 位原作者派发 ${selected.size} 项。刷新进度可查看交回情况。`);
         select(new Set());
       } else {
         const next = await loadFixes(token, scope, signal);
-        if (active.current === controller) setPreview(next);
+        if (active.current !== controller) return;
+        select(keepSelection(selected, preview, next));
+        setPreview(next);
+        setReceipt("");
       }
     } catch (reason) {
       finish(errorText(reason) || (send ? "派发结果未知。" : "读取跟进清单失败。"));
@@ -108,7 +169,7 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
     }
   }
 
-  return <details className="wr-fixes" onToggle={event => {
+  return <details className="wr-fixes" ref={panel} onToggle={event => {
     if (event.target !== event.currentTarget) return;
     if (event.currentTarget.open) void run("read");
     else if (pending === "read") { cancel(); setPending(undefined); }
@@ -130,8 +191,10 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
     {error && <p role="alert">{error}</p>}
     {receipt && <p role="status">{receipt}</p>}
     {preview && <>
+      <RecheckSummary delivered={delivered} />
+      {!!preview.skippedFigures && <p className="wr-hint">有 {preview.skippedFigures} 项旧数字差异缺少可核对的作者记录，已保留在原复盘中。</p>}
       {preview.blocked ? <p className="wr-hint">{preview.blocked}</p>
-        : !groups.length ? <p className="wr-hint">本次复盘没有需要原作者跟进的事项。</p>
+        : !groups.length && !preview.skippedFigures ? <p className="wr-hint">本次复盘没有需要原作者跟进的事项。</p>
         : !receipt && available.length > 0 && (disabled || !preview.preview_id) &&
           <p className="wr-hint">当前仅可查看进度。</p>}
       {groups.map(rows => {
@@ -161,7 +224,8 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
                 </button>}
             </div>
             <p className="wr-fix-detail">{item.detail}</p>
-            {item.reason && <p className="wr-hint">{item.reason}</p>}
+            {item.reason && item.reason !== item.detail && item.reason !== preview.blocked && <p className="wr-hint">{item.reason}</p>}
+            {item.recheck && <Recheck check={item.recheck} />}
           </div>)}
         </section>;
       })}
@@ -175,6 +239,7 @@ function Panel({ token, workspace, teamId, reviewId, disabled, label = "请原�
           <button className="wr-fixes-send" type="button" disabled={!canSend || !selected.size}
             onClick={() => void run("send")}><PaperPlaneIcon aria-hidden="true" />确认派发</button>
         </div>}
+      {preview.followups && delivered.length > 0 && <ReviewFollowups plan={preview.followups} onOpen={onFollowups} />}
     </>}
   </details>;
 }

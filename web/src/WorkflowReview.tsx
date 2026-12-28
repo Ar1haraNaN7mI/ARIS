@@ -5,6 +5,7 @@ import { AssistReview, assistSnapshot } from "./AssistReview";
 import { DeliveryAudit, deliveryAudit, type AuditRevision } from "./DeliveryAudit";
 import { nonempty, record } from "./resultDocument";
 import { ReviewFixes } from "./ReviewFixes";
+import { capturedRechecks, type FollowupPlan } from "./ReviewFollowups";
 import "./workflow-review.css";
 
 type ReviewChange = {
@@ -25,6 +26,7 @@ type Review = {
   evidence?: Record<string, unknown>;
   assist_advice?: unknown;
   delivery_audit?: unknown;
+  fix_rechecks?: unknown;
   findings: { evidence: string; lesson: string }[];
   changes: ReviewChange[];
   error?: string | null;
@@ -37,6 +39,7 @@ type ReviewProps = {
   fixReview?: string;
   disableFixes?: boolean;
   onFixReceipt?: (agent: string, session: string, turn: string) => void;
+  onFollowups?: (plan: FollowupPlan) => void;
   onOpenTunnel?: (tunnelId: string, messageId: string) => void;
   onRevision?: (ref: AuditRevision) => void;
   onReceipt?: (ref: AuditRevision) => void;
@@ -66,7 +69,7 @@ export function WorkflowReview(props: ReviewProps) {
   return <ReviewForSubject key={JSON.stringify([props.workspace, props.subject, props.id, props.startedAt, props.token])} {...props} />;
 }
 
-function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview, disableFixes, onFixReceipt, onOpenTunnel, onRevision, onReceipt }: ReviewProps) {
+function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview, disableFixes, onFixReceipt, onFollowups, onOpenTunnel, onRevision, onReceipt }: ReviewProps) {
   const [result, setResult] = useState<Reviews>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
@@ -121,6 +124,10 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
   const adopted = changes.filter(change => change.status === "applied").length;
   const assists = subject === "team_id" ? assistSnapshot(review.evidence?.work_sharing) : undefined;
   const audit = subject === "team_id" && review.status === "completed" ? deliveryAudit(review.delivery_audit) : undefined;
+  const rechecks = subject === "team_id" && review.status === "completed"
+    ? capturedRechecks(review.fix_rechecks, new Set(history.slice(history.indexOf(review) + 1).map(item => item.id)))
+    : undefined;
+  const originalReviews = rechecks?.sources ?? (fixReview && review.id === latest.id && fixReview !== review.id ? [fixReview] : []);
   const roster = review.evidence?.roster;
   const names = Object.fromEntries(Array.isArray(roster) ? roster.flatMap(row =>
     record(row) && nonempty(row.id) && nonempty(row.name) ? [[row.id, row.name]] : []) : []);
@@ -136,6 +143,7 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
       <span className={`wr-status wr-${review.status}`} aria-live="polite">
         {showingPriorRun && "上次复盘 · "}{reviewStates[review.status]}{adopted > 0 && ` · ${adopted} 项改进已生效`}
         {!!audit?.count && ` · ${audit.count} 项交付待核对`}
+        {rechecks && ` · 修订复查通过 ${rechecks.resolved}/${rechecks.resolved + rechecks.partial + rechecks.pending}`}
       </span>
       <ChevronRightIcon className="wr-chevron" aria-hidden="true" />
     </summary>
@@ -152,12 +160,17 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
       {review.status === "queued" && <p className="wr-hint">等待审阅本次执行记录。</p>}
       {review.status === "running" && <p className="wr-hint">正在核对执行记录和改进方案。</p>}
       {review.error && <p className="wr-read-error">{review.error}</p>}
-      {subject === "team_id" && workspace && fixReview && review.id === latest.id && fixReview !== review.id &&
-        <ReviewFixes label="最近一批修订进度" token={token} workspace={workspace} teamId={id} reviewId={fixReview}
-          disabled={!!disableFixes} onReceipt={onFixReceipt} />}
+      {rechecks && <p className="wr-hint">本轮交回时，已解决 {rechecks.resolved} 项，部分解决 {rechecks.partial} 项，仍待处理 {rechecks.pending} 项。</p>}
+      {subject === "team_id" && workspace && originalReviews.map(origin =>
+        <ReviewFixes key={origin} label={origin === fixReview && review.id === latest.id ? "最近一批修订进度" :
+          `查看第 ${history.length - history.findIndex(r => r.id === origin)} 次复盘的修订清单`}
+          token={token} workspace={workspace} teamId={id} reviewId={origin}
+          refreshKey={latest.id + latest.status} onFollowups={onFollowups}
+          disabled={!!disableFixes} onReceipt={onFixReceipt} />)}
       {audit && <DeliveryAudit key={review.id} audit={audit} names={names}
         onOpenTunnel={onOpenTunnel} onRevision={onRevision} onReceipt={onReceipt}>
         {workspace && audit.count > 0 && <ReviewFixes token={token} workspace={workspace} teamId={id} reviewId={review.id}
+          refreshKey={latest.id + latest.status} onFollowups={onFollowups}
           disabled={!!disableFixes} onReceipt={onFixReceipt} />}
       </DeliveryAudit>}
       {assists && <AssistReview key={review.id} data={assists} advice={review.assist_advice} panel={assistPanel} />}

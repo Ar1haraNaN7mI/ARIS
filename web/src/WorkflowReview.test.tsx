@@ -16,6 +16,27 @@ const current = {
 };
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
+it("keeps the frozen recheck counts attached to the right round without loading live author data", async () => {
+  const origin = { ...current, id:"origin" };
+  const row = { review_id:origin.id, request_id:"sent", turn_id:"answer", agent_id:"editor", batch_id:"batch" };
+  const closed = { ...current, id:"closed", fix_rechecks:[
+    { ...row, state:"resolved", item_id:"a" }, { ...row, state:"partial", item_id:"b" },
+    { ...row, state:"pending", item_id:"c" },
+  ] };
+  const latest = { ...current, fix_rechecks:[closed.fix_rechecks[0], closed.fix_rechecks[0]] };
+  read.mockResolvedValue({review:latest,history:[latest,closed,origin]});
+  render(<WorkflowReview token="token" workspace="A" subject="team_id" id="team" />);
+  fireEvent.click(await screen.findByText("工作流复盘"));
+  expect(screen.queryByText(/修订复查通过/)).toBeNull();
+  fireEvent.change(screen.getByRole("combobox"), {target:{value:"closed"}});
+  expect(screen.getByText(/修订复查通过 1\/3/)).toBeTruthy();
+  expect(screen.getByText(/已解决 1 项，部分解决 1 项，仍待处理 1 项/)).toBeTruthy();
+  expect(screen.getByText("查看第 1 次复盘的修订清单")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), {target:{value:"origin"}});
+  expect(screen.queryByText(/修订复查通过/)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("shows the preceding dispatch beside a clean new review and scopes receipt navigation to the selected project", async () => {
   const row = { id: "f", agent_id: "worker", agent_name: "作者", session_id: "s", turn_id: "real-turn",
     request_id: "request", batch_id: "batch", model: "fixed", profile_id: "native",

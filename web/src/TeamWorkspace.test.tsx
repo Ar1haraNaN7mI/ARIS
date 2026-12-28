@@ -37,6 +37,45 @@ it("restores the selected worker and its unsent message in the same project", as
   expect((screen.getByLabelText("新消息") as HTMLTextAreaElement).value).toBe("");
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+it.each([true, false])("connects a rechecked batch to the verified downstream preview, matching=%s", async matching => {
+  const editor: TeamAgent = { ...worker, id: "editor", name: "Editor", delivery: "final", session_id: "editor-session",
+    depends_on: [worker.id], files: ["简报.md"] };
+  const active = { ...base, agents: [worker, editor] };
+  const refreshAffected = vi.fn();
+  mocks.state = { ...mocks.state, team: active, teams: [active], refreshAffected };
+  const receipt = { agent_id: worker.id, item_id: "i", review_id: "original", request_id: "r", batch_id: "b", turn_id: "draft" };
+  const review = { id: "new", status: "completed", fix_rechecks: [{ ...receipt, state: "resolved" }] };
+  const lane = { agent_id: editor.id, session_id: editor.session_id, name: editor.name, final_assembly: true };
+  const revision = "1".repeat(64);
+  vi.mocked(rpc).mockImplementation(async (_token, method, params) => {
+    if (method === "reviewer/get") return { review, history: [review, { id: "original", status: "completed" }] };
+    if (method === "teams/reviewFixes") return { ...params, blocked: null, preview_id: null,
+      items: [{ ...receipt, id:"i", kind:"figure", agent_name: worker.name, session_id:worker.session_id, profile_id:"astra",
+        model:"actual-astra", title:"核对订单", detail:"复查各项", status:"delivered", reason:null }],
+      followups: { revision, additional:0, lanes:[lane] } };
+    if (method === "teams/impact") return { impact: { workspace: "/workspace", team_id: active.id,
+      revision: matching ? revision : "changed", waves: [[editor.id]], lanes: [
+        { agent_id:worker.id, session_id:worker.session_id, status:"current", depends_on:[], files:[], reasons:[] },
+        { ...lane, status:"affected", depends_on:[worker.id], files:editor.files, reasons:[{kind:"source_updated", source_id:worker.id}] },
+      ] } };
+    return { templates: [] };
+  });
+  const view = render(<TeamWorkspace onChat={vi.fn()} />);
+  fireEvent.click(view.container.querySelector(".lp-session-row")!);
+  fireEvent.click(await screen.findByText("工作流复盘"));
+  expect(screen.getByText(/修订复查通过 1\/1/)).toBeTruthy();
+  fireEvent.click(screen.getByText("查看第 1 次复盘的修订清单"));
+  fireEvent.click(await screen.findByText("查看更新计划"));
+  if (matching) {
+    await screen.findByRole("button", { name: "只更新受影响角色" });
+    expect(screen.getByText("本次复核").closest("li")?.textContent).toContain("Editor");
+  } else {
+    await screen.findByText(/团队交付版本已变化/);
+    expect(screen.queryByRole("dialog", { name: "交付与回滚" })).toBeNull();
+  }
+  expect(refreshAffected).not.toHaveBeenCalled();
+  expect(mocks.admin).not.toHaveBeenCalled();
+});
 it("continues an exact final document in the team draft without submitting or copying its body", async () => {
   await import("./TeamDelivery");
   const writer: TeamAgent = { ...worker, id: "author", name: "主笔", delivery: "final", session_id: "author-session",

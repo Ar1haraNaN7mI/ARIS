@@ -106,16 +106,17 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const activeTeam = mode === "team" ? team : undefined;
   const impact = useDeliveryImpact(details || view === "delivery" ? activeTeam : undefined,
     data, state, id => { setDetails(false); selectAgent(id); }, navigation?.busy);
-  // Use the existing preview read. A revision from the review center is valid
-  // for this navigation only, never for a later manual inspection.
+  // Reuse the preview read for both entry points. A revision applies to
+  // this navigation only, never to a later manual inspection.
+  const arrivalTeam = typeof details === "object" ? details.team : initialTeam;
   const moved = !!arrivalRevision && !!impact?.report &&
-    (impact.report.team_id !== initialTeam || impact.report.revision !== arrivalRevision);
+    (impact.report.team_id !== arrivalTeam || impact.report.revision !== arrivalRevision);
   useEffect(() => {
     if (!arrivalRevision || (details && !impact?.report)) return;
     setArrivalRevision(undefined);
     if (details && moved) {
       setDetails(false);
-      setLocalError("团队交付版本已变化，请返回待审中心重新核对。");
+      setLocalError("团队交付版本已变化，请刷新原清单后重新核对。");
     }
   }, [arrivalRevision, details, impact?.report, moved]);
   const activity = useTeamActivity(data?.token, activeTeam);
@@ -444,6 +445,16 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               workspace={data.workspace}
               fixReview={fixReview} disableFixes={state.busy || !!state.pollError || !!navigation?.busy}
               onFixReceipt={openFixReceipt}
+              onFollowups={plan => {
+                const lane = plan.lanes.find(item => item.final_assembly) ?? plan.lanes[0];
+                if (!lane || !plan.lanes.every(item => workers.some(author =>
+                    author.id === item.agent_id && author.session_id === item.session_id))) {
+                  setLocalError("交付作者或会话已变化，请重新核对修订进度。");
+                  return;
+                }
+                setArrivalRevision(plan.revision);
+                setDetails({ team: activeTeam.id, revision: plan.revision, agent: lane.agent_id, session: lane.session_id });
+              }}
               onOpenTunnel={(id, message) => {
                 const matches = channels.filter(channel => channel.id === id);
                 if (matches.length !== 1 || matches[0].messages.filter(m => m.id === message).length !== 1) {

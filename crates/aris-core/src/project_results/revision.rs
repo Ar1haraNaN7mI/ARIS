@@ -358,6 +358,15 @@ pub(crate) fn worker_turns<'a>(
     dispatch: &WorkerDispatch<'_>,
     exclude: Option<&str>,
 ) -> Vec<(&'a str, &'a [SessionEvent], DateTime<Utc>)> {
+    matching_worker_turns(events, dispatch.at, exclude, |text| dispatch.received(text))
+}
+
+pub(crate) fn matching_worker_turns<'a>(
+    events: &'a [SessionEvent],
+    since: DateTime<Utc>,
+    exclude: Option<&str>,
+    accepts: impl Fn(&str) -> bool,
+) -> Vec<(&'a str, &'a [SessionEvent], DateTime<Utc>)> {
     let mut seen = HashSet::new();
     let mut duplicate = HashSet::new();
     for event in events {
@@ -375,10 +384,7 @@ pub(crate) fn worker_turns<'a>(
         let SessionEvent::TurnStart { id, at, .. } = event else {
             continue;
         };
-        if *at < dispatch.at
-            || !identifier(id)
-            || duplicate.contains(id)
-            || Some(id.as_str()) == exclude
+        if *at < since || !identifier(id) || duplicate.contains(id) || Some(id.as_str()) == exclude
         {
             continue;
         }
@@ -402,7 +408,7 @@ pub(crate) fn worker_turns<'a>(
         if last == id && finished >= at
             && slice.iter().any(|e| matches!(e, SessionEvent::ModelReceipt { turn_id, receipt, .. }
                 if turn_id == id && receipt.stage == "worker" && receipt.transport.status == AttemptStatus::Success))
-            && matches!(slice.first(), Some(SessionEvent::UserMessage { text, .. }) if dispatch.received(text)) {
+            && matches!(slice.first(), Some(SessionEvent::UserMessage { text, .. }) if accepts(text)) {
             found.push((id.as_str(), slice, *finished));
         }
     }

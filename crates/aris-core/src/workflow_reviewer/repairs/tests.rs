@@ -134,7 +134,14 @@ async fn batch_binds_kei_routes_splits_by_author_and_never_resends_the_same_item
         assert!(packet.items.iter().all(|work| items
             .iter()
             .any(|i| i["agent_id"] == name && i["id"] == work.id)));
-        req.reply.send("核对完成，已更新。".into()).unwrap();
+        assert!(packet.original.is_some());
+        let heading = packet.review_heading.unwrap();
+        let body = if name == "a" {
+            format!("签约率：8%\n签约率：8%\n访问量：1次\n访问量：2次\n{heading}\n1. 已修改 · 正文 · 「签约率：8%」 · 核对订单\n2. 已修改 · 正文 · 「访问量：2次」 · 核对统计")
+        } else {
+            format!("订单数：15单\n{heading}\n1. 已删除 · 正文 · 「订单数：12单」 · 缺少依据")
+        };
+        req.reply.send(body).unwrap();
     }
     let done = settled(rt, id).await;
     assert_eq!(done.status, "completed");
@@ -148,8 +155,52 @@ async fn batch_binds_kei_routes_splits_by_author_and_never_resends_the_same_item
             assert_eq!(row["status"], "delivered", "{row}");
             assert_eq!(row["batch_id"], receipt["batch_id"]);
             assert!(row["turn_id"].is_string());
+            let check = &row["recheck"];
+            let state = if row["agent_id"] == "b" {
+                "partial"
+            } else if row["title"].as_str().unwrap().contains("签约率") {
+                "resolved"
+            } else {
+                "pending"
+            };
+            assert_eq!(check["state"], state, "{row}");
+            for key in ["turn_id", "request_id", "batch_id"] {
+                assert_eq!(row[key], check[key]);
+            }
+            if state == "partial" {
+                assert_eq!(check["side"], "before");
+                assert_eq!(check["line"], 1);
+                assert_eq!(check["quote"], "订单数：12单");
+            }
         }
     }
+    // Even a correction that leaves no open numbers has a bounded local
+    // receipt in the next review. No extra model pass or exported quote.
+    let followup = enqueue_team(rt, &done).unwrap();
+    let (result, ()) = tokio::join!(drain(rt), async {
+        request(&mut rx)
+            .await
+            .reply
+            .send(json!({"summary":"复查"}).to_string())
+            .unwrap();
+    });
+    result.unwrap();
+    let report = &get(rt, Some("team"), Some(id)).unwrap()["review"];
+    assert_eq!(report["id"], followup);
+    let checks = report["fix_rechecks"].as_array().unwrap();
+    assert_eq!(checks.len(), 3, "{checks:?}");
+    for check in checks {
+        let row = after["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == check["item_id"])
+            .unwrap();
+        assert_eq!(check["state"], row["recheck"]["state"]);
+        assert_eq!(check["review_id"], review);
+        assert!(check.get("quote").is_none());
+    }
+    assert_eq!(load()["items"], after["items"]);
     assert!(review_fixes(rt.clone(), params.clone(), true, &routes).is_err());
     params["preview_id"] = after["preview_id"].clone();
     assert!(review_fixes(rt.clone(), params, true, &routes).is_err());
@@ -198,6 +249,11 @@ fn an_unanswered_request_goes_to_the_recipient_and_uses_the_original_parameters(
     let first = collect(&team);
     assert_eq!(first.agent_id, "b");
     assert!(first.issue.is_none() && first.work.detail.contains("Q2"));
+    let mut legacy = audit.clone();
+    legacy["figures"] = json!([{"label":"订单数","occurrences":[]}]);
+    let available = findings::collect(&fixture.runtime, &sub, &input, &team, &legacy).unwrap();
+    assert_eq!(available.len(), 1);
+    assert_eq!(available[0].work.id, first.work.id);
     team.tunnels[0].messages[0].data = Some(json!({"period":"Q3"}));
     let changed = collect(&team);
     assert!(changed.issue.is_some() && !changed.work.detail.contains("Q3"));

@@ -33,6 +33,24 @@
 .wr-fix input { accent-color: var(--wr-accent); flex: none; margin: 0; width: 15px; height: 15px; }
 .wr-fixes .wr-fix p { margin: 2px 0; white-space: pre-wrap; }
 .wr-fixes .wr-fix-detail { max-height: 12em; overflow: auto; }
+.wr-rechecks { margin-block: 3px 8px; font-variant-numeric: tabular-nums; }
+.wr-rechecks .wr-model { margin: 2px 0; }
+.wr-fix-check {
+  --check-accent: var(--wr-accent);
+  margin-block-start: 6px;
+  border-inline-start: 2px solid var(--check-accent);
+  padding-inline-start: 8px;
+}
+.wr-fix-check[data-state="partial"] { --check-accent: #b58b35; }
+.wr-fix-check[data-state="pending"] { --check-accent: #cb704b; }
+.wr-fix-check blockquote {
+  margin: 4px 0;
+  padding: 4px 7px;
+  background: color-mix(in srgb, var(--check-accent) 8%, transparent);
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+}
 .wr-fixes-confirm { padding-block: 8px; border-top: 1px solid var(--wr-border); }
 .wr-fixes-confirm > div { flex: 1 1 240px; }
 .wr-fixes-confirm .wr-hint { font-size: 11px; margin: 2px 0; }
