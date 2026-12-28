@@ -195,8 +195,17 @@ impl Runtime {
         messages: &mut [aris_llm::ChatMessage],
         query: &RecallQuery,
     ) -> Result<MemoryTrace> {
-        let context = self.project_context_for(query);
-        let trace = MemoryTrace::from_context(&context);
+        self.attach_session_context(messages, query, Vec::new()).map(|(trace, _)| trace)
+    }
+
+    pub fn attach_session_context(
+        &self,
+        messages: &mut [aris_llm::ChatMessage],
+        query: &RecallQuery,
+        basis: Vec<ReferenceKey>,
+    ) -> Result<(MemoryTrace, Option<MemoryUpdate>)> {
+        let (trace, mut opening) = MemoryTrace::begin(self, self.project_context_for(query), basis);
+        let context = opening.context.take();
         if !context.is_null() {
             let last = messages.last_mut().context("Missing request")?;
             let mut body: Value = serde_json::from_str(&last.text())?;
@@ -205,7 +214,7 @@ impl Runtime {
                 .insert("project_memory".into(), context);
             *last = aris_llm::ChatMessage::user(serde_json::to_string(&body)?);
         }
-        Ok(trace)
+        Ok((trace, opening.into_receipt()))
     }
 
     /// Explicit, single-purpose user declarations work even when a controller

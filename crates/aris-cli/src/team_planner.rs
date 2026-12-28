@@ -1075,7 +1075,8 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             runtime.attach_project_results(&mut messages, &request.message, Some(&id)).await?;
             let intent = aris_core::project_memory::RecallQuery::admin(&request.message, &reserved.goal);
-            let mut memory = runtime.attach_project_context_for(&mut messages, &intent)?;
+            let basis = admin_session.read().memory_basis();
+            let (mut memory, mut opening) = runtime.attach_session_context(&mut messages, &intent, basis)?;
             // Rewrites append a draft and an instruction. Refresh the original
             // request in place, keeping the goal, available roles and receipts.
             let request_index = messages.len() - 1;
@@ -1093,7 +1094,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 let (snapshot,prices) = prior::load(&runtime,&reserved,true).await?;
                 let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
-                    memory.refresh(&runtime)
+                    memory.refresh_for_request(&runtime)
                 } else {
                     None
                 };
@@ -1108,6 +1109,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                         messages.push(ChatMessage::user("Keep mode=answer. Write a complete answer from the current request and its updated project context."));
                     }
                 }
+                if !can_read { opening = None; }
                 if update.is_some() || !can_read {
                     refresh_admin_request(&mut messages, request_index,
                         update.as_ref().map(|change| &change.context), can_read, rewriting_answer)?;
@@ -1150,7 +1152,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                         }
                     }
                 };
-                if let Some(update) = update {
+                if let Some(update) = update.or_else(|| opening.take()) {
                     update.record(&mut admin_session.write(), &turn_id);
                 }
                 let proposed = admin_invocations(&output)?;
@@ -1344,10 +1346,15 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 }
                 s.append(SessionEvent::TurnEnd {id:turn_id.clone(), at:chrono::Utc::now()});
             }
+            memory.retain_current_uses(&mut answer_uses);
             drop(memory);
             runtime.sessions.persist_now_result(&admin_session)?;
             if delegated {
                 runtime.teams.start_admin_reserved(runtime.clone(), &id, lease.clone(),baseline.as_ref())?;
+            }
+            if !answer_uses.is_empty() && runtime.memory_access() == (true, true) {
+                admin_session.write().remember_memory_use(&answer_uses);
+                runtime.sessions.persist_now(&admin_session);
             }
             MemoryTrace::record_turn_use(&runtime, answer_uses).await;
             if !delegated {
@@ -1765,6 +1772,9 @@ mod tests {
     }
     mod continuation_tests {
         include!("team_planner/continuation_tests.rs");
+    }
+    mod memory_update_tests {
+        include!("team_planner/memory_update_tests.rs");
     }
     mod project_budget_tests {
         include!("team_planner/project_budget_tests.rs");

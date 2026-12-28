@@ -642,6 +642,7 @@ async fn run_turn_inner(
             "Session is waiting for input on task {pending}; resume that task first"
         );
     }
+    let resuming_input = pending_task.is_some();
     let task_id = if let Some(task_id) = task_override.or(pending_task) {
         let task = runtime
             .tasks
@@ -932,10 +933,24 @@ async fn run_turn_inner(
             .recall_for_task(&query, &required_notes)?
     };
     drop(query);
-    let mut memory_trace = crate::project_memory::MemoryTrace::from_context(&memory);
-    if !memory.is_null() {
-        turn_prompt.set_section("project_memory", memory.to_string());
+    // A delegated question, co-work assist or MCP continuation is not the
+    // role's next primary assignment. Leave its pending comparisons alone.
+    let primary_reader = !cowork_only
+        && !consultation
+        && !resuming_input
+        && (team_worker || (chat_turn && runtime.session_in_project(&session.read())));
+    let basis = if primary_reader && !memory.is_null() {
+        session.read().memory_basis()
+    } else {
+        Vec::new()
+    };
+    let (mut memory_trace, opening) =
+        crate::project_memory::MemoryTrace::begin(&runtime, memory, basis);
+    if !opening.context.is_null() {
+        turn_prompt.set_section("project_memory", opening.context.to_string());
     }
+    let mut edit_guide = opening.page_guide();
+    let mut opening_receipt = opening.into_receipt();
     let mut requested_commands = Vec::new();
     let mut available_renewals = 0;
     if let Some(ref owner) = owner {
@@ -1102,11 +1117,13 @@ async fn run_turn_inner(
         let policy_changed = memory_policy != Some(policy);
         memory_policy = Some(policy);
         let memory_update = if _step > 0 || !access.0 {
-            memory_trace.refresh(&runtime)
+            memory_trace.refresh_for_request(&runtime)
         } else {
             None
         };
         if let Some(update) = &memory_update {
+            edit_guide = update.page_guide();
+            opening_receipt = None;
             turn_prompt.set_section("project_memory", update.context.to_string());
             // Unpublished scratch notes may refer to withdrawn source material.
             private_tool_notes.clear();
@@ -1413,6 +1430,10 @@ async fn run_turn_inner(
             let tool_page = model_policy
                 .tool_result_max_chars
                 .unwrap_or(runtime.config.agent.tool_result_max_chars);
+            let paged_edit = edit_guide.as_ref().filter(|_| {
+                input_page > 0 && !turn_context.is_empty()
+                    && turn_context.len() + "ARIS context for this request:\n".len() > input_page
+            });
             index_long_messages(
                 &runtime,
                 &session_id,
@@ -1422,6 +1443,13 @@ async fn run_turn_inner(
                 (memory_trace.watching() && !turn_context.is_empty()).then_some(current_user + 1),
                 &mut indexed_messages,
             )?;
+            if let Some(guide) = paged_edit {
+                if let Some(aris_llm::ContentPart::Text(body)) = &mut messages[current_user + 1].content
+                {
+                    body.push('\n');
+                    body.push_str(guide);
+                }
+            }
         }
         // Attach advisory data at tool authority after the original receipts
         // have been packed. Providers may reuse call IDs across turns.
@@ -1585,7 +1613,7 @@ async fn run_turn_inner(
                 }
             }
         }
-        if let Some(update) = memory_update {
+        if let Some(update) = memory_update.or_else(|| opening_receipt.take()) {
             update.record(&mut session.write(), &turn_id);
             runtime.sessions.mark_dirty(&session);
         }
@@ -2390,6 +2418,7 @@ async fn run_turn_inner(
         id: turn_id.clone(),
         at: Utc::now(),
     });
+    memory_trace.retain_current_uses(&mut answer_uses);
     drop(memory_trace);
     runtime.sessions.persist_now(&session);
     runtime.learn.flush_dirty();
@@ -2501,6 +2530,10 @@ async fn run_turn_inner(
                 .is_some();
             if cleared {
                 runtime.sessions.persist_now_result(&session)?;
+            }
+            if primary_reader && !answer_uses.is_empty() && runtime.memory_access() == (true, true) {
+                session.write().remember_memory_use(&answer_uses);
+                runtime.sessions.persist_now(&session);
             }
             crate::project_memory::MemoryTrace::record_turn_use(&runtime, answer_uses).await;
         } else {

@@ -1,6 +1,8 @@
 //! Watch only the versions this turn actually received. Compare with the
 //! project catalog at request boundaries, including edits from another process.
 //! No background jobs, notifications to idle sessions or extra model tools.
+mod focus;
+
 use super::{MemoryTrace, ReferenceKey, Row};
 use crate::{
     project_memory::{Entry, Kind, Review},
@@ -49,6 +51,9 @@ pub struct MemoryUpdate {
 
 impl MemoryUpdate {
     pub fn record(&self, session: &mut Session, turn_id: &str) {
+        if self.stage == UpdateStage::Refreshed {
+            session.acknowledge_memory(&self.changes);
+        }
         session.append(SessionEvent::MemoryUpdate {
             id: Uuid::new_v4().to_string(),
             turn_id: turn_id.into(),
@@ -251,12 +256,23 @@ impl MemoryTrace {
         let context = if stage == UpdateStage::Refreshed {
             // Withhold disputed facts from the replacement context. A successful
             // explicit search can still inspect them with the ordinary warnings.
+            // A publication may only identify a note used by another role.
+            // Never promote such pointers to direct reads because an unrelated
+            // note changed. A change to the pointer itself warrants new data.
+            let affected: HashSet<_> = changes.iter().filter_map(|c| c.current.as_ref()).collect();
             let mut included = HashSet::new();
             let entries: Vec<_> = next
                 .0
                 .values()
                 .filter(|seen| {
-                    seen.hidden.is_none() && !seen.flags.disputed() && included.insert(&seen.key.id)
+                    seen.hidden.is_none()
+                        && !seen.flags.disputed()
+                        && (affected.contains(&seen.key)
+                            || self.positions.get(&seen.key).is_some_and(|&i| {
+                                let item = &self.items[i].1;
+                                item.provided || item.searched
+                            }))
+                        && included.insert(&seen.key.id)
                 })
                 .filter_map(|seen| directory.as_ref().ok()?.entries.get(&seen.key.id))
                 .collect();

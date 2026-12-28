@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 type RpcResult = std::result::Result<Value, RpcFailure>;
+mod comparisons;
 mod partial;
 
 pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> Option<RpcResult> {
@@ -432,14 +433,28 @@ fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResul
 }
 
 fn memory_references(runtime: &Runtime, params: &Value) -> RpcResult {
+    let pairs = match params.get("comparisons") {
+        Some(value) => {
+            branch_workspace(runtime, params)?;
+            Some(value.as_array().ok_or_else(|| {
+                RpcFailure::invalid_params("请提供要比较的记忆版本对列表")
+            })?)
+        }
+        None => None,
+    };
     let keys: Vec<aris_core::project_memory::ReferenceKey> =
-        serde_json::from_value(params["references"].clone())
+        serde::Deserialize::deserialize(&params["references"])
             .map_err(|_| RpcFailure::invalid_params("请提供记忆 ID 和原始更新时间"))?;
     let references = runtime
         .project_memory
         .resolve_references(&keys)
         .map_err(internal)?;
-    Ok(json!({"workspace":runtime.workspace_root,"references":references}))
+    let mut response = json!({"workspace":runtime.workspace_root});
+    if let Some(pairs) = pairs {
+        response["comparisons"] = Value::Array(comparisons::resolve(&keys, &references, pairs));
+    }
+    response["references"] = Value::Array(references);
+    Ok(response)
 }
 
 fn memory_delivery(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -1055,6 +1070,7 @@ mod tests {
 
     mod branches;
     mod branch_progress;
+    mod comparisons;
     mod history_policy;
     mod milestones;
     mod partial;

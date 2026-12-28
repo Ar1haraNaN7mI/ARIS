@@ -5795,6 +5795,7 @@ async fn memory_updates_refresh_an_active_lane_and_leave_a_finished_reply_and_it
     let messages = refreshed.body["messages"].to_string();
     assert!(messages.contains("新版快照-8032") && !messages.contains("旧版快照-4417"));
     assert!(messages.contains("Project memory changed during this task"));
+    assert!(messages.contains("edit_focus") && messages.contains("title_changed"));
     worker_tool_reply(
         refreshed,
         "new-search",
@@ -6212,6 +6213,109 @@ async fn parallel_memory_proposals_link_worker_turns_and_require_explicit_team_l
     );
     assert_eq!(rt.project_memory.history(Some(&note.id)).unwrap().len(), 1);
     assert_eq!(rt.project_memory.list().unwrap(), vec![note]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn returning_chat_sees_an_edit_to_a_cited_note_once_on_the_next_relevant_request() {
+    use crate::{project_memory::UpdateStage, AgentEvent, SessionEvent};
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    assert_eq!(rt.memory_access(), (true, true));
+    let _reviews = rt.reviewer_drain.lock().await;
+    let session = rt.sessions.create();
+    session.write().cwd = Some(rt.workspace_root.to_string_lossy().into_owned());
+    assert!(rt.session_in_project(&session.read()));
+    let sid = session.read().id.clone();
+    let agent = crate::AgentLoop::new(rt.clone());
+    let mut note = rt
+        .project_memory
+        .save("投放预算", "预算：10\n渠道：甲", None)
+        .unwrap();
+    let original = note.updated_at;
+    let mut turns = Vec::new();
+    let replies = ["已核对。【记忆：投放预算】", "已核对。", "已核对。"];
+    for (i, reply) in replies.into_iter().enumerate() {
+        if i == 1 {
+            let other =
+                crate::project_memory::ProjectMemory::open(&rt.outer_home, &rt.workspace_root)
+                    .unwrap();
+            note = other
+                .save(
+                    "投放预算",
+                    "预算：20\n渠道：甲",
+                    Some((&note.id, &original.to_rfc3339())),
+                )
+                .unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), rx.recv())
+                .await
+                .is_err());
+        }
+        let (tx, mut events) = mpsc::channel(256);
+        agent
+            .run_turn(session.clone(), "核对投放预算".into(), tx)
+            .await
+            .unwrap();
+        let req = request(&mut rx).await;
+        let messages = &req.body["messages"];
+        let memory: Value = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_str()?.split_once("## project_memory\n"))
+            .find_map(|(_, tail)| serde_json::from_str(tail.lines().next()?).ok())
+            .unwrap();
+        let entry = &memory["entries"][0];
+        assert_eq!(entry["id"], note.id);
+        if i > 0 {
+            assert!(!messages.to_string().contains("预算：10"));
+        }
+        if i == 1 {
+            assert!(entry["edit_focus"].is_object() && entry.get("content").is_none());
+            assert_eq!(
+                entry["content_parts"],
+                json!([{"new":"预算：20"}, "\n渠道：甲"])
+            );
+        } else {
+            assert!(memory.get("edit_guide").is_none() && entry.get("edit_focus").is_none());
+            assert_eq!(entry["content"], note.content);
+        }
+        req.reply.send(reply.into()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.unwrap() {
+                    AgentEvent::TurnStarted(id) => turns.push(id),
+                    AgentEvent::Done => break,
+                    AgentEvent::Error(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(session.read().id, sid);
+    }
+    assert!(rx.try_recv().is_err());
+    let chat = session.read();
+    let mut updates = chat.events.iter().filter_map(|e| match e {
+        SessionEvent::MemoryUpdate {
+            turn_id,
+            stage,
+            changes,
+            ..
+        } => Some((turn_id, stage, changes)),
+        _ => None,
+    });
+    let (turn, stage, changes) = updates.next().unwrap();
+    assert!(updates.next().is_none());
+    assert_eq!(turn, &turns[1]);
+    assert_eq!(*stage, UpdateStage::Refreshed);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].previous.id, note.id);
+    assert_eq!(changes[0].previous.updated_at, original);
+    let current = changes[0].current.as_ref().unwrap();
+    assert_eq!(current.id, note.id);
+    assert_eq!(current.updated_at, note.updated_at);
     server.abort();
 }
 

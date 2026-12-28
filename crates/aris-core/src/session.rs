@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod memory_basis;
 pub(crate) mod receipts;
 
 pub const SESSION_SCHEMA_VERSION: u16 = 1;
@@ -215,6 +216,10 @@ pub struct Session {
     /// None on older compacted sessions where the discarded count is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_attempts: Option<std::collections::BTreeMap<String, usize>>,
+    /// Latest directly used version per note, local to this conversation.
+    /// Separate from the transcript so compaction keeps it and forks start empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub memory_basis: std::collections::BTreeMap<String, DateTime<Utc>>,
     pub events: Vec<SessionEvent>,
 }
 
@@ -281,6 +286,7 @@ impl Session {
             pending_mcp: None,
             compacted_scientific: false,
             compacted_attempts: None,
+            memory_basis: Default::default(),
             events: Vec::new(),
         }
     }
@@ -299,6 +305,7 @@ impl Session {
             pending_mcp: None,
             compacted_scientific: false,
             compacted_attempts: None,
+            memory_basis: Default::default(),
             events: Vec::new(),
         }
     }
@@ -473,6 +480,7 @@ impl Session {
             pending_mcp: None,
             compacted_scientific: self.compacted_scientific,
             compacted_attempts: self.compacted_attempts.as_ref().map(|_| Default::default()),
+            memory_basis: Default::default(),
             events,
         }
     }
@@ -863,6 +871,7 @@ impl Session {
             pending_mcp: self.pending_mcp.clone(),
             compacted_scientific: self.compacted_scientific,
             compacted_attempts: self.compacted_attempts.clone(),
+            memory_basis: self.memory_basis.clone(),
             events: self
                 .events
                 .iter()

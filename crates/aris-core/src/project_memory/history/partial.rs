@@ -1,6 +1,6 @@
 //! Restore selected differences, retaining everything else from the current
 //! entry. Segment numbers are meaningful only for an exact comparison.
-use super::{validate, Actor, Entry, ProjectMemory, Restoration};
+use super::{validate, Actor, Entry, ProjectMemory, ReferenceKey, Restoration, Revision};
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,13 @@ pub struct Segment {
     pub previous: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<usize>,
+}
+
+impl Segment {
+    /// Use the same alignment for comparisons, notifications and selection.
+    pub fn compare(current: &str, previous: &str) -> Vec<Self> {
+        diff::segments(current, previous)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -46,6 +53,49 @@ pub struct PartialRestore {
 }
 
 impl ProjectMemory {
+    /// Read only the two committed revisions needed for each already-recalled
+    /// change. Do not diff a newer head against an outdated prompt snapshot.
+    pub(in crate::project_memory) fn visit_comparisons(
+        &self,
+        pairs: &[(ReferenceKey, ReferenceKey)],
+        mut visit: impl FnMut(&Revision, &Revision),
+    ) -> Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let state = self.catalog()?;
+        let entries: std::collections::HashMap<_, _> = state
+            .entries
+            .iter()
+            .map(|entry| (&entry.id, entry))
+            .collect();
+        for (old, now) in pairs {
+            if old.id != now.id || old.updated_at >= now.updated_at {
+                continue;
+            }
+            let Some(head) = state.heads.get(&now.id) else {
+                continue;
+            };
+            if head.deleted || head.updated_at != now.updated_at {
+                continue;
+            }
+            let Ok(rows) = self.selected_revisions(
+                &now.id,
+                Some(head),
+                entries.get(&now.id).copied(),
+                |row| row.entry.updated_at == old.updated_at,
+            ) else {
+                continue;
+            };
+            if let [previous, current] = rows.as_slice() {
+                if previous.action != "deleted" {
+                    visit(previous, current);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn preview_partial(
         &self,
         id: &str,
@@ -76,7 +126,7 @@ impl ProjectMemory {
             updated_at: current.entry.updated_at,
             current_title: current.entry.title.clone(),
             previous_title: old.entry.title.clone(),
-            segments: diff::segments(&current.entry.content, &old.entry.content),
+            segments: Segment::compare(&current.entry.content, &old.entry.content),
             digest: String::new(),
         };
         // A change of project, version, contents or segmentation must never
