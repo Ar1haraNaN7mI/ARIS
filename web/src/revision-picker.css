@@ -1,0 +1,75 @@
+.rp-picker {
+  --rp-color: var(--ed-accent, #096881);
+  --rp-soft: color-mix(in srgb, var(--rp-color) 8%, var(--surface));
+  container-type: inline-size;
+  color: var(--ink);
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] .rp-picker { --rp-color: var(--ed-accent, #85d9ef); }
+.rp-bar, .rp-head, .rp-head label, .rp-order {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.rp-bar { padding-block: 4px; }
+.rp-bar span { margin-inline-end: auto; font-weight: 600; }
+.rp-picker button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--rp-color);
+  cursor: pointer;
+  border: 0;
+  border-radius: 5px;
+  font-size: 12px;
+  padding: 3px 6px;
+  min-height: 28px;
+}
+.rp-picker button:enabled:hover { background: var(--rp-soft); }
+.rp-picker button:disabled { opacity: .5; cursor: default; }
+.rp-picker :is(button, input, summary, textarea):focus-visible { outline: 2px solid var(--rp-color); outline-offset: 1px; }
+.rp-picker ol { padding: 0; margin: 0; list-style: none; }
+.rp-picker li { padding-block: 8px; border-top: 1px solid var(--line); }
+.rp-head { margin-block-end: 3px; }
+.rp-head label { flex: 1 1 185px; min-width: 0; font-weight: 600; cursor: pointer; min-height: 28px; }
+.rp-head label bdi { flex: 1; min-width: 0; }
+.rp-head input { width: 15px; height: 15px; accent-color: var(--rp-color); margin: 0; }
+.rp-position { color: var(--rp-color); font-weight: 650; }
+.rp-head time, .rp-exchange span, .rp-source { color: var(--muted); font-size: 12px; }
+.rp-order { gap: 1px; }
+.rp-body { padding-inline-start: 21px; }
+.rp-exchange > div { display: grid; grid-template-columns: 66px minmax(0, 1fr); margin-block: 3px; }
+.rp-exchange [data-kind="accept"] span { color: var(--rp-color); }
+.rp-exchange p { white-space: pre-wrap; margin: 0; }
+.rp-picker summary { width: fit-content; color: var(--rp-color); cursor: pointer; font-size: 12px; padding-block: 4px; }
+.rp-source { padding: 5px 9px; background: var(--rp-soft); border-radius: 5px; }
+.rp-source .rp-exchange { color: var(--ink); margin-block-end: 8px; }
+.rp-source code { white-space: normal; color: var(--ink); }
+.rp-picker textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  margin-block-start: 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+@container (max-width: 430px) {
+  .rp-head label { flex-basis: 100%; }
+  .rp-head time { margin-inline-end: auto; }
+  .rp-body { padding-inline-start: 0; }
+}
+@media (pointer: coarse) {
+  .rp-picker button, .rp-head label { min-height: 36px; }
+  .rp-order button { min-width: 36px; }
+}

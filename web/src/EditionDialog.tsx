@@ -22,9 +22,10 @@ export function EditionDialog({ token, initial, trigger, close }: Props) {
   const [problem, setProblem] = useState("");
   const [linkError, setLinkError] = useState("");
   const [moving, setMoving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const destination = useRef<AbortController | null>(null);
   const refreshing = !report && !problem;
-  const busy = moving || !!navigation?.busy;
+  const busy = submitting || moving || !!navigation?.busy;
   const list = query.mode === "list";
   useEffect(() => () => destination.current?.abort(), []);
   useEffect(() => {
@@ -76,7 +77,7 @@ export function EditionDialog({ token, initial, trigger, close }: Props) {
     }
   }
 
-  return <Dialog.Root open onOpenChange={value => { if (!value) close(); }}>
+  return <Dialog.Root open onOpenChange={value => { if (!value && !submitting) close(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="edition-shade" />
       <Dialog.Content className="edition-dialog" onCloseAutoFocus={event => {
@@ -91,7 +92,7 @@ export function EditionDialog({ token, initial, trigger, close }: Props) {
             <ChevronLeftIcon aria-hidden="true" />全部稿次</button>}
           <button type="button" disabled={busy || refreshing} onClick={() => change(query)} aria-label="刷新稿件协商">
             <ReloadIcon aria-hidden="true" />刷新</button>
-          <Dialog.Close aria-label="关闭稿件协商"><Cross1Icon aria-hidden="true" /></Dialog.Close>
+          <Dialog.Close disabled={submitting} aria-label="关闭稿件协商"><Cross1Icon aria-hidden="true" /></Dialog.Close>
         </div>
         <Dialog.Description>{list ? "按最近协商时间排列，仅显示这位作者有协商记录的稿次。" :
           "在此查阅同一份原稿的各团队意见。打开原协商后，可在对应角色会话中继续处理。"}</Dialog.Description>
@@ -110,7 +111,7 @@ export function EditionDialog({ token, initial, trigger, close }: Props) {
           </>}
           {report?.mode === "view" && <EditionReview workspace={query.workspace} token={token}
             threads={report.threads} incomplete={report.incomplete} disabled={busy || !navigation}
-            onOpen={thread => void open(thread)} />}
+            onSubmitting={setSubmitting} onOpen={thread => void open(thread)} />}
         </div>
       </Dialog.Content>
     </Dialog.Portal>

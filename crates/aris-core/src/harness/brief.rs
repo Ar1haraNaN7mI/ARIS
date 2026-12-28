@@ -84,6 +84,7 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
             proof["message_id"].as_str().map(str::to_owned)
         })
         .collect();
+    let retired = super::edition_revision::retired(team, &agent.id);
     let instructions: Vec<_> = team
         .messages
         .iter()
@@ -91,6 +92,7 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
             !m.queued
                 && m.agent_id.as_deref().is_none_or(|id| id == agent.id)
                 && !settled.contains(&m.id)
+                && !retired.contains(m.id.as_str())
         })
         .map(|m| {
             let source = m.source.as_deref().unwrap_or(if team.admin.is_some() {

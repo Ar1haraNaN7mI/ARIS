@@ -23,6 +23,7 @@ mod team_output;
 mod team_planner;
 mod team_queue;
 mod team_result_diff;
+mod team_revision;
 mod team_service;
 mod web_access;
 mod web_host;
@@ -588,6 +589,8 @@ enum TeamCmd {
     },
     /// 按原稿和发布轮次汇总作者的跨团队协商，包括已采纳和已结束的讨论
     ResultEditions(team_editions::Args),
+    /// 按已采纳的意见生成原作者修订清单，预览后加 --send 执行
+    ReviseEdition(team_revision::Args),
     /// 查看当前项目有哪些跨团队问题待答复或待确认
     ResultInbox(team_inbox::List),
     /// 给当前这条待办加优先标记或设定提醒，不启动任何角色
@@ -741,6 +744,7 @@ impl TeamCmd {
             | Self::Get { assists: true, .. }
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
+            Self::ReviseEdition(args) => args.preview_only(),
             Self::Recover(args) => args.apply.is_none(),
             _ => false,
         }
@@ -3178,6 +3182,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     let text_threads = matches!(&command, TeamCmd::ResultThreads { json: false, .. });
     let output = match &command {
         TeamCmd::Recover(args) => args.output,
+        TeamCmd::ReviseEdition(args) => args.output,
         TeamCmd::Admin { output, .. }
         | TeamCmd::Run { output, .. }
         | TeamCmd::RefreshAffected { output, .. }
@@ -3251,6 +3256,17 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
         TeamCmd::ResultEditions(args) => return team_editions::run(runtime, args).await,
+        TeamCmd::ReviseEdition(args) => {
+            let (params, send) = args.params(&runtime)?;
+            if !send {
+                let report = team_service::dispatch(runtime, "teams/previewRevision", &params)
+                    .await
+                    .unwrap()?;
+                team_revision::print_preview(&report, text)?;
+                return Ok(());
+            }
+            ("teams/reviseEdition", params, true)
+        }
         TeamCmd::ResultInbox(args) => return team_inbox::list(runtime, args).await,
         TeamCmd::ResultReminder(args) => return team_inbox::change(runtime, args).await,
         TeamCmd::ResultThreads {

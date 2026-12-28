@@ -7,6 +7,8 @@ pub(crate) mod consultation;
 pub mod continuation;
 mod dispatch;
 pub(crate) use dispatch::Meter as LaneMeter;
+mod edition_revision;
+pub use edition_revision::EditionRevision;
 pub(crate) mod followup;
 pub mod recovery;
 mod research;
@@ -422,6 +424,7 @@ enum Preparation<'a> {
     Ordinary,
     Refresh(&'a str, Option<checkpoint::Ticket<'a>>),
     Recover(recovery::Request<'a>),
+    Edition(&'a EditionRevision),
 }
 
 /// A controller is identified by its durable session, never its role or name.
@@ -2108,12 +2111,13 @@ impl TeamStore {
         done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
         prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
-        let (revision, repair) = match preparation {
-            Preparation::Ordinary => (None, None),
-            Preparation::Refresh(revision, ticket) => (Some((revision, ticket)), None),
-            Preparation::Recover(request) => (None, Some(request)),
+        let (revision, repair, edition) = match preparation {
+            Preparation::Ordinary => (None, None, None),
+            Preparation::Refresh(revision, ticket) => (Some((revision, ticket)), None, None),
+            Preparation::Recover(request) => (None, Some(request), None),
+            Preparation::Edition(request) => (None, None, Some(request)),
         };
-        let mut team = if revision.is_some() || repair.is_some() {
+        let mut team = if revision.is_some() || repair.is_some() || edition.is_some() {
             self.read(id)?
         } else {
             self.get(id)?
@@ -2122,6 +2126,10 @@ impl TeamStore {
         budget::before_run(&team)?;
         runtime.project_budget()?.ensure_available()?;
         let file_leases = self.artifact_leases(&team)?;
+        let leased_files = edition.map(|_| Self::artifact_names(&team));
+        if let Some(request) = edition {
+            request.stage(&runtime, &mut team)?;
+        }
         if let Some((expected, ticket)) = revision {
             Self::stage_refresh(&runtime, &mut team, expected, ticket)?;
         }
@@ -2157,6 +2165,14 @@ impl TeamStore {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
             let interrupted = matches!(team.status.as_str(), "running" | "cancelling");
+            if let Some(request) = edition {
+                ensure!(
+                    leased_files.as_ref() == Some(&Self::artifact_names(team)),
+                    "交付文件清单已变化，请重新核对修订范围。"
+                );
+                budget::before_run(team)?;
+                request.stage(&runtime, team)?;
+            }
             let recovery = if let Some(request) = repair {
                 let run = recovery::Run::snapshot(team);
                 request.stage(&runtime, team, &kei)?;

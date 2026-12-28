@@ -105,6 +105,7 @@ export const actionTools = {
 } as const;
 
 export const discussionOnly = "【仅协商，保留原交付】";
+export const marker = "【按采纳意见修订】";
 
 const instruction = {
   reply: "在 text 中准确答复读者的最新问题，给出依据与具体修改建议。",

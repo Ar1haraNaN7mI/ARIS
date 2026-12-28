@@ -20,7 +20,7 @@ const changed = "原稿、当前交付或接收会话已变化，请重新核对
 
 // Bind the jump to a successful read and the live publisher. Do not forward
 // any text, team names, file names or model-supplied tool arguments as prompts.
-async function checkLink(token: string, workspace: string, anchor: Read, publisher: ResultMeta, signal: AbortSignal) {
+export async function checkLink(token: string, workspace: string, anchor: Read, publisher: ResultMeta, signal: AbortSignal) {
   const { session_id, turn_id, result_id } = anchor;
   signal.throwIfAborted();
   const link = await rpc<unknown>(token, "teams/resultLink", {

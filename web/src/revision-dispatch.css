@@ -1,0 +1,34 @@
+.lp-revision {
+  box-sizing: border-box;
+  width: min(100%, 448px);
+  padding: 11px 14px;
+  border-radius: 12px 12px 3px 12px;
+  background: #eff8fb;
+  border: 1px solid #d1eaf0;
+  color: #274857;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.lp-revision header, .lp-revision-editions, .lp-revision footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.lp-revision header { color: #067a96; font-size: 13px; }
+.lp-revision header span { margin-left: auto; color: #546e7a; font-size: 12px; }
+.lp-revision-editions { font-size: 11px; font-variant-numeric: tabular-nums; color: #546e7a; margin-top: 3px; }
+.lp-revision-instruction { margin-top: 8px; }
+.lp-revision p, .lp-revision li, .lp-revision pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lp-revision p, .lp-revision ol, .lp-revision pre { max-height: min(32vh, 20rem); overflow: auto; }
+.lp-revision details { margin: 7px 0; }
+.lp-revision summary { cursor: pointer; color: #146d80; width: fit-content; }
+.lp-revision ol { margin: 4px 0 0; padding-inline-start: 2em; }
+.lp-revision li + li { margin-top: 6px; }
+.lp-revision li::marker { color: #08748d; font-weight: 600; }
+.lp-revision footer { border-top: 1px solid #d1eaf0; padding-top: 7px; }
+.lp-revision footer button { background: transparent; border: 0; padding: 0; cursor: pointer; color: #066f89; font: inherit; }
+.lp-revision footer button:last-child { margin-left: auto; color: #546e7a; }
+.lp-revision footer button:hover, .lp-revision summary:hover { text-decoration: underline; }
+.lp-revision pre { margin-top: 7px; font-size: 11px; }

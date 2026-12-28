@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { rpc } from "./api";
-import { lastConversation, composerDraftKey, readDraft } from "./workspaceConversations";
+import { lastConversation, composerDraftKey, readDraft, saveDraft } from "./workspaceConversations";
 import type { Bootstrap } from "./types";
 import "./ProcessChat";
 import "./ChatWorkspace";
@@ -61,7 +61,7 @@ beforeEach(() => {
     }
   });
 });
-afterEach(() => { cleanup(); localStorage.clear(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
 const editionsRead = () => vi.mocked(rpc).mock.calls.filter(([, method]) => method === "teams/resultEditions").map(c => c[2]);
 const catalog = { workspace, team_id: publisher.team_id, agent_id: publisher.agent_id, session_id: publisher.session_id, mode: "list" };
@@ -116,6 +116,68 @@ function checkLocal() {
     .toEqual([]);
   expect(readDraft(composerDraftKey(workspace))).toBe("未发送的问题");
 }
+
+it("previews the exact accepted row, keeps both drafts intact and dispatches only after explicit confirmation", async () => {
+  const originalDraft = "【仅协商，保留原交付】\n已写但未发的追问";
+  const draftKey = composerDraftKey(workspace, publisher.team_id, publisher.agent_id);
+  saveDraft(draftKey, originalDraft);
+  const { peer } = await openEdition();
+  const mock = vi.mocked(rpc), other = mock.getMockImplementation()!;
+  const source = { ...publisher, result_id: binding.result_id, turn_id: binding.published_turn, saved_at: at, files: [] };
+  const anchor = { session_id: peer.session_id, turn_id: "old-read", result_id: source.result_id };
+  const instruction = "保留表格顺序";
+  const note = "给月末口径补一条脚注";
+  const input = { workspace, id: publisher.team_id, session_id: publisher.session_id, agent_id: publisher.agent_id,
+    result_id: binding.result_id, published_turn: binding.published_turn, instruction, items: [{ message_id: adopted.id, note }] };
+  const plan = { result_id: source.result_id, published_turn: source.turn_id, current_id: source.result_id,
+    current_turn: source.turn_id, session_id: publisher.session_id, instruction,
+    items: [{ tunnel_id: "resolved", message_id: adopted.id, reply_id: "explained", question_id: "first",
+      reader_turn: "old-read", note }] };
+  const message = "【按采纳意见修订】\n" + JSON.stringify(plan) + "\n只修订选中意见";
+  const preview_id = "a".repeat(64), request_id = "edition-step";
+  const submitted: unknown[] = [];
+  mock.mockImplementation(async (token, method, params, signal) => {
+    if (method === "teams/compareResult") return { ...anchor, before: { result: source, action: "read", text: "初稿",
+      files: [], references: [] }, current: null, status: "same", native_read: true, reread: null };
+    if (method === "teams/resultLink") return { workspace, ...anchor, publisher: source, run_id: "run", current: true, reread: false };
+    if (method === "teams/previewRevision") return { ...input, plan, preview_id, message, run_id: "run",
+      current_id: source.result_id, current_turn: source.turn_id, previous: false, profile_id: "kei",
+      model: { state: "ready", model: "test-gpt", protocol: "responses" } };
+    if (method === "teams/reviseEdition") {
+      submitted.push(params);
+      return { accepted: true, preview_id, request_id, team: { ...team(publisher),
+        events: [{ at, kind: "edition_revision", message: request_id, agent_id: publisher.agent_id }],
+        messages: [{ id: request_id, source: "user", agent_id: publisher.agent_id, text: message, queued: false, cascade: false, at }] } };
+    }
+    return other(token, method, params, signal);
+  });
+  const click = async (name: RegExp) => fireEvent.click(await screen.findByRole("button", { name }, { timeout: 4000 }));
+  await click(/^整理修订清单/);
+  expect(screen.getAllByRole("checkbox", { name: /^选入/ })).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText(/^整稿要求/), { target: { value: instruction } });
+  fireEvent.change(screen.getByLabelText(/^补充要求/), { target: { value: note } });
+  expect(methods()).not.toContain("teams/compareResult");
+  await click(/^预览修订清单$/);
+  await screen.findByText(/模型档案.*test-gpt/);
+  expect(mock.mock.calls.find(([, m]) => m === "teams/previewRevision")?.[2]).toEqual(input);
+  expect(submitted).toHaveLength(0);
+  fireEvent.change(screen.getByLabelText(/^补充要求/), { target: { value: note + "。" } });
+  expect(screen.queryByRole("button", { name: "发送给原作者" })).toBeNull();
+  fireEvent.change(screen.getByLabelText(/^补充要求/), { target: { value: note } });
+  await click(/^预览修订清单$/);
+  await click(/^发送给原作者$/);
+  await screen.findByText(/已向.*财务.*发送 1 条意见/);
+  expect(submitted).toEqual([{ ...input, preview_id }]);
+  expect(sessionStorage.length).toBe(0);
+  expect(JSON.stringify(submitted)).not.toContain(adopted.text);
+  expect(methods().filter(m => /^(teams\/(message|admin|run)|usage\/|kei\/(?!config))/.test(m))).toEqual([]);
+  expect(readDraft(draftKey)).toBe(originalDraft);
+  expect(readDraft(composerDraftKey(workspace))).toBe("未发送的问题");
+  await click(/^查看作者会话$/);
+  await screen.findByText("原协商记录");
+  expect(lastConversation(workspace)).toEqual({ team: publisher.team_id, agent: publisher.agent_id });
+  expect(readDraft(draftKey)).toBe(originalDraft);
+}, 25_000);
 
 it("groups pending work locally, then rechecks the publisher when going to the question", async () => {
   await openEdition();

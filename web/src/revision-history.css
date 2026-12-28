@@ -1,0 +1,65 @@
+.rh-evidence { color: var(--ink); padding: 6px 10px; border-left: 2px solid var(--ed-accent); margin-block: 5px; }
+.rh-evidence p { margin-block: 4px; }
+.rh-evidence code { overflow-wrap: anywhere; }
+.rh-answer > div[dir="auto"] {
+  white-space: pre-wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--rh-highlight);
+  max-height: min(44vh, 30rem);
+  overflow: auto;
+  font-size: 13px;
+}
+.rh-history {
+  --rh-accent: var(--ed-accent, #096881);
+  --rh-highlight: color-mix(in srgb, var(--rh-accent) 7%, transparent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  user-select: text;
+  margin-block: 4px;
+}
+:root[data-theme="dark"] .rh-history { --rh-accent: var(--ed-accent, #85d9ef); }
+.rh-tools, .rh-history .rh-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.rh-tools { justify-content: space-between; }
+.rh-history .rh-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--rh-accent);
+  font: inherit;
+  padding: 3px 5px;
+  min-height: 28px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.rh-history .rh-toggle:enabled:hover { background: var(--rh-highlight); }
+.rh-history :is(.rh-toggle, summary):focus-visible { outline: 2px solid var(--rh-accent); outline-offset: 1px; }
+.rh-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.rh-history > section { margin: 3px 0 10px; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); }
+.rh-history > section > p, .rh-changes > p { color: var(--muted); margin: 4px 0; }
+.rh-history > section > p[role="alert"] { color: var(--danger, #ad4634); }
+:root[data-theme="dark"] .rh-history > section > p[role="alert"] { color: #ffb899; }
+.rh-record, .rh-record li { border-top: 1px solid var(--line); }
+.rh-record summary { cursor: pointer; color: var(--rh-accent); padding-block: 4px; }
+.rh-record > summary { padding-block: 6px; }
+.rh-record > summary strong { display: inline-block; margin-inline: 8px; }
+.rh-record ol { padding-inline-start: 20px; margin: 7px 0; }
+.rh-record li { padding-block: 6px; }
+.rh-record li::marker, .rh-line strong { color: var(--rh-accent); }
+.rh-line { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 5px; margin-top: 3px; }
+.rh-line p { white-space: pre-wrap; margin: 0; }
+.rh-line span, .rh-ids { color: var(--muted); }
+.rh-history code { color: var(--ink); white-space: normal; }
+.rh-record > .rh-ids, .rh-changes { padding: 6px 9px; background: var(--rh-highlight); border-radius: 5px; margin-block: 4px 7px; }
+@media (pointer: coarse) {
+  .rh-history .rh-toggle { min-height: 36px; }
+  .rh-record summary { padding-block: 8px; }
+}

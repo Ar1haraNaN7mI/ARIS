@@ -226,6 +226,25 @@ fn publication(
     })
 }
 
+/// Recheck the current publication under the controller's leases without
+/// scanning other teams' readers or trying to recover a running controller.
+pub(crate) fn matches_edition(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+    id: &str,
+    turn: &str,
+) -> bool {
+    enabled(runtime)
+        && publication(runtime, team, agent, false).is_some_and(|p| {
+            p.meta["result_id"] == id
+                && p.source.turn_id == turn
+                && p.source.agent_id == agent.id
+                && p.source.session_id == agent.session_id
+                && p.source.run_id == agent.run_id
+        })
+}
+
 fn publication_meta(
     runtime: &Runtime,
     team_id: &str,

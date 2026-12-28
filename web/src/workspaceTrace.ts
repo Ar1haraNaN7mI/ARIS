@@ -1,6 +1,7 @@
 import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
+import { revisionDispatches, revisionDetail, revisionLabel } from "./revisionDispatchModel";
 import type { CapacityOffer, CapacityReservation } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import type { RecoveryBinding } from "./recoveryTrace";
@@ -395,7 +396,22 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     let batch = 0;
     let waiting: Map<string, string> | undefined;
     const starts = new Map<string, TraceNode>();
+    const revisions = revisionDispatches(team);
     for (const { index, event, reuse, recovery, offer, reservation, draft } of teamEventRows(team, drafts)) {
+      if (revisions.mirrors.has(index)) continue;
+      if (event.kind === "edition_revision") {
+        const plan = revisions.plans.get(event.message);
+        const lane = plan && roles.get(plan.author.id);
+        if (plan && lane) {
+          const id = nodeId(team.id, "edition_revision", event.message);
+          lane.nodes.push({ id, revision: id, teamId: team.id, at: event.at, kind: "message", source: "team",
+            agentId: lane.agent.id, laneId: lane.id, teamEventKind: event.kind, action: "dispatch",
+            label: revisionLabel(plan), detail: revisionDetail(plan), parentIds: [], parentKinds: {}, y: 0 });
+        }
+        // The opaque request ID is never a second message. Unverified
+        // instructions keep their original user_message representation.
+        continue;
+      }
       if (isDraftEvent(event)) {
         if (draft?.action === "review_draft") continue; // The verified notice provides both endpoints.
         const id = nodeId(team.id, "proposal", String(index), event.at);

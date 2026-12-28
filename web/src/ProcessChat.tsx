@@ -7,6 +7,8 @@ import { ToolIcon } from "./ToolIcon";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
 import { ResultQuestion } from "./ResultQuestion";
 import { threadTarget } from "./resultThreadModel";
+import { RevisionDispatch } from "./RevisionDispatch";
+import { revisionDispatches, type RevisionDispatchData } from "./revisionDispatchModel";
 import { presentTool } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
@@ -32,7 +34,7 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  revision?: RevisionDispatchData; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
@@ -76,7 +78,14 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     const note = event.kind === "final_review" ? "交付依据已更新，主笔开始核对最新完成的材料。" : event.message;
     if (agent) entries.push({ id: `team:${agent.id}:${event.kind}:${event.at}`, at: event.at, agent, action: event.kind, noteLabel: actionLabels[event.kind], note });
   }
-  for (const message of team.messages || []) if (!agentId || !message.agent_id || message.agent_id === agentId) entries.push({ id: message.id, at: message.at, user: message.text, source: messageSource(team, message), recipient: team.agents.find((agent) => agent.id === message.agent_id)?.name, queued: message.queued });
+  const { plans } = revisionDispatches(team);
+  for (const message of team.messages || []) {
+    if (agentId && message.agent_id && message.agent_id !== agentId) continue;
+    const revision = plans.get(message.id);
+    entries.push({ id: message.id, at: message.at, user: message.text, source: messageSource(team, message),
+      recipient: team.agents.find((agent) => agent.id === message.agent_id)?.name, queued: message.queued,
+      revision, agent: revision?.author });
+  }
   for (const tunnel of team.tunnels || []) {
     if (agentId && !tunnel.participants.includes(agentId)) continue;
     for (const message of tunnel.messages) {
@@ -179,7 +188,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     ? (text: string) => onPrepareReview(recipient, text) : undefined;
   const question = target && snapshot?.session.id === target.session_id && !snapshot.session.archived
     ? { target, prepare } : undefined;
-  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
+  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}:${entry.revision?.items.length}`).join("|");
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(
     JSON.stringify([team.id, agentId]), session, snapshot, jump, version, undefined, {
       token, workspace, teamId: team.id, actorId: recipient?.id, archived: team.archived,
@@ -224,7 +233,11 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
         token={token} workspace={workspace} marker={entry.event === selected ? marker : undefined} />
     </div>;
     if (entry.user && entry.source && entry.source !== "user") return <details className="lp-note lp-dispatch-note" key={entry.id}><summary><span>{entry.source === "admin" ? "ARIS · 分工安排" : "任务指令"}{entry.recipient && ` · ${entry.recipient}`}</span><time>{formatTime(entry.at)}</time></summary><pre>{entry.user}</pre></details>;
-    if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}><div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div><div className="lp-user-bubble">{entry.user}</div></article>;
+    if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}>
+      <div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div>
+      {entry.revision ? <RevisionDispatch plan={entry.revision} raw={entry.user} team={team} workspace={workspace} />
+        : <div className="lp-user-bubble">{entry.user}</div>}
+    </article>;
     if (entry.tool) {
       const { event, result } = entry.tool;
       const live = !result && !entry.tool.turnEnded && agent?.status === "running";

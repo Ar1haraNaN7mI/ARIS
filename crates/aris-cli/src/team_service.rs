@@ -120,6 +120,12 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/previewRevision" | "teams/reviseEdition" => {
+            let params = params.clone();
+            let send = method == "teams/reviseEdition";
+            tokio::task::spawn_blocking(move || crate::team_revision::handle(runtime, params, send))
+                .await??
+        }
         "teams/resultEditions" => {
             let params = params.clone();
             tokio::task::spawn_blocking(move || crate::team_editions::inspect(&runtime, params))

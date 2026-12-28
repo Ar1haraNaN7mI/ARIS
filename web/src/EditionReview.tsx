@@ -2,12 +2,14 @@ import { lazy, Suspense, useId, useMemo, useState } from "react";
 import { ArrowRightIcon, ChevronDownIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { EditionUsage } from "./EditionUsage";
+import { RevisionDesk } from "./RevisionDesk";
 import type { ResultThread } from "./resultThreadModel";
 import "./edition-review.css";
 
 type Props = {
   token: string; workspace: string; threads: ResultThread[]; incomplete: boolean; disabled: boolean;
   onOpen: (thread: ResultThread) => void;
+  onSubmitting?: (active: boolean) => void;
 };
 type Message = ResultThread["messages"][number];
 const Source = lazy(() => import("./ResultThreadSource").then(module => ({ default: module.ResultThreadSource })));
@@ -48,7 +50,7 @@ export function EditionReview(props: Props) {
     publisher.agent_id, publisher.session_id, result_id, published_turn])} {...props} />;
 }
 
-function Review({ token, workspace, threads, incomplete, disabled, onOpen }: Props) {
+function Review({ token, workspace, threads, incomplete, disabled, onOpen, onSubmitting }: Props) {
   const [filter, setFilter] = useState<Filter>("全部");
   const [search, setSearch] = useState("");
   const query = normalize(search.trim());
@@ -83,6 +85,8 @@ function Review({ token, workspace, threads, incomplete, disabled, onOpen }: Pro
     </div>
     <div className="er-totals">{teams} 个读者团队 · {threads.length} 条协商 · {messages} 条消息</div>
     {incomplete && <p className="er-incomplete" role="status">部分协商无法核对，以下统计只含可核对的记录。</p>}
+    {onSubmitting && <RevisionDesk token={token} workspace={workspace} threads={threads} disabled={disabled}
+      onSubmitting={onSubmitting} onOpen={onOpen} />}
     <EditionUsage token={token} workspace={workspace} threads={threads} incomplete={incomplete} disabled={disabled} />
     <div className="er-tools">
       <div role="group" aria-label="按协商状态筛选" className="er-filters">
