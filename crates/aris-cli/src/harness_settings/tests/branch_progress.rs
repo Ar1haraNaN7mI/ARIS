@@ -133,7 +133,7 @@ async fn schedule_is_local_and_rejects_a_superseded_confirmation_before_admin_st
     .unwrap();
     let mut gateway = aris_core::KeiConfig::default();
     let mut gpt = gateway.profile("gpt").unwrap();
-    let key = "ARIS_BRANCH_SCHEDULE_FIXTURE";
+    let key = "ARIS_KEY_BRANCH_SCHEDULE_FIXTURE";
     gpt.api_key_env = Some(key.into());
     gpt.base_url = Some("http://127.0.0.1:1/v1".into());
     aris_core::credentials::save_named_api_key(&rt.outer_home, key, "private-fixture").unwrap();
@@ -157,6 +157,16 @@ async fn schedule_is_local_and_rejects_a_superseded_confirmation_before_admin_st
     other["notes"][1]["updated_at"] = json!("changed");
     assert!(f.call(SCHEDULE, other).is_err());
     assert_eq!(schedule, f.call(SCHEDULE, args.clone()).unwrap());
+    let mut selected = args.clone();
+    selected["profile_id"] = json!("gpt");
+    let bound = f.call(SCHEDULE, selected.clone()).unwrap();
+    assert_ne!(bound["guard"], schedule["guard"]);
+    assert_eq!(bound["steps"], schedule["steps"]);
+    assert!(f.call(PROGRESS, selected.clone()).is_err());
+    selected["profile_id"] = json!("unknown");
+    assert!(f.call(SCHEDULE, selected).unwrap()["steps"][0]
+        .get("seat")
+        .is_none());
     let mut actor = Actor::agent();
     actor.via = "team".into();
     actor.team_id = Some(team.id.clone());

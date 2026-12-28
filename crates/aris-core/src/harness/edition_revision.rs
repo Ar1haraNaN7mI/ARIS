@@ -36,7 +36,7 @@ pub(super) fn retired<'a>(team: &'a Team, author: &str) -> std::collections::Has
             continue;
         }
         match event.kind.as_str() {
-            "edition_revision" | "review_followup" if target.is_some() => {
+            "edition_revision" | "review_followup" | "branch_schedule" if target.is_some() => {
                 ids.insert(event.message.as_str());
                 active = Some(event.message.as_str());
                 waiting = false;
@@ -75,6 +75,18 @@ pub(super) fn retired<'a>(team: &'a Team, author: &str) -> std::collections::Has
         }
     }
     ids
+}
+
+/// Resolve once when the primary turn starts. The role can fail on an
+/// unrelated task later, so its current status is not a receipt for this turn.
+pub(super) fn active_branch<'a>(team: &'a Team, author: &str) -> Option<&'a str> {
+    let assigned = team.events.iter().rev().find(|e| {
+        e.kind == "branch_schedule" && e.agent_id.as_deref() == Some(author)
+    })?.message.as_str();
+    if retired(team, author).contains(assigned) {
+        return None;
+    }
+    Some(assigned)
 }
 
 impl TeamStore {

@@ -1685,10 +1685,26 @@ impl TeamStore {
         id: &str,
         request_id: &str,
         response: &str,
+        additions: Vec<TeamAgent>,
+        assignments: Vec<AdminAssignment>,
+        prior: Option<(&continuation::Continuation, &str)>,
+        task: Option<&crate::model_evidence::WorkflowTask>,
+    ) -> Result<Team> {
+        self.finish_admin_scoped(runtime, id, request_id, response, additions, assignments, prior, task, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_admin_scoped(
+        &self,
+        runtime: &Runtime,
+        id: &str,
+        request_id: &str,
+        response: &str,
         mut additions: Vec<TeamAgent>,
         assignments: Vec<AdminAssignment>,
         prior: Option<(&continuation::Continuation, &str)>,
         task: Option<&crate::model_evidence::WorkflowTask>,
+        branch_schedule: bool,
     ) -> Result<Team> {
         // A direct answer may have spent the last request. Check only
         // decisions that would create or wake workers, outside the team lock.
@@ -1841,8 +1857,12 @@ impl TeamStore {
                 }
             }
             for assignment in assignments {
+                let message_id = new_id();
+                if branch_schedule {
+                    Self::event(team, Some(&assignment.agent_id), "branch_schedule", &message_id);
+                }
                 team.messages.push(TeamMessage {
-                    id: new_id(),
+                    id: message_id,
                     agent_id: Some(assignment.agent_id),
                     text: assignment.instruction,
                     source: Some("admin".into()),
@@ -2874,6 +2894,11 @@ impl TeamStore {
         if cowork_only && invitations.is_empty() {
             return Ok(());
         }
+        let branch_assignment = if cowork_only || consulting || launch.final_review {
+            None
+        } else {
+            edition_revision::active_branch(&team, &agent.id).map(str::to_owned)
+        };
         for (message_id, elapsed_ms) in cowork_starts {
             runtime
                 .learn
@@ -3185,6 +3210,11 @@ impl TeamStore {
                 .into();
                 current.error = if cowork_only { None } else { error };
                 let message = format!("{}: {}", current.name, current.status);
+                if current.status == "completed" && !discussion {
+                    if let Some(key) = &branch_assignment {
+                        Self::event(t, Some(&agent.id), "branch_schedule_completed", key);
+                    }
+                }
                 if let Some(proof) = preserved {
                     Self::event(t, Some(&agent.id), "consultation_preserved", &proof);
                 }

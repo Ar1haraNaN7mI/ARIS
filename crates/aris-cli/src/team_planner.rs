@@ -940,7 +940,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     let lease = runtime.teams.admin_lease(&team.id)?;
     if let Some(scope) = &confirmed {
         let choice = request.branch_schedule.as_ref().context("缺少续办清单")?;
-        scope.verify_lease(&runtime, &team.id, choice)?;
+        scope.verify_lease(&runtime, &team.id, choice, request.profile_id.as_deref())?;
     }
     ensure!(
         runtime
@@ -1123,7 +1123,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 had_limits = available.is_some();
                 if let Some(scope) = &confirmed {
                     scope.recheck(&runtime,&id)?;
-                    scope.restrict(&mut tools);
+                    scope.restrict(&mut tools)?;
                 }
                 let planning = new_roles && !tools.is_empty() && !rewriting_answer;
                 if hints.refresh(&runtime, &mut messages[request_index], planning)? && rewriting_answer {
@@ -1302,9 +1302,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
-            let team = runtime.teams.finish_admin_dispatch(
+            let team = runtime.teams.finish_admin_scoped(
                 &runtime, &id, &request_id, &response, additions, assignments,
-                baseline.as_ref().map(|prior| (prior, turn_id.as_str())), Some(&hints.task),
+                baseline.as_ref().map(|prior| (prior, turn_id.as_str())), Some(&hints.task), confirmed.is_some(),
             )?;
             if matches!(calls.as_slice(), [c] if c.name == "create_sub_agents") {
                 runtime.learn.observe_dispatch(&trial, &turn_id, attempt, DispatchOutcome::Created);

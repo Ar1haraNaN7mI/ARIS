@@ -216,7 +216,8 @@ fn memory_branches(runtime: &Runtime, method: &str, params: &Value) -> RpcResult
             if incomplete { response["tasks_incomplete"] = json!(true); }
             Ok(response)
         }
-        "projectMemory/branchProgress" | "projectMemory/branchSchedule" if fields.len() == 4 => {
+        "projectMemory/branchProgress" | "projectMemory/branchSchedule" if fields.len() == 4 ||
+            (method == "projectMemory/branchSchedule" && fields.len() == 5 && fields.contains_key("profile_id")) => {
             use aris_core::project_memory::branch_tasks::{inspect, Target};
             let team_id = required_string(params,"team_id")?;
             let name = required_string(params,"branch")?;
@@ -224,7 +225,8 @@ fn memory_branches(runtime: &Runtime, method: &str, params: &Value) -> RpcResult
             if !rows.iter().all(Value::is_object) { return Err(invalid()); }
             let notes: Vec<Target> = serde_json::from_value(params["notes"].clone()).map_err(|_| invalid())?;
             if method == "projectMemory/branchSchedule" {
-                return crate::team_planner::branch_schedule::preview(runtime,team_id,name,&notes)
+                let controller = fields.contains_key("profile_id").then(|| required_string(params,"profile_id")).transpose()?;
+                return crate::team_planner::branch_schedule::preview(runtime,team_id,name,&notes,controller)
                     .map_err(|e| RpcFailure::invalid_params(e.to_string()));
             }
             let (_,progress) = inspect(runtime,team_id,Some((name,&notes)))

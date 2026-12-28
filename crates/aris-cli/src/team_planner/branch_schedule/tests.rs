@@ -102,7 +102,9 @@ fn only_admin_receipts_from_completed_roles_cover_the_exact_work() {
     let mut team: Team = serde_json::from_value(json!({
         "id":"team","name":"test","goal":"", "status":"completed","created_at":"now",
         "agents":[{"name":"甲","id":"a","session_id":"aa","profile_id":"gpt","status":"completed"}],
-        "files":[],"handoffs":[],"checkpoints":[],"events":[],
+        "files":[],"handoffs":[],"checkpoints":[],"events":[
+            {"agent_id":"a","kind":"branch_schedule","message":"m","at":"now"},
+            {"agent_id":"a","kind":"branch_schedule_completed","message":"m","at":"later"}],
         "messages":[{"id":"m","source":"admin","agent_id":"a","at":"now","cascade":false,"text":rows[0].instruction}]
     })).unwrap();
     let mut changed = json!(&all.by_role["a"][0]);
@@ -113,8 +115,14 @@ fn only_admin_receipts_from_completed_roles_cover_the_exact_work() {
     assert!(!done.contains(&changed.to_string()));
     assert!(handled(&team, "other").is_empty());
     team.agents[0].status = "failed".into();
-    assert!(handled(&team, "发布").is_empty());
+    assert_eq!(handled(&team, "发布"), done);
     team.agents[0].status = "completed".into();
+    team.events.swap(0, 1);
+    assert!(handled(&team, "发布").is_empty());
+    team.events.swap(0, 1);
+    team.events[1].agent_id = Some("other".into());
+    assert!(handled(&team, "发布").is_empty());
+    team.events[1].agent_id = Some("a".into());
     team.messages[0].source = Some("user".into());
     assert!(handled(&team, "发布").is_empty());
 }

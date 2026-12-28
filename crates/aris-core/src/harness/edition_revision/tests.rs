@@ -79,6 +79,27 @@ fn assigned() -> Team {
 }
 
 #[test]
+fn a_branch_checklist_is_scoped_to_its_own_primary_turn() {
+    let mut t = assigned();
+    record(&mut t, "branch", "author", "admin");
+    TeamStore::event(&mut t, Some("author"), "branch_schedule", "branch");
+    assert_eq!(active_branch(&t, "author"), Some("branch"));
+    assert_eq!(active_branch(&t, "peer"), None);
+    assert_eq!(brief_ids(&t), ["ordinary", "branch"]);
+    TeamStore::event(&mut t, Some("author"), "agent_finished", "author: failed");
+    assert_eq!(active_branch(&t, "author"), Some("branch"));
+    let mut other = t.clone();
+    record(&mut other, "next", "author", "admin");
+    assert_eq!(active_branch(&other, "author"), None);
+    assert_eq!(brief_ids(&other), ["ordinary", "next"]);
+    TeamStore::event(&mut t, Some("author"), "agent_started", "author");
+    TeamStore::event(&mut t, Some("author"), "agent_finished", "author: completed");
+    assert_eq!(active_branch(&t, "author"), None);
+    assert_eq!(brief_ids(&t), ["ordinary"]);
+    assert_eq!(t.messages.len(), 3);
+}
+
+#[test]
 fn failed_revision_survives_recovery_and_parameter_collection_until_the_author_finishes() {
     let mut t = assigned();
     for (owner, kind, text) in [

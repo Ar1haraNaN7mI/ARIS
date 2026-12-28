@@ -121,7 +121,11 @@ fn available(group: &kei_balance::Group) -> bool {
     }
 }
 
-pub fn branch_capacity(rt: &Runtime, team: &Team) -> Result<BranchCapacity> {
+pub fn branch_capacity(
+    rt: &Runtime,
+    team: &Team,
+    controller: Option<&str>,
+) -> Result<BranchCapacity> {
     let mut plan = BranchCapacity::default();
     if team.archived
         || !matches!(
@@ -201,10 +205,11 @@ pub fn branch_capacity(rt: &Runtime, team: &Team) -> Result<BranchCapacity> {
         let profile = gateway.profile(id).ok()?;
         routes.iter().position(|(p, _, _)| p.id == profile.id)
     };
-    // Template teams select their first controller at send time. Estimate
-    // that request in the planner's preference order, without binding it.
-    let admin = match &team.admin {
-        Some(controller) => binding(&controller.profile_id),
+    // Match the planner's override for this turn, even when the previous
+    // controller is unavailable. Only an unbound team may infer a profile.
+    let fixed = controller.or_else(|| team.admin.as_ref().map(|a| a.profile_id.as_str()));
+    let admin = match fixed {
+        Some(id) => binding(id),
         None => routes
             .iter()
             .enumerate()
@@ -241,8 +246,6 @@ pub fn branch_capacity(rt: &Runtime, team: &Team) -> Result<BranchCapacity> {
                 .subagent_id
                 .as_ref()
                 .is_some_and(|id| id.trim().is_empty())
-            || lane.id.eq_ignore_ascii_case("admin")
-            || lane.role.trim().eq_ignore_ascii_case("admin")
             || !matches!(
                 lane.status.as_str(),
                 "completed" | "pending" | "failed" | "cancelled"
@@ -419,19 +422,55 @@ mod tests {
     fn preserve_fixed_alias_and_exclude_ambiguous_or_unavailable_sessions() {
         let (f, mut team) = fixture();
         let rt = &f.runtime;
-        let mut plan = branch_capacity(rt, &team).unwrap();
+        let mut plan = branch_capacity(rt, &team, None).unwrap();
         assert!(plan.fixed("admin").is_none());
         assert_eq!(plan.fixed("a").unwrap().profile_id, "codex");
         assert_eq!(plan.pick(&["a"]).unwrap().agent_id, "b");
         team.agents[0].profile_id = "missing".into();
-        assert!(branch_capacity(rt, &team).unwrap().fixed("a").is_none());
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .fixed("a")
+            .is_none());
         team.agents[0].profile_id = "gpt".into();
         let session = rt.sessions.get_or_load(&team.agents[0].session_id).unwrap();
         session.write().archived = true;
-        assert!(branch_capacity(rt, &team).unwrap().fixed("a").is_none());
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .fixed("a")
+            .is_none());
         session.write().archived = false;
         team.agents[1].session_id = team.agents[0].session_id.clone();
-        assert!(branch_capacity(rt, &team).unwrap().pick(&[]).is_none());
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .pick(&[])
+            .is_none());
+    }
+
+    #[test]
+    fn controller_override_has_precedence_and_workers_are_identified_by_session() {
+        let (f, mut team) = fixture();
+        let rt = &f.runtime;
+        team.admin.as_mut().unwrap().profile_id = "removed".into();
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .pick(&[])
+            .is_none());
+        assert!(branch_capacity(rt, &team, Some("gpt"))
+            .unwrap()
+            .fixed("a")
+            .is_some());
+        assert_eq!(team.admin.as_ref().unwrap().profile_id, "removed");
+        team.admin.as_mut().unwrap().profile_id = "gpt".into();
+        assert!(branch_capacity(rt, &team, Some("unknown"))
+            .unwrap()
+            .pick(&[])
+            .is_none());
+        team.agents[2].id = "controller".into();
+        team.agents[1].id = "admin".into();
+        team.agents[1].role = "admin".into();
+        let mut plan = branch_capacity(rt, &team, None).unwrap();
+        assert!(plan.fixed("controller").is_none());
+        assert!(plan.fixed("admin").is_some());
     }
 
     #[test]
@@ -456,15 +495,21 @@ mod tests {
             Cycle::Manual,
         )
         .unwrap();
-        let mut plan = branch_capacity(rt, &team).unwrap();
+        let mut plan = branch_capacity(rt, &team, None).unwrap();
         assert!(plan.fixed("a").is_some());
         assert!(plan.pick(&["a"]).is_none());
         assert!(plan.fixed("a").is_some());
         assert_eq!(rt.project_budget().unwrap().requests, 0);
         team.usage_budget.as_mut().unwrap().limits.max_tokens = Some(2 * REFERENCE_TOKENS - 1);
-        assert!(branch_capacity(rt, &team).unwrap().pick(&[]).is_none());
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .pick(&[])
+            .is_none());
         team.usage_budget = None;
         team.status = "running".into();
-        assert!(branch_capacity(rt, &team).unwrap().pick(&[]).is_none());
+        assert!(branch_capacity(rt, &team, None)
+            .unwrap()
+            .pick(&[])
+            .is_none());
     }
 }

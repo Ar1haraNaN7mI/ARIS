@@ -105,10 +105,21 @@ fn classify(peer: bool, opinions: &[BranchOpinion]) -> Option<Kind> {
 // opinions only. New drafts and new opinions create new work. Never parse a
 // notice or user-authored copy of a brief as a completed assignment.
 fn handled(team: &Team, branch: &str) -> HashSet<String> {
-    let completed: HashSet<_> = admin_workers(team)
-        .filter(|a| a.status == "completed")
-        .map(|a| a.id.as_str())
-        .collect();
+    let mut sent = HashSet::new();
+    let mut completed = HashSet::new();
+    for e in &team.events {
+        let Some(agent) = &e.agent_id else { continue };
+        let pair = (agent, &e.message);
+        match e.kind.as_str() {
+            "branch_schedule" => {
+                sent.insert(pair);
+            }
+            "branch_schedule_completed" if sent.remove(&pair) => {
+                completed.insert(pair);
+            }
+            _ => {}
+        }
+    }
     let mut done = HashSet::new();
     for m in &team.messages {
         if m.source.as_deref() != Some("admin")
@@ -116,8 +127,8 @@ fn handled(team: &Team, branch: &str) -> HashSet<String> {
             || m.cascade
             || !m
                 .agent_id
-                .as_deref()
-                .is_some_and(|id| completed.contains(id))
+                .as_ref()
+                .is_some_and(|id| completed.contains(&(id, &m.id)))
         {
             continue;
         }
@@ -238,7 +249,12 @@ struct Schedule {
     steps: Vec<Step>,
 }
 
-fn schedule(rt: &Runtime, id: &str, scope: Option<(&str, &[Target])>) -> Result<Schedule> {
+fn schedule(
+    rt: &Runtime,
+    id: &str,
+    scope: Option<(&str, &[Target])>,
+    controller: Option<&str>,
+) -> Result<Schedule> {
     let (team, plan, progress) = snapshot(rt, id, scope).context(STALE)?;
     ensure!(
         !matches!(
@@ -249,8 +265,8 @@ fn schedule(rt: &Runtime, id: &str, scope: Option<(&str, &[Target])>) -> Result<
     );
     let work = pending(&team, &plan, &progress);
     let evidence = evidence(&team, &work);
-    let mut capacity =
-        branch_capacity(rt, &team).context("暂时无法核对 KEI 模型状态，请检查当前项目的配置。")?;
+    let mut capacity = branch_capacity(rt, &team, controller)
+        .context("暂时无法核对 KEI 模型状态，请检查当前项目的配置。")?;
     let steps: Vec<_> = work
         .into_iter()
         .map(|work| {
@@ -276,6 +292,7 @@ fn schedule(rt: &Runtime, id: &str, scope: Option<(&str, &[Target])>) -> Result<
         rt.workspace_root,
         evidence,
         bindings,
+        controller,
         team.admin.as_ref().map(|a| &a.request_id),
         team.messages.len()
     ]));
@@ -287,8 +304,14 @@ fn schedule(rt: &Runtime, id: &str, scope: Option<(&str, &[Target])>) -> Result<
     })
 }
 
-pub(crate) fn preview(rt: &Runtime, id: &str, branch: &str, notes: &[Target]) -> Result<Value> {
-    let plan = schedule(rt, id, Some((branch, notes)))?;
+pub(crate) fn preview(
+    rt: &Runtime,
+    id: &str,
+    branch: &str,
+    notes: &[Target],
+    controller: Option<&str>,
+) -> Result<Value> {
+    let plan = schedule(rt, id, Some((branch, notes)), controller)?;
     Ok(
         json!({"workspace":rt.workspace_root,"team_id":id,"branch":branch,"guard":plan.guard,"steps":plan.steps}),
     )
@@ -337,7 +360,10 @@ pub(super) fn confirm(
         rt.workspace_root.to_str() == Some(choice.workspace.as_str()) && request.message == MESSAGE,
         "项目已切换或指令有变，请重新查看续办分工。"
     );
-    let confirmed = select(schedule(rt, id, None)?, choice)?;
+    let confirmed = select(
+        schedule(rt, id, None, request.profile_id.as_deref())?,
+        choice,
+    )?;
     request.allow_new_roles = false;
     request.message = confirmed.message();
     Ok(Some(confirmed))
@@ -357,8 +383,14 @@ impl Confirmed {
         message
     }
 
-    pub(super) fn verify_lease(&self, rt: &Runtime, id: &str, choice: &Selection) -> Result<()> {
-        let fresh = schedule(rt, id, None)?;
+    pub(super) fn verify_lease(
+        &self,
+        rt: &Runtime,
+        id: &str,
+        choice: &Selection,
+        controller: Option<&str>,
+    ) -> Result<()> {
+        let fresh = schedule(rt, id, None, controller)?;
         ensure!(
             choice.guard == fresh.guard && self.evidence == fresh.evidence,
             "{STALE}"
@@ -395,15 +427,26 @@ impl Confirmed {
         Ok(())
     }
 
-    pub(super) fn restrict(&self, tools: &mut Vec<super::ToolSpec>) {
+    pub(super) fn restrict(&self, tools: &mut Vec<super::ToolSpec>) -> Result<()> {
         tools.retain(|t| t.function.name == "dispatch_sub_agents");
+        ensure!(
+            !tools.is_empty(),
+            "剩余预算或可用模型不足，请重新核对续办分工。"
+        );
         for tool in tools {
             let items = &mut tool.function.parameters["properties"]["assignments"];
+            ensure!(
+                items["maxItems"]
+                    .as_u64()
+                    .is_none_or(|n| n >= self.by_role.len() as u64),
+                "剩余请求数不足以启动全部已选角色，请重新核对续办分工。"
+            );
             items["items"]["properties"]["agent_id"]["enum"] =
                 json!(self.by_role.keys().collect::<Vec<_>>());
             items["minItems"] = json!(self.by_role.len());
             items["maxItems"] = json!(self.by_role.len());
         }
+        Ok(())
     }
 
     /// Even a native tool call or JSON fallback must match the approved
