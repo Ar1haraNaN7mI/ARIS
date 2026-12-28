@@ -6,7 +6,7 @@ import {
 import { errorText, rpc } from "../api";
 import { MemoryRecallPreview } from "../MemoryRecallPreview";
 import {
-  checkPolicyReceipt, FadeEditor, matchesPolicy, ModeBadge, ModeControl, policyIndex, PolicyTools,
+  checkPolicyReceipt, FadeEditor, matchesPolicy, ModeBadge, ModeControl, policyIndex, PolicyTools, reconcileRestoredPolicy,
   type EditingNotice, type FadeDraft, type PolicyChange, type RecallFilter, type RecallPolicy,
 } from "./MemoryRecallPolicy";
 import type { AttentionDestination, SuggestionTarget } from "../projectAttention";
@@ -412,10 +412,11 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
         setMode("all");
       }
     }}
-    onRestoredHead={(id, current) => {
+    onRestoredHead={(id, current, policy) => {
       setSnapshot(previous => {
-        if (!previous || previous.entries.find(row => row.id === id)?.updated_at === current?.updated_at) return previous;
-        return revise(previous, id, current);
+        if (!previous) return previous;
+        if (previous.entries.find(row => row.id === id)?.updated_at !== current?.updated_at) return revise(previous, id, current);
+        return current ? reconcileRestoredPolicy(previous, id, policy) : previous;
       });
       if (!current) setExpanded("");
     }} />;

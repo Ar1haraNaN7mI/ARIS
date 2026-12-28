@@ -199,7 +199,7 @@ it("opens a historical version before a one-click rollback and still warns about
   fireEvent.click(screen.getByText("回滚到 v1"));
   expect(await screen.findByText(/已由其他会话更新/)).toBeTruthy();
   expect(rpc).toHaveBeenLastCalledWith("local", "projectMemory/rollback", {
-    id: note.id, updated_at: note.updated_at, version: 1,
+    workspace, id: note.id, updated_at: note.updated_at, version: 1,
   }, expect.any(AbortSignal));
 });
 

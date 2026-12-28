@@ -22,6 +22,8 @@ import {
 import { ConfirmationSource, OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
+import { currentMode, restoredMode, RollbackButton, timelineRules } from "./TimelineRecall";
+import { checkPolicyReceipt, type RecallPolicy, type RecallRule } from "./MemoryRecallPolicy";
 import { indexDecisions, matchesDecision, TimelineDecisions } from "./TimelineDecisions";
 import type { DecisionLog } from "./reviewDecision";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
@@ -34,6 +36,7 @@ import "./memory-timeline.css";
 type History = LabelHistory & {
   workspace: string; versions: Revision[]; unavailable_entries?: number;
   decisions?: DecisionLog[]; decisions_unavailable?: boolean;
+  recall_policy?: RecallPolicy; recall_policy_unavailable?: boolean;
 };
 const MemoryGraph = lazy(() => import("./MemoryGraph"));
 type Props = {
@@ -43,7 +46,7 @@ type Props = {
   onDecision?: (log: DecisionLog) => void;
   onLabelsChanged?: (row: Revision, labels: string[]) => void;
   onBatchUpdates?: (restore: NonNullable<UpdateSearch["restore"]>) => void;
-  onRestoredHead?: (id: string, current?: Entry) => void;
+  onRestoredHead?: (id: string, current?: Entry, policy?: RecallPolicy) => void;
 } & ({
   id?: string;
   initialGraph?: boolean;
@@ -174,14 +177,14 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const activeId = id ?? scope?.id;
   const [open, setOpen] = useState("");
   const [purge, setPurge] = useState("");
-  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source" | "labels">();
+  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source" | "labels" | "pin">();
   const [labelNotice, setLabelNotice] = useState("");
   const [editingLabels, setEditingLabels] = useState(false);
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [restored, setRestored] = useState<{
-    entry: Entry; target: number; previousStamp: string; undo: boolean;
+    entry: Entry; target: number; previousStamp: string; undo: boolean; previousRule?: RecallRule;
   }>();
   const [graph, setGraph] = useState<{ id: string; version?: number; direct?: boolean } | undefined>(
     () => initialGraph && id ? { id, direct: true } : undefined);
@@ -210,6 +213,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     return { latest, previous, first };
   }, [versions]);
 
+  const policy = !reference && !error && pending !== "history" && !history?.recall_policy_unavailable
+    ? history?.recall_policy : undefined;
+  const rules = useMemo(() => timelineRules(policy, latest), [policy, latest]);
   const scoped = useMemo(() => scope ? versions?.filter(row => row.entry.id === scope.id) : versions, [versions, scope]);
   const options = useMemo(() => historyOptions(scoped ?? []), [scoped]);
   const models = useMemo(() => timelineModels(reference ? [] : scoped ?? []), [scoped, !!reference]);
@@ -354,7 +360,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         if (!head) throw new Error("请先刷新版本历史。");
         const result = await rpc<Snapshot & { entry?: Entry }>(token, "projectMemory/" + method, {
           id: row.entry.id, updated_at: head.entry.updated_at,
-          ...(method === "rollback" ? { version: row.version } : { confirm: true }),
+          ...(method === "rollback" ? { workspace, version: row.version } : { confirm: true }),
         }, signal);
         if (signal.aborted) return;
         if (result.workspace !== workspace || (method === "rollback" && result.entry?.id !== row.entry.id))
@@ -362,7 +368,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         onUpdate(result, result.entry);
         setDeliveryTarget(undefined);
         if (method === "rollback" && result.entry) {
-          setRestored({ entry: result.entry, target: row.version,
+          setRestored({ entry: result.entry, target: row.version, previousRule: rules.get(row.entry.id),
             previousStamp: head.entry.updated_at, undo: !!change.undo });
         }
         if (id && method === "purge") { onBack(); return; }
@@ -388,7 +394,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         // An omitted log is not a deletion. Keep the write receipt until
         // the next successful read identifies the head unambiguously.
         if (head || !result.unavailable_entries)
-          onRestoredHead?.(restoredId, head && head.action !== "deleted" ? head.entry : undefined);
+          onRestoredHead?.(restoredId, head && head.action !== "deleted" ? head.entry : undefined,
+            result.recall_policy_unavailable ? undefined : result.recall_policy);
       }
       // A reply points at the exact version it saw. Never silently substitute
       // today's text or expose a note deleted since the disclosure opened.
@@ -540,13 +547,43 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const receipt = !activeId || activeId === restored?.entry.id ? restored : undefined;
   const headAfter = receipt && latest.get(receipt.entry.id);
   const saved = headAfter?.action === "rollback" && headAfter.restored_from === receipt?.target &&
-    headAfter.entry.updated_at === receipt?.entry.updated_at ? headAfter : undefined;
+    receipt && sameEntry(receipt.entry, headAfter.entry) ? headAfter : undefined;
+  const savedRule = saved?.entry.source === "user" && saved.actor.kind === "user" ? rules.get(saved.entry.id) : undefined;
   const prior = saved && previous.get(revisionKey(saved));
   // Version numbers repeat across notes. Keep the receipt link available
   // to reveal a filtered-out restore, but only undo a visible revision.
   const undoTarget = prior && saved && visible?.includes(saved) && !receipt?.undo && prior.action !== "deleted" &&
     prior.version + 1 === saved.version && prior.entry.updated_at === receipt?.previousStamp ? prior : undefined;
   const busy = !!pending;
+  const canRepin = !reference && saved && savedRule?.mode === "auto" && !savedRule.blocked &&
+    receipt?.previousRule?.mode === "pinned" && policy;
+  async function repin() {
+    if (!canRepin || !policy || !saved || !onUpdate || request.current) return;
+    const { entry } = saved;
+    const change = { action: "mode", id: entry.id, updated_at: entry.updated_at, mode: "pinned" } as const;
+    const controller = request.current = new AbortController();
+    setPending("pin");
+    try {
+      const result = await rpc<Snapshot>(token, "projectMemory/setRecallPolicy",
+        { workspace, revision: policy.revision, ...change }, controller.signal);
+      if (controller.signal.aborted) return;
+      checkPolicyReceipt(result, workspace, policy.revision, change);
+      if (!sameEntry(entry, result.entries.find(e => e.id === entry.id)))
+        throw new Error("回滚后的内容已变化，请刷新历史。");
+      onUpdate(result);
+      setHistory(current => current && { ...current, recall_policy: result.recall_policy });
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        onRestoredHead?.(entry.id, entry);
+        setError(errorText(failure) || "常驻设置暂时无法核对，请刷新历史。");
+      }
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setPending(undefined);
+      }
+    }
+  }
   function showBatch(row: Revision) {
     const mark = restoreOrigin(row) ?? branchOrigin(row);
     if (!mark || reference || busy) return;
@@ -684,14 +721,17 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
     </p>}
     {notice && (!restored || receipt) && <div className="pm-notice mt-receipt">
-      <span role="status">{receipt && !activeId && `「${receipt.entry.title}」`}{notice}{receipt && versions && !saved && " 当前记录已变化，请以最新历史为准。"}</span>
+      <span role="status">{receipt && !activeId && `「${receipt.entry.title}」`}{notice}{receipt && versions && !saved && " 当前记录已变化，请以最新历史为准。"}
+        {savedRule && <span className="mt-restored-mode">{restoredMode(savedRule, receipt?.previousRule)}</span>}
+      </span>
       {saved && <div className="mt-jumps">
         <button type="button" className="sc-button" disabled={busy}
           onClick={() => showVersion(saved)}>查看新版本 v{saved.version}</button>
-        {undoTarget && <button type="button" className="sc-button" disabled={busy || !!error}
-          title={`将回滚前的「${undoTarget.entry.title}」和正文另存为新版本，保留全部历史`}
-          onClick={() => void load({ method: "rollback", row: undoTarget, undo: true })}>
-          <CounterClockwiseClockIcon />撤销本次回滚 · 恢复 v{undoTarget.version}</button>}
+        {canRepin && <button type="button" className="sc-button" disabled={busy} onClick={() => void repin()}>
+          重新常驻 v{saved.version}
+        </button>}
+        {undoTarget && <RollbackButton row={undoTarget} undo rule={savedRule} busy={busy || !!error}
+          onRestore={() => void load({ method: "rollback", row: undoTarget, undo: true })} />}
       </div>}
     </div>}
     {!error && !activeId && missing > 0 && <p className="mi-warning" role="status">
@@ -721,6 +761,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const contributions = filters.model ? models.byRow.get(row)?.get(filters.model) : undefined;
         const head = latest.get(row.entry.id)!;
         const current = head === row;
+        const rule = rules.get(row.entry.id);
         const deleted = row.action === "deleted";
         const before = previous.get(key);
         const Icon = actionIcons[row.action];
@@ -744,6 +785,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
                   ? row.entry.updated_at === deliveryTarget.dispatch.updated_at && <span className="mt-current">派工依据</span>
                   : row.version === deliveryTarget.version && <span className="mt-current">{relations[deliveryTarget.relation]}</span>)}
                 {current && <span className="mt-current">{deleted ? "已删除" : "当前版本"}</span>}
+                {current && rule && <span className="mt-current">使用方式 · {currentMode(rule)}</span>}
                 <ChevronRightIcon aria-hidden="true" />
               </span>
               {(!activeId || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
@@ -757,10 +799,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               </span>}
               <Timestamp value={row.entry.updated_at} />
             </button>
-            {!reference && !current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
-              title={`恢复「${row.entry.title}」的标题和内容，保留全部历史`} onClick={() => void load({ method: "rollback", row })}>
-              <CounterClockwiseClockIcon />回滚到 v{row.version}
-            </button>}
+            {!reference && !current && !deleted && <RollbackButton row={row} rule={rule} busy={busy || !!error}
+              onRestore={() => void load({ method: "rollback", row })} />}
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>

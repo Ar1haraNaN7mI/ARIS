@@ -16,6 +16,19 @@
   background: var(--sc-nav);
   border-radius: 6px;
 }
+.mi-write-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-block: 6px;
+  padding: 6px 9px;
+  border-inline-start: 2px solid var(--pm-accent);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.mi-write-route span { color: var(--muted); }
+.mi-write-route b { color: var(--ink); }
 .mi-turn-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .mi-turn .rc-detail { padding-left: 7px; margin-bottom: 0; }
 .mi-turn .rc-detail ol { max-height: min(28dvh, 290px); }

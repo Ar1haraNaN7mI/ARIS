@@ -69,7 +69,7 @@ it("reuses a label from another note, filters stamped versions and rolls back ag
   click("回滚到 v1");
   await waitFor(() => expect(summaries()).toHaveLength(4));
   expect(rpc).toHaveBeenNthCalledWith(3, token, "projectMemory/rollback",
-    { id, version: 1, updated_at: second.entry.updated_at }, expect.any(AbortSignal));
+    { workspace, id, version: 1, updated_at: second.entry.updated_at }, expect.any(AbortSignal));
   expect(summaries()[0].querySelector(".mt-labels")).toBeNull();
   expect(within(summaries()[2]).getByText("上线前")).toBeTruthy();
 });

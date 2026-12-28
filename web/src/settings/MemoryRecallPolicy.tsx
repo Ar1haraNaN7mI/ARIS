@@ -12,40 +12,62 @@ const modeHints = {
 const modeNames = Object.keys(modeLabels) as RecallMode[];
 const maxDays = 4294967295;
 type RecallMode = keyof typeof modeLabels;
-type Rule = Pick<Entry, "id" | "updated_at"> & {
+export type RecallRule = Pick<Entry, "id" | "updated_at"> & {
   mode: RecallMode; faded: boolean; blocked: boolean; last_used_at?: string | null;
 };
-export type RecallPolicy = { revision: string; fade_days: number; items: Rule[] };
+export type RecallPolicy = { revision: string; fade_days: number; items: RecallRule[] };
 export type PolicyChange = { action: "mode"; id: string; updated_at: string; mode: RecallMode }
   | { action: "fade"; fade_days: number };
 export type RecallFilter = "all" | RecallMode | "faded";
 export type FadeDraft = Pick<RecallPolicy, "revision" | "fade_days">;
 export type EditingNotice = (editing: boolean, kind?: "fade") => void;
-type Index = FadeDraft & { items: Map<string, Rule> };
+type Index = FadeDraft & { items: Map<string, RecallRule> };
 const validDays = (value: number) => Number.isInteger(value) && value >= 0 && value <= maxDays;
 const daysLabel = (value: number) => value ? value + " 天淡出" : "永不淡出";
+
+export function validPolicy(policy?: RecallPolicy): policy is RecallPolicy {
+  return !!policy && typeof policy.revision === "string" && !!policy.revision &&
+    policy.revision.trim() === policy.revision && validDays(policy.fade_days) && Array.isArray(policy.items);
+}
+
+export function ruleMatches(item: RecallRule, entry: Entry, fadeDays: number) {
+  return !!item && typeof item.id === "string" && !!item.id && item.id.trim() === item.id && item.id === entry.id &&
+    validRecordTime(item.updated_at) && entry.updated_at === item.updated_at &&
+    typeof entry.title === "string" && typeof entry.content === "string" && typeof entry.source === "string" &&
+    modeNames.includes(item.mode) && typeof item.blocked === "boolean" && typeof item.faded === "boolean" &&
+    (item.last_used_at == null || validRecordTime(item.last_used_at)) &&
+    (!item.faded || (item.mode === "auto" && entry.source === "agent" && fadeDays > 0));
+}
 
 // Bind every editable rule to the exact list snapshot, including sub-millisecond timestamps.
 export function policyIndex(snapshot: Snapshot | undefined, workspace: string): Index | undefined {
   const policy = snapshot?.recall_policy;
-  if (!policy || snapshot?.workspace !== workspace || snapshot.recall_policy_unavailable ||
-      typeof policy.revision !== "string" || !policy.revision || policy.revision.trim() !== policy.revision ||
-      !validDays(policy.fade_days) ||
-      !Array.isArray(snapshot.entries) || !Array.isArray(policy.items) || snapshot.entries.length !== policy.items.length)
+  if (!validPolicy(policy) || snapshot?.workspace !== workspace || snapshot.recall_policy_unavailable ||
+      !Array.isArray(snapshot.entries) || snapshot.entries.length !== policy.items.length)
     return;
   const entries = new Map(snapshot.entries.map(entry => [entry.id, entry]));
-  const items = new Map<string, Rule>();
+  const items = new Map<string, RecallRule>();
   for (const item of policy.items) {
     const entry = entries.get(item?.id);
-    if (!entry || typeof item.id !== "string" || !item.id || item.id.trim() !== item.id || items.has(item.id) ||
-        !validRecordTime(item.updated_at) || entry.updated_at !== item.updated_at ||
-        typeof entry.title !== "string" || typeof entry.content !== "string" || typeof entry.source !== "string" ||
-        !modeNames.includes(item.mode) || typeof item.blocked !== "boolean" || typeof item.faded !== "boolean" ||
-        (item.last_used_at != null && !validRecordTime(item.last_used_at)) ||
-        (item.faded && (item.mode !== "auto" || entry.source !== "agent" || !policy.fade_days))) return;
+    if (!entry || items.has(item.id) || !ruleMatches(item, entry, policy.fade_days)) return;
     items.set(item.id, item);
   }
   return { revision: policy.revision, fade_days: policy.fade_days, items };
+}
+
+// A single-note history can refresh its rule in an otherwise unchanged list.
+// Never combine different policy revisions into a new editable snapshot.
+export function reconcileRestoredPolicy(snapshot: Snapshot, id: string, policy?: RecallPolicy): Snapshot {
+  const previous = snapshot.recall_policy;
+  if (!previous) return snapshot;
+  if (validPolicy(policy) && policy.items.some(rule => rule?.id === id)) {
+    const same = validPolicy(previous) && previous.revision === policy.revision && previous.fade_days === policy.fade_days;
+    const recovered = same && policy.items.length === 1
+      ? { ...policy, items: [...policy.items, ...previous.items.filter(item => item?.id !== id)] } : policy;
+    const next = { ...snapshot, recall_policy: recovered };
+    if (policyIndex(next, snapshot.workspace)) return next;
+  }
+  return { ...snapshot, recall_policy: undefined, recall_policy_unavailable: true };
 }
 
 export function checkPolicyReceipt(result: Snapshot, workspace: string, revision: string, change: PolicyChange) {
@@ -91,7 +113,7 @@ export function PolicyTools({ index, filter, onFilter, onEdit, busy }: {
   </div>;
 }
 
-export function ModeBadge({ rule }: { rule?: Rule }) {
+export function ModeBadge({ rule }: { rule?: RecallRule }) {
   if (!rule || (rule.mode === "auto" && !rule.faded)) return null;
   return <span className="pm-mode" data-mode={rule.mode}>
     {rule.mode === "pinned" && <DrawingPinIcon aria-hidden="true" />}
@@ -100,7 +122,7 @@ export function ModeBadge({ rule }: { rule?: Rule }) {
 }
 
 export function ModeControl({ rule, busy, save, formatTime }: {
-  rule: Rule; busy: boolean; save: (change: PolicyChange) => void; formatTime: (at: string) => string;
+  rule: RecallRule; busy: boolean; save: (change: PolicyChange) => void; formatTime: (at: string) => string;
 }) {
   const hint = useId();
   return <div className="pm-policy-mode">

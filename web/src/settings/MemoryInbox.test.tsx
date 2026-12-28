@@ -208,7 +208,7 @@ it("restores a live historical version of a deleted note using the observed head
   expect(top?.getAttribute("aria-expanded")).toBe("true");
   expect(screen.queryByText(/返回待审中心刷新/)).toBeNull();
   expect(rpc).toHaveBeenNthCalledWith(4, "t", "projectMemory/rollback",
-    { id: "c", version: 2, updated_at: removed.updated_at }, expect.any(AbortSignal));
+    { workspace, id: "c", version: 2, updated_at: removed.updated_at }, expect.any(AbortSignal));
 });
 
 it("only scans after clicking, prioritizes conflicting submissions and counts each issue and team once", async () => {

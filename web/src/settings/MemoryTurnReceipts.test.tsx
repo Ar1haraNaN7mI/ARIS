@@ -113,6 +113,46 @@ it("checks chat ownership and archive state before every write receipt read", as
   expect(rpc).toHaveBeenCalledTimes(6);
 });
 
+it("opens the save call with its failed primary, then allows inspection of the rest of the turn", async () => {
+  const target = { kind: "chat" as const, id: props.sessionId };
+  const first = receipt("KEI-P"), fallback = receipt("KEI-F"), final = receipt("KEI-END");
+  for (const e of [first, fallback, final]) e.receipt!.stage = "chat";
+  first.receipt!.status = "timeout";
+  fallback.receipt!.call_id = first.receipt!.call_id;
+  fallback.receipt!.attempt = 2;
+  fallback.receipt!.route = "fallback";
+  fallback.receipt!.usage.requested_model = "requested-fallback";
+  fallback.receipt!.usage.reported_model = "returned-alias";
+  const step = (type: string, id: string) => ({ at, id, type, turn_id: props.turnId });
+  const data = { ...session, events: [
+    { id: props.turnId, type: "turn_start", at }, step("step_start", "s1"), first, fallback,
+    { type: "assistant_message", id: "step-answer", at, text: "" },
+    { type: "tool_call", id: "c", call_id: "save", name: "project_memory_save", at },
+    { type: "tool_result", id: "r", call_id: "save", name: "project_memory_save", ok: true, at,
+      content: JSON.stringify({ id: props.memoryId, saved: true, updated_at: at }) },
+    step("step_end", "s1"), step("step_start", "s2"), final, answer, step("step_end", "s2"),
+    { id: props.turnId, type: "turn_end", at },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce({ conversations: [target] }).mockResolvedValueOnce({ session: data });
+  render(<MemoryTurnReceipts {...props} assistantId={undefined} updatedAt={at}
+    writing={{ target, model: "gpt-original" }} />);
+  fireEvent.click(screen.getByRole("button", { name: "写入当轮模型回执" }));
+  const row = await screen.findByRole("group", { name: "写入此版的模型请求" });
+  expect(row.textContent).toContain("请求 requested-fallback");
+  expect(row.textContent).toContain("回执 returned-alias");
+  expect(row.textContent).toContain("切换备用");
+  const filter = await screen.findByRole<HTMLSelectElement>("combobox", { name: "筛选模型回执" });
+  expect(filter.selectedOptions[0].textContent).toEqual("写入此版的请求及重试");
+  expect(screen.getByText(/整轮共 3 次请求/)).toBeTruthy();
+  const ids = () => screen.getAllByRole<HTMLAnchorElement>("link", { name: "查看 KEI 日志" })
+    .map(a => new URL(a.href).searchParams.get("requestId"));
+  expect(ids()).toEqual(["KEI-P", "KEI-F"]);
+  expect(screen.queryByText("KEI-END")).toBeNull();
+  fireEvent.change(filter, { target: { value: "all" } });
+  expect(ids()).toEqual(["KEI-P", "KEI-F", "KEI-END"]);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("loads only the chosen session on demand, linking all attempts in the exact turn to KEI logs", async () => {
   vi.mocked(rpc).mockResolvedValue({ session });
   render(<MemoryTurnReceipts {...props} />);

@@ -900,7 +900,7 @@ it("shows who changed the title and content, rolls back in one click and keeps a
   expect(within(screen.getAllByRole("listitem")[1]).getByText(edited.entry.title)).toBeTruthy();
   expect(screen.getAllByRole("listitem")).toHaveLength(3);
   expect(rpc).toHaveBeenNthCalledWith(3, "current", "projectMemory/rollback", {
-    id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
+    workspace, id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
   }, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole("button", { name: "返回项目记忆" }));
   expect(screen.getByText("主题色")).toBeTruthy();
@@ -986,7 +986,7 @@ it("searches the full feed, attributes user followups and guards a filtered roll
   fireEvent.click(screen.getByText("回滚到 v1"));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(rpc).toHaveBeenLastCalledWith("current", "projectMemory/rollback", {
-    id: created.entry.id, version: 1, updated_at: deleted.entry.updated_at,
+    workspace, id: created.entry.id, version: 1, updated_at: deleted.entry.updated_at,
   }, expect.any(AbortSignal));
   expect((screen.getByText("回滚到 v1") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByText("刷新历史"));
@@ -1016,7 +1016,7 @@ it("undoes only this rollback with a guarded new revision, keeping the draft and
   expect(screen.getAllByRole("listitem")).toHaveLength(4);
   expect(screen.queryByText(/撤销本次回滚/)).toBeNull();
   expect(rpc).toHaveBeenNthCalledWith(5, "current", "projectMemory/rollback", {
-    id: created.entry.id, version: 2, updated_at: restored.entry.updated_at,
+    workspace, id: created.entry.id, version: 2, updated_at: restored.entry.updated_at,
   }, expect.any(AbortSignal));
 });
 
@@ -1249,7 +1249,7 @@ it("protects a filtered rollback against a newer head even when that version use
   fireEvent.click(screen.getByText("回滚到 v1"));
   await screen.findByRole("alert");
   expect(rpc).toHaveBeenLastCalledWith("current", "projectMemory/rollback", {
-    id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
+    workspace, id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
   }, expect.any(AbortSignal));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "回滚到 v1" }).disabled).toBe(true);
 });

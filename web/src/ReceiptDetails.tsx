@@ -71,7 +71,9 @@ function fallbackReason(previous?: ReceiptEvent) {
   return code ? "上次响应 HTTP " + code : "未记录切换原因";
 }
 
-function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: number; previous?: ReceiptEvent }) {
+function Request({ event, ordinal, previous, label }: {
+  event: ReceiptEvent; ordinal: number; previous?: ReceiptEvent; label?: string;
+}) {
   const receipt = event.receipt;
   const { usage, status } = receipt;
   const skipped = receipt.skipped_routes ?? [];
@@ -83,6 +85,7 @@ function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: n
   return <li className="rc-attempt">
     <div className="rc-line">
       <strong>调用 {ordinal} · 第 {receipt.attempt} 次尝试</strong>
+      {label && <b className="rc-owner">{label}</b>}
       <span>{routes[receipt.route]}</span>
       <span>{protocols[usage.protocol]}</span>
       <b className={outcome}>{outcomes[status]}{receipt.http_status != null && " · HTTP " + receipt.http_status}</b>
@@ -125,8 +128,10 @@ function Request({ event, ordinal, previous }: { event: ReceiptEvent; ordinal: n
 const filters = { all: "全部请求", fallback: "切换备用", skipped: "提前跳过线路", mismatch: "模型名有差异", unsuccessful: "未成功", unknown: "未回传模型名" };
 type Filter = keyof typeof filters;
 
-export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
-  const [filter, setFilter] = useState<Filter>("all");
+export default function ReceiptDetails({ events, focus }: {
+  events: SessionEvent[]; focus?: { event: ReceiptEvent; label: string };
+}) {
+  const [filter, setFilter] = useState<Filter | "focus">(focus ? "focus" : "all");
   const attempts = useMemo(() => {
     let next = 1;
     return [...receiptGroups(events).values()].flatMap(group => {
@@ -142,7 +147,11 @@ export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
       });
     });
   }, [events]);
+  const current = focus && attempts.some(row => row.event === focus.event) ? focus : undefined;
+  const selected = !current && filter === "focus" ? "all" : filter;
   const visible = attempts.filter(({ event }) => {
+    if (selected === "focus" && current) return event.turn_id === current.event.turn_id &&
+      event.receipt.call_id === current.event.receipt.call_id;
     const diff = receiptDifferences(event.receipt);
     if (filter === "fallback") return event.receipt.route === "fallback";
     if (filter === "skipped") return !!event.receipt.skipped_routes?.length;
@@ -153,13 +162,14 @@ export default function ReceiptDetails({ events }: { events: SessionEvent[] }) {
   });
   return <div className="rc-detail">
     {attempts.length > 1 && <div className="rc-line rc-controls">
-      <select aria-label="筛选模型回执" value={filter} onChange={e => setFilter(e.target.value as Filter)}>
+      <select aria-label="筛选模型回执" value={selected} onChange={e => setFilter(e.target.value as Filter | "focus")}>
+        {current && <option value="focus">{current.label}的请求及重试</option>}
         {Object.entries(filters).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
       <span>{visible.length} / {attempts.length}</span>
     </div>}
     {visible.length ? <ol key={filter} aria-label="模型请求明细">
-      {visible.map(item => <Request key={item.event.id} {...item} />)}
+      {visible.map(item => <Request key={item.event.id} {...item} label={item.event === current?.event ? current.label : undefined} />)}
     </ol> : <span role="status">本轮没有匹配的请求</span>}
   </div>;
 }

@@ -9,6 +9,7 @@ import { receiptDuration, receiptGroups, receiptSummary } from "../receiptSummar
 import type { Session, SessionResult } from "../types";
 import { checkMemorySource, type WritingSource } from "./memoryOrigins";
 import { peerReadsBeforeWrite } from "./memoryPeerReads";
+import { memoryWriteReceipt } from "./memoryWriteReceipt";
 import { sourceTitle } from "../peerSources";
 import { CollaborationIcon } from "../CollaborationIcon";
 import { MemoryDispatch } from "./MemoryDispatch";
@@ -43,9 +44,13 @@ function extract(session: Session & { archived?: boolean }, { sessionId, workspa
   }
   // A rollback uses the original version's timestamp. A proposal has its
   // own draft number and may have been merged much later by the user.
-  const reads = writing?.target.kind === "team" && memoryId && updatedAt && !!writing.proposal === !!proposalRef
-    ? peerReadsBeforeWrite(events, { turn: turnId, id: memoryId, updatedAt, proposal: proposalRef }) : [];
-  return { requests: receiptGroups(events).get(turnId) ?? [], reads };
+  const requests = receiptGroups(events).get(turnId) ?? [];
+  const write = writing && memoryId && updatedAt && !!writing.proposal === !!proposalRef
+    ? { turn: turnId, id: memoryId, updatedAt, proposal: proposalRef } : undefined;
+  const reads = write && writing?.target.kind === "team" ? peerReadsBeforeWrite(events, write) : [];
+  const request = write && writing && memoryWriteReceipt(events, requests, write,
+    writing.target.kind === "team" ? "worker" : "chat", writing.model);
+  return { requests, reads, request };
 }
 
 export function MemoryTurnReceipts(props: Props) {
@@ -118,8 +123,16 @@ function TurnDetails(props: Props) {
 
   if (!events && !error) return <span role="status">正在读取本轮回执…</span>;
   const summary = receiptSummary(events ?? []);
+  const write = details?.request?.receipt;
+  const label = props.writing?.proposal ? "提交此稿" : "写入此版";
   return <div className="rc-receipts">
     {!error && props.writing && <div>开工指派模型 <strong>{props.writing.model || "未记录"}</strong></div>}
+    {!error && write && <div className="mi-write-route" role="group" aria-label={label + "的模型请求"}>
+      <strong>{label}</strong>
+      <span>请求 <b>{write.usage.requested_model}</b></span>
+      <span>回执 <b>{write.usage.reported_model?.trim() || "未回传"}</b></span>
+      {write.route === "fallback" && <span className="rc-owner">切换备用</span>}
+    </div>}
     {!error && details && props.writing?.target.kind === "team" && props.writing.agentId &&
       <MemoryDispatch {...props} teamId={props.writing.target.id} agentId={props.writing.agentId}
         model={props.writing.assignment === undefined ? props.writing.model : undefined} />}
@@ -146,7 +159,8 @@ function TurnDetails(props: Props) {
         : props.writing
         ? "包含该轮所有请求。用量与费用涵盖整轮工作，单次记忆写入的成本未单独统计。"
         : "包含该轮所有请求。记忆引用按回答记录。"}</div>
-      <Suspense fallback={<span role="status">正在加载请求明细…</span>}><ReceiptDetails events={events} /></Suspense>
+      <Suspense fallback={<span role="status">正在加载请求明细…</span>}><ReceiptDetails events={events}
+        focus={details?.request && { event: details.request, label }} /></Suspense>
     </>}
   </div>;
 }
