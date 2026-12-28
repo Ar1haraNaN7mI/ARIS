@@ -7,6 +7,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+mod branches;
+pub use branches::{BranchCommit, BranchPreview, BranchResolution, MemoryBranch};
 mod joint;
 mod merge;
 pub use joint::{JointPreview, JointSelection, MergeChoice, MergePart, ProposalPick};
@@ -17,6 +19,8 @@ mod tests;
 #[derive(Serialize, Deserialize)]
 pub(super) struct DraftHead {
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
     base_version: u64,
     version: u64,
     bytes: u64,
@@ -57,6 +61,8 @@ pub struct MergeInput {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProposalVersion {
     pub version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub title: String,
     pub content: String,
     pub actor: Actor,
@@ -66,6 +72,10 @@ pub struct ProposalVersion {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProposalOrigin {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_batch: Option<String>,
     pub name: String,
     pub base_version: u64,
     pub version: u64,
@@ -116,6 +126,8 @@ impl ProposalPreview {
 #[derive(Debug, Clone, Serialize)]
 pub struct Proposal {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub name: String,
     pub base_version: u64,
     pub base: ProposalText,
@@ -129,6 +141,17 @@ pub struct ProposalView {
     pub current: Entry,
     pub current_version: u64,
     pub proposals: Vec<Proposal>,
+}
+
+pub(in crate::project_memory) fn visible_to(actor: &Actor, versions: &[ProposalVersion]) -> bool {
+    actor.kind == "agent"
+        && actor.session_id.is_some()
+        && !versions.is_empty()
+        && versions.iter().all(|v| {
+            v.actor.kind == "agent"
+                && (v.actor.session_id == actor.session_id
+                    || (actor.team_id.is_some() && actor.team_id == v.actor.team_id))
+        })
 }
 
 fn same_author(left: &Actor, right: &Actor) -> bool {
@@ -281,6 +304,7 @@ impl ProjectMemory {
         let preview = ProposalPreview::compare(&base, current, &versions[0]);
         Ok(Proposal {
             id: key.into(),
+            branch: head.branch.clone(),
             name: head.name.clone(),
             base_version: head.base_version,
             base,
@@ -290,6 +314,17 @@ impl ProjectMemory {
     }
 
     pub fn propose(&self, input: ProposalInput, actor: Actor) -> Result<ProposalView> {
+        self.propose_in_branch(input, actor, None)
+    }
+
+    /// Omitted on edit means inherit. Only users may move an existing draft.
+    /// A move is a new submission, invalidating pending reviews and previews.
+    pub fn propose_in_branch(
+        &self,
+        input: ProposalInput,
+        actor: Actor,
+        branch: Option<&str>,
+    ) -> Result<ProposalView> {
         let ProposalInput {
             id,
             updated_at,
@@ -314,11 +349,21 @@ impl ProjectMemory {
         validate(title, &content)?;
         let (_lock, mut state) = self.locked_catalog()?;
         let note = &state.entries[current(&state.entries, &id, &updated_at)?];
-        ensure!(
-            note.title != title || note.content != content,
-            "方案与正式记忆相同，无需提交"
-        );
+        let changed = note.title != title || note.content != content;
         let heads = state.drafts.get(&id);
+        let prior = proposal_id
+            .as_ref()
+            .and_then(|key| heads?.get(key))
+            .and_then(|head| head.branch.as_deref());
+        let branch = match branch {
+            None => prior,
+            Some("") if user => None,
+            Some(value) => Some(branches::checked_name(value)?),
+        };
+        ensure!(
+            user || proposal_id.is_none() || branch == prior,
+            "只有用户可以移动已有方案，请保留原分支"
+        );
         let (key, base_version, offset, number, last) = match (proposal_id, version) {
             (Some(key), Some(expected)) => {
                 let head = heads
@@ -332,11 +377,17 @@ impl ProjectMemory {
                 let previous = self.read_draft(&id, &key, head)?;
                 let latest = &previous[0];
                 ensure!(
+                    changed
+                        || (branch != prior && latest.title == title && latest.content == content),
+                    "方案与正式记忆相同，无需提交"
+                );
+                ensure!(
                     user || previous.iter().all(|v| same_author(&v.actor, &actor)),
                     "只能续写自己的方案，其他方案请另起草案"
                 );
                 if latest.title == title
                     && latest.content == content
+                    && latest.branch.as_deref() == branch
                     && same_author(&latest.actor, &actor)
                 {
                     return self.proposal_view(&state, &id);
@@ -350,6 +401,7 @@ impl ProjectMemory {
                 )
             }
             (None, None) => {
+                ensure!(changed, "方案与正式记忆相同，无需提交");
                 let base = state.heads.get(&id).map_or(1, |h| h.version);
                 if let Some((key, head)) = heads.and_then(|m| {
                     m.iter()
@@ -359,6 +411,7 @@ impl ProjectMemory {
                     let first = &versions[0];
                     ensure!(
                         base == head.base_version
+                            && head.branch.as_deref() == branch
                             && head.version == 1
                             && same_author(&actor, &first.actor)
                             && first.title == title
@@ -377,8 +430,10 @@ impl ProjectMemory {
             }
             _ => anyhow::bail!("修改备选方案需要同时提供方案 ID 和当前方案版本"),
         };
+        let branch = branch.map(str::to_owned);
         let edit = ProposalVersion {
             version: number,
+            branch: branch.clone(),
             title: title.into(),
             content,
             actor,
@@ -390,6 +445,7 @@ impl ProjectMemory {
             &key,
             DraftHead {
                 name: name.into(),
+                branch,
                 base_version,
                 version: number,
                 bytes: offset,

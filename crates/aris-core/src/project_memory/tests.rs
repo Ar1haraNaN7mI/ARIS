@@ -341,6 +341,47 @@ fn cross_process_updates_are_atomic_and_stale_edit_or_delete_is_rejected() {
 }
 
 #[tokio::test]
+async fn branch_lookup_is_scoped_and_does_not_count_as_peer_review_or_touch_approved_notes() {
+    let f = RuntimeFixture::new(SessionSettings::default(), true);
+    let rt = &f.runtime;
+    let author = ctx(rt);
+    let stranger = ctx(rt);
+    let note = rt.project_memory.save("披露", "已确认", None).unwrap();
+    let propose = rt.tools.get(PROPOSE).unwrap();
+    let search = rt.tools.get(SEARCH).unwrap();
+    let save = rt.tools.get(SAVE).unwrap();
+    let input = json!({"id":note.id,"updated_at":note.updated_at,"name":"设计","branch":"年报","title":"披露","content":"提议文字"});
+    let receipt: Value =
+        serde_json::from_str(&propose.call(input, &author).await.unwrap()).unwrap();
+    assert_eq!(receipt["branch"], "年报");
+    let lookup = json!({"query":"","branch":"年报"});
+    let result = search
+        .call_with_receipt(lookup.clone(), &author)
+        .await
+        .unwrap();
+    assert!(result.data.is_none());
+    let visible: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(visible["drafts"][0]["proposal_id"], receipt["proposal_id"]);
+    assert!(!result.content.contains("提议文字"));
+    let hidden: Value =
+        serde_json::from_str(&search.call(lookup.clone(), &stranger).await.unwrap()).unwrap();
+    assert_eq!(hidden["drafts"], json!([]));
+    assert!(search
+        .call(json!({"query":"文稿","branch":"年报"}), &author)
+        .await
+        .is_err());
+    assert!(save
+        .call(
+            json!({"branch":"年报","title":"单独标题","content":"稿件"}),
+            &author
+        )
+        .await
+        .is_err());
+    assert_eq!(rt.project_memory.list().unwrap(), [note]);
+    assert!(!rt.project_context("披露").to_string().contains("提议文字"));
+}
+
+#[tokio::test]
 async fn drafts_are_scoped_to_the_writer_and_obey_project_switches() {
     let f = RuntimeFixture::new(SessionSettings::default(), true);
     let rt = &f.runtime;

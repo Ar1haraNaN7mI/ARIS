@@ -32,6 +32,10 @@ impl ProposalTools {
     }
 
     pub(crate) fn allows(&self, name: &str, args: &Value, step: usize) -> bool {
+        // A targeted follow-up may neither enumerate peer drafts nor move the original.
+        if args.get("branch").is_some() {
+            return false;
+        }
         match name {
             "agent_tunnel" => {
                 args["action"] == "read" && args["tunnel_id"] == self.policy.tunnel_id
@@ -118,6 +122,7 @@ mod tests {
         let data = json!({"id":"note","proposal_id":"draft","version":2,"type":"aris.proposal_review","status":"pending_user_review"});
         let read = json!({"action":"read","tunnel_id":"peer"});
         let mut write = json!({"id":"note","proposal_id":"draft","version":2,"updated_at":"official","content":"revision"});
+        assert!(!tools.allows(SEARCH, &json!({"query":"","branch":"other"}), 1));
         for name in [
             "write_file",
             "project_memory_save",

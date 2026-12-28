@@ -16,6 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod balance;
+pub(crate) mod branches;
 pub(crate) mod budget;
 mod combine;
 mod inbox;
@@ -206,6 +207,8 @@ pub enum MemoryCmd {
     Label(labels::Edit),
     /// 给多条项目记忆保存里程碑快照，预览改动或一起恢复
     Milestone(milestones::Options),
+    /// 查看和合并跨多条记忆的方案分支
+    Branch(branches::Options),
     /// 对比未合并方案、历次提交、当前记忆和合并预览
     Proposals {
         id: String,
@@ -513,6 +516,13 @@ fn write_history_rows(
             )?;
             writeln!(out, "方案创建  {}", actor_line(&origin.creator))?;
             writeln!(out, "本次提交  {}", actor_line(&origin.author))?;
+            if let Some(name) = &origin.branch {
+                write!(out, "方案分支  {name}")?;
+                if let Some(batch) = &origin.branch_batch {
+                    write!(out, " · 合并批次 ID  {batch}")?;
+                }
+                writeln!(out)?;
+            }
             show_submissions |= origin.versions.len() > 1 || origin.adjusted;
         }
         if show_submissions || !source.proposals.is_empty() {
@@ -718,6 +728,7 @@ fn run_memory(
         )?,
         MemoryCmd::Label(options) => options.run(&store, std::io::stdout().lock())?,
         MemoryCmd::Milestone(options) => options.run(&store, std::io::stdout().lock())?,
+        MemoryCmd::Branch(options) => options.run(&store, std::io::stdout().lock())?,
         MemoryCmd::Proposals {
             id,
             proposal_id,

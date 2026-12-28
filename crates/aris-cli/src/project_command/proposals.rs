@@ -41,6 +41,12 @@ pub(crate) struct Submit {
     /// 指定已核对的正式记忆时间戳，默认使用命令启动时读取的当前版本
     #[arg(long, value_name = "RFC3339")]
     updated_at: Option<DateTime<Utc>>,
+    /// 加入或移动到指定分支。传空字符串移出分支，省略时保留原归属
+    #[arg(long, value_name = "NAME")]
+    branch: Option<String>,
+    /// 输出本条记忆及待合并方案
+    #[arg(long)]
+    json: bool,
 }
 
 impl Submit {
@@ -54,7 +60,7 @@ impl Submit {
             None => current(&self.id)?,
         };
         let name = self.name.trim().to_lowercase();
-        let view = store.propose(
+        let view = store.propose_in_branch(
             ProposalInput {
                 id: self.id,
                 updated_at,
@@ -65,7 +71,11 @@ impl Submit {
                 version: self.version,
             },
             Actor::user("cli"),
+            self.branch.as_deref(),
         )?;
+        if self.json {
+            return write_view(std::io::stdout().lock(), &view, true);
+        }
         let proposal = view.proposals.iter().find(|p| match &self.proposal_id {
             Some(id) => p.id == *id,
             None => p.name.trim().to_lowercase() == name,
@@ -75,6 +85,11 @@ impl Submit {
                 "已提交方案 {} ({}) v{}，正式记忆未变。",
                 p.name, p.id, head.version
             );
+            if let Some(branch) = &p.branch {
+                println!("所属分支  {branch}");
+            } else if self.branch.is_some() {
+                println!("当前方案未加入分支。");
+            }
         } else {
             println!("方案已提交，正式记忆未变。");
         }
@@ -214,6 +229,9 @@ pub(super) fn write_view(mut out: impl Write, view: &ProposalView, json: bool) -
             "\n方案  {} ({}) · 最新 v{}",
             p.name, p.id, head.version
         )?;
+        if let Some(branch) = &p.branch {
+            writeln!(out, "所属分支  {branch}")?;
+        }
         writeln!(
             out,
             "基线 v{}  {}\n{}",
@@ -227,6 +245,9 @@ pub(super) fn write_view(mut out: impl Write, view: &ProposalView, json: bool) -
                 v.updated_at.to_rfc3339(),
                 actor_line(&v.actor)
             )?;
+            if let Some(branch) = &v.branch {
+                writeln!(out, "投稿时分支  {branch}")?;
+            }
             writeln!(out, "标题    {}\n正文\n{}", v.title, v.content)?;
         }
         writeln!(out, "\n合并预览")?;

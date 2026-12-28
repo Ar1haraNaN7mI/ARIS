@@ -69,6 +69,8 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal"
         | "projectMemory/previewProposals" | "projectMemory/mergeProposals" => memory_proposals(runtime,method,params),
+        "projectMemory/branches" | "projectMemory/previewBranch" | "projectMemory/mergeBranch" =>
+            memory_branches(runtime, method, params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/setVersionLabels" => set_version_labels(runtime, params),
         "projectMemory/milestones" | "projectMemory/createMilestone" | "projectMemory/previewMilestone"
@@ -187,6 +189,50 @@ fn memory_attention(runtime: &Runtime, params: &Value) -> RpcResult {
     Ok(result)
 }
 
+fn branch_workspace<'a>(
+    runtime: &Runtime,
+    params: &'a Value,
+) -> std::result::Result<&'a str, RpcFailure> {
+    let workspace = required_string(params, "workspace")?;
+    if runtime.workspace_root.to_str() != Some(workspace) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    Ok(workspace)
+}
+
+fn memory_branches(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
+    use aris_core::project_memory::Actor;
+    let invalid = || RpcFailure::invalid_params("请核对项目、方案分支和合并确认信息。");
+    let fields = params.as_object().ok_or_else(invalid)?;
+    let workspace = branch_workspace(runtime, params)?;
+    let store = &runtime.project_memory;
+    match method {
+        "projectMemory/branches" if fields.len() == 1 => {
+            let branches = store.branches().map_err(internal)?;
+            Ok(json!({"workspace":workspace,"branches":branches}))
+        }
+        "projectMemory/previewBranch" if fields.len() == 2 => {
+            let name = required_string(params, "name")?;
+            let preview = store.preview_branch(name).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"preview":preview}))
+        }
+        "projectMemory/mergeBranch" if fields.len() == 5 && params["confirm"] == true => {
+            let name = required_string(params, "name")?;
+            let guard = required_string(params, "guard")?;
+            let entries = crate::project_command::branches::resolutions(&params["entries"])
+                .map_err(|e| RpcFailure::invalid_params(e.to_string()))?;
+            let commit = store
+                .merge_branch(name, guard, entries, Actor::user("panel"))
+                .map_err(internal)?;
+            let mut result = project_memory_snapshot(runtime)
+                .map_err(|_| RpcFailure::internal("分支已合并，请刷新项目记忆查看最新内容。"))?;
+            result["branch"] = json!(commit);
+            Ok(result)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
     use aris_core::project_memory::Actor;
     let store = &runtime.project_memory;
@@ -223,9 +269,31 @@ fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResul
             return Ok(result);
         }
         "projectMemory/propose" => {
-            let input = serde_json::from_value(params.clone())
+            let mut raw = params.clone();
+            // New panels bind every edit to a project, even when the existing
+            // branch is unchanged. Legacy requests omit both fields.
+            if params.get("workspace").is_some() || params.get("branch").is_some() {
+                branch_workspace(runtime, params)?;
+                let fields = raw
+                    .as_object_mut()
+                    .ok_or_else(|| RpcFailure::invalid_params("请提供完整方案。"))?;
+                fields.remove("workspace");
+                fields.remove("branch");
+            }
+            let branch = if let Some(value) = params.get("branch") {
+                let name = value
+                    .as_str()
+                    .filter(|s| s.is_empty() || !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        RpcFailure::invalid_params("请选择分支名称，移出分支时传空字符串。")
+                    })?;
+                Some(name)
+            } else {
+                None
+            };
+            let input = serde_json::from_value(raw)
                 .map_err(|_| RpcFailure::invalid_params("请提供记忆版本、方案名、标题和正文"))?;
-            store.propose(input, actor)
+            store.propose_in_branch(input, actor, branch)
         }
         "projectMemory/discardProposal" if params["confirm"] == true => {
             let version = params["version"]
@@ -887,6 +955,7 @@ mod tests {
     use aris_tools::ToolRegistry;
     use std::path::PathBuf;
 
+    mod branches;
     mod milestones;
     mod version_labels;
 

@@ -47,7 +47,9 @@ impl ProjectMemory {
             versions.push(record.edit);
         }
         ensure!(
-            !versions.is_empty() && head.version == versions.len() as u64,
+            !versions.is_empty()
+                && head.version == versions.len() as u64
+                && versions.last().is_some_and(|v| v.branch == head.branch),
             "方案版本与索引不符"
         );
         versions.reverse();

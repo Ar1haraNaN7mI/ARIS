@@ -143,8 +143,21 @@ fn fields(view: &ProposalView) -> (Vec<MergePart>, Vec<MergePart>) {
     (vec![title], content)
 }
 
+impl JointPreview {
+    pub(super) fn from_view(view: ProposalView) -> Self {
+        let (title, content) = fields(&view);
+        Self {
+            current: view.current,
+            current_version: view.current_version,
+            proposals: view.proposals,
+            title,
+            content,
+        }
+    }
+}
+
 impl ProjectMemory {
-    fn selected_proposals(
+    pub(super) fn selected_proposals(
         &self,
         state: &Catalog,
         selection: &JointSelection,
@@ -200,14 +213,7 @@ impl ProjectMemory {
             let _lock = self.lock_notes()?;
             self.selected_proposals(&self.catalog()?, selection)?
         };
-        let (title, content) = fields(&view);
-        Ok(JointPreview {
-            current: view.current,
-            current_version: view.current_version,
-            proposals: view.proposals,
-            title,
-            content,
-        })
+        Ok(JointPreview::from_view(view))
     }
 
     pub fn merge_proposals(
@@ -245,27 +251,39 @@ impl ProjectMemory {
                 .all(|e| e.id == note.id || e.title.to_lowercase() != title.to_lowercase()),
             "已有同名记忆，请更改标题"
         );
-        let mut origins = Vec::with_capacity(view.proposals.len());
-        for draft in view.proposals {
-            let versions = draft.versions;
-            let latest = &versions[0];
-            retire(&mut state, &note.id, &draft.id, latest.version)?;
-            origins.push(ProposalOrigin {
-                id: draft.id,
-                name: draft.name,
-                base_version: draft.base_version,
-                version: latest.version,
-                creator: versions.last().unwrap().actor.clone(),
-                author: latest.actor.clone(),
-                adjusted: latest.title != title || latest.content != content,
-                versions,
-            });
-        }
         note.title = title.into();
         note.content = content;
         note.source = "user".into();
+        let origins = close_proposals(&mut state, &note, view.proposals, None)?;
         let entry = self.commit_revision(&mut state, note, actor, "edited", None, origins)?;
         self.cleanup_after_commit(&mut state);
         Ok(entry)
     }
+}
+
+pub(super) fn close_proposals(
+    state: &mut Catalog,
+    note: &Entry,
+    proposals: Vec<Proposal>,
+    branch_batch: Option<&str>,
+) -> Result<Vec<ProposalOrigin>> {
+    let mut origins = Vec::with_capacity(proposals.len());
+    for draft in proposals {
+        let versions = draft.versions;
+        let latest = &versions[0];
+        retire(state, &note.id, &draft.id, latest.version)?;
+        origins.push(ProposalOrigin {
+            id: draft.id,
+            name: draft.name,
+            branch: draft.branch,
+            branch_batch: branch_batch.map(str::to_owned),
+            base_version: draft.base_version,
+            version: latest.version,
+            creator: versions.last().unwrap().actor.clone(),
+            author: latest.actor.clone(),
+            adjusted: latest.title != note.title || latest.content != note.content,
+            versions,
+        });
+    }
+    Ok(origins)
 }

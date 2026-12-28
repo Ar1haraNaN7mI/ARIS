@@ -56,7 +56,7 @@ fn parse_pick(raw: &str) -> Result<ProposalPick, String> {
     })
 }
 
-fn resolve(parts: &[MergePart], manual: Option<String>) -> Option<String> {
+pub(super) fn resolve(parts: &[MergePart], manual: Option<String>) -> Option<String> {
     manual.or_else(|| {
         parts
             .iter()
@@ -144,8 +144,23 @@ impl Merge {
     }
 }
 
+pub(super) fn describe_joint(
+    out: impl Write,
+    view: &JointPreview,
+    resolved_title: Option<String>,
+    resolved_content: Option<String>,
+) -> Result<()> {
+    Preview {
+        view,
+        resolved_title,
+        resolved_content,
+        missing: vec![],
+    }
+    .write_items(out)
+}
+
 impl Preview<'_> {
-    fn write(&self, mut out: impl Write) -> Result<()> {
+    fn write_items(&self, mut out: impl Write) -> Result<()> {
         let view = self.view;
         writeln!(
             out,
@@ -207,6 +222,11 @@ impl Preview<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn write(&self, mut out: impl Write) -> Result<()> {
+        self.write_items(&mut out)?;
         if self.missing.is_empty() {
             writeln!(out, "\n尚未写入。核对后在原命令末尾加 --yes。")?;
         } else {
