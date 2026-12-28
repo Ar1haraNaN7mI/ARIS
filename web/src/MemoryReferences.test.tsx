@@ -145,6 +145,26 @@ it("opens the exact read-only timeline version without leaving the reply or muta
   expect(rpc).toHaveBeenLastCalledWith("local", "projectMemory/history", { id: pointer.id, references_only: true }, expect.any(AbortSignal));
 });
 
+it("distinguishes a reader's supplied version from the creation and latest edits without writing anything", async () => {
+  const newest = { ...updated, content: "统一为天青色", updated_at: "2026-11-01T00:00:00Z" };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, references: [{ ...updated, version: 2, current: false }] })
+    .mockResolvedValueOnce({ workspace, versions: [{ ...versions[0], version: 3, entry: newest }, ...versions] });
+  render(<MemoryReferences {...props} references={[{ ...provided, ...later, via_results: [via] }]} fromThread />);
+  toggle();
+  fireEvent.click(await screen.findByText("版本历史 · v2"));
+  const panel = within(await screen.findByRole("dialog", { name: "提问时随稿传递的记忆 · v2" }));
+  await panel.findByText("提问时的随稿版本", {}, { timeout: 5000 });
+  for (const [title, version] of [["查看创建记录", "v1"], ["查看最新记录", "v3"], ["回到随稿版本 v2", "v2"]]) {
+    fireEvent.click(panel.getByRole("button", { name: title }));
+    expect(panel.getByText(version).closest("button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.queryByText(/回滚到|永久清除/)).toBeNull();
+  }
+  fireEvent.click(panel.getByRole("button", { name: "返回稿件协商" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenLastCalledWith("local", "projectMemory/history", { id: pointer.id, references_only: true }, expect.any(AbortSignal));
+});
+
 it("does not render deleted, unavailable or mismatched versions and allows refreshing", async () => {
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, references: [{ ...row, deleted: true }] })
     .mockResolvedValueOnce({ workspace, references: [{ ...row, unavailable: true }] })

@@ -5,6 +5,8 @@ import { metadata, nonempty, record, type ResultMeta } from "./resultDocument";
 import { openResultReader } from "./resultNavigation";
 import { PublisherComparison } from "./ResultComparison";
 import { MemoryNavigation } from "./settings/MemoryNavigation";
+import { useEditions } from "./EditionScope";
+import { editionAuthor } from "./editionModel";
 import { duplicateTags } from "./settings/teamLabels";
 import type { Team, TeamAgent } from "./teamTypes";
 import "./result-readers.css";
@@ -72,6 +74,7 @@ export function ResultReaders({ team, agent, token, workspace, disabled }: Props
 function Panel({ token, target, disabled }: { token: string; target: Target; disabled?: boolean }) {
   const id = useId();
   const navigation = useContext(MemoryNavigation);
+  const editions = useEditions();
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<Report>();
   const [oldOnly, setOldOnly] = useState(false);
@@ -132,6 +135,11 @@ function Panel({ token, target, disabled }: { token: string; target: Target; dis
     {open && <section className="rr-panel" aria-label="成果读取记录" id={id} aria-busy={!!pending}>
       <div className="rr-line">
         {report && <strong>{readers.length} 个接收会话{older > 0 && " · 最近读取旧稿的有 " + older + " 个"}</strong>}
+        {editions && report && <>
+          <button type="button" disabled={busy} onClick={() => editions({ ...editionAuthor(target), mode: "view",
+            result_id: report.publisher.result_id, published_turn: report.publisher.turn_id })}>本稿协商</button>
+          <button type="button" disabled={busy} onClick={() => editions(editionAuthor(target))}>作者稿次</button>
+        </>}
         {older > 0 && older < readers.length && <label className="rr-filter">
           <input type="checkbox" checked={oldOnly} disabled={busy}
             onChange={event => { setOldOnly(event.target.checked); setLimit(pageSize); }} />

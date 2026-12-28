@@ -6,6 +6,7 @@ import { lastConversation, composerDraftKey, readDraft } from "./workspaceConver
 import type { Bootstrap } from "./types";
 import "./ProcessChat";
 import "./ChatWorkspace";
+import "./EditionDialog";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), rpc: vi.fn() }));
 vi.mock("./useTeamActivity", () => ({ useTeamActivity: () => ({ approvals: [], sessions: {}, error: "" }) }));
@@ -61,6 +62,114 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); localStorage.clear(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
+
+const editionsRead = () => vi.mocked(rpc).mock.calls.filter(([, method]) => method === "teams/resultEditions").map(c => c[2]);
+const catalog = { workspace, team_id: publisher.team_id, agent_id: publisher.agent_id, session_id: publisher.session_id, mode: "list" };
+const publication = { ...catalog, mode: "view", result_id: binding.result_id, published_turn: binding.published_turn };
+const adopted = { ...question, kind: "accept", id: "agreed", reply_to: "explained", text: "沿用月末人数。", turn_id: "adopt" };
+
+async function openEdition(stale = false) {
+  const mock = vi.mocked(rpc), other = mock.getMockImplementation()!;
+  const peer = { ...reader, team_id: "audit", session_id: "s3", team_name: "审计" };
+  teams.push(team(peer));
+  const follow = { ...binding, reader: peer, reader_turn: "audit-read" };
+  const peerQuestion = { ...question, id: "audit-ask", text: "何时统计？", turn_id: follow.reader_turn };
+  const peerAnswer = { ...answer, id: "audit-reply", text: "每月最后一天。", reply_to: peerQuestion.id };
+  const oldQuestion = { ...peerQuestion, id: "first", turn_id: "old-read" };
+  const oldAnswer = { ...peerAnswer, id: "explained", reply_to: "first" };
+  const threads = [
+    { id: tunnel_id, binding, messages },
+    { id: "waiting", binding: follow, messages: [peerQuestion, peerAnswer] },
+    { id: "resolved", binding: { ...follow, reader_turn: "old-read" }, messages: [oldQuestion, oldAnswer, adopted] },
+  ];
+  const edition = { result_id: binding.result_id, published_turn: binding.published_turn, last_at: at,
+    counts: { teams: 2, threads: 3, messages: 6, pending_replies: 1, pending_confirmations: 1, accepted: 1, closed: 0 } };
+  mock.mockImplementation(async (token, method, params, signal) => {
+    if (method === "projectMemory/attention") {
+      const data = await other(token, method, params, signal) as { result_inbox: { items: unknown[] } };
+      data.result_inbox.items.push({ ...follow, kind: peerAnswer.kind, tunnel_id: "waiting", message_id: peerAnswer.id, at });
+      return data;
+    }
+    if (method === "teams/resultEditions") {
+      if (params?.mode === "list") return { ...catalog, editions: [edition], incomplete: false };
+      return { ...catalog, ...edition, incomplete: false, threads,
+        ...(stale && !!params?.message_id && { session_id: "replaced" }) };
+    }
+    if (method === "teams/resultThreads" && params?.tunnel_id === "waiting")
+      return { ...params, incomplete: false, threads: [threads[1]] };
+    return other(token, method, params, signal);
+  });
+  render(<App initialData={boot} />);
+  const draft = await screen.findByLabelText("新消息");
+  fireEvent.change(draft, { target: { value: "未发送的问题" } });
+  fireEvent.click(await screen.findByRole("button", { name: /^协商收件箱/ }, { timeout: 4_000 }));
+  fireEvent.click(screen.getByRole("button", { name: "按稿件" }));
+  expect(screen.getAllByRole("button", { name: /的全部协商，待答复 1 · 待确认 1/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "待答复" }));
+  expect(editionsRead()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /的全部协商，待答复 1 · 待确认 0/ }));
+  return { peer, peerAnswer };
+}
+
+function checkLocal() {
+  expect(methods().filter(m => /^(projects\/open|teams\/(?!list|resultThreads|resultEditions)|turns\/|agent\/|usage\/|kei\/(?!config))/.test(m)))
+    .toEqual([]);
+  expect(readDraft(composerDraftKey(workspace))).toBe("未发送的问题");
+}
+
+it("groups pending work locally, then rechecks the publisher when going to the question", async () => {
+  await openEdition();
+  expect(await screen.findByText("2 个读者团队 · 3 条协商 · 6 条消息")).toBeTruthy();
+  expect(editionsRead()).toEqual([{ ...publication, tunnel_id, message_id: question.id }]);
+  fireEvent.click(screen.getByRole("button", { name: "去答复" }));
+  await screen.findByText("收件箱待办");
+  await screen.findByText(question.text);
+  expect(reads().at(-1)?.[2]).toEqual({ workspace, team_id: publisher.team_id, agent_id: publisher.agent_id,
+    session_id: publisher.session_id, tunnel_id, message_id: question.id });
+  expect(screen.getByRole("button", { name: "按稿件" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText(adopted.text)).toBeNull();
+  checkLocal();
+}, 15_000);
+
+it("can pick the same edition from the author's list and open a reply for a different reader", async () => {
+  const { peer, peerAnswer } = await openEdition();
+  await screen.findByText(adopted.text);
+  fireEvent.click(screen.getByRole("button", { name: "全部稿次" }));
+  fireEvent.click(await screen.findByRole("button", { name: /稿次.*发布轮次/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "去确认" }));
+  await screen.findByText("收件箱待办");
+  expect(editionsRead().slice(1)).toEqual([catalog, publication]);
+  expect(reads().at(-1)?.[2]).toEqual({ workspace, team_id: peer.team_id, agent_id: peer.agent_id,
+    session_id: peer.session_id, tunnel_id: "waiting", message_id: peerAnswer.id });
+  expect(await screen.findByText(peerAnswer.text)).toBeTruthy();
+  checkLocal();
+}, 15_000);
+
+it("shows only the selected accepted discussion in the original author session, without a draft", async () => {
+  await openEdition();
+  fireEvent.click(await screen.findByRole("button", { name: "查看原协商" }));
+  await screen.findByText("原协商记录");
+  await screen.findByText(adopted.text);
+  expect(editionsRead().at(-1)).toEqual({ ...publication, tunnel_id: "resolved", message_id: adopted.id });
+  expect(lastConversation(workspace)).toEqual({ team: publisher.team_id, agent: publisher.agent_id });
+  expect(screen.getByText("何时统计？")).toBeTruthy();
+  expect(screen.queryByText(question.text)).toBeNull();
+  expect(screen.queryByLabelText("给当前角色的补充意见")).toBeNull();
+  expect(reads()).toHaveLength(0);
+  checkLocal();
+}, 15_000);
+
+it("requires an explicit re-read of the edition when a stale link fails verification", async () => {
+  await openEdition(true);
+  const retry = await screen.findByRole("button", { name: "按原稿编号重新查看" });
+  expect(screen.queryByText(adopted.text)).toBeNull();
+  expect(editionsRead()).toHaveLength(1);
+  fireEvent.click(retry);
+  await screen.findByText(adopted.text);
+  expect(editionsRead().at(-1)).toEqual(publication);
+  expect(reads()).toHaveLength(0);
+  checkLocal();
+}, 15_000);
 
 async function open(status: string) {
   const toggle = await screen.findByRole("button", { name: /^协商收件箱/ }, { timeout: 4_000 });

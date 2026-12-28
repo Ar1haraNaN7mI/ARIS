@@ -43,7 +43,7 @@ type Props = {
   fromInbox?: never;
   fromUpdates?: never;
   delivery?: never;
-  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean };
+  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean; fromThread?: boolean };
   onUpdate?: never;
 });
 
@@ -282,7 +282,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       let selected = reference ? result.versions.find(row => row.version === reference.version
         && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
       if (reference && (!selected || result.versions[0]?.action === "deleted"))
-        throw new Error(reference.update ? "变更时的记忆版本已不可用，请刷新来源。" : "回答时的记忆版本已不可用，请刷新来源。");
+        throw new Error((reference.update ? "变更" : reference.fromThread ? "提问" : "回答") + "时的记忆版本已不可用，请刷新来源。");
       if (link) {
         const head = result.versions[0];
         // A dispatch pins an exact timestamp, even after another edit or a
@@ -382,6 +382,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   }
 
   const origin = activeId && first.get(activeId);
+  const citedVersion = reference && versions?.find(row => row.entry.id === activeId &&
+    row.version === reference.version && row.entry.updated_at === reference.updated_at);
   const hasCreation = origin && origin.action === "created" && origin.version === 1;
   // The history read can race a second editor. Never let an undo target
   // their edit or turn restoration of a deleted note into a delete action.
@@ -420,7 +422,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         </Suspense>}
     </section>;
   }
-  const backLabel = reference ? reference.update ? "返回变更记录" : "返回回答" : scope ? "返回项目时间线"
+  const backLabel = reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
     : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
@@ -437,10 +439,12 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     {origin && <div className="mt-origin">
       <strong>{latest.get(origin.entry.id)?.entry.title}</strong>
       <span>{hasCreation ? "创建于" : "最早可查"} <Timestamp value={origin.entry.updated_at} /> · {byline(origin.actor)}</span>
-      {!reference && origin !== latest.get(origin.entry.id) && <div className="mt-jumps">
+      {origin !== latest.get(origin.entry.id) && <div className="mt-jumps">
         <button className="sc-button" type="button" disabled={busy} onClick={() => showVersion(origin)}>
           {hasCreation ? "查看创建记录" : "查看最早记录"}
         </button>
+        {citedVersion && <button className="sc-button" type="button" disabled={busy}
+          onClick={() => showVersion(citedVersion)}>回到{reference?.fromThread ? "随稿" : reference?.update ? "变更" : "回答"}版本 v{citedVersion.version}</button>}
         <button className="sc-button" type="button" disabled={busy}
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
@@ -510,7 +514,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               <span className="mt-line">
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
-                {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" : "回答时的版本"}</span>}
+                {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" :
+                  reference?.fromThread ? "提问时的随稿版本" : "回答时的版本"}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
                 {logs && <span className="mt-current">复核记录 {logs.reduce((n, log) => n + log.events.length, 0)} 条</span>}
                 {sourceVersion && <span className="mt-current">原稿依据</span>}

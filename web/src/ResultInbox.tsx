@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BellIcon, ChevronRightIcon, ClockIcon, ExclamationTriangleIcon, ReloadIcon, StarFilledIcon, StarIcon } from "@radix-ui/react-icons";
 import { CollaborationIcon } from "./CollaborationIcon";
+import { useEditions } from "./EditionScope";
+import { editionFor, editionGroups } from "./editionModel";
 import { inboxTarget, type InboxItem, type OrganizeInbox, type ResultInboxSummary } from "./resultInboxModel";
 import { reminderState, reminderTime, sortInbox, useInboxClock, type InboxAction } from "./inboxSchedule";
 import "./result-inbox.css";
@@ -17,7 +19,8 @@ function useInboxView() {
   const [filter, setFilter] = useState<typeof filters[number]>("全部");
   const [team, setTeam] = useState("");
   const [order, setOrder] = useState<"newest" | "oldest">("newest");
-  return { open, setOpen, filter, setFilter, team, setTeam, order, setOrder };
+  const [grouped, setGrouped] = useState(false);
+  return { open, setOpen, filter, setFilter, team, setTeam, order, setOrder, grouped, setGrouped };
 }
 const InboxView = createContext<ReturnType<typeof useInboxView> | undefined>(undefined);
 
@@ -109,7 +112,9 @@ export function ResultInboxShortcut({ items, expand, locked }: {
 function Inbox({ summary, locked, loading, refresh, onOpen, current, organize }: Props) {
   const id = useId();
   const fallback = useInboxView();
-  const { open, setOpen, filter, setFilter, team, setTeam, order, setOrder } = useContext(InboxView) ?? fallback;
+  const { open, setOpen, filter, setFilter, team, setTeam, order, setOrder, grouped, setGrouped } = useContext(InboxView) ?? fallback;
+  const editions = useEditions();
+  const byEdition = !!editions && grouped;
   const { items, incomplete } = summary;
   const now = useInboxClock(items);
   const [picker, setPicker] = useState("");
@@ -153,7 +158,7 @@ function Inbox({ summary, locked, loading, refresh, onOpen, current, organize }:
     const bounds = area.getBoundingClientRect(), item = row.getBoundingClientRect();
     if (item.bottom > bounds.bottom) area.scrollTop += item.bottom - bounds.bottom;
     else if (item.top < bounds.top) area.scrollTop -= bounds.top - item.top;
-  }, [current, open, filter, activeTeam, order]);
+  }, [current, open, filter, activeTeam, order, byEdition]);
   useLayoutEffect(() => {
     if (team && !activeTeam && !incomplete) setTeam("");
   }, [team, activeTeam, incomplete, setTeam]);
@@ -197,7 +202,8 @@ function Inbox({ summary, locked, loading, refresh, onOpen, current, organize }:
           <ReloadIcon aria-hidden="true" />
         </button>
       </div>
-      {(teams.length > 1 || !!activeTeam || (!laterOnly && items.length > 1)) && <div className="pr-inbox-order">
+      {(teams.length > 1 || !!activeTeam || (!laterOnly && items.length > 1) || (editions && !!items.length)) &&
+        <div className="pr-inbox-order">
         {(teams.length > 1 || !!activeTeam) && <select aria-label="按负责团队筛选" value={activeTeam}
           onChange={event => { reset(); setTeam(event.target.value); }}>
           <option value="">全部团队</option>
@@ -207,6 +213,8 @@ function Inbox({ summary, locked, loading, refresh, onOpen, current, organize }:
           onChange={event => { reset(); setOrder(event.target.value === "oldest" ? "oldest" : "newest"); }}>
           <option value="newest">最新在前</option><option value="oldest">等待最久</option>
         </select>}
+        {editions && !!items.length && <button type="button" aria-pressed={byEdition}
+          title="按原稿和发布轮次合并显示待办" onClick={() => { reset(); setGrouped(!grouped); }}>按稿件</button>}
       </div>}
       {incomplete && <p role="status">部分协商无法核对，请刷新。</p>}
       {loading && <p role="status">正在核对协商…</p>}
@@ -219,7 +227,36 @@ function Inbox({ summary, locked, loading, refresh, onOpen, current, organize }:
       {!loading && !incomplete && !shown.length && !returned && <p role="status">
         {laterOnly ? "暂无稍后提醒。" : items.length && filter !== "全部" ? "暂无" + filter + "的协商。" : "当前没有待处理的协商。"}
       </p>}
-      {!!shown.length && <ul ref={list}>{shown.map(item => {
+      {!!shown.length && byEdition && <>
+        <p>按当前筛选分组，点开查看本稿的全部协商。</p>
+        <ul ref={list}>{editionGroups(shown).map(group => {
+          const first = group[0];
+          const author = name(first.publisher);
+          const edition = first.result_id.split(".").at(-1)!.slice(-10);
+          const active = current && group.some(item => current.tunnel_id === item.tunnel_id && current.message_id === item.message_id);
+          const confirmations = group.filter(item => item.kind === "reply").length;
+          const teams = new Set(group.map(item => item.reader.team_id)).size;
+          const due = group.some(item => reminderState(item, now) === "due");
+          const priority = group.some(item => item.priority);
+          const status = "待答复 " + (group.length - confirmations) + " · 待确认 " + confirmations;
+          return <li key={first.tunnel_id} ref={active ? selected : undefined}>
+            <button className="pr-inbox-item pr-inbox-edition" type="button" disabled={busy}
+              aria-current={active ? "location" : undefined}
+              aria-label={"查看" + author + "稿次 " + edition + " 的全部协商，" + status +
+                (due ? "，已到期" : "") + (priority ? "，优先" : "")}
+              onClick={() => editions(editionFor(summary.workspace, first))}>
+              <CollaborationIcon action="result_threads" size={15} />
+              <span>
+                <strong>{priority && <StarFilledIcon aria-hidden="true" />}<bdi title={author}>{author}</bdi>
+                  {due && <span>已到期</span>}</strong>
+                <span>{status}</span>
+                <small><bdi title={first.result_id}>稿次 {edition}</bdi>{teams} 个读者团队</small>
+              </span>
+            </button>
+          </li>;
+        })}</ul>
+      </>}
+      {!!shown.length && !byEdition && <ul ref={list}>{shown.map(item => {
         const active = current?.tunnel_id === item.tunnel_id && current.message_id === item.message_id;
         const target = name(inboxTarget(item));
         const from = name(item.kind === "reply" ? item.publisher : item.reader);

@@ -72,7 +72,7 @@ export function ResultThreadSource(props: Props) {
     {projection(result.payload, result.args)}
     {result.references.length ? <>
       <p>以下记忆版本随这份稿件传递给读者。</p>
-      <MemoryReferences token={props.token} workspace={props.workspace} references={result.references} />
+      <MemoryReferences token={props.token} workspace={props.workspace} references={result.references} fromThread />
     </> : <p>{result.completed ? "这次阅读未记录随稿传递的记忆。" : "本轮结束后可刷新查看随稿记忆。"}</p>}
   </div>;
 }

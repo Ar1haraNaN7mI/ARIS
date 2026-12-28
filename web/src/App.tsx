@@ -7,6 +7,7 @@ import { AttentionContext } from "./projectAttention";
 import { useAttentionFeed } from "./attentionFeed";
 import { inboxTarget } from "./resultInboxModel";
 import { ResultInboxScope } from "./ResultInbox";
+import { EditionScope } from "./EditionScope";
 import { lastChat } from "./workspaceConversations";
 import type { Bootstrap, Profile } from "./types";
 
@@ -77,7 +78,9 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
   return <><AttentionContext.Provider value={attention}>
     <ResultInboxScope key={JSON.stringify([boot?.workspace, boot?.token])}>
-      <MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>
+      <MemoryNavigation.Provider value={navigation}>
+        <EditionScope key={revision} token={boot?.token} workspace={boot?.workspace}>{content}</EditionScope>
+      </MemoryNavigation.Provider>
     </ResultInboxScope>
   </AttentionContext.Provider>{error && <div role="alert" className="pr-switch-error">{error}
     <button onClick={() => setError("")}>关闭</button></div>}</>;

@@ -205,6 +205,7 @@ it.each([reader, publisher])("shows only versions carried by the exact publicati
   expect(mock).toHaveBeenCalledTimes(3);
   fireEvent.click(screen.getByText(/项目记忆 · 1 条/));
   await screen.findByText("版本历史 · v3");
+  expect(screen.getByText("提问时随稿传递的记忆")).toBeTruthy();
   expect(screen.queryByText(/同轮其他团队/)).toBeNull();
   expect(mock.mock.calls.slice(1).map(call => call.slice(1, 3))).toEqual([
     ["teams/compareResult", { session_id: "s1", turn_id: "read", result_id: "t2.edition" }],

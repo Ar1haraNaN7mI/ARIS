@@ -120,6 +120,11 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/resultEditions" => {
+            let params = params.clone();
+            tokio::task::spawn_blocking(move || crate::team_editions::inspect(&runtime, params))
+                .await??
+        }
         "teams/resultInbox" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

@@ -16,7 +16,7 @@ import { ConversationMenu } from "./ConversationMenu";
 import { invalidateAttention, useProjectAttention, type AttentionState } from "./projectAttention";
 import { ConversationAttention, ProjectAttentionPanel } from "./ProjectAttentionPanel";
 import { ResultInbox, ResultInboxShortcut } from "./ResultInbox";
-import { inboxTarget, type InboxItem } from "./resultInboxModel";
+import { inboxTarget, type InboxItem, type ThreadLocator } from "./resultInboxModel";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
@@ -31,7 +31,7 @@ export type Destination = {
     write?: WriteFocus;
     resultAuthor?: ResultAuthorTarget;
     resultRead?: ResultReadTarget;
-    resultInbox?: { workspace: string; item: InboxItem };
+    resultInbox?: { workspace: string; item: ThreadLocator };
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
     review?: { turn: string; source: PeerMeta };

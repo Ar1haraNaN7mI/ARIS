@@ -4,7 +4,9 @@ import { errorText, rpc } from "./api";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { TurnUsage } from "./TurnUsage";
 import { invalidateAttention } from "./projectAttention";
-import { inboxTarget, type InboxItem } from "./resultInboxModel";
+import { inboxTarget, resolvedThread, type ThreadLocator } from "./resultInboxModel";
+import { editionAuthor, editionFor, readEditions, sameLocator, threadLocator } from "./editionModel";
+import { useEditions } from "./EditionScope";
 import {
   actionsFor, actionTools, checkedThreads, sameThread, threadDraft, threadTarget,
   type ResultThread, type ThreadAction, type ThreadReport, type ThreadTarget,
@@ -15,7 +17,7 @@ import "./result-threads.css";
 
 type Props = {
   token: string; workspace: string; team: Team; agent: TeamAgent; disabled?: boolean;
-  focus?: InboxItem;
+  focus?: ThreadLocator;
   onPrepare?: (text: string) => void;
 };
 type PanelProps = Pick<Props, "token" | "disabled" | "onPrepare" | "focus"> & { target: ThreadTarget };
@@ -30,15 +32,11 @@ function sameRole(left: Omit<ThreadTarget, "workspace">, right: Omit<ThreadTarge
   return left.team_id === right.team_id && left.agent_id === right.agent_id && left.session_id === right.session_id;
 }
 
-function matchesInbox(report: ThreadReport, focus: InboxItem) {
+function matchesInbox(report: ThreadReport, focus: ThreadLocator) {
   if (report.incomplete || report.threads.length !== 1) return false;
-  const { id, binding, side, messages } = report.threads[0];
-  const last = messages.at(-1)!;
-  if (last.kind === "accept" || last.kind === "close") return false;
-  return id === focus.tunnel_id && last.id === focus.message_id && last.kind === focus.kind &&
-    last.at === focus.at && last.from !== side && binding.result_id === focus.result_id &&
-    binding.published_turn === focus.published_turn && binding.reader_turn === focus.reader_turn &&
-    sameRole(binding.reader, focus.reader) && sameRole(binding.publisher, focus.publisher);
+  const thread = report.threads[0];
+  return !resolvedThread(focus) && thread.messages.at(-1)!.from !== thread.side &&
+    sameLocator(threadLocator(thread), focus);
 }
 
 export function ResultThreads({ token, workspace, team, agent, disabled, onPrepare, focus }: Props) {
@@ -49,6 +47,7 @@ export function ResultThreads({ token, workspace, team, agent, disabled, onPrepa
 }
 
 function Panel({ token, target, disabled, onPrepare, focus: initialFocus }: PanelProps) {
+  const editions = useEditions();
   const section = useId();
   const [open, setOpen] = useState(!!initialFocus);
   const [focus, setFocus] = useState(initialFocus);
@@ -92,9 +91,20 @@ function Panel({ token, target, disabled, onPrepare, focus: initialFocus }: Pane
     setError("");
     setStatus(draft ? "正在核对末条消息…" : "正在读取协商记录…");
     try {
-      const stale = "这条协商待办已变化或已处理，请刷新协商收件箱。";
+      const stale = focus && resolvedThread(focus) ? "无法核对原协商，请重新打开本稿协商。" :
+        "这条协商待办已变化或已处理，请刷新协商收件箱。";
       if (focus && (!sameRole(inboxTarget(focus), target) || !focus.tunnel_id || !focus.message_id))
         throw new Error(stale);
+      if (focus && resolvedThread(focus)) {
+        if (draft) throw new Error(stale);
+        const view = await readEditions(token, editionFor(target.workspace, focus), signal);
+        if (signal.aborted) return;
+        const exact = view.mode === "view" && view.threads.find(t => sameLocator(threadLocator(t), focus));
+        if (!exact) throw new Error(stale);
+        setReport({ threads: [exact], incomplete: view.incomplete });
+        setStatus("");
+        return;
+      }
       const params = focus ? { ...target, tunnel_id: focus.tunnel_id, message_id: focus.message_id } : target;
       const raw = await rpc<unknown>(token, "teams/resultThreads", params, signal);
       if (signal.aborted) return;
@@ -154,7 +164,10 @@ function Panel({ token, target, disabled, onPrepare, focus: initialFocus }: Pane
     </button>
     {open && <section className="rr-panel" aria-label="跨团队成果协商" id={section} aria-busy={pending}>
       <div className="rr-line">
-        <strong>{focus ? "收件箱待办" : report ? report.threads.length + " 条协商" : "协商记录"}</strong>
+        <strong>{focus ? (resolvedThread(focus) ? "原协商记录" : "收件箱待办") :
+          report ? report.threads.length + " 条协商" : "协商记录"}</strong>
+        {editions && !focus && report?.threads.some(t => t.side === "publisher") &&
+          <button type="button" disabled={busy} onClick={() => editions(editionAuthor(target))}>作者稿次</button>}
         {focus && <button type="button" disabled={busy} onClick={showAll}>查看全部协商</button>}
         {disabled && !status && !report && !error && <span role="status">空闲后自动读取协商…</span>}
         {status && <span role="status">{status}</span>}
@@ -165,7 +178,7 @@ function Panel({ token, target, disabled, onPrepare, focus: initialFocus }: Pane
       {report && !report.incomplete && !report.threads.length && <p>当前角色还没有跨团队的成果协商。</p>}
       {report?.threads.map(thread => <Thread key={JSON.stringify([thread.id, thread.binding, thread.messages.at(-1)!.id])}
         thread={thread} token={token} workspace={target.workspace} single={report.threads.length === 1}
-        focused={!!focus} busy={busy} prepare={ready ? load : undefined} />)}
+        focused={!!focus && !resolvedThread(focus)} busy={busy} prepare={ready ? load : undefined} />)}
     </section>}
   </div>;
 }
@@ -175,6 +188,7 @@ function Thread({ thread, token, workspace, single, focused, busy, prepare }: {
   busy: boolean; prepare?: (draft: Draft) => void;
 }) {
   const [expanded, setExpanded] = useState(single);
+  const editions = useEditions();
   const [history, setHistory] = useState(false);
   const [detail, setDetail] = useState<ThreadDetail>();
   const source = detail === "source";
@@ -218,6 +232,8 @@ function Thread({ thread, token, workspace, single, focused, busy, prepare }: {
         <button type="button" aria-expanded={source} onClick={() => setDetail(source ? undefined : "source")}>
           <CollaborationIcon action="read_thread" />提问时的稿件与记忆
         </button>
+        {editions && <button type="button" disabled={busy}
+          onClick={() => editions(editionFor(workspace, threadLocator(thread)))}>本稿协商</button>}
       </div>
       {source && <Suspense fallback={<span role="status">正在打开提问依据…</span>}>
         <Source binding={binding} token={token} workspace={workspace} />

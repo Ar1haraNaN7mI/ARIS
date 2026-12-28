@@ -54,7 +54,7 @@
 :root[data-theme="dark"] .pr-inbox [role="alert"] { color: #ffb899; }
 .pr-inbox .pr-inbox-tools button { padding-inline: 5px; }
 .pr-inbox-tools button:last-child { margin-inline-start: auto; color: var(--pr-accent); }
-.pr-inbox-tools [aria-pressed="true"] {
+.pr-inbox-tools [aria-pressed="true"], .pr-inbox-order [aria-pressed="true"] {
   color: var(--pr-accent);
   background: var(--surface);
   font-weight: 600;
@@ -67,7 +67,10 @@
   width: 100%;
   color: var(--pr-accent);
 }
-.pr-inbox-order { display: flex; gap: 4px; margin: 3px 1px; }
+.pr-inbox-order { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 1px; }
+.pr-inbox .pr-inbox-order select { min-width: min(74px, 100%); }
+.pr-inbox-order button { flex: none; margin-inline-start: auto; }
+.pr-inbox-edition { grid-column: 1 / -1; }
 .pr-inbox :is(select, input) {
   box-sizing: border-box;
   font: inherit;

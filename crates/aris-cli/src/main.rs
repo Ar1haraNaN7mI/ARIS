@@ -15,6 +15,7 @@ mod model_service;
 mod project_command;
 mod sim_optimizer;
 mod team_budget;
+mod team_editions;
 mod team_estimate;
 mod team_impact;
 mod team_inbox;
@@ -585,6 +586,8 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 按原稿和发布轮次汇总作者的跨团队协商，包括已采纳和已结束的讨论
+    ResultEditions(team_editions::Args),
     /// 查看当前项目有哪些跨团队问题待答复或待确认
     ResultInbox(team_inbox::List),
     /// 给当前这条待办加优先标记或设定提醒，不启动任何角色
@@ -723,6 +726,7 @@ impl TeamCmd {
             | Self::MemoryImpact { .. }
             | Self::ResultDiff { .. }
             | Self::ResultReaders { .. }
+            | Self::ResultEditions(_)
             | Self::ResultInbox(_)
             | Self::ResultReminder(_)
             | Self::ResultThreads { .. }
@@ -3246,6 +3250,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Get { id, .. } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
+        TeamCmd::ResultEditions(args) => return team_editions::run(runtime, args).await,
         TeamCmd::ResultInbox(args) => return team_inbox::list(runtime, args).await,
         TeamCmd::ResultReminder(args) => return team_inbox::change(runtime, args).await,
         TeamCmd::ResultThreads {

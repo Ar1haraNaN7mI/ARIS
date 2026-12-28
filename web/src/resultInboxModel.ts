@@ -10,12 +10,16 @@ export type InboxItem = {
   reader: InboxEndpoint; publisher: InboxEndpoint;
   priority?: boolean; remind_at?: string | null; reminder_revision?: string;
 };
+export type ThreadLocator = InboxItem | (Omit<InboxItem, "kind"> & { kind: "accept" | "close" });
+export function resolvedThread(item: ThreadLocator): item is Exclude<ThreadLocator, InboxItem> {
+  return item.kind === "accept" || item.kind === "close";
+}
 export type OrganizeInbox = (item: InboxItem, action: InboxAction, remindAt?: string) => Promise<void>;
 export type ResultInboxSummary = {
   workspace: string; enabled: boolean; incomplete: boolean; items: InboxItem[];
 };
 
-export function inboxTarget(item: InboxItem) {
+export function inboxTarget(item: ThreadLocator) {
   return item.kind === "reply" ? item.reader : item.publisher;
 }
 

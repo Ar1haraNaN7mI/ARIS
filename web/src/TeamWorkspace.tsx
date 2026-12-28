@@ -11,7 +11,7 @@ import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
 import { useTeamAttention } from "./attentionFeed";
 import { invalidateAttention } from "./projectAttention";
-import { inboxTarget } from "./resultInboxModel";
+import { inboxTarget, resolvedThread } from "./resultInboxModel";
 import { threadTarget } from "./resultThreadModel";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
@@ -324,7 +324,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           if (kind === "chat") harness.applyConversationChange(id, change);
           else state.applyConversationChange(id, change);
         }}
-        agent={selection} currentInboxItem={focusedItem} onNew={newChat} onSelect={selectTeam} />
+        agent={selection} currentInboxItem={focusedItem && !resolvedThread(focusedItem) ? focusedItem : undefined}
+        onNew={newChat} onSelect={selectTeam} />
       <footer className="lp-sidebar-footer">
         <button disabled={state.busy || navigation?.busy} onClick={() => onChat(data)}><ChatBubbleIcon />独立聊天</button>
         <button onClick={() => startDraft(selectedTemplate)}><GearIcon />模板与智能体</button>

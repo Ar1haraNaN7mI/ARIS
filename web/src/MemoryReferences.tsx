@@ -54,17 +54,18 @@ export function MemoryUpdate({ event, token, workspace, owner, onPrepareReview }
     onPrepareReview={onPrepareReview} />;
 }
 
-export function MemoryReferences({ token, workspace, references }: Props) {
+export function MemoryReferences({ token, workspace, references, fromThread }: Props & { fromThread?: boolean }) {
   if (!references.length) return null;
   // Polling replaces the enclosing turn object. Keep an expanded disclosure
   // only while the project, credentials and actual versions stay the same.
   const scope = JSON.stringify([token, workspace, references.map(keyOf)]);
-  return <Disclosure key={scope} token={token} workspace={workspace} references={references} />;
+  return <Disclosure key={scope} token={token} workspace={workspace} references={references} fromThread={fromThread} />;
 }
 
-function Disclosure({ token, workspace, references, update, owner, onPrepareReview }: Omit<Props, "references"> & ReviewAction & {
-  references: DisplayRow[]; update?: MemoryUpdateEvent; owner?: string;
+function Disclosure({ token, workspace, references, update, owner, onPrepareReview, fromThread }: Omit<Props, "references"> & ReviewAction & {
+  references: DisplayRow[]; update?: MemoryUpdateEvent; owner?: string; fromThread?: boolean;
 }) {
+  const heading = update ? "变更记录" : fromThread ? "提问时随稿传递的记忆" : "回答时的项目记忆";
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<Map<string, Resolved>>();
@@ -137,7 +138,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
         <button type="button" onClick={() => void resolve()}><ReloadIcon aria-hidden="true" />重试</button>
       </div>}
       {rows && <div className="mr-status">
-        <span>{update ? "变更记录" : "回答时的项目记忆"}</span>
+        <span>{heading}</span>
         {update?.stage === "late" && onPrepareReview && !update.changes.some(c => c.kind === "disabled" || c.kind === "unavailable") &&
           <button type="button" title="填入原会话输入框，由你确认发送" onClick={() => {
             const topics = references.flatMap(ref => {
@@ -150,7 +151,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
       </div>}
       {rows && (references.length > 5 || !!indirect) && <label className="mr-search">
         <MagnifyingGlassIcon aria-hidden="true" />
-        <input type="search" aria-label={update ? "搜索变更记录" : "搜索本次回答的记忆"}
+        <input type="search" aria-label={update ? "搜索变更记录" : fromThread ? "搜索随稿记忆" : "搜索本次回答的记忆"}
           placeholder={indirect ? "记忆、来源团队、角色或文件" : "搜索记忆标题或正文"} value={query}
           onChange={event => setQuery(event.target.value)} />
         <span>{shown.length} / {references.length}</span>
@@ -170,7 +171,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
               {ref.provided && <span><ReaderIcon aria-hidden="true" />系统提供</span>}
               {visible && row.current === false && <span>此后已更新</span>}
               {(ref.needs_confirmation || pending) && <span className="mr-pending">
-                {ref.needs_confirmation ? (pending ? "待确认" : "回答时待确认") : "当前待确认"}
+                {ref.needs_confirmation ? (pending ? "待确认" : fromThread ? "提问时待确认" : "回答时待确认") : "当前待确认"}
               </span>}
             </div>
             {visible ? <>
@@ -178,7 +179,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
               <p>{row.content}</p>
               <MemoryResultSources sources={ref.via_results} version={row.version} />
               {!!row.version && token && workspace && <HistoryButton token={token} workspace={workspace}
-                pointer={row} version={row.version} onUnavailable={unavailable} update={!!update} />}
+                pointer={row} version={row.version} onUnavailable={unavailable} update={!!update} heading={heading} fromThread={fromThread} />}
             </> : <span>{!rows ? "重新打开项目可查看原文" : row?.deleted ? "记忆已删除" : "原版本不可用"}</span>}
           </li>;
         })}
@@ -187,9 +188,9 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   </div>;
 }
 
-function HistoryButton({ token, workspace, pointer, version, onUnavailable, update }: {
+function HistoryButton({ token, workspace, pointer, version, onUnavailable, update, fromThread, heading }: {
   token: string; workspace: string; pointer: Pointer; version: number; onUnavailable: (reason: string) => void;
-  update: boolean;
+  update: boolean; fromThread?: boolean; heading: string;
 }) {
   const [open, setOpen] = useState(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -199,10 +200,10 @@ function HistoryButton({ token, workspace, pointer, version, onUnavailable, upda
     <Dialog.Portal>
       <Dialog.Overlay className="sc-overlay mr-overlay" />
       <Dialog.Content className="sc-dialog mr-dialog" aria-describedby={undefined}>
-        <Dialog.Title className="mr-dialog-title">{update ? "变更记录" : "回答时的项目记忆"} · v{version}</Dialog.Title>
+        <Dialog.Title className="mr-dialog-title">{heading} · v{version}</Dialog.Title>
         <Suspense fallback={<span role="status">正在打开版本历史…</span>}>
           <MemoryTimeline token={token} workspace={workspace} id={pointer.id} onBack={() => setOpen(false)}
-            reference={{ version, updated_at: pointer.updated_at, onUnavailable, update }} />
+            reference={{ version, updated_at: pointer.updated_at, onUnavailable, update, fromThread }} />
         </Suspense>
       </Dialog.Content>
     </Dialog.Portal>
