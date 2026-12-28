@@ -1074,7 +1074,8 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 *current = ChatMessage::user(serde_json::to_string(&body)?);
             }
             runtime.attach_project_results(&mut messages, &request.message, Some(&id)).await?;
-            let mut memory = runtime.attach_project_context(&mut messages, &request.message)?;
+            let intent = aris_core::project_memory::RecallQuery::admin(&request.message, &reserved.goal);
+            let mut memory = runtime.attach_project_context_for(&mut messages, &intent)?;
             // Rewrites append a draft and an instruction. Refresh the original
             // request in place, keeping the goal, available roles and receipts.
             let request_index = messages.len() - 1;

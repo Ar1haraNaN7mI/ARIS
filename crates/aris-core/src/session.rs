@@ -1086,7 +1086,7 @@ impl SessionStore {
 
     /// See live edits, but never promote a historical chat to a resident
     /// session merely to inspect its receipts. Another CLI may still own it.
-    pub(crate) fn inspect_session(&self, id: &str) -> anyhow::Result<Arc<RwLock<Session>>> {
+    pub fn inspect_session(&self, id: &str) -> anyhow::Result<Arc<RwLock<Session>>> {
         self.load_session(id, false)
     }
 

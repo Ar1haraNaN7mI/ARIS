@@ -164,6 +164,26 @@ impl ProjectMemory {
         Ok(self.catalog()?.entries)
     }
 
+    /// Bind preview titles to versions from the same atomic catalog read.
+    pub(super) fn recall_snapshot(&self) -> Result<(Vec<Entry>, HashMap<String, u64>)> {
+        let state = self.catalog()?;
+        let mut versions = HashMap::new();
+        for entry in &state.entries {
+            let version = match state.heads.get(&entry.id) {
+                None => 1, // Legacy notes are assigned v1 on first revision.
+                Some(head) => {
+                    ensure!(
+                        !head.deleted && head.version > 0 && head.updated_at == entry.updated_at,
+                        "项目记忆版本不一致，请刷新"
+                    );
+                    head.version
+                }
+            };
+            ensure!(versions.insert(entry.id.clone(), version).is_none(), "记忆编号重复");
+        }
+        Ok((state.entries, versions))
+    }
+
     pub(crate) fn sync_history(&self, id: &str) -> Result<Vec<Revision>> {
         let _lock = self.lock_notes()?;
         let state = self.catalog()?;

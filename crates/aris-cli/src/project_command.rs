@@ -23,6 +23,7 @@ mod inbox;
 mod labels;
 mod milestones;
 mod proposals;
+pub(crate) mod recall;
 mod sync;
 mod updates;
 
@@ -159,6 +160,8 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MemoryCmd {
+    /// 预览发送消息时会用到的项目记忆和入选原因。只读本地记录，不发送消息
+    Preview(recall::Options),
     /// 查看本项目的待审方案、记忆提醒和受影响的团队交付。仅查看本地记录
     Inbox {
         /// 输出完整的待审清单 JSON
@@ -557,6 +560,10 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let config = load_app_config(workspace, cli.config.as_ref())?;
     // The interactive and foreground hosts both perform startup recovery.
     // Reports and policy edits only need committed local state.
+    if let MemoryCmd::Preview(options) = action {
+        let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+        return options.run(&runtime, std::io::stdout().lock());
+    }
     if let MemoryCmd::Branch(ref options) = action {
         if options.is_progress() {
             let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
@@ -691,7 +698,10 @@ fn run_memory(
         Ok(head.entry.updated_at.to_rfc3339())
     };
     match action {
-        MemoryCmd::Inbox { .. } | MemoryCmd::Updates { .. } | MemoryCmd::Sync(_) => {
+        MemoryCmd::Preview(_)
+        | MemoryCmd::Inbox { .. }
+        | MemoryCmd::Updates { .. }
+        | MemoryCmd::Sync(_) => {
             unreachable!("handled before opening the note editor")
         }
         MemoryCmd::Impact {

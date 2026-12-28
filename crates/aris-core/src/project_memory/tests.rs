@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 use crate::{tests::RuntimeFixture, PermissionMode, SessionSettings};
 use aris_llm::ChatMessage;
 use aris_tools::ToolRegistry;

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
@@ -27,6 +26,8 @@ mod history;
 pub mod impact;
 mod live;
 mod origin;
+mod recall;
+pub use recall::{RecallItem, RecallPreview, RecallQuery, RecallReason};
 pub use evidence::CollaborationEvidence;
 pub(crate) use history::milestones::suggestions::MilestoneEvidence;
 pub use history::milestones::suggestions::MilestoneSuggestion;
@@ -122,16 +123,6 @@ impl ProjectMemory {
         };
         self.save_as(title, content, version, actor)
     }
-
-    pub fn search(&self, query: &str) -> Result<Vec<Entry>> {
-        let mut entries = self.list()?;
-        if !query.trim().is_empty() {
-            let terms = terms(query);
-            entries.retain(|entry| score(entry, &terms) > 0);
-            entries.sort_by_cached_key(|entry| std::cmp::Reverse(score(entry, &terms)));
-        }
-        Ok(entries)
-    }
 }
 
 fn current(entries: &[Entry], id: &str, timestamp: &str) -> Result<usize> {
@@ -145,55 +136,6 @@ fn current(entries: &[Entry], id: &str, timestamp: &str) -> Result<usize> {
         "这条记忆已由其他会话更新，请刷新后再编辑"
     );
     Ok(index)
-}
-
-// Retain English identifiers and overlapping CJK pairs, so a keyword also
-// finds its occurrence within an unsegmented Chinese sentence.
-fn terms(text: &str) -> HashSet<String> {
-    let mut words = HashSet::new();
-    for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
-        if word.is_empty() {
-            continue;
-        }
-        let mut latin = String::new();
-        let mut previous = None;
-        for c in word.chars() {
-            if c.is_ascii() {
-                latin.push(c);
-                previous = None;
-            } else {
-                if !latin.is_empty() {
-                    words.insert(std::mem::take(&mut latin));
-                }
-                if let Some(prev) = previous {
-                    words.insert(format!("{prev}{c}"));
-                }
-                previous = Some(c);
-            }
-        }
-        if !latin.is_empty() {
-            words.insert(latin);
-        }
-        if !word.is_ascii() {
-            words.insert(word.to_owned());
-        }
-    }
-    words
-}
-
-fn score(entry: &Entry, terms: &HashSet<String>) -> usize {
-    let title = entry.title.to_lowercase();
-    let content = entry.content.to_lowercase();
-    terms
-        .iter()
-        .map(|term| {
-            if title.contains(term) {
-                4
-            } else {
-                usize::from(content.contains(term))
-            }
-        })
-        .sum()
 }
 
 pub fn version(args: &Value) -> Result<Option<(&str, &str)>> {
@@ -220,11 +162,15 @@ impl Runtime {
     }
 
     pub fn project_context(&self, query: &str) -> Value {
+        self.project_context_for(&RecallQuery::plain(query))
+    }
+
+    pub fn project_context_for(&self, query: &RecallQuery) -> Value {
         if !self.memory_access().0 {
             return Value::Null;
         }
         self.project_memory
-            .recall(query, false)
+            .recall_for_task(query, &[])
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "project memory unavailable");
                 json!({"error":"Project memory unavailable. Do not infer earlier decisions."})
@@ -238,7 +184,15 @@ impl Runtime {
         messages: &mut [aris_llm::ChatMessage],
         query: &str,
     ) -> Result<MemoryTrace> {
-        let context = self.project_context(query);
+        self.attach_project_context_for(messages, &RecallQuery::plain(query))
+    }
+
+    pub fn attach_project_context_for(
+        &self,
+        messages: &mut [aris_llm::ChatMessage],
+        query: &RecallQuery,
+    ) -> Result<MemoryTrace> {
+        let context = self.project_context_for(query);
         let trace = MemoryTrace::from_context(&context);
         if !context.is_null() {
             let last = messages.last_mut().context("Missing request")?;

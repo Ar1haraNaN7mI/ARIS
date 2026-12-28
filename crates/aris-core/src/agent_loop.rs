@@ -1,3 +1,4 @@
+use crate::project_memory::RecallQuery;
 use crate::session::{Session, SessionEvent};
 use crate::task::EventStore;
 use crate::verification::{verify_goal_with_outputs, LocalOutputs, LOCAL_ARTIFACT};
@@ -208,6 +209,7 @@ pub struct AgentLoop {
 }
 
 struct TurnControl {
+    memory_query: RecallQuery,
     dispatch_progress: Option<DispatchProgress>,
     cancel_rx: watch::Receiver<bool>,
     pause_rx: watch::Receiver<bool>,
@@ -328,7 +330,7 @@ impl AgentLoop {
                 && !self.runtime.teams.owns_session(&session.read().id)?,
             "Team conversations must be continued through teams/message or teams/admin"
         );
-        self.spawn_turn(session, user_text, event_tx, None).await
+        self.spawn_turn(session, user_text, event_tx, None, None).await
     }
 
     /// Start a turn against a scheduler-reserved durable task.
@@ -353,7 +355,7 @@ impl AgentLoop {
                 && !self.runtime.teams.owns_session(&session.read().id)?,
             "Team conversations must be continued through their team coordinator"
         );
-        self.spawn_reserved_task(task_id, session, user_text, event_tx)
+        self.spawn_reserved_task(task_id, session, user_text, event_tx, None)
             .await
     }
 
@@ -366,6 +368,7 @@ impl AgentLoop {
         session: Arc<RwLock<Session>>,
         user_text: String,
         event_tx: mpsc::Sender<AgentEvent>,
+        memory_query: RecallQuery,
     ) -> anyhow::Result<AgentHandle> {
         let task = self
             .runtime
@@ -402,8 +405,14 @@ impl AgentLoop {
                 == self.runtime.workspace_root.canonicalize()?,
             "subagent workspace mismatch"
         );
-        self.spawn_reserved_task(task_id, session, user_text, event_tx)
-            .await
+        self.spawn_reserved_task(
+            task_id,
+            session,
+            user_text,
+            event_tx,
+            Some(memory_query),
+        )
+        .await
     }
 
     async fn spawn_reserved_task(
@@ -412,10 +421,17 @@ impl AgentLoop {
         session: Arc<RwLock<Session>>,
         user_text: String,
         event_tx: mpsc::Sender<AgentEvent>,
+        memory_query: Option<RecallQuery>,
     ) -> anyhow::Result<AgentHandle> {
         self.runtime.reserve_task(task_id.clone());
         match self
-            .spawn_turn(session, user_text, event_tx, Some(task_id.clone()))
+            .spawn_turn(
+                session,
+                user_text,
+                event_tx,
+                Some(task_id.clone()),
+                memory_query,
+            )
             .await
         {
             Ok(handle) => Ok(handle),
@@ -432,8 +448,12 @@ impl AgentLoop {
         user_text: String,
         event_tx: mpsc::Sender<AgentEvent>,
         task_override: Option<String>,
+        memory_query: Option<RecallQuery>,
     ) -> anyhow::Result<AgentHandle> {
         session.read().task_resume_prompt(Some(&user_text), "")?;
+        // Resolve terse follow-ups before appending the new user message.
+        let memory_query = memory_query
+            .unwrap_or_else(|| crate::harness::chat_memory_query(&session.read(), &user_text));
         // Freeze the client and prompt before spawning. Updating another agent's
         // settings cannot alter this turn, including subsequent tool-loop steps.
         let (mut llm_config, profile_id) = if let Some(route) = &self.proposal_route {
@@ -529,6 +549,7 @@ impl AgentLoop {
                 vision,
                 model_identity,
                 TurnControl {
+                    memory_query,
                     dispatch_progress,
                     cancel_rx,
                     pause_rx,
@@ -567,6 +588,7 @@ async fn run_turn_inner(
     control: TurnControl,
 ) -> anyhow::Result<()> {
     let TurnControl {
+        memory_query: query,
         dispatch_progress,
         mut cancel_rx,
         pause_rx,
@@ -890,7 +912,7 @@ async fn run_turn_inner(
         .map(|o| runtime.teams.refresh_notes(&o.team_id, &o.agent_id))
         .unwrap_or_default();
     let memory = if required_notes.is_empty() {
-        runtime.project_context(&user_text)
+        runtime.project_context_for(&query)
     } else {
         anyhow::ensure!(
             runtime.memory_access().0,
@@ -898,8 +920,9 @@ async fn run_turn_inner(
         );
         runtime
             .project_memory
-            .recall_for_delivery(&user_text, false, &required_notes)?
+            .recall_for_task(&query, &required_notes)?
     };
+    drop(query);
     let mut memory_trace = crate::project_memory::MemoryTrace::from_context(&memory);
     if !memory.is_null() {
         turn_prompt.set_section("project_memory", memory.to_string());

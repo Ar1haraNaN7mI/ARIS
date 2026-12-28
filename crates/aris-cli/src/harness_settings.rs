@@ -17,6 +17,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/previewRecall" => preview_recall(runtime, params),
         "projectMemory/attention" => memory_attention(runtime, params),
         "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
             .map_err(internal)
@@ -158,6 +159,37 @@ fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
         json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
         "inject":inject,"generate":generate,"proposal_counts":counts}),
     )
+}
+
+fn preview_recall(runtime: &Runtime, params: &Value) -> RpcResult {
+    use crate::project_command::recall::Target;
+
+    let Value::Object(mut fields) = params.clone() else {
+        return Err(RpcFailure::invalid_params("请提供项目和准备发送的消息"));
+    };
+    let Some(Value::String(workspace)) = fields.remove("workspace") else {
+        return Err(RpcFailure::invalid_params("请指定当前项目"));
+    };
+    if runtime.workspace_root.to_str() != Some(workspace.as_str()) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    let Some(Value::String(query)) = fields.remove("query") else {
+        return Err(RpcFailure::invalid_params("请输入准备发送的消息"));
+    };
+    if fields.values().any(Value::is_null) {
+        return Err(RpcFailure::invalid_params("请使用完整的团队、智能体或会话 ID"));
+    }
+    let target: Target = serde_json::from_value(Value::Object(fields))
+        .map_err(|_| RpcFailure::invalid_params("请核对团队、智能体和会话 ID"))?;
+    // The desktop already has the active session. A stale lane must never
+    // silently preview a replacement session, even when reading is disabled.
+    if target.agent_id.is_some() && target.session_id.is_none() {
+        return Err(RpcFailure::invalid_params("请指定智能体当前的会话 ID"));
+    }
+    let view = target
+        .preview(runtime, &query)
+        .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
+    serde_json::to_value(view).map_err(internal)
 }
 
 fn memory_attention(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -980,6 +1012,7 @@ mod tests {
     mod branches;
     mod branch_progress;
     mod milestones;
+    mod recall;
     mod version_labels;
 
     struct Fixture {

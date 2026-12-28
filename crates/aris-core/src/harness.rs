@@ -1,5 +1,6 @@
 //! Durable multi-agent workspaces. File snapshots never touch the user's Git index.
 pub(crate) mod brief;
+pub use brief::{chat_memory_query, worker_memory_query};
 pub mod budget;
 pub(crate) mod capacity;
 pub use capacity::{branch_capacity, BranchCapacity, BranchSeat};
@@ -2963,6 +2964,17 @@ impl TeamStore {
                 reused=retained::inputs(&runtime,&team,&agent,input)?;
                 retained::guide(&mut prompt,&reused);
             }
+            // Freeze the same assignment snapshot the worker will see. The
+            // decorated prompt also contains peer outputs and old instructions.
+            let memory_query = if checkpoint.is_some() {
+                crate::project_memory::RecallQuery::plain(&prompt)
+            } else if consultation.is_some() {
+                brief::consultation_memory_query(&team, &agent)
+            } else if cowork_only {
+                brief::cowork_memory_query(&team, &agent, &invitations)
+            } else {
+                worker_memory_query(&team, &agent, "")
+            };
             let supplied = !prompt.trim().is_empty();
             if launch.final_review {
                 prompt.insert_str(0, "Final publication review: compare updated sources with the prior draft, apply material changes and confirm the publication. Close this check without new peer requests.\n");
@@ -2977,7 +2989,7 @@ impl TeamStore {
             let mcp = checkpoint.map(|c| c.task_id == task.id && c.waiting() && supplied);
             let (tx, mut rx) = mpsc::channel(256);
             let handle = runner
-                .run_team_task(task.id.clone(), session, prompt, tx)
+                .run_team_task(task.id.clone(), session, prompt, tx, memory_query)
                 .await?;
             let (refresh_turns, followup) = {
                 let mut active = self.active_runs.lock();

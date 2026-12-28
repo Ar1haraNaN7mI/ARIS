@@ -1,6 +1,10 @@
 //! A worker's model-facing assignment. Durable team records keep their full audit metadata.
-use super::{Team, TeamAgent};
+use super::{Team, TeamAgent, TeamMessage};
 use serde_json::{json, Value};
+
+mod recall;
+pub use recall::{chat_memory_query, worker_memory_query};
+pub(super) use recall::{consultation_memory_query, cowork_memory_query};
 
 pub(crate) const WORKER_GUIDANCE: &str = "Use this brief. Later instructions take precedence. A text_ref names a brief field; summary_from names the source delivery. Use your own browser session and edit your owned paths. Coordinate via agent_tunnel. Once you have your findings, send the handoff and return them in this turn. Replies arrive automatically. A downstream owner's primary assignment starts after you finish. Return findings, sources and delivered paths in the user's language; honor requested artifact formats.";
 
@@ -70,6 +74,38 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     if !peers.is_empty() {
         packet["available_peers"] = Value::Array(peers);
     }
+    let instructions: Vec<_> = active_instructions(team, agent)
+        .map(|m| {
+            let source = m.source.as_deref().unwrap_or(if team.admin.is_some() {
+                "unknown"
+            } else {
+                "user"
+            });
+            let mut row = json!({"id": m.id, "source": source, "at": m.at});
+            if let Some(target) = &m.agent_id {
+                row["to"] = json!(target);
+            }
+            if m.text == agent.prompt {
+                row["text_ref"] = json!(assignment_key);
+            } else if m.text == team.goal {
+                row["text_ref"] = json!("goal");
+            } else {
+                row["text"] = json!(m.text);
+            }
+            row
+        })
+        .collect();
+    if !instructions.is_empty() {
+        packet["instructions"] = Value::Array(instructions);
+    }
+    packet
+}
+
+/// The brief and recall must agree on which instructions were actually dispatched.
+fn active_instructions<'a>(
+    team: &'a Team,
+    agent: &'a TeamAgent,
+) -> impl DoubleEndedIterator<Item = &'a TeamMessage> {
     // Keep the discussion in the original chat, without replaying its actions
     // (such as accepting an answer) on a later edit or dependency refresh.
     let settled: std::collections::HashSet<String> = team
@@ -95,39 +131,12 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
         })
         .collect();
     let retired = super::edition_revision::retired(team, &agent.id);
-    let instructions: Vec<_> = team
-        .messages
-        .iter()
-        .filter(|m| {
-            !m.queued
-                && m.agent_id.as_deref().is_none_or(|id| id == agent.id)
-                && !settled.contains(&m.id)
-                && !retired.contains(m.id.as_str())
-        })
-        .map(|m| {
-            let source = m.source.as_deref().unwrap_or(if team.admin.is_some() {
-                "unknown"
-            } else {
-                "user"
-            });
-            let mut row = json!({"id": m.id, "source": source, "at": m.at});
-            if let Some(target) = &m.agent_id {
-                row["to"] = json!(target);
-            }
-            if m.text == agent.prompt {
-                row["text_ref"] = json!(assignment_key);
-            } else if m.text == team.goal {
-                row["text_ref"] = json!("goal");
-            } else {
-                row["text"] = json!(m.text);
-            }
-            row
-        })
-        .collect();
-    if !instructions.is_empty() {
-        packet["instructions"] = Value::Array(instructions);
-    }
-    packet
+    team.messages.iter().filter(move |m| {
+        !m.queued
+            && m.agent_id.as_deref().is_none_or(|id| id == agent.id)
+            && !settled.contains(&m.id)
+            && !retired.contains(m.id.as_str())
+    })
 }
 
 /// A handoff often repeats the sender's entire published answer. Reference it
