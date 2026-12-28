@@ -134,10 +134,14 @@ async fn schedule_is_local_and_rejects_a_superseded_confirmation_before_admin_st
     let mut gateway = aris_core::KeiConfig::default();
     let mut gpt = gateway.profile("gpt").unwrap();
     let key = "ARIS_KEY_BRANCH_SCHEDULE_FIXTURE";
+    gpt.model = "fixture-model".into();
     gpt.api_key_env = Some(key.into());
     gpt.base_url = Some("http://127.0.0.1:1/v1".into());
     aris_core::credentials::save_named_api_key(&rt.outer_home, key, "private-fixture").unwrap();
     gateway.profiles = vec![gpt];
+    gateway.profiles[0]
+        .resolve(&gateway, &rt.llm.config(), &rt.outer_home)
+        .unwrap();
     aris_core::save_kei_config(&rt.outer_home, &gateway).unwrap();
     let schedule = f.call(SCHEDULE, args.clone()).unwrap();
     assert_eq!(schedule["steps"].as_array().unwrap().len(), 2);
