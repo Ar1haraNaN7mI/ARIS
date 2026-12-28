@@ -557,6 +557,12 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     let config = load_app_config(workspace, cli.config.as_ref())?;
     // The interactive and foreground hosts both perform startup recovery.
     // Reports and policy edits only need committed local state.
+    if let MemoryCmd::Branch(ref options) = action {
+        if options.is_progress() {
+            let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+            return options.progress(&runtime, std::io::stdout().lock());
+        }
+    }
     if let MemoryCmd::Inbox { json } = action {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
         let report = aris_core::synthesis::impact::review_inbox(&runtime)?;

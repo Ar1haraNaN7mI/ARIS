@@ -21,6 +21,7 @@ pub const SEARCH: &str = "project_memory_search";
 pub const SAVE: &str = "project_memory_save";
 pub const PROPOSE: &str = "project_memory_propose";
 
+pub mod branch_tasks;
 mod evidence;
 mod history;
 pub mod impact;

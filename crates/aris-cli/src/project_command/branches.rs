@@ -30,6 +30,8 @@ pub(crate) struct Options {
 enum Action {
     /// 查看分支覆盖的记忆、方案和已删除记忆数量
     List,
+    /// 查看团队起草清单。指定团队 ID 后仅显示该团队各条记忆的投稿与合并进度
+    Progress { team_id: Option<String> },
     /// 查看分支内全部记忆的合并差异、冲突与确认码
     Preview { name: String },
     /// 核对后整组合并。省略 --yes 仅预览
@@ -164,6 +166,93 @@ fn write_preview(mut out: impl Write, view: &BranchPreview) -> Result<()> {
 }
 
 impl Options {
+    pub(crate) fn is_progress(&self) -> bool {
+        matches!(self.action, Action::Progress { .. })
+    }
+
+    pub(crate) fn progress(&self, rt: &aris_core::Runtime, mut out: impl Write) -> Result<()> {
+        use aris_core::project_memory::branch_tasks;
+        let Action::Progress { team_id } = &self.action else {
+            anyhow::bail!("请指定分支进度命令");
+        };
+        let Some(team_id) = team_id else {
+            let (tasks, incomplete) = branch_tasks::list(rt)?;
+            if self.json {
+                return write_json(
+                    out,
+                    &serde_json::json!({"tasks":tasks,"incomplete":incomplete}),
+                );
+            }
+            if tasks.is_empty() {
+                writeln!(out, "暂无可查的团队起草任务。")?;
+            }
+            for task in tasks {
+                writeln!(
+                    out,
+                    "{}  {} · 分支「{}」· {} 条记忆",
+                    task.id, task.name, task.branch, task.count
+                )?;
+            }
+            if incomplete {
+                writeln!(out, "部分会话暂时无法核对。")?;
+            }
+            return Ok(());
+        };
+        let (plan, progress) = branch_tasks::inspect(rt, team_id, None)?;
+        if self.json {
+            return write_json(out, &progress);
+        }
+        let submitted = progress
+            .notes
+            .iter()
+            .filter(|n| !n.drafts.is_empty())
+            .count();
+        writeln!(
+            out,
+            "分支「{}」 · 已投稿 {}/{} 条记忆 · 另有 {} 份其他投稿",
+            progress.branch,
+            submitted,
+            progress.notes.len(),
+            progress.other_drafts
+        )?;
+        for (target, note) in plan.notes.iter().zip(progress.notes) {
+            let label = match note.state {
+                "current" if note.drafts.is_empty() => "尚无投稿",
+                "current" => "已提交",
+                "withdrawn" => "已移出或放弃",
+                "deleted" => "正式记忆已删除",
+                "changed" => "正式版本已更新",
+                _ => "暂时无法核对",
+            };
+            writeln!(out, "{} · {}  {}", target.title, label, target.id)?;
+            for draft in note.drafts {
+                let last = &draft.versions[0];
+                let author = if last.actor.kind == "user" {
+                    "用户"
+                } else {
+                    last.actor
+                        .agent_name
+                        .as_deref()
+                        .or(last.actor.agent_id.as_deref())
+                        .unwrap_or("团队成员")
+                };
+                write!(
+                    out,
+                    "  {} · 第 {} 稿 · {}",
+                    draft.name, last.version, author
+                )?;
+                if let Some(model) = &last.actor.model {
+                    write!(out, " · 指派模型 {model}")?;
+                }
+                if let Some(version) = draft.merged_version {
+                    write!(out, " · 已合并到 v{version}")?;
+                }
+                writeln!(out)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn run(self, store: &ProjectMemory, mut out: impl Write) -> Result<()> {
         let (name, guard, file, yes) = match self.action {
             Action::List => {
@@ -187,6 +276,7 @@ impl Options {
                 }
                 return Ok(());
             }
+            Action::Progress { .. } => anyhow::bail!("需要在原项目中读取起草任务"),
             Action::Preview { name } => (name, None, None, false),
             Action::Merge {
                 name,

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 mod branches;
+mod progress;
+pub(in crate::project_memory) use branches::checked_name as task_branch;
 pub use branches::{BranchCommit, BranchPreview, BranchResolution, MemoryBranch};
 mod joint;
 mod merge;
@@ -364,6 +366,7 @@ impl ProjectMemory {
             user || proposal_id.is_none() || branch == prior,
             "只有用户可以移动已有方案，请保留原分支"
         );
+        let mut withdrawal = None;
         let (key, base_version, offset, number, last) = match (proposal_id, version) {
             (Some(key), Some(expected)) => {
                 let head = heads
@@ -375,6 +378,9 @@ impl ProjectMemory {
                 );
                 ensure!(head.name == name, "方案名称与原记录不符，请刷新");
                 let previous = self.read_draft(&id, &key, head)?;
+                if branch != prior {
+                    withdrawal = progress::withdrawal(&previous);
+                }
                 let latest = &previous[0];
                 ensure!(
                     changed
@@ -431,6 +437,9 @@ impl ProjectMemory {
             _ => anyhow::bail!("修改备选方案需要同时提供方案 ID 和当前方案版本"),
         };
         let branch = branch.map(str::to_owned);
+        if let Some(key) = withdrawal {
+            state.withdrawals.entry(id.clone()).or_default().insert(key);
+        }
         let edit = ProposalVersion {
             version: number,
             branch: branch.clone(),
@@ -463,7 +472,13 @@ impl ProjectMemory {
     ) -> Result<ProposalView> {
         ensure!(actor.kind == "user", "只有用户可以放弃方案");
         let (_lock, mut state) = self.locked_catalog()?;
-        retire(&mut state, id, proposal_id, version)?;
+        let head = retire(&mut state, id, proposal_id, version)?;
+        if head.branch.is_some() {
+            let edits = self.read_draft(id, proposal_id, &head)?;
+            if let Some(key) = progress::withdrawal(&edits) {
+                state.withdrawals.entry(id.to_owned()).or_default().insert(key);
+            }
+        }
         let view = self.proposal_view(&state, id)?;
         self.publish(&state)?;
         self.cleanup_after_commit(&mut state);

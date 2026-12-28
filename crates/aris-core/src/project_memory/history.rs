@@ -78,6 +78,9 @@ struct Catalog {
     drafts: BTreeMap<String, BTreeMap<String, DraftHead>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retired_drafts: Vec<String>,
+    // A one-way task marker prevents a discarded draft from being solicited again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    withdrawals: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// Version identities only. Old titles and bodies stay inside the locked
@@ -100,6 +103,7 @@ impl Catalog {
             pending_review_removal: None,
             drafts: BTreeMap::new(),
             retired_drafts: Vec::new(),
+            withdrawals: BTreeMap::new(),
         }
     }
 }
@@ -782,6 +786,7 @@ impl ProjectMemory {
             "记忆已更新，请刷新时间线"
         );
         state.heads.remove(id);
+        state.withdrawals.remove(id);
         if let Some(drafts) = state.drafts.remove(id) {
             state.retired_drafts.extend(drafts.into_keys());
         }

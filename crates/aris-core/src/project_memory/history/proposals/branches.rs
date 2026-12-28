@@ -38,7 +38,7 @@ pub struct BranchCommit {
     pub entries: Vec<Entry>,
 }
 
-pub(super) fn checked_name(value: &str) -> Result<&str> {
+pub(in crate::project_memory) fn checked_name(value: &str) -> Result<&str> {
     let name = value.trim();
     ensure!(
         !name.is_empty()

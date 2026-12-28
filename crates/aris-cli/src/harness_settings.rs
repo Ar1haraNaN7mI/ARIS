@@ -69,7 +69,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal"
         | "projectMemory/previewProposals" | "projectMemory/mergeProposals" => memory_proposals(runtime,method,params),
-        "projectMemory/branches" | "projectMemory/previewBranch" | "projectMemory/mergeBranch" =>
+        "projectMemory/branches" | "projectMemory/branchProgress" | "projectMemory/previewBranch" | "projectMemory/mergeBranch" =>
             memory_branches(runtime, method, params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/setVersionLabels" => set_version_labels(runtime, params),
@@ -209,7 +209,23 @@ fn memory_branches(runtime: &Runtime, method: &str, params: &Value) -> RpcResult
     match method {
         "projectMemory/branches" if fields.len() == 1 => {
             let branches = store.branches().map_err(internal)?;
-            Ok(json!({"workspace":workspace,"branches":branches}))
+            let mut response = json!({"workspace":workspace,"branches":branches});
+            let (tasks, incomplete) = aris_core::project_memory::branch_tasks::list(runtime)
+                .unwrap_or_else(|_| (vec![],true));
+            if !tasks.is_empty() { response["tasks"] = json!(tasks); }
+            if incomplete { response["tasks_incomplete"] = json!(true); }
+            Ok(response)
+        }
+        "projectMemory/branchProgress" if fields.len() == 4 => {
+            use aris_core::project_memory::branch_tasks::{inspect, Target};
+            let team_id = required_string(params,"team_id")?;
+            let name = required_string(params,"branch")?;
+            let rows = params["notes"].as_array().ok_or_else(invalid)?;
+            if !rows.iter().all(Value::is_object) { return Err(invalid()); }
+            let notes: Vec<Target> = serde_json::from_value(params["notes"].clone()).map_err(|_| invalid())?;
+            let (_,progress) = inspect(runtime,team_id,Some((name,&notes)))
+                .map_err(|_| RpcFailure::invalid_params("无法核对本项目的起草任务与记忆范围，请刷新会话。"))?;
+            serde_json::to_value(progress).map_err(internal)
         }
         "projectMemory/previewBranch" if fields.len() == 2 => {
             let name = required_string(params, "name")?;
@@ -956,6 +972,7 @@ mod tests {
     use std::path::PathBuf;
 
     mod branches;
+    mod branch_progress;
     mod milestones;
     mod version_labels;
 
