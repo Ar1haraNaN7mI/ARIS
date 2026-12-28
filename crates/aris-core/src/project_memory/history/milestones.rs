@@ -424,7 +424,7 @@ impl ProjectMemory {
                 target,
                 actor.clone(),
                 "rollback",
-                Some(item.version),
+                Some(super::Restoration::Full(item.version)),
                 vec![],
                 Some(origin.clone()),
             )?;

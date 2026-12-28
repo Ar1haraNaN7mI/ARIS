@@ -3,7 +3,7 @@
 //! the previous text, a deleted version, or another project's timeline.
 use anyhow::Result;
 use aris_core::project_memory::{
-    Actor, ProjectMemory, RecallMode, RecallPolicy, RecallState, Revision,
+    Actor, Entry, ProjectMemory, RecallMode, RecallPolicy, RecallState, Revision,
 };
 use chrono::{DateTime, Utc};
 use std::{collections::HashMap, io::Write};
@@ -59,13 +59,31 @@ pub(super) fn rollback(
     expected: &str,
     mut out: impl Write,
 ) -> Result<()> {
-    let before = state_at(store, id, expected.parse()?).map(|(_, state)| state.mode);
+    let before = before_restore(store, id, expected);
     let entry = store.rollback(id, target, expected, Actor::user("cli"))?;
     writeln!(
         out,
         "已将 {} 回滚至 v{target}，历史版本已保留。",
         entry.title
     )?;
+    report_restore(store, &entry, before, out)
+}
+
+pub(super) fn before_restore(
+    store: &ProjectMemory,
+    id: &str,
+    expected: &str,
+) -> Option<RecallMode> {
+    state_at(store, id, expected.parse().ok()?).map(|(_, state)| state.mode)
+}
+
+pub(super) fn report_restore(
+    store: &ProjectMemory,
+    entry: &Entry,
+    before: Option<RecallMode>,
+    mut out: impl Write,
+) -> Result<()> {
+    let id = &entry.id;
     let Some((revision, now)) = state_at(store, id, entry.updated_at) else {
         writeln!(
             out,

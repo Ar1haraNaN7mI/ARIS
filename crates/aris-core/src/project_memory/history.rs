@@ -19,6 +19,8 @@ pub(super) mod inbox;
 pub(super) mod labels;
 pub(super) mod milestones;
 use milestones::MilestoneRestore;
+pub(super) mod partial;
+use partial::PartialRestore;
 pub(super) mod proposals;
 use proposals::{DraftHead, ProposalOrigin};
 
@@ -30,6 +32,10 @@ pub struct Revision {
     pub actor: Actor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<u64>,
+    /// A mixed result is a new user edit. Never trace the whole entry to
+    /// one of its two input versions or attribute it to the old author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_restore: Option<PartialRestore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<MilestoneRestore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,11 +54,17 @@ impl Revision {
             entry: entry.clone(),
             actor: Actor::legacy(),
             restored_from: None,
+            partial_restore: None,
             milestone: None,
             proposal: None,
             proposals: Vec::new(),
         }
     }
+}
+
+enum Restoration {
+    Full(u64),
+    Partial(PartialRestore),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -580,11 +592,11 @@ impl ProjectMemory {
         entry: Entry,
         actor: Actor,
         action: &str,
-        restored_from: Option<u64>,
+        restore: Option<Restoration>,
         proposals: Vec<ProposalOrigin>,
     ) -> Result<Entry> {
         let (entry, file, offset) =
-            self.stage_revision(state, entry, actor, action, restored_from, proposals, None)?;
+            self.stage_revision(state, entry, actor, action, restore, proposals, None)?;
         if let Err(err) = self.publish(state) {
             // Even if truncation fails, readers consume only the committed prefix.
             let _ = file.set_len(offset);
@@ -601,7 +613,7 @@ impl ProjectMemory {
         mut entry: Entry,
         actor: Actor,
         action: &str,
-        restored_from: Option<u64>,
+        restore: Option<Restoration>,
         mut proposals: Vec<ProposalOrigin>,
         milestone: Option<MilestoneRestore>,
     ) -> Result<(Entry, File, u64)> {
@@ -617,12 +629,18 @@ impl ProjectMemory {
             head.map(|h| h.updated_at)
                 .or_else(|| previous.map(|p| p.updated_at)),
         )?;
+        let (restored_from, partial_restore) = match restore {
+            None => (None, None),
+            Some(Restoration::Full(version)) => (Some(version), None),
+            Some(Restoration::Partial(selection)) => (None, Some(selection)),
+        };
         let revision = Revision {
             version,
             action: action.into(),
             entry: entry.clone(),
             actor,
             restored_from,
+            partial_restore,
             milestone,
             proposal: if proposals.len() == 1 {
                 proposals.pop()
@@ -792,7 +810,14 @@ impl ProjectMemory {
         // A rollback is an explicit user choice, including when the original
         // revision came from an automatic worker. Never restore write privileges.
         entry.source = "user".into();
-        self.commit_revision(&mut state, entry, actor, "rollback", Some(target), vec![])
+        self.commit_revision(
+            &mut state,
+            entry,
+            actor,
+            "rollback",
+            Some(Restoration::Full(target)),
+            vec![],
+        )
     }
 
     pub fn purge(&self, id: &str, updated_at: &str) -> Result<()> {

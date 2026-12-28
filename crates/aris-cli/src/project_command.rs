@@ -23,6 +23,7 @@ pub(crate) mod history_policy;
 mod inbox;
 mod labels;
 mod milestones;
+pub(crate) mod partial;
 pub(crate) mod policy;
 mod proposals;
 pub(crate) mod recall;
@@ -242,11 +243,18 @@ pub enum MemoryCmd {
         #[arg(long)]
         yes: bool,
     },
-    /// 把旧版恢复为用户的新版本。仅检索会保留，常驻需重新设置
+    /// 整版回滚或用 --preview 选择标题和部分正文。仅检索会保留，常驻需重新设置
+    #[command(after_help = "省略选项会立即恢复整版。局部回滚先预览，再提交需要恢复的部分。
+预览差异    aris memory rollback <ID> <版本> --preview
+只恢复标题  aris memory rollback <ID> <版本> --digest <预览摘要> --title
+恢复两处    aris memory rollback <ID> <版本> --digest <预览摘要> --part 2,3
+标题和正文可以一起选择。记忆已变化时，请重新预览并核对编号。")]
     Rollback {
         id: String,
         #[arg(value_parser = clap::value_parser!(u64).range(1..))]
         version: u64,
+        #[command(flatten)]
+        partial: partial::Options,
     },
     /// Permanently erase the version history of a deleted note
     Purge {
@@ -472,6 +480,7 @@ fn write_history_rows(
         let note = &v.entry;
         let action = match v.action.as_str() {
             "created" => "创建",
+            "edited" if v.partial_restore.is_some() => "局部回滚",
             "edited" => "修改",
             "confirmed" => "用户确认",
             "deleted" => "删除（可恢复）",
@@ -520,6 +529,15 @@ fn write_history_rows(
                 "正文来源  v{} · {}",
                 source.version,
                 actor_line(&source.actor)
+            )?;
+        }
+        if let Some(change) = &source.partial_restore {
+            writeln!(
+                out,
+                "局部来源  以 v{} 为基础，从 v{} 恢复{}",
+                change.base_version,
+                change.from_version,
+                partial::selection(change.title, &change.parts)
             )?;
         }
         let mut show_submissions = false;
@@ -788,8 +806,15 @@ fn run_memory(
             store.discard_proposal(&id, &proposal_id, version, Actor::user("cli"))?;
             println!("已丢弃方案 {proposal_id}，正式记忆未变。");
         }
-        MemoryCmd::Rollback { id, version } => {
-            history_policy::rollback(&store, &id, version, &latest(&id)?, std::io::stdout().lock())?;
+        MemoryCmd::Rollback {
+            id,
+            version,
+            partial,
+        } => {
+            // Only a full restore can recover a deletion. A partial preview
+            // needs the live timestamp, not a second copy of every revision.
+            let stamp = if partial.full() { latest(&id)? } else { revision(&id)? };
+            partial.run(&store, &id, version, &stamp, std::io::stdout().lock())?;
         }
         MemoryCmd::Purge { id, yes } => {
             anyhow::ensure!(
@@ -1255,6 +1280,7 @@ mod tests {
         run(MemoryCmd::Rollback {
             id: id.clone(),
             version: 1,
+            partial: Default::default(),
         })
         .unwrap();
         let history = store.history(Some(&id)).unwrap();

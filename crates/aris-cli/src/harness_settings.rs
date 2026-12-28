@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 type RpcResult = std::result::Result<Value, RpcFailure>;
+mod partial;
 
 pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> Option<RpcResult> {
     Some(match method {
@@ -91,7 +92,8 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
             serde_json::to_value(report).map_err(internal)
         }),
         "projectMemory/resolveReferences" => memory_references(runtime,params),
-        "projectMemory/rollback" => restore_project_memory(runtime,params),
+        "projectMemory/rollback" | "projectMemory/previewPartial" | "projectMemory/restorePartial" =>
+            partial::dispatch(runtime, method, params),
         "projectMemory/purge" => purge_project_memory(runtime,params),
         "projectMemory/dismiss" => required_string(params,"id").and_then(|id| {
             runtime.project_memory.dismiss(id).map_err(internal)?;
@@ -639,32 +641,6 @@ fn memory_milestones(runtime: &Runtime, method: &str, params: &Value) -> RpcResu
     }
 }
 
-fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
-    if params.get("workspace").is_some() {
-        branch_workspace(runtime, params)?;
-    }
-    let id = required_string(params, "id")?;
-    let updated_at = required_string(params, "updated_at")?;
-    let version = params["version"]
-        .as_u64()
-        .filter(|v| *v > 0)
-        .ok_or_else(|| RpcFailure::invalid_params("请选择完整的历史版本号"))?;
-    let entry = runtime
-        .project_memory
-        .rollback(
-            id,
-            version,
-            updated_at,
-            aris_core::project_memory::Actor::user("panel"),
-        )
-        .map_err(internal)?;
-    let mut snapshot = project_memory_snapshot(runtime).map_err(|_| {
-        RpcFailure::internal("已完成回滚，最新列表暂时无法读取。请刷新项目记忆。")
-    })?;
-    snapshot["entry"] = json!(entry);
-    Ok(snapshot)
-}
-
 fn purge_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
     let id = required_string(params, "id")?;
     let updated_at = required_string(params, "updated_at")?;
@@ -1081,6 +1057,7 @@ mod tests {
     mod branch_progress;
     mod history_policy;
     mod milestones;
+    mod partial;
     mod policy;
     mod recall;
     mod version_labels;

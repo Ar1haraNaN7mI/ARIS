@@ -42,6 +42,7 @@ pub use history::proposals::{
     ProposalOrigin, ProposalPick, ProposalPreview, ProposalText, ProposalVersion, ProposalView,
 };
 pub(crate) use history::DeliveryVersion;
+pub use history::partial::{PartialPreview, PartialRestore, Segment};
 pub use history::Revision;
 pub use live::ActiveTurn;
 pub use origin::{Actor, WriteAssignment};
