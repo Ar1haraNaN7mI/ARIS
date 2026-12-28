@@ -2,6 +2,8 @@ import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "re
 import { ChatBubbleIcon, CheckIcon, ChevronRightIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { GroupedTurnUsage } from "../GroupedTurnUsage";
 import { verdictLabels } from "../proposalReviews";
+import { AuthorRequest } from "./AuthorRequestPanel";
+import { authorInput } from "./authorRequest";
 import { readMergeReviews, type DraftInput, type ReviewBatch, type ReviewRow } from "./mergeReviewModel";
 import { draftKey, mergeReviewUsage } from "./mergeReviewUsage";
 import { ProposalComparison, type TextFields } from "./ProposalComparison";
@@ -97,7 +99,7 @@ function Panel(props: Props) {
   </div>;
 }
 
-function Report({ token, workspace, batch, text, disabled, published, seen, mark }: Props & {
+function Report({ token, workspace, memoryId, stamp, batch, text, disabled, published, seen, mark }: Props & {
   batch: ReviewBatch; seen: Set<string>; mark: (key: string) => void;
 }) {
   const [focus, setFocus] = useState(false);
@@ -141,6 +143,7 @@ function Report({ token, workspace, batch, text, disabled, published, seen, mark
           !reads.length && <div className="mr-note">本稿暂无队友查阅记录。</div>}
         {visible.map(read => {
           const { name, review } = read;
+          const input = authorInput(workspace, stamp, memoryId, draft, read);
           const when = review?.at ?? read.at;
           const key = opinionId(draft, read);
           const checked = seen.has(key);
@@ -153,6 +156,8 @@ function Report({ token, workspace, batch, text, disabled, published, seen, mark
                 onClick={() => mark(key)}>{checked && <CheckIcon aria-hidden="true" />}{checked ? "已核对" : "标为已核对"}</button>}
             </div>
             {review && <p>{review.text}</p>}
+            {input && <AuthorRequest token={token} input={input} disabled={disabled} published={published !== undefined}
+              messages={read.sent} />}
           </div>;
         })}
       </article>;

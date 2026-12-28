@@ -62,7 +62,8 @@ export function ProposalSource({ source, proposal, ...props }: SourceProps & {
 }) {
   const { receipts, busy, onSource } = props;
   const latest = proposal.versions?.[0];
-  const scope = receipts && { ...receipts, memoryId: source.entry.id, proposalId: proposal.id, disabled: busy, onSource };
+  const scope = receipts && { ...receipts, memoryId: source.entry.id, proposalId: proposal.id, disabled: busy, onSource,
+    draft: proposal };
   return <div className="mt-evidence mt-contribution" role="group" aria-label={"合并来源 · " + proposal.name}>
     <strong>「{proposal.name}」 · 基于正式版 v{proposal.base_version} · 第 {proposal.version} 稿</strong>
     <span>起草人 · {byline(proposal.creator)}</span>

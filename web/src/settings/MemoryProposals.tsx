@@ -4,6 +4,7 @@ import { errorText, rpc } from "../api";
 import { ProposalComparison, ProposalHistory, Submission } from "./ProposalComparison";
 import { ProposalDraft, startDraft, type Draft, type Proposal, type Proposals } from "./ProposalDraft";
 import { JointProposalMerge } from "./JointProposalMerge";
+import { RefreshProposals } from "./AuthorRequestPanel";
 import type { Entry, Snapshot } from "./ProjectMemory";
 
 export type ProposalTarget = {
@@ -26,7 +27,7 @@ function Review({ view, proposal, busy, edit, token, workspace }: {
   const [against, setAgainst] = useState("current");
   const latest = proposal.versions[0];
   const scope = { token, workspace, memoryId: view.current.id, proposalId: proposal.id, disabled: busy,
-    pendingVersions: proposal.versions };
+    pendingVersions: proposal.versions, draft: proposal, stamp: view.current.updated_at };
   const options = [
     { key: "current", label: "当前正式版 v" + view.current_version, text: view.current },
     { key: "base", label: "起草时原版 v" + proposal.base_version, text: proposal.base },
@@ -162,6 +163,7 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
       <button type="button" className="sc-button" disabled={busy} onClick={() => void sync()}>刷新并核对</button>
     </div>}
     {notice && <p className="pm-notice" role="status">{notice}</p>}
+    <RefreshProposals.Provider value={() => void sync()}>
     {view && (joint && !target ? <JointProposalMerge token={token} view={view} busy={busy} retryRequired={!!error}
       onPending={setPending} onError={setError} onExit={() => setJoint(false)} onMerged={onMerged} />
       : draft ? <ProposalDraft token={token} view={view} draft={draft} busy={busy} retryRequired={!!error}
@@ -180,5 +182,6 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
         proposal={active} busy={busy || !!error} edit={edit} />
         : <p className="pm-empty">{target ? "此方案已结束，请返回待审中心。" : "暂无待合并的方案。可从当前正式版起草多份备选。"}</p>}
     </>)}
+    </RefreshProposals.Provider>
   </section>;
 }

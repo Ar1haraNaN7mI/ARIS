@@ -2,10 +2,11 @@ import { rpc } from "../api";
 import { hasText } from "../peerSources";
 import { exactWorker, proposalActivities, type ProposalRead, type ProposalReviewTarget } from "../proposalReviews";
 import type { Team } from "../teamTypes";
+import { authorDispatches, authorInput, type TeamMessage } from "./authorRequest";
 import type { ProposalVersion } from "./memoryOrigins";
 
 export type DraftInput = { id: string; name: string; versions?: ProposalVersion[] };
-export type ReviewRow = { draft: DraftInput; problem?: string; reads: (ProposalRead & { name: string })[] };
+export type ReviewRow = { draft: DraftInput; problem?: string; reads: (ProposalRead & { name: string; sent?: TeamMessage[] })[] };
 export type ReviewBatch = { rows: ReviewRow[]; incomplete: boolean };
 type Candidate = { row: ReviewRow; target: ProposalReviewTarget };
 type Directory = { workspace?: string; conversations: { kind: string; id: string; archived?: boolean }[] };
@@ -20,7 +21,7 @@ function key(target: ProposalReviewTarget) {
 // One pass over this team's events, even when several authors submitted drafts.
 // proposalActivities pairs the original read with a verified tunnel notice.
 // The review event itself is not an additional read or an independent vote.
-function collect(team: Team, candidates: Candidate[]) {
+function collect(team: Team, candidates: Candidate[], workspace: string) {
   const index = new Map<string, ReviewRow>();
   for (const { row, target } of candidates) {
     if (!exactWorker(team, target.author_id, target.author_session_id))
@@ -36,7 +37,10 @@ function collect(team: Team, candidates: Candidate[]) {
     const reader = exactWorker(team, read.actorId, read.sessionId);
     if (!reader) continue;
     const duplicate = reader.name && team.agents.some(a => a.id !== reader.id && a.name === reader.name);
-    row.reads.push({ ...read, name: duplicate ? reader.name + "（" + reader.id + "）" : reader.name || reader.id });
+    const input = authorInput(workspace, "", event.target.id, row.draft, read);
+    const sent = input && authorDispatches(input, team);
+    row.reads.push({ ...read, ...(sent?.length && { sent }),
+      name: duplicate ? reader.name + "（" + reader.id + "）" : reader.name || reader.id });
   }
 }
 
@@ -111,7 +115,7 @@ export async function readMergeReviews(token: string, workspace: string, id: str
         if ((response?.workspace !== undefined && response.workspace !== workspace) || team?.id !== teamId ||
           !Array.isArray(team.agents) || !Array.isArray(team.events)) problem = "无法核对这份方案的原团队。";
         else if (team.archived) problem = archived;
-        else collect(team, group);
+        else collect(team, group, workspace);
       } catch {
         signal.throwIfAborted();
         problem = "暂时无法核对来源团队的审阅记录。";

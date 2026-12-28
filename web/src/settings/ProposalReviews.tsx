@@ -8,6 +8,9 @@ import {
 } from "../proposalReviews";
 import type { Team } from "../teamTypes";
 import { DraftInvitation } from "./DraftInvitation";
+import { AuthorRequest } from "./AuthorRequestPanel";
+import { authorDispatches, authorInput } from "./authorRequest";
+import type { DraftInput } from "./mergeReviewModel";
 import { MemoryNavigation, resolveMemoryTunnel } from "./MemoryNavigation";
 import { canInviteReviewer, checkMemorySource, type ProposalVersion } from "./memoryOrigins";
 
@@ -15,12 +18,49 @@ export type DraftScope = {
   token: string; workspace: string; memoryId: string; proposalId: string; disabled: boolean;
   onSource?: (target: Destination) => void;
   pendingVersions?: ProposalVersion[];
+  draft?: DraftInput; stamp?: string;
 };
 
 const clock = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 function Time({ at }: { at: string }) {
   const date = new Date(at);
   return Number.isFinite(date.getTime()) ? <time dateTime={at} title={at}>{clock.format(date)}</time> : null;
+}
+
+// Show the previous draft's requests separately from reviews of this one.
+// Only a verified response can establish which request produced a new draft.
+function PreviousRequests({ scope, team, target, disabled }: {
+  scope: DraftScope; team: Team; target: ProposalReviewTarget; disabled: boolean;
+}) {
+  const { draft, workspace, memoryId, stamp, token } = scope;
+  const rows = draft?.versions?.filter(v => v.version === target.version - 1);
+  const previous = rows?.[0];
+  if (!draft || !previous || rows?.length !== 1 || previous.actor?.team_id !== team.id ||
+      previous.actor.agent_id !== target.author_id || previous.actor.session_id !== target.author_session_id ||
+      !team.messages?.length) return null;
+  const former = { ...target, version: previous.version, updated_at: previous.updated_at };
+  const requests = proposalReviews(team, former).flatMap(row => {
+    const input = authorInput(workspace, stamp ?? "", memoryId, draft, row, previous);
+    if (!input) return [];
+    const messages = authorDispatches(input, team);
+    return messages.length ? [{ input, messages }] : [];
+  });
+  if (!requests.length) return null;
+  return <details className="ar-previous">
+    <summary>上一稿的转交记录 · {requests.length}</summary>
+    {requests.map(({ input, messages }) => {
+      const { actorId, sessionId, review } = input.read;
+      const reader = exactWorker(team, actorId, sessionId);
+      return <div key={JSON.stringify([review.tunnelId, review.messageId])} className="mp-review-entry">
+        <div className="mp-review-line">
+          <strong>第 {previous.version} 稿 · {reader?.name || actorId}</strong>
+          <b data-verdict={review.verdict}>{verdictLabels[review.verdict]}</b><Time at={review.at} />
+        </div>
+        <p>{review.text}</p>
+        <AuthorRequest token={token} input={input} disabled={disabled} published={!scope.pendingVersions} messages={messages} />
+      </div>;
+    })}
+  </details>;
 }
 
 export function ProposalReviews({ scope, version }: { scope: DraftScope; version: ProposalVersion }) {
@@ -113,10 +153,13 @@ function Reviews({ scope, teamId, target, invite }: {
           title="刷新审阅记录" onClick={() => void inspect()}><ReloadIcon /></button>
       </div>
       {error && <div role="alert" className="pm-error">{error}</div>}
+      {team && author && target.version > 1 && <PreviousRequests team={team} scope={scope} target={target} disabled={disabled} />}
       {team && rows.map((row, index) => {
         const { actorId, sessionId, review } = row;
         const reader = exactWorker(team, actorId, sessionId);
         if (!reader) return null;
+        const version = scope.draft?.versions?.find(v => v.version === target.version && v.updated_at === target.updated_at);
+        const input = scope.draft && version && authorInput(workspace, scope.stamp ?? "", scope.memoryId, scope.draft, row, version);
         const name = reader.name && team.agents.some(other => other.id !== actorId && other.name === reader.name)
           ? `${reader.name}（${actorId}）` : reader.name || actorId;
         return <div key={index} className="mp-review-entry">
@@ -132,6 +175,8 @@ function Reviews({ scope, teamId, target, invite }: {
                 }}>查看审阅通道<ArrowTopRightIcon /></button>}
             </div>
             <p>{review.text}</p>
+            {input && <AuthorRequest token={token} input={input} disabled={disabled} published={!scope.pendingVersions}
+              messages={authorDispatches(input, team)} />}
           </> : <small>暂无审阅意见</small>}
         </div>;
       })}
