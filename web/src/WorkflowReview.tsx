@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRightIcon, ChevronRightIcon, ReaderIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import { AssistReview, assistSnapshot } from "./AssistReview";
+import { DeliveryAudit, deliveryAudit, type AuditRevision } from "./DeliveryAudit";
+import { nonempty, record } from "./resultDocument";
 import "./workflow-review.css";
 
 type ReviewChange = {
@@ -21,13 +23,20 @@ type Review = {
   summary?: string | null;
   evidence?: Record<string, unknown>;
   assist_advice?: unknown;
+  delivery_audit?: unknown;
   findings: { evidence: string; lesson: string }[];
   changes: ReviewChange[];
   error?: string | null;
 };
 
 type Reviews = { review: Review | null; history?: Review[] };
-type ReviewProps = { token: string; subject: "team_id" | "session_id" | "task_id"; id: string; startedAt?: string };
+type ReviewProps = {
+  token: string; subject: "team_id" | "session_id" | "task_id"; id: string; startedAt?: string;
+  workspace?: string;
+  onOpenTunnel?: (tunnelId: string, messageId: string) => void;
+  onRevision?: (ref: AuditRevision) => void;
+  onReceipt?: (ref: AuditRevision) => void;
+};
 
 const reviewStates: Record<Review["status"], string> = {
   queued: "等待复盘", running: "正在复盘", completed: "已完成", failed: "复盘未完成",
@@ -50,10 +59,10 @@ function FindingEvidence({ name, records }: { name: string; records?: Record<str
 
 export function WorkflowReview(props: ReviewProps) {
   // A session can be switched before an outstanding read returns.
-  return <ReviewForSubject key={`${props.subject}:${props.id}:${props.startedAt}:${props.token}`} {...props} />;
+  return <ReviewForSubject key={JSON.stringify([props.workspace, props.subject, props.id, props.startedAt, props.token])} {...props} />;
 }
 
-function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
+function ReviewForSubject({ token, subject, id, startedAt, onOpenTunnel, onRevision, onReceipt }: ReviewProps) {
   const [result, setResult] = useState<Reviews>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
@@ -107,6 +116,10 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
   const changes = review.changes?.filter(change => change.target !== "project_memory") ?? [];
   const adopted = changes.filter(change => change.status === "applied").length;
   const assists = subject === "team_id" ? assistSnapshot(review.evidence?.work_sharing) : undefined;
+  const audit = subject === "team_id" && review.status === "completed" ? deliveryAudit(review.delivery_audit) : undefined;
+  const roster = review.evidence?.roster;
+  const names = Object.fromEntries(Array.isArray(roster) ? roster.flatMap(row =>
+    record(row) && nonempty(row.id) && nonempty(row.name) ? [[row.id, row.name]] : []) : []);
   function openAssists() {
     if (assistPanel.current) {
       assistPanel.current.open = true;
@@ -118,6 +131,7 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
       <ReaderIcon aria-hidden="true" /><strong>工作流复盘</strong>
       <span className={`wr-status wr-${review.status}`} aria-live="polite">
         {showingPriorRun && "上次复盘 · "}{reviewStates[review.status]}{adopted > 0 && ` · ${adopted} 项改进已生效`}
+        {!!audit?.count && ` · ${audit.count} 项交付待核对`}
       </span>
       <ChevronRightIcon className="wr-chevron" aria-hidden="true" />
     </summary>
@@ -134,6 +148,8 @@ function ReviewForSubject({ token, subject, id, startedAt }: ReviewProps) {
       {review.status === "queued" && <p className="wr-hint">等待审阅本次执行记录。</p>}
       {review.status === "running" && <p className="wr-hint">正在核对执行记录和改进方案。</p>}
       {review.error && <p className="wr-read-error">{review.error}</p>}
+      {audit && <DeliveryAudit key={review.id} audit={audit} names={names}
+        onOpenTunnel={onOpenTunnel} onRevision={onRevision} onReceipt={onReceipt} />}
       {assists && <AssistReview key={review.id} data={assists} advice={review.assist_advice} panel={assistPanel} />}
       {!!review.findings?.length && <section aria-label="复盘发现">
         <h3>复盘发现</h3>

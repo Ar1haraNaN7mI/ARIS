@@ -1,6 +1,7 @@
 //! Durable, post-task workflow review. Only observations and independently evaluated
 //! policy edits cross the boundary from the review into the harness.
 pub(crate) mod assists;
+mod delivery_audit;
 use crate::harness::Team;
 use crate::project_memory::{semantic, Issue, Kind};
 use crate::reviewer_policy::{self, SchedulingPolicy};
@@ -32,6 +33,9 @@ struct Evidence {
     // Only the graph, event identities, clocks and collaboration state are required
     // for a scheduler replay. Source documents and raw tool payloads stay in place.
     team: Option<Team>,
+    // Kept outside model observations and the shared experiment history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit: Option<delivery_audit::Scope>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -445,6 +449,7 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
             }
         }
         timeline.push(row);
+        e.edition_names = None;
         // Keep scheduler labels used in replays, discard user/model text from other events.
         if !matches!(e.kind.as_str(), "agent_finished" | "started" | "finished") {
             e.message.clear();
@@ -562,6 +567,8 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
         Err(_) => json!({"available":false}),
     };
     facts.insert("delivery".into(), delivery);
+    let prior = &team.events[..previous.map_or(0, |i| i + 1)];
+    let audit = delivery_audit::capture(runtime, team, prior, span, &facts, in_round);
     graph.goal.clear();
     graph.messages.clear();
     graph.checkpoints.clear();
@@ -580,6 +587,7 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
         Evidence {
             facts,
             team: Some(graph),
+            audit,
         },
     )
 }
@@ -637,7 +645,11 @@ pub(crate) fn enqueue_unstarted(
             .as_str()
             .context("Invalid task outcome")?
             .into(),
-        Evidence { facts, team: None },
+        Evidence {
+            facts,
+            team: None,
+            audit: None,
+        },
     )
 }
 
@@ -680,7 +692,11 @@ pub(crate) fn enqueue_task_run(
             .as_str()
             .unwrap_or("finished")
             .into(),
-        Evidence { facts, team: None },
+        Evidence {
+            facts,
+            team: None,
+            audit: None,
+        },
     )
 }
 
@@ -751,7 +767,11 @@ pub(crate) fn enqueue_chat_outcome(
         turn_id,
         ended.to_rfc3339(),
         outcome,
-        Evidence { facts, team: None },
+        Evidence {
+            facts,
+            team: None,
+            audit: None,
+        },
     )
 }
 
@@ -1182,6 +1202,10 @@ async fn analyse(runtime: &Runtime, sub: &Subject, input: &Evidence) -> Analysis
 
 async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()> {
     let input: Evidence = read(&path.join("input.json"))?;
+    let delivery_audit = input
+        .audit
+        .as_ref()
+        .and_then(|scope| delivery_audit::inspect(runtime, sub, &input, scope));
     let analysis_file = path.join("analysis.json");
     let analysis: Analysis = if analysis_file.is_file() {
         read(&analysis_file)?
@@ -1395,6 +1419,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
         "findings":findings,"changes":changes,"pending_proposal":analysis.assessment.proposal,
         "policy_evaluation":evaluation,"rule_evaluations":rules,
         "assist_advice":assist_advice,
+        "delivery_audit":delivery_audit,
         "memory_review":memory_review,
         "excluded_by_memory_clear":if retain_learning {None}else{cleared_at},
         "finished_at":Utc::now(),"evidence":compact_trace(&json!(input.facts))
@@ -1672,7 +1697,11 @@ mod tests {
                 id,
                 Utc::now().to_rfc3339(),
                 "completed".into(),
-                Evidence { facts, team: None },
+                Evidence {
+                    facts,
+                    team: None,
+                    audit: None,
+                },
             )
             .unwrap()
         };
@@ -1719,7 +1748,11 @@ mod tests {
         let rt = &fixture.runtime;
         let goal = "完整任务包含".repeat(40_000);
         let facts = BTreeMap::from([("workflow".into(), json!({"goal":goal}))]);
-        let evidence = Evidence { facts, team: None };
+        let evidence = Evidence {
+            facts,
+            team: None,
+            audit: None,
+        };
         let gen = || {
             enqueue(
                 rt,

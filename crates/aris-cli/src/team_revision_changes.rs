@@ -6,7 +6,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-mod notes;
 #[cfg(test)]
 mod tests;
 
@@ -76,7 +75,7 @@ pub(crate) fn inspect(rt: &Runtime, params: Value, turns: bool) -> Result<Value>
         &q.request_id,
         &turn,
     )?;
-    pair["review"] = notes::index(&pair)?;
+    pair["review"] = project_results::revision_index(&pair)?;
     Ok(pair)
 }
 

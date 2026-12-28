@@ -20,9 +20,12 @@ use std::{
 mod comparison;
 mod readers;
 mod revision;
+mod revision_notes;
 pub use comparison::{compare, link};
 pub use readers::readers;
 pub use revision::{revision_pair, revision_turns};
+pub(crate) use revision_notes::revision_body;
+pub use revision_notes::revision_index;
 
 pub const NAME: &str = "project_results";
 const SHORTLIST: usize = 3;

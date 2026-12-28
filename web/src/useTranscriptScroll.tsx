@@ -14,7 +14,7 @@ import "./answer-focus.css";
 
 export type AnswerJump = {
   origin: NonNullable<Destination["origin"]> & {
-    receipt?: Pick<ReceiptLocation, "kind" | "turn"> & { team: string; workspace: string };
+    receipt?: { kind: ReceiptLocation["kind"] | "revision"; turn: string; team: string; workspace: string };
   };
   clear: () => void;
 };
@@ -54,7 +54,7 @@ export function useTranscriptScroll(scope: string | undefined, sessionId: string
   }, [events, origin?.assistant, origin?.write, origin?.receipt, read]);
   const missing = !!(origin?.assistant || origin?.write || origin?.receipt || read) && !selected && (origin?.session !== sessionId || loaded);
   const focusLabel = read ? "项目成果读取回执" : origin?.receipt
-    ? { admin: "Admin 派工回执", previous: "上次交付回执", current: "续办执行回执" }[origin.receipt.kind]
+    ? { admin: "Admin 派工回执", previous: "上次交付回执", current: "续办执行回执", revision: "修订交付回执" }[origin.receipt.kind]
     : !origin?.write ? "记忆关联回答" : selected?.type === "model_receipt"
     ? "未找到原写入明细，已定位到当轮回执"
     : origin.write.proposal ? "方案提交位置 · 第 " + origin.write.proposal.version + " 稿" : "项目记忆写入位置";

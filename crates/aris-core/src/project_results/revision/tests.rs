@@ -160,11 +160,13 @@ async fn native_publications_survive_rename_paged_dispatch_and_later_file_change
             "write_file",
             json!({"path":"sales.md","content":body}),
         );
-        request(&mut rx)
-            .await
-            .reply
-            .send(format!("Published: {body}"))
-            .unwrap();
+        let mut reply = format!("Published: {body}");
+        if index == 2 {
+            reply.push_str(
+                "\n## 修订说明 · 01234567abcd\n1. 已修改 · sales.md · 「Latest report」 · 已更正",
+            );
+        }
+        request(&mut rx).await.reply.send(reply).unwrap();
         team = settled(rt, &id).await;
         assert_eq!(team.status, "completed", "{:?}", team.events);
         turns.push(
@@ -173,11 +175,45 @@ async fn native_publications_survive_rename_paged_dispatch_and_later_file_change
                 .source
                 .turn_id,
         );
+        if index != 0 {
+            // Queue both checks but delay the reviewer until after a rename
+            // and a further publication in exactly the same lane.
+            rt.learn.set_enabled(true, true);
+            assert!(!crate::workflow_reviewer::enqueue_team(rt, &team)
+                .unwrap()
+                .is_empty());
+            rt.learn.set_enabled(true, false);
+        }
     }
     rt.teams
         .edit_conversation(rt, &id, ConversationEdit::Rename("New display name".into()))
         .unwrap();
     fs::write(rt.workspace_root.join("sales.md"), "Unpublished local file").unwrap();
+    rt.learn.set_enabled(true, true);
+    let (result, ()) = tokio::join!(crate::workflow_reviewer::drain(rt), async {
+        for _ in 0..2 {
+            let review = request(&mut rx).await;
+            assert!(!review.body.to_string().contains("delivery_audit"));
+            review
+                .reply
+                .send(json!({"summary":"复盘完成"}).to_string())
+                .unwrap();
+        }
+    });
+    result.unwrap();
+    rt.learn.set_enabled(true, false);
+    let reports = crate::workflow_reviewer::get(rt, Some("team"), Some(&id)).unwrap();
+    for (index, state) in ["unknown", "located"].iter().enumerate() {
+        let check = &reports["history"][1 - index]["delivery_audit"];
+        assert_eq!(check["documents"], 1, "{check}");
+        let row = &check["revisions"][0];
+        assert_eq!(row["request_id"], edits[index].0.request_id);
+        assert_eq!(row["delivered_turn"], turns[index + 1]);
+        assert_eq!(row["published_turn"], turns[index]);
+        assert_eq!(row["entries"][0]["state"], *state);
+        assert!(!check.to_string().contains("Latest report"));
+    }
+    assert!(rx.try_recv().is_err());
     let pair =
         |request: &str, turn: &str| revision_pair(rt, &id, "author", &session, request, turn);
     for (index, (edit, plan)) in edits.iter().enumerate() {
@@ -193,7 +229,15 @@ async fn native_publications_survive_rename_paged_dispatch_and_later_file_change
         );
         assert_eq!(value["after"]["result"]["team_name"], "Sales");
         let next = ["Updated report", "Latest report"][index];
-        assert_eq!(value["after"]["text"], format!("Published: {next}"));
+        assert_eq!(
+            value["after"]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+            format!("Published: {next}")
+        );
         assert_eq!(value["after"]["files"][0]["text"], next);
         assert!(pair(&edit.request_id, &turns[index]).is_err());
         assert!(pair(&edit.request_id, &turns[2 - index]).is_err());

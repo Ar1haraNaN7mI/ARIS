@@ -1,4 +1,7 @@
-use super::*;
+//! The manual comparison and the automatic delivery audit must use the same
+//! evidence standards. The caller verifies the archived pair before indexing.
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const HEADING: &str = "## 修订说明 · ";
@@ -160,14 +163,8 @@ fn statements(body: &str, count: usize) -> Vec<Option<&str>> {
     rows
 }
 
-pub(super) fn index(pair: &Value) -> Result<Value> {
-    let plan = &pair["plan"];
-    let count = plan["items"].as_array().context(INVALID_NOTES)?.len();
-    let before = &pair["before"];
-    let after = &pair["after"];
-    let original = before["text"].as_str().context(INVALID_NOTES)?;
-    let revised = after["text"].as_str().context(INVALID_NOTES)?;
-    let (mut old, previous, mut old_header) = split(original, None);
+pub(crate) fn revision_body(original: &str) -> (&str, Option<usize>) {
+    let (old, previous, old_header) = split(original, None);
     // Old checklists may have different lengths. Avoid removing a heading in
     // ordinary prose unless the rest is a recognizable, numbered appendix.
     if previous.is_none_or(|s| {
@@ -184,9 +181,19 @@ pub(super) fn index(pair: &Value) -> Result<Value> {
                     })
                 })
     }) {
-        old = original;
-        old_header = None;
+        return (original, None);
     }
+    (old, old_header)
+}
+
+pub fn revision_index(pair: &Value) -> Result<Value> {
+    let plan = &pair["plan"];
+    let count = plan["items"].as_array().context(INVALID_NOTES)?.len();
+    let before = &pair["before"];
+    let after = &pair["after"];
+    let original = before["text"].as_str().context(INVALID_NOTES)?;
+    let revised = after["text"].as_str().context(INVALID_NOTES)?;
+    let (old, old_header) = revision_body(original);
     let (new, notes, header) = match plan["review_heading"].as_str() {
         Some(heading) => split(revised, Some(heading)),
         None => (revised, None, None),

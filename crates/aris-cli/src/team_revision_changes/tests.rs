@@ -32,7 +32,7 @@ fn anchors_only_exact_changed_quotes_in_the_specified_document() {
         ],
     );
     pair["after"]["files"] = json!([{"path":"月报.md","text":"aaa\r第二行\r新增 14 单"}]);
-    pair["review"] = notes::index(&pair).unwrap();
+    pair["review"] = project_results::revision_index(&pair).unwrap();
     let rows = pair["review"]["entries"].as_array().unwrap();
     assert_eq!(
         rows.iter()
@@ -75,7 +75,7 @@ fn another_rounds_notes_and_ambiguous_or_missing_entries_do_not_count() {
             "4. 随意写的说明",
         ],
     );
-    let index = notes::index(&data).unwrap();
+    let index = project_results::revision_index(&data).unwrap();
     assert_eq!(index["before_header"], 2);
     assert_eq!(index["entries"][0]["state"], "missing");
     assert!(index["entries"].as_array().unwrap()[1..]
@@ -83,7 +83,7 @@ fn another_rounds_notes_and_ambiguous_or_missing_entries_do_not_count() {
         .all(|r| r["state"] == "unknown"));
     for heading in [Value::Null, json!("## 修订说明 · 000000000001")] {
         data["plan"]["review_heading"] = heading;
-        let result = notes::index(&data).unwrap();
+        let result = project_results::revision_index(&data).unwrap();
         assert!(result["after_header"].is_null());
         assert!(result["entries"]
             .as_array()
@@ -97,7 +97,7 @@ fn another_rounds_notes_and_ambiguous_or_missing_entries_do_not_count() {
         &["1. 已修改 · 正文 · 「成稿」 · 说明"],
     );
     assert_eq!(
-        notes::index(&duplicate).unwrap()["entries"][0]["state"],
+        project_results::revision_index(&duplicate).unwrap()["entries"][0]["state"],
         "unknown"
     );
 }
@@ -114,7 +114,7 @@ fn paths_are_literal_and_linking_does_not_trim_or_cap_user_content() {
             "3. 已修改 · 正文 · 「 数字」 · 空格",
         ],
     );
-    let result = notes::index(&data).unwrap();
+    let result = project_results::revision_index(&data).unwrap();
     assert_eq!(result["entries"][0]["quote"], long);
     assert_eq!(result["entries"][0]["state"], "located");
     assert_eq!(result["entries"][1]["state"], "path");

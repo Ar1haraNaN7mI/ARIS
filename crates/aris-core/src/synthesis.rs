@@ -284,6 +284,63 @@ pub(crate) fn retained_receipt(
     )
 }
 
+/// Freeze just the publication identity while the terminal team still owns
+/// the latest slot. The background reviewer may run after another dispatch.
+pub(crate) fn review_turn(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<Option<ReviewTurn>> {
+    Ok(
+        reuse::verified_receipt(runtime, team, agent)?.map(|(snapshot, digest)| ReviewTurn {
+            id: snapshot.owner.turn_id,
+            at: snapshot.at,
+            digest,
+        }),
+    )
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ReviewTurn {
+    pub id: String,
+    pub at: String,
+    digest: String,
+}
+
+impl ReviewTurn {
+    pub(crate) fn publication(
+        &self,
+        runtime: &Runtime,
+        team: &Team,
+        agent: &TeamAgent,
+    ) -> Result<DeliverySource> {
+        let root = directory(&runtime.workspace_outer, &team.id)?;
+        let path = root.join(publication_name(&agent.id, &self.id));
+        ensure!(
+            fs::symlink_metadata(&path)?.is_file()
+                && root
+                    .canonicalize()?
+                    .starts_with(runtime.workspace_outer.canonicalize()?),
+            "交付快照位置已变化"
+        );
+        let bytes = fs::read(path)?;
+        ensure!(hash(&bytes) == self.digest, "交付快照已变化");
+        let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+        let source = snapshot.owner;
+        ensure!(
+            snapshot.team_id == team.id
+                && snapshot.at == self.at
+                && source.agent_id == agent.id
+                && source.session_id == agent.session_id
+                && source.turn_id == self.id
+                && source.run_id == agent.run_id
+                && source.task_id == agent.task_id,
+            "交付快照与复盘任务不符"
+        );
+        Ok(source)
+    }
+}
+
 fn load(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<Option<Snapshot>> {
     let path = directory(&runtime.workspace_outer, &team.id)?.join(latest_name(&agent.id));
     if !path.try_exists()? {

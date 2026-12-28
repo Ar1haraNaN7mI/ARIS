@@ -37,6 +37,7 @@ import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
 import { AgentModelChoice } from "./ModelChoiceEvidence";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { WorkflowReview } from "./WorkflowReview";
+import { useEditions } from "./EditionScope";
 import { Emblem } from "./Emblem";
 import { type TeamTemplate, type TeamDraft } from "./teamTypes";
 import { ADMIN_VIEW, adminAgent, conversationAgents, isAdminOnly, teamIsActive, workerAgents } from "./teamConversationModel";
@@ -118,6 +119,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const activity = useTeamActivity(data?.token, activeTeam);
   const admin = activeTeam ? adminAgent(activeTeam) : undefined;
   const workers = activeTeam ? workerAgents(activeTeam) : [];
+  const editions = useEditions();
   const agent = workers.find((item) => item.id === selection);
   const selectedAdmin = !!admin && (selection === ADMIN_VIEW || selection === admin.id);
   const conversation = selectedAdmin ? admin : agent;
@@ -422,6 +424,29 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             <button className="lp-open-final" onClick={() => setView("delivery")}><FileTextIcon />{finalAuthor.name} 已完成汇总 · 查看最终交付 →</button>}
           {data && ["completed", "failed", "cancelled"].includes(activeTeam.status) &&
             <WorkflowReview key={activeTeam.events.at(-1)?.at || activeTeam.admin?.request_id} token={data.token} subject="team_id" id={activeTeam.id}
+              workspace={data.workspace}
+              onOpenTunnel={(id, message) => {
+                const matches = channels.filter(channel => channel.id === id);
+                if (matches.length !== 1 || matches[0].messages.filter(m => m.id === message).length !== 1) {
+                  setLocalError("这条协作消息已经移除或发生变化。");
+                  return;
+                }
+                openTunnel(activeTeam.id, id, message);
+              }}
+              onRevision={editions && (({ agent_id, session_id, published_turn, result_id }) => {
+                if (published_turn && result_id) editions({ mode: "view", workspace: data.workspace,
+                  team_id: activeTeam.id, agent_id, session_id, published_turn, result_id });
+              })}
+              onReceipt={({ agent_id, session_id, delivered_turn }) => {
+                const authors = workers.filter(a => a.id === agent_id || a.session_id === session_id);
+                if (!delivered_turn || authors.length !== 1 || authors[0].id !== agent_id || authors[0].session_id !== session_id) {
+                  setLocalError("原作者会话已变化，请在本稿协商中查看派工记录。");
+                  return;
+                }
+                selectAgent(agent_id);
+                setAnswerOrigin({ agent: agent_id, session: session_id,
+                  receipt: { kind: "revision", turn: delivered_turn, team: activeTeam.id, workspace: data.workspace } });
+              }}
               startedAt={activeTeam.events.filter((event) => event.kind === "started" || event.kind === "admin_started").at(-1)?.at} />}
           {view !== "tunnel" && view !== "delivery" && <div className="lp-composer-wrap">
             {pending && <p className="model-warning" role="status">{pending.question}</p>}

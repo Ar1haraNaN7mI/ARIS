@@ -1,0 +1,28 @@
+.wr-audit {
+  min-width: 0;
+  margin-block: 10px;
+  border-block: 1px solid var(--wr-border);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.wr-audit > summary,
+.wr-audit-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  line-height: 1.6;
+}
+.wr-audit > summary { padding-block: 8px; cursor: pointer; list-style: none; }
+.wr-audit > summary::-webkit-details-marker { display: none; }
+.wr-audit > summary:focus-visible,
+.wr-audit button:focus-visible { outline: 2px solid var(--wr-accent); outline-offset: 2px; }
+.wr-audit[open] > summary .wr-chevron { transform: rotate(90deg); }
+.wr-audit .collaboration-icon { color: var(--wr-accent); flex: none; }
+.wr-audit ul li { margin-block: 4px 10px; border-color: var(--wr-accent); }
+.wr-audit-line > :not(svg) { min-width: 0; max-width: 100%; white-space: pre-wrap; }
+.wr-audit-value { font-weight: 600; }
+.wr-audit .wr-memory { cursor: pointer; min-height: 28px; }
+@media (pointer: coarse) {
+  .wr-audit .wr-memory, .wr-audit > summary { min-height: 40px; }
+}

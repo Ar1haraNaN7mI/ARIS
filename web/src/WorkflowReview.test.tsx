@@ -16,6 +16,29 @@ const current = {
 };
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
+it("keeps each delivery check with its selected review and navigates by the original author turn", async () => {
+  const revision = { agent_id: "a", session_id: "session", request_id: "r", result_id: "source",
+    delivered_turn: "delivered", published_turn: "original", state: "checked", entries: [{ number: 1, state: "missing" }] };
+  const latest = { ...current, evidence: { roster: [{ id: "a", name: "月报编辑" }] },
+    delivery_audit: { version: 1, documents: 2, skipped_files: 0, figures: [], discussions: [], revisions: [revision] } };
+  read.mockResolvedValue({ review: latest, history: [latest, { ...current, id: "old" }] });
+  const onReceipt = vi.fn(), onRevision = vi.fn();
+  render(<WorkflowReview token="token" workspace="A" subject="team_id" id="team"
+    onReceipt={onReceipt} onRevision={onRevision} />);
+  expect(await screen.findByText(/1 项交付待核对/)).toBeTruthy();
+  fireEvent.click(screen.getByText("工作流复盘"));
+  fireEvent.click(screen.getByText("交付核对"));
+  expect(screen.getByText("月报编辑")).toBeTruthy();
+  fireEvent.click(screen.getByText("查看本稿协商"));
+  fireEvent.click(screen.getByText("查看修订回执"));
+  expect(onRevision).toHaveBeenCalledWith(revision);
+  expect(onReceipt).toHaveBeenCalledWith(revision);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "old" } });
+  expect(screen.queryByText("交付核对")).toBeNull();
+  expect(screen.queryByText(/项交付待核对/)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("follows a completed task from its queued review to a graded change without user input", async () => {
   vi.useFakeTimers();
   const queued = { ...current, status: "queued", changes: [] };
