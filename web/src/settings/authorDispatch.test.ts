@@ -50,7 +50,7 @@ function fixture(verdict: "question" | "revise" = "revise") {
   const receipt = { accepted: true, team: { ...structuredClone(team), status: "running", dispatch_agent_ids: ["a"], messages: [sent] } };
   const started = { kind: "proposal_followup", agent_id: "a", at, message: sent.id };
   receipt.team.events.push(started);
-  const write = vi.fn(async () => receipt);
+  const write = vi.fn(async (): Promise<unknown> => receipt);
   vi.mocked(rpc).mockImplementation(async (_, method) => {
     switch (method) {
       case "projects/history": return directory;
@@ -174,6 +174,16 @@ it("serializes same-page clicks and uses a non-waiting origin lock where availab
     await expect(f.send(await f.prepare())).rejects.toThrow(/另一条指派/);
     expect(writes()).toHaveLength(1);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("shows a confirmed rejection instead of waiting for an unissued request", async () => {
+  const f = fixture();
+  const preview = await f.prepare();
+  const reason = "KEI 模型或配置已变化，请重新核对原作者。";
+  f.write.mockResolvedValueOnce({ accepted: false, rejected: true, reason });
+  await expect(f.send(preview)).rejects.toThrow(reason);
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(1);
 });
 
 const badReplies: [string, (f: Fixture) => void][] = [

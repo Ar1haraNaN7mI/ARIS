@@ -118,7 +118,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
         }
         "teams/answerProposal" => {
             let mut params = params.clone();
-            tokio::task::spawn_blocking(move || -> Result<Value> {
+            let admission = tokio::task::spawn_blocking(move || -> Result<Value> {
                 let model = string(&params, "model")?.to_owned();
                 let revision = string(&params, "revision")?.to_owned();
                 let fields = params.as_object_mut().context("缺少转交信息")?;
@@ -145,7 +145,13 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 let team = runtime.teams.answer_proposal(runtime.clone(), &request)?;
                 Ok(json!({"accepted":true,"team":team}))
             })
-            .await??
+            .await?;
+            // answer_proposal returns Err only before the dispatch commits.
+            // Join errors and transport failures have an unknown outcome.
+            match admission {
+                Ok(receipt) => receipt,
+                Err(error) => json!({"accepted":false,"rejected":true,"reason":error.to_string()}),
+            }
         }
         "teams/deliverable" => {
             let team = runtime.teams.get(string(params, "id")?)?;

@@ -22,6 +22,8 @@ export class AuthorSendUncertain extends Error {
   constructor() { super("转交回执暂时无法核对，请先查询处理进度，避免重复派工。"); }
 }
 
+class AuthorRejected extends Error {}
+
 type Settings = { effective: { memory_inject: boolean; memory_generate: boolean; permissions: string } };
 type Inspection = { workspace?: string; team: Team; proposal_followup?: boolean };
 const changed = "原作者、模型或审阅记录已变化，请刷新后重新核对。";
@@ -135,7 +137,10 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
   previews.delete(preview);
   const { team: before, author, params, messages } = checked;
   try {
-    const reply = await rpc<Inspection & { accepted: boolean }>(token, "teams/answerProposal", params, signal);
+    const reply = await rpc<Inspection & { accepted: boolean; rejected?: boolean; reason?: string }>(
+      token, "teams/answerProposal", params, signal);
+    if (reply?.accepted === false && reply.rejected === true && !reply.team && hasText(reply.reason))
+      throw new AuthorRejected(reply.reason);
     const team = reply?.team;
     if (reply?.accepted !== true || team?.id !== before.id || team.archived || team.status !== "running" ||
         (reply.workspace !== undefined && reply.workspace !== input.workspace) ||
@@ -154,7 +159,8 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
       throw new AuthorSendUncertain();
     if (!matchesAuthorOpinion(input, team)) throw new AuthorSendUncertain();
     return sent[0];
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthorRejected) throw error;
     // The service may have saved a dispatch before an interruption. On an
     // ambiguous result only a read can establish whether it already ran.
     throw new AuthorSendUncertain();

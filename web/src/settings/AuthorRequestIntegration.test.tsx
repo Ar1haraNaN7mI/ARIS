@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import type { Team } from "../teamTypes";
@@ -180,6 +180,34 @@ it.each(["question", "revise"] as const)("routes one %s to the original author a
   if (joint) expect(screen.getByRole<HTMLInputElement>("radio", { name: "内容冲突 1 · 回款" }).checked).toBe(true);
   expect(writes()).toHaveLength(1);
   expect(props.onMerged).not.toHaveBeenCalled();
+});
+
+it("drops the old project's pending confirmation when switching workspaces", async () => {
+  setup("question");
+  const ui = render(<MemoryProposals {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "第 1 稿审阅" }));
+  fireEvent.click(await screen.findByRole("button", { name: "请原作者处理" }));
+  const send = await screen.findByRole("button", { name: "发送给原作者" });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const api = vi.mocked(rpc);
+  api.mockImplementationOnce(async () => {
+    await pending;
+    return { workspace, conversations: [{ id: author.team_id, kind: "team" }] };
+  });
+  fireEvent.click(send);
+  const confirmation = api.mock.calls.at(-1)!;
+  expect(confirmation[1]).toBe("projects/history");
+  const next = "/other-project";
+  api.mockResolvedValueOnce({ ...view, workspace: next, proposals: [] });
+  ui.rerender(<MemoryProposals {...props} workspace={next} />);
+  await screen.findByText(/暂无待合并的方案/);
+  expect(confirmation[3]?.aborted).toBe(true);
+  const count = api.mock.calls.length;
+  await act(async () => { release(); await pending; });
+  expect(api.mock.calls).toHaveLength(count);
+  expect(writes()).toHaveLength(0);
+  expect(screen.queryByText(opinion)).toBeNull();
 });
 
 it("rechecks the exact opinion when sending even if its message ID has not changed", async () => {

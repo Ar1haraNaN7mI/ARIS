@@ -27,6 +27,37 @@ async fn setup(root: &TestRoot) -> (TcpListener, Arc<Runtime>) {
     (listener, rt)
 }
 
+#[tokio::test]
+async fn proposal_admission_reports_an_explicit_rejection_for_stale_projects_and_routes() {
+    let root = TestRoot::new();
+    let (_listener, rt) = setup(&root).await;
+    let config = crate::team_service::kei_status(&rt).unwrap();
+    let original = json!({
+        "workspace":rt.workspace_root, "team_id":"team", "agent_id":"author",
+        "session_id":"session", "profile_id":"alias", "subagent_id":"worker",
+        "task_id":"published", "run_id":"original", "message":"pending review",
+        "review_text":"check the date", "review_read_at":"2026-12-01T00:00:00Z",
+        "model":"exact-writer-model", "revision":config["revision"]
+    });
+    for (field, reason) in [
+        ("workspace", "当前项目已变化"),
+        ("revision", "KEI 模型或配置已变化"),
+        ("model", "KEI 模型或配置已变化"),
+        ("profile_id", "KEI 模型或配置已变化"),
+    ] {
+        let mut params = original.clone();
+        params[field] = json!("no-longer-current");
+        let result = crate::team_service::dispatch(rt.clone(), "teams/answerProposal", &params)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["accepted"], false);
+        assert_eq!(result["rejected"], true);
+        assert!(result["reason"].as_str().unwrap().contains(reason));
+        assert!(result.get("team").is_none());
+    }
+}
+
 // The socket is the barrier. The concurrent request already crossed the
 // project gate and stays in flight until we answer it, without timing sleeps.
 struct OtherChat(tokio::net::TcpStream, JoinHandle<()>);
