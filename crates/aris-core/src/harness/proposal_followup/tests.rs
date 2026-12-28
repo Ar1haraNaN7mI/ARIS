@@ -401,6 +401,7 @@ async fn check_followup(scenario: Scenario) {
     let work = request(&mut rx).await;
     if route_config.is_some() {
         assert_eq!(work.body["model"], route::MODEL);
+        assert!(!work.body.to_string().contains("OTHER_PRIVATE_ROLE"));
     }
     if scenario == Scenario::RetryFailed {
         inbox_checks::latest(rt, &started, &plan, "pending", 2, 1);

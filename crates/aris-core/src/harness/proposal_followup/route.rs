@@ -34,8 +34,22 @@ impl Route {
         request: &ProposalFollowup,
         kei: &KeiConfig,
     ) -> Result<Box<Self>> {
-        let profile = kei.profile(request.requested_profile_id())?;
+        let mut profile = match &request.route_profile_id {
+            Some(id) => kei.selected_profile(id)?,
+            None => kei.profile(&request.profile_id)?,
+        };
         let config = profile.resolve(kei, &rt.llm.config(), &rt.outer_home)?;
+        // The visible choice covers the endpoint and generation settings,
+        // never another role's hidden instructions or scientific identity.
+        if request.route_profile_id.is_some() {
+            if let Ok(original) = kei.profile(&request.profile_id) {
+                profile.name = original.name;
+                profile.instructions = original.instructions;
+            } else {
+                profile.name.clear();
+                profile.instructions.clear();
+            }
+        }
         let route = Box::new(Self {
             profile,
             config,

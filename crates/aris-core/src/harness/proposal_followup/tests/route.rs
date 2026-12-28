@@ -22,6 +22,24 @@ pub(super) fn replace_missing_profile(rt: &Arc<Runtime>, retry: &mut ProposalFol
     let mut replacement = config.profile(&retry.profile_id).unwrap();
     replacement.id = PROFILE.into();
     replacement.model = MODEL.into();
+    replacement.instructions = "OTHER_PRIVATE_ROLE".into();
+    replacement.name = "Other research role".into();
+    let team = rt.teams.read(&retry.team_id).unwrap();
+    let mut choice = retry.clone();
+    choice.route_profile_id = Some(PROFILE.into());
+    let native = config
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == retry.profile_id)
+        .unwrap();
+    native.instructions = "ORIGINAL_PRIVATE_ROLE".into();
+    native.name = "Original analyst".into();
+    config.profiles.push(replacement.clone());
+    let selected = Route::prepare(rt, &team, &choice, &config).unwrap();
+    assert_eq!(selected.profile.name, "Original analyst");
+    assert_eq!(selected.profile.instructions, "ORIGINAL_PRIVATE_ROLE");
+    assert_eq!(selected.profile.id, PROFILE);
+    assert_eq!(selected.config.model, MODEL);
     let mut text = replacement.clone();
     text.id = "text-only".into();
     text.model = "local-text-only".into();
@@ -30,6 +48,8 @@ pub(super) fn replace_missing_profile(rt: &Arc<Runtime>, retry: &mut ProposalFol
     missing_key.id = "missing-key".into();
     missing_key.api_key_env = Some("ARIS_TEST_FOLLOWUP_UNSET_KEY".into());
     config.profiles = vec![replacement, text, missing_key];
+    let orphan = Route::prepare(rt, &team, &choice, &config).unwrap();
+    assert!(orphan.profile.instructions.is_empty() && orphan.profile.name.is_empty());
     crate::save_kei_config(&rt.outer_home, &config).unwrap();
     let bytes = std::fs::read(rt.outer_home.join("kei.json")).unwrap();
     let before = rt.teams.read(&retry.team_id).unwrap();

@@ -199,6 +199,16 @@ impl KeiConfig {
             .with_context(|| format!("Unknown model profile '{id}'; configure a KEI profile first"))
     }
 
+    /// A persisted role may still use the legacy codex shortcut. Reject an
+    /// ambiguous *new selection* before resolving any credentials.
+    pub(crate) fn selected_profile(&self, id: &str) -> Result<ModelProfileConfig> {
+        ensure!(
+            id != "codex" || self.profiles.iter().all(|p| p.id != "codex"),
+            "codex 是 gpt 的旧别名，请明确选择 gpt 或为自定义档案更名。"
+        );
+        self.profile(id)
+    }
+
     pub fn resolved_base_url(&self) -> String {
         nonempty_env("KEI_BASE_URL")
             .or_else(|| nonempty_env("ARIS_BASE_URL"))
@@ -590,6 +600,18 @@ mod tests {
         assert_eq!(config.profiles.len(), 6);
         assert!(config.profiles.iter().all(|p| p.model.is_empty()));
         assert_eq!(config.profile("codex").unwrap().family, ModelFamily::Gpt);
+    }
+    #[test]
+    fn legacy_codex_cannot_redirect_an_explicit_selection_to_another_key() {
+        let mut config = KeiConfig::default();
+        assert_eq!(config.selected_profile("codex").unwrap().id, "gpt");
+        let mut collision = config.profile("gpt").unwrap();
+        collision.id = "codex".into();
+        collision.api_key_env = Some("ARIS_TEST_OTHER_KEY".into());
+        config.profiles.push(collision);
+        assert!(config.selected_profile("codex").is_err());
+        assert_eq!(config.selected_profile("gpt").unwrap().id, "gpt");
+        assert_eq!(config.profile("codex").unwrap().id, "gpt");
     }
     #[test]
     fn rejects_ambiguous_or_credential_bearing_config() {

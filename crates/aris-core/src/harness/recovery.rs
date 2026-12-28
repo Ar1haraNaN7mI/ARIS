@@ -266,14 +266,12 @@ impl Request<'_> {
             if !pending.contains(&a.id) {
                 continue;
             }
-            let target = self
-                .changes
-                .iter()
-                .find(|c| c.agent_id == a.id)
-                .map_or(a.profile_id.as_str(), |c| c.profile_id.as_str());
-            let profile = config
-                .profile(target)
-                .with_context(|| format!("请为 {} 选择可用档案", a.name))?;
+            let change = self.changes.iter().find(|c| c.agent_id == a.id);
+            let profile = match change {
+                Some(c) => config.selected_profile(&c.profile_id),
+                None => config.profile(&a.profile_id),
+            }
+            .with_context(|| format!("请为 {} 选择可用档案", a.name))?;
             ensure!(
                 !needs_vision(a) || profile.vision,
                 "角色 {} 需要支持视觉输入的模型",
