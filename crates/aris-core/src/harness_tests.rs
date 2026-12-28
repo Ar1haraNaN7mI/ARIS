@@ -5826,7 +5826,12 @@ async fn memory_updates_refresh_an_active_lane_and_leave_a_finished_reply_and_it
             .events
             .iter()
             .filter_map(|event| match event {
-                SessionEvent::MemoryUpdate { stage, changes, .. } => Some((stage, changes)),
+                SessionEvent::MemoryUpdate {
+                    stage,
+                    changes,
+                    model_call_id,
+                    ..
+                } => Some((stage, changes, model_call_id)),
                 _ => None,
             })
             .collect();
@@ -5843,6 +5848,19 @@ async fn memory_updates_refresh_an_active_lane_and_leave_a_finished_reply_and_it
             notes[0].1[0].current.as_ref().unwrap().updated_at,
             new.updated_at
         );
+        let calls: Vec<_> = chat
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::ModelReceipt { receipt, .. } if receipt.stage == "worker" => {
+                    Some(&receipt.transport.call_id)
+                }
+                _ => None,
+            })
+            .collect();
+        // It is the third of four calls, not the one producing the final answer.
+        assert_eq!(calls.len(), if active { 4 } else { 1 });
+        assert_eq!(notes[0].2.as_ref(), calls.get(2).copied());
         let refs = chat
             .events
             .iter()
@@ -6300,15 +6318,20 @@ async fn returning_chat_sees_an_edit_to_a_cited_note_once_on_the_next_relevant_r
     let mut updates = chat.events.iter().filter_map(|e| match e {
         SessionEvent::MemoryUpdate {
             turn_id,
+            model_call_id,
             stage,
             changes,
             ..
-        } => Some((turn_id, stage, changes)),
+        } => Some((turn_id, stage, changes, model_call_id)),
         _ => None,
     });
-    let (turn, stage, changes) = updates.next().unwrap();
+    let (turn, stage, changes, call) = updates.next().unwrap();
     assert!(updates.next().is_none());
     assert_eq!(turn, &turns[1]);
+    assert!(chat.events.iter().any(|event| matches!(event,
+        SessionEvent::ModelReceipt { turn_id, receipt, .. }
+            if turn_id == turn && receipt.stage == "chat"
+                && call.as_ref() == Some(&receipt.transport.call_id))));
     assert_eq!(*stage, UpdateStage::Refreshed);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].previous.id, note.id);

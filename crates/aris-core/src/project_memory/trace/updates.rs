@@ -51,12 +51,46 @@ pub struct MemoryUpdate {
 
 impl MemoryUpdate {
     pub fn record(&self, session: &mut Session, turn_id: &str) {
+        self.append(session, turn_id, None);
+    }
+
+    /// Only a successful transport attempt for this exact request can
+    /// identify the receiving model. Compacted or absent evidence stays absent.
+    pub fn record_for_request(&self, session: &mut Session, turn_id: &str, call_id: String) {
+        let confirmed = self.stage == UpdateStage::Refreshed
+            && !call_id.is_empty()
+            && session
+                .events
+                .iter()
+                .rev()
+                .take_while(|e| {
+                    !matches!(
+                        e,
+                        SessionEvent::TurnStart { .. } | SessionEvent::TurnEnd { .. }
+                    )
+                })
+                .find_map(|event| match event {
+                    SessionEvent::ModelReceipt {
+                        turn_id: turn,
+                        receipt,
+                        ..
+                    } if turn == turn_id && receipt.transport.call_id == call_id => {
+                        Some(receipt.transport.status == aris_llm::AttemptStatus::Success)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+        self.append(session, turn_id, confirmed.then_some(call_id));
+    }
+
+    fn append(&self, session: &mut Session, turn_id: &str, model_call_id: Option<String>) {
         if self.stage == UpdateStage::Refreshed {
             session.acknowledge_memory(&self.changes);
         }
         session.append(SessionEvent::MemoryUpdate {
             id: Uuid::new_v4().to_string(),
             turn_id: turn_id.into(),
+            model_call_id,
             stage: self.stage,
             changes: self.changes.clone(),
             at: Utc::now(),

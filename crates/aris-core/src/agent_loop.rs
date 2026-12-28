@@ -1495,11 +1495,11 @@ async fn run_turn_inner(
         let progress = dispatch_progress.clone();
         let llm_task = tokio::spawn(async move {
             let stream_cancel = cancel_for_llm.clone();
-            let record = receipt_runtime.model_call(
+            let (call_id, record) = receipt_runtime.model_call_with_id(
                 if team_worker { "worker" } else { "chat" },
                 assigned.as_deref(),
-                Some(&receipt_session),
-                Some(&receipt_turn),
+                &receipt_session,
+                &receipt_turn,
             );
             let request = llm.stream_chat_cancellable_with_receipts(
                 &messages,
@@ -1520,7 +1520,7 @@ async fn run_turn_inner(
             // Some gateways do not send response headers until generation has
             // finished. Cancellation must also interrupt that first-byte wait.
             tokio::select! {
-                result = request => result,
+                result = request => result.map(|response| (response, call_id)),
                 _ = async {
                     loop {
                         if *cancel_for_llm.borrow() { break; }
@@ -1551,7 +1551,7 @@ async fn run_turn_inner(
             }
         }
 
-        let mut assembled = match llm_task.await? {
+        let (mut assembled, model_call_id) = match llm_task.await? {
             Ok(a) => a,
             Err(e) if e.to_string().contains("cancelled") => {
                 session.write().append(SessionEvent::SystemNote {
@@ -1614,7 +1614,7 @@ async fn run_turn_inner(
             }
         }
         if let Some(update) = memory_update.or_else(|| opening_receipt.take()) {
-            update.record(&mut session.write(), &turn_id);
+            update.record_for_request(&mut session.write(), &turn_id, model_call_id);
             runtime.sessions.mark_dirty(&session);
         }
         let structured_reply = team_worker && crate::public_reply::only_data(&assembled.text);

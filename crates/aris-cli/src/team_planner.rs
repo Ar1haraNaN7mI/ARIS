@@ -1136,12 +1136,14 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 ensure!(!remaining.is_zero(), "Admin planning deadline expired; no roles were created");
+                let (model_call_id, record) = runtime.model_call_with_id(
+                    "admin", Some(&config.model), &session_id, &turn_id,
+                );
                 let output = {
                     let allowed_tools = if rewriting_answer { &[][..] } else { &tools[..] };
                     let scope = aris_llm::prompt_cache_scope(&runtime.workspace_root, &session_id);
                     memory.track_turn(&runtime.project_memory, &session_id, &turn_id);
-                    let future = generate_governed(config.clone(), &messages, allowed_tools, remaining, Some(scope), gate.clone(),
-                        runtime.model_call("admin", Some(&config.model), Some(&session_id), Some(&turn_id)));
+                    let future = generate_governed(config.clone(), &messages, allowed_tools, remaining, Some(scope), gate.clone(), record);
                     tokio::pin!(future);
                     loop {
                         tokio::select! {
@@ -1153,7 +1155,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     }
                 };
                 if let Some(update) = update.or_else(|| opening.take()) {
-                    update.record(&mut admin_session.write(), &turn_id);
+                    update.record_for_request(&mut admin_session.write(), &turn_id, model_call_id);
                 }
                 let proposed = admin_invocations(&output)?;
                 ensure!(!rewriting_answer || proposed.is_empty(), "重写公开答复时收到了额外的派工请求。");
@@ -2820,11 +2822,19 @@ mod tests {
             .collect();
         assert_eq!(updates.len(), 2);
         assert_eq!(updates[0]["stage"], "refreshed");
+        let sent_call = log
+            .iter()
+            .filter(|e| e["type"] == "model_receipt")
+            .nth(1)
+            .unwrap();
+        assert!(updates[0]["model_call_id"].is_string());
+        assert_eq!(updates[0]["model_call_id"], sent_call["receipt"]["call_id"]);
         assert_eq!(
             updates[0]["changes"][0]["current"]["updated_at"],
             json!(sent.updated_at)
         );
         assert_eq!(updates[1]["stage"], "late");
+        assert!(updates[1].get("model_call_id").is_none());
         assert_eq!(
             updates[1]["changes"][0]["current"]["updated_at"],
             json!(unsent.updated_at)

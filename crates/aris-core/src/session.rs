@@ -74,6 +74,9 @@ pub enum SessionEvent {
     MemoryUpdate {
         id: String,
         turn_id: String,
+        /// ARIS transport call, not a provider request or tool call ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_call_id: Option<String>,
         stage: crate::project_memory::UpdateStage,
         changes: Vec<crate::project_memory::Change>,
         at: DateTime<Utc>,

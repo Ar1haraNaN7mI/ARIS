@@ -145,16 +145,21 @@ async fn admin_highlights_a_cited_revision_once_on_the_next_turn_in_the_same_ses
         .filter_map(|event| match event {
             SessionEvent::MemoryUpdate {
                 turn_id,
+                model_call_id,
                 stage,
                 changes,
                 ..
-            } => Some((turn_id, stage, changes)),
+            } => Some((turn_id, stage, changes, model_call_id)),
             _ => None,
         })
         .collect();
     assert_eq!(updates.len(), 1);
-    let (turn, stage, changes) = updates[0];
+    let (turn, stage, changes, call) = updates[0];
     assert_eq!(turn, traces[1].0);
+    assert!(session.events.iter().any(|event| matches!(event,
+        SessionEvent::ModelReceipt { turn_id, receipt, .. }
+            if turn_id == turn && receipt.stage == "admin"
+                && call.as_ref() == Some(&receipt.transport.call_id))));
     assert_eq!(*stage, UpdateStage::Refreshed);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].kind, ChangeKind::Updated);

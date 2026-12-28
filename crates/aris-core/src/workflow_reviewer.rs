@@ -2231,6 +2231,7 @@ mod tests {
             s.append(SessionEvent::MemoryUpdate {
                 id: format!("{stage:?}"),
                 turn_id: "turn".into(),
+                model_call_id: None,
                 at,
                 stage,
                 changes: vec![Change {

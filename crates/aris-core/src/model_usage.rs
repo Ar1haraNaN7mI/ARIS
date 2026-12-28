@@ -64,6 +64,19 @@ impl Runtime {
         turn_id: Option<&str>,
     ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
         self.record_call(stage, assigned_model, session_id, turn_id, None)
+            .1
+    }
+
+    /// Return the same logical call ID carried by every transport attempt.
+    /// Keep it with the request, even if other calls finish in the meantime.
+    pub fn model_call_with_id<'a>(
+        &'a self,
+        stage: &str,
+        assigned_model: Option<&str>,
+        session_id: &str,
+        turn_id: &str,
+    ) -> (String, impl Fn(AttemptReceipt) + Send + Sync + 'a) {
+        self.record_call(stage, assigned_model, Some(session_id), Some(turn_id), None)
     }
 
     /// Background jobs have no TurnStart. Pin the selected primary profile
@@ -93,6 +106,7 @@ impl Runtime {
                     .any(|key| !key.is_empty() && id.contains(key))
         });
         self.record_call(stage, Some(&config.model), session_id, None, profile)
+            .1
     }
 
     fn record_call<'a>(
@@ -102,7 +116,7 @@ impl Runtime {
         session_id: Option<&str>,
         turn_id: Option<&str>,
         background_profile: Option<&str>,
-    ) -> impl Fn(AttemptReceipt) + Send + Sync + 'a {
+    ) -> (String, impl Fn(AttemptReceipt) + Send + Sync + 'a) {
         let call_id = uuid::Uuid::new_v4().to_string();
         let background_profile = background_profile.map(str::to_owned);
         let target = turn_id.and_then(|_| self.sessions.get(session_id?));
@@ -121,7 +135,8 @@ impl Runtime {
             .workspace_root
             .canonicalize()
             .unwrap_or_else(|_| self.workspace_root.clone());
-        move |attempt| {
+        let id = call_id.clone();
+        let record = move |attempt: AttemptReceipt| {
             let transport = Transport {
                 call_id: call_id.clone(),
                 assigned_model: assigned_model.clone(),
@@ -185,7 +200,8 @@ impl Runtime {
             if let Err(error) = self.record_event(event) {
                 tracing::warn!(%error, "Could not persist model receipt");
             }
-        }
+        };
+        (id, record)
     }
 
     pub fn record_model_usage(&self, usage: &ModelUsage, stage: &str, session: Option<&str>) {
@@ -529,6 +545,62 @@ mod tests {
         assert!(
             !journal.contains("fixture-main-secret") && !journal.contains("fixture-alt-secret")
         );
+    }
+
+    #[test]
+    fn refreshed_memory_binds_its_own_successful_retry_and_never_borrows_another_call() {
+        let fixture = crate::tests::RuntimeFixture::new(Default::default(), true);
+        let rt = &fixture.runtime;
+        let old = rt.project_memory.save("Budget", "10", None).unwrap();
+        let mut trace = crate::project_memory::MemoryTrace::from_context(&rt.project_context(""));
+        rt.project_memory
+            .save(
+                "Budget",
+                "20",
+                Some((&old.id, &old.updated_at.to_rfc3339())),
+            )
+            .unwrap();
+        let late = trace.late_update(rt).unwrap();
+        let refresh = trace.refresh(rt).unwrap();
+        let session = rt.sessions.create();
+        let sid = session.read().id.clone();
+        session.write().append(SessionEvent::TurnStart {
+            id: "t".into(),
+            at: chrono::Utc::now(),
+            model_id: None,
+            profile_id: None,
+            family: None,
+        });
+        let (id, emit) = rt.model_call_with_id("worker", None, &sid, "t");
+        emit(attempt(1, AttemptStatus::Failed));
+        emit(attempt(2, AttemptStatus::Success));
+        let (failed, reject) = rt.model_call_with_id("worker", None, &sid, "t");
+        reject(attempt(1, AttemptStatus::Timeout));
+        rt.model_call("worker", None, Some(&sid), Some("t"))(attempt(1, AttemptStatus::Success));
+        let mut chat = session.write();
+        for event in &chat.events[1..3] {
+            assert!(matches!(event, SessionEvent::ModelReceipt { receipt, .. }
+                if receipt.transport.call_id == id));
+        }
+        refresh.record_for_request(&mut chat, "t", id.clone());
+        let mut saved = serde_json::to_value(chat.events.last().unwrap()).unwrap();
+        assert_eq!(saved["model_call_id"], id);
+        saved.as_object_mut().unwrap().remove("model_call_id");
+        let legacy: SessionEvent = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), saved);
+
+        let before = chat.events.len();
+        refresh.record_for_request(&mut chat, "t", failed);
+        refresh.record_for_request(&mut chat, "other-turn", id.clone());
+        refresh.record_for_request(&mut chat, "t", "unknown".into());
+        late.record_for_request(&mut chat, "t", id);
+        assert!(chat.events[before..].iter().all(|event| matches!(
+            event,
+            SessionEvent::MemoryUpdate {
+                model_call_id: None,
+                ..
+            }
+        )));
     }
 
     #[test]
