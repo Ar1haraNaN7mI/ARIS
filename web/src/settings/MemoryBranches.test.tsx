@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import { ProjectMemory } from "./ProjectMemory";
 import { MemoryBranches } from "./MemoryBranches";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { branchHeader, branchIntro } from "./branchTask";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -28,6 +30,9 @@ const second = { current: other, current_version: 1, proposals: [proposal("会�
 const preview = { name, guard: "g", items: [first, second] };
 const row = { name, count: 2, proposals: 3, deleted: 0 };
 const list = { workspace, branches: [row] };
+const task = { id: "team-1", name: "财务", branch: name, count: 1, status: "planning", peer: true };
+const goal = [branchIntro, "修改目标：修改月报", branchHeader,
+  JSON.stringify({ branch: name, notes: [{ id: note.id, title: note.title, updated_at: note.updated_at }], peer: true })].join("\n");
 const published = preview.items.map(item => ({ ...item.current, source: "user", updated_at: "2026-12-01T03:30:00Z",
   content: item.content.map(p => p.text).join("") }));
 const result = { ...snapshot, entries: [...published, outside], branch: { name, batch: "batch", entries: published } };
@@ -45,6 +50,42 @@ async function open(value: unknown = preview) {
   await screen.findByLabelText("合并后内容");
   return view;
 }
+
+it("checks planned coverage at publication against the exact originating team and proposal stamps", async () => {
+  const author = { ...first.proposals[0].versions[0].actor, agent_id: "author", team_id: task.id, session_id: "session" };
+  const version = { ...first.proposals[0].versions[0], version: 1, branch: name, actor: author };
+  const mine = { ...first.proposals[0], versions: [version], base_version: 2 };
+  const show = { ...preview, items: [{ ...first, proposals: [mine, first.proposals[1]] }, second] };
+  const expected = [note, outside].map(({ id, title, updated_at }) => ({ id, title, updated_at }));
+  const saved = { ...task, count: 2 };
+  const team = { ...saved, goal: [branchIntro, branchHeader, JSON.stringify({ branch: name, notes: expected, peer: true })].join("\n"),
+    agents: [{ id: "author", session_id: "session", name: "主笔" }], events: [] };
+  const receipt = { workspace, team_id: task.id, branch: name, other_drafts: 2, notes: [
+    { id: note.id, state: "current", current_version: 2, drafts: [mine] },
+    { id: outside.id, state: "current", current_version: 1, drafts: [] },
+  ] };
+  vi.mocked(rpc).mockResolvedValueOnce({ ...list, tasks: [saved, { ...saved, id: "unrelated" }] })
+    .mockResolvedValueOnce({ workspace, preview: show })
+    .mockResolvedValueOnce({ team }).mockResolvedValueOnce(receipt);
+  render(<MemoryBranches {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: openLabel }));
+  await screen.findByLabelText("合并后内容");
+  click(check);
+  await screen.findByText(/本次包含 1\/2 条计划记忆/);
+  expect(screen.getByText(/KPI · 未交稿/)).toBeTruthy();
+  expect(screen.getByText(/月报 · 待审阅/)).toBeTruthy();
+  expect(screen.getByText(/团队仍在执行/)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.filter(([, method]) => method === "teams/inspect").map(call => call[2]))
+    .toEqual([{ workspace, id: task.id }]);
+  vi.mocked(rpc).mockResolvedValueOnce({ team }).mockResolvedValueOnce({ ...receipt, notes: [
+    { ...receipt.notes[0], drafts: [{ ...mine, versions: [{ ...version, updated_at: "2026-12-02T12:00:00Z" }] }] },
+    receipt.notes[1],
+  ] });
+  click("重新核对投稿");
+  await screen.findByText(/无法核对当前投稿/);
+  expect(screen.queryByText(/本次包含 1\/2/)).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.some(([, method]) => method === "projectMemory/mergeBranch")).toBe(false);
+});
 
 it("saves the pre-merge heads only on request, then waits for separate approval", async () => {
   await open();
@@ -126,6 +167,63 @@ it("shows deleted and case-distinct branches and blocks preview of deleted notes
   expect(button("预览分支 · " + deleted).disabled).toBe(true);
   expect(button(openLabel).disabled).toBe(false);
   expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+const jump = vi.fn();
+const taskPanel = (path = workspace) => <MemoryNavigation.Provider value={{ open: jump, busy: false }}>
+  <MemoryBranches {...props} workspace={path} />
+</MemoryNavigation.Provider>;
+
+it("offers teams before the first draft and rechecks the exact team even when branch and name repeat", async () => {
+  const second = { ...task, id: "team-2", status: "running" };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, branches: [], tasks: [task, second], tasks_incomplete: true })
+    .mockResolvedValueOnce({ team: { id: second.id, name: "已改名", goal } });
+  render(taskPanel());
+  await screen.findByText("团队起草任务");
+  expect(screen.getByText(/部分起草任务暂时无法读取/)).toBeTruthy();
+  expect(screen.getByText(/计划 1 条记忆 · 交叉审阅 · 团队执行中/)).toBeTruthy();
+  expect(screen.queryByText("预览分支")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  click(/查看起草进度 .*team-2/);
+  await waitFor(() => expect(jump).toHaveBeenCalledOnce());
+  expect(rpc).toHaveBeenLastCalledWith("p", "teams/inspect", { workspace, id: second.id }, expect.any(AbortSignal));
+  expect(jump).toHaveBeenCalledWith("p", workspace, { kind: "team", id: second.id, origin: {} },
+    undefined, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it.each([{ archived: true }, { id: "team-2" }, { goal: goal.replace(name, "其他分支") },
+  { goal: goal.replace('"peer":true', '"peer":false') }, { goal: "普通任务" }])(
+  "does not open an obsolete task %#", async change => {
+    vi.mocked(rpc).mockResolvedValueOnce({ ...list, tasks: [task] })
+      .mockResolvedValueOnce({ team: { id: task.id, goal, ...change } });
+    render(taskPanel());
+    fireEvent.click(await screen.findByText("查看起草进度"));
+    await screen.findByText(/起草任务已变化或归档/);
+    expect(jump).not.toHaveBeenCalled();
+    expect(button(openLabel).disabled).toBe(false);
+  });
+
+it("retains valid branch previews when the extra team index is malformed", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...list, tasks: [task, task] });
+  render(taskPanel());
+  await screen.findByText(/未能核对团队起草任务/);
+  expect(screen.queryByText("查看起草进度")).toBeNull();
+  expect(button(openLabel).disabled).toBe(false);
+});
+
+it("drops a task navigation if the project changes before the team is verified", async () => {
+  let finish!: (value: unknown) => void;
+  vi.mocked(rpc).mockResolvedValueOnce({ ...list, tasks: [task] })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ workspace: "/other", branches: [] });
+  const view = render(taskPanel());
+  fireEvent.click(await screen.findByText("查看起草进度"));
+  const signal = vi.mocked(rpc).mock.calls.at(-1)?.[3];
+  view.rerender(taskPanel("/other"));
+  await act(async () => finish({ team: { id: task.id, goal } }));
+  expect(signal?.aborted).toBe(true);
+  expect(jump).not.toHaveBeenCalled();
 });
 
 it("requires every change, resolves conflicts, checks external titles and allows swaps", async () => {

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import { BranchTeamDraft } from "./BranchTeamDraft";
+import { readBranchPlan } from "./branchTask";
 import { MemoryNavigation, MemoryReading } from "./MemoryNavigation";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
@@ -45,6 +46,8 @@ it("hands off one editable Admin brief containing only selected version pointers
     origin: { branchDraft: { workspace, text: expect.any(String) } },
   }, undefined, expect.any(AbortSignal));
   const text = open.mock.calls[0][2].origin.branchDraft.text;
+  expect(readBranchPlan(text)).toEqual({ branch: "月报发布", peer: true,
+    notes: [a, b].map(({ id, title, updated_at }) => ({ id, title, updated_at })) });
   for (const included of ["按财务意见改写", '"branch":"月报发布"', a.id, b.id, a.title, b.title, a.updated_at, "project_memory_propose", "review_draft"])
     expect(text).toContain(included);
   for (const omitted of [a.content, b.content, c.title, c.id, workspace]) expect(text).not.toContain(omitted);
@@ -62,6 +65,7 @@ it("supports a single drafting pass and prevents accidental additions to an exis
   fireEvent.click(submit());
   await waitFor(() => expect(open).toHaveBeenCalledOnce());
   expect(open.mock.calls[0][2].origin.branchDraft.text).not.toContain("review_draft");
+  expect(readBranchPlan(open.mock.calls[0][2].origin.branchDraft.text)?.peer).toBe(false);
 });
 
 it.each([

@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import { hasText } from "../peerSources";
+import { statusLabels } from "../teamTypes";
 import { BranchTeamDraft } from "./BranchTeamDraft";
+import { inspectDraftTask, type BranchTask as Task } from "./BranchCoverage";
+import { MemoryNavigation } from "./MemoryNavigation";
 import { MemoryBranchesEditor, type Before, type Preview, type Resolution } from "./MemoryBranchesEditor";
 import type { BranchLink } from "./memoryOrigins";
 import type { Entry, Snapshot } from "./ProjectMemory";
@@ -25,6 +28,17 @@ function checkList(rows: Branch[]) {
       !Number.isSafeInteger(row.deleted) || row.deleted < 0 || row.deleted > row.count) ||
       new Set(rows.map(row => row.name)).size !== rows.length) throw new Error(mismatch);
   return rows;
+}
+
+// Tasks describe a requested scope. They can exist before any draft, and
+// several teams can reuse a branch name. Keep this index separate from drafts.
+function checkTasks(tasks?: Task[]) {
+  if (tasks === undefined) return [];
+  if (!Array.isArray(tasks) || tasks.some(row => !hasText(row?.id) || row.id.trim() !== row.id ||
+      !hasText(row.name) || !hasText(row.branch) || row.branch.trim() !== row.branch ||
+      !positive(row.count) || !hasText(row.status) || !Object.hasOwn(statusLabels, row.status) ||
+      typeof row.peer !== "boolean") || new Set(tasks.map(t => t.id)).size !== tasks.length) return null;
+  return tasks;
 }
 
 function checkPreview(workspace: string, row: Branch, preview: Preview) {
@@ -89,7 +103,10 @@ export function MemoryBranches(props: Props) {
 }
 
 function Branches({ token, workspace, entries, onUpdate, onHistory, onBack }: Props) {
+  const navigation = useContext(MemoryNavigation);
   const [list, setList] = useState<Branch[]>();
+  const [tasks, setTasks] = useState<Task[] | null>([]);
+  const [incomplete, setIncomplete] = useState(false);
   const [view, setView] = useState<{ preview: Preview; previous?: Before }>();
   const [receipt, setReceipt] = useState<Receipt>();
   const [busy, setBusy] = useState(false);
@@ -120,8 +137,12 @@ function Branches({ token, workspace, entries, onUpdate, onHistory, onBack }: Pr
     return result;
   }
   async function read(signal: AbortSignal) {
-    const result = await send<{ branches: Branch[] }>("branches", signal);
+    setTasks([]);
+    setIncomplete(false);
+    const result = await send<{ branches: Branch[]; tasks?: Task[]; tasks_incomplete?: boolean }>("branches", signal);
     const rows = checkList(result.branches);
+    setTasks(checkTasks(result.tasks));
+    setIncomplete(result.tasks_incomplete === true);
     setList(rows);
     return rows;
   }
@@ -133,6 +154,14 @@ function Branches({ token, workspace, entries, onUpdate, onHistory, onBack }: Pr
     reload();
     return () => { request.current?.abort(); request.current = null; };
   }, []);
+
+  function openTask(task: Task) {
+    if (!navigation || navigation.busy) return;
+    void run(async signal => {
+      const { team } = await inspectDraftTask(token, workspace, task, signal);
+      await navigation.open(token, workspace, { kind: "team", id: team.id, origin: {} }, undefined, signal);
+    });
+  }
 
   function open(name: string, previous?: Before) {
     void run(async signal => {
@@ -170,10 +199,19 @@ function Branches({ token, workspace, entries, onUpdate, onHistory, onBack }: Pr
     });
   }
 
+  const labels = new Set<string>();
+  const repeated = new Set<string>();
+  const taskKey = (task: Task) => JSON.stringify([task.branch, task.name]);
+  for (const task of tasks ?? []) {
+    if (labels.has(taskKey(task))) repeated.add(taskKey(task));
+    labels.add(taskKey(task));
+  }
+  const taskLabel = (task: Task) => task.name + (repeated.has(taskKey(task)) ? " · " + task.id.slice(0, 8) : "");
+
   return <section className="sc-section pm-section mp-panel mb-panel" aria-label="记忆分支" aria-busy={busy}>
     {error && <div role="alert" className="pm-error">{error}</div>}
     {view ? <MemoryBranchesEditor key={view.preview.guard} token={token} entries={entries} preview={view.preview}
-      previous={view.previous} busy={busy} stale={!!error} onMerge={merge}
+      tasks={tasks} incomplete={incomplete} previous={view.previous} busy={busy} stale={!!error} onMerge={merge}
       onRefresh={before => open(view.preview.name, before)}
       onBack={() => { setView(undefined); reload(); }} /> : <>
       <div className="pm-heading pm-main-heading">
@@ -191,6 +229,24 @@ function Branches({ token, workspace, entries, onUpdate, onHistory, onBack }: Pr
         })}>查看本次合并</button>
       </div>}
       {busy && <p role="status">正在读取记忆分支…</p>}
+      {tasks === null && <p role="alert" className="mp-warning">未能核对团队起草任务，请刷新分支列表。</p>}
+      {tasks && incomplete && <p role="status" className="mp-warning">部分起草任务暂时无法读取，请刷新分支列表。</p>}
+      {!!tasks?.length && <section className="mb-tasks" aria-label="团队起草任务">
+        <h4>团队起草任务</h4>
+        <div className="mb-task-list">
+          {tasks.map(task => <div className="mb-row" key={task.id}>
+            <div>
+              <strong>{task.branch}</strong>
+              <span className="mp-credit" title={task.id}>{taskLabel(task)}</span>
+              <span className="mp-credit">计划 {task.count} 条记忆 · {task.peer ? "交叉审阅" : "仅起草"} · 团队{statusLabels[task.status]}</span>
+            </div>
+            {navigation && <button className="sc-button" type="button" disabled={busy || navigation.busy}
+              aria-label={"查看起草进度 · " + task.branch + " · " + taskLabel(task)}
+              onClick={() => openTask(task)}>查看起草进度</button>}
+          </div>)}
+        </div>
+      </section>}
+      {!!tasks?.length && !!list?.length && <h4>待合并分支</h4>}
       {!busy && !error && list?.length === 0 && <p className="mp-credit">当前没有待合并的分支。</p>}
       {list?.map(row => <div key={row.name} className="mb-row">
         <div><strong>{row.name}</strong><span className="mp-credit">{row.count} 条记忆 · {row.proposals} 份方案</span>

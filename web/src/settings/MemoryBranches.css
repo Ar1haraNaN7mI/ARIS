@@ -9,6 +9,14 @@
 }
 .mb-row { padding: 10px 0; border-top: 1px solid var(--sc-line); }
 .mb-row > div { min-width: 0; flex: 1 1 160px; }
+.mb-panel h4 { margin: 12px 0 6px; font-size: 13px; }
+.mb-task-list {
+  max-height: min(36dvh, 310px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+.mb-task-list .mp-credit { display: block; margin-top: 3px; }
 .mb-members {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
@@ -37,4 +45,7 @@
 .mb-members button[aria-pressed="true"] { border-color: var(--pm-accent); background: var(--sc-selected); }
 .mb-members span { font-size: 11px; }
 .mb-members span:not(.mp-warning), .mb-panel summary { color: var(--pm-accent); }
+.mb-coverage { padding: 10px 12px; background: var(--sc-field); border-radius: 8px; overflow-wrap: anywhere; }
+.mb-coverage > div + div { margin-top: 6px; }
+.mb-coverage p { margin-block: 3px; }
 .mb-panel summary { cursor: pointer; padding-block: 3px; }

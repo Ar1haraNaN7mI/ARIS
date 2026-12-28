@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
@@ -59,6 +59,9 @@ it("opens a previous review's exact pending suggestion through settings without 
   expect(screen.queryByText("优化评测")).toBeNull();
   expect(methods()).toEqual([]);
   fireEvent.click(screen.getByText("查看快照建议"));
+  // Wait for the real code-split settings page, including the first Vite
+  // transform. The assertions below still check every read and navigation.
+  await act(async () => { await vi.dynamicImportSettled(); });
   expect((await screen.findByLabelText<HTMLInputElement>("快照名称")).value).toBe(suggestion.name);
   expect(read).toHaveBeenCalledWith("local", "projectMemory/previewSuggestion", { workspace, id: "s1" }, expect.any(AbortSignal));
   expect(methods()).toEqual(["projectMemory/list", "projectMemory/milestones", "projectMemory/previewSuggestion"]);
@@ -75,6 +78,7 @@ it("reports a closed suggestion instead of resolving a different review's simila
   render(<App />);
   fireEvent.click(await screen.findByText("工作流复盘"));
   fireEvent.click(screen.getByText("查看快照建议"));
+  await act(async () => { await vi.dynamicImportSettled(); });
   expect(await screen.findByText(/建议可能已保存、已忽略或已过期/)).toBeTruthy();
   expect(methods()).toEqual(["projectMemory/list", "projectMemory/milestones"]);
 });

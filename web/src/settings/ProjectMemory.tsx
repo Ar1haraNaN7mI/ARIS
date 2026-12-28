@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ActivityLogIcon, BellIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
   LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, Share2Icon, TrashIcon, UpdateIcon,
@@ -8,7 +8,6 @@ import type { AttentionDestination, SuggestionTarget } from "../projectAttention
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
-import { MemoryBranches } from "./MemoryBranches";
 import type { BranchLink } from "./memoryOrigins";
 import { MemoryMilestones } from "./MemoryMilestones";
 import type { RestoreLink } from "./milestoneHistory";
@@ -23,6 +22,8 @@ import { decisionKey } from "./reviewDecision";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
 import "./project-memory.css";
+
+const MemoryBranches = lazy(() => import("./MemoryBranches").then(({ MemoryBranches }) => ({ default: MemoryBranches })));
 
 export type Entry = {
   id: string;
@@ -283,15 +284,17 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   </MemoryReading.Provider>;
 
   if (branches && !timeline && snapshot) return <MemoryReading.Provider value={inject ?? snapshot.inject}>
-    <MemoryBranches token={token} workspace={workspace} entries={snapshot.entries}
-      onBack={() => { setBranches(false); refresh(); }}
-      onUpdate={result => {
-        setSnapshot(result);
-        setExpanded("");
-        setQuery("");
-        setFilter("all");
-      }}
-      onHistory={branch => setTimeline({ branch })} />
+    <Suspense fallback={<p role="status">正在打开记忆分支…</p>}>
+      <MemoryBranches token={token} workspace={workspace} entries={snapshot.entries}
+        onBack={() => { setBranches(false); refresh(); }}
+        onUpdate={result => {
+          setSnapshot(result);
+          setExpanded("");
+          setQuery("");
+          setFilter("all");
+        }}
+        onHistory={branch => setTimeline({ branch })} />
+    </Suspense>
   </MemoryReading.Provider>;
 
   if (milestones && !timeline && !updates && snapshot) return <MemoryMilestones token={token} workspace={workspace}

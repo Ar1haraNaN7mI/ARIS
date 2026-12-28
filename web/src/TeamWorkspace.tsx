@@ -37,6 +37,8 @@ import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
 import { AgentModelChoice } from "./ModelChoiceEvidence";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { WorkflowReview } from "./WorkflowReview";
+import { readBranchPlan } from "./settings/branchTask";
+import type { BranchFollowup } from "./BranchFollowupComposer";
 import { latestFixReview } from "./reviewFixDispatch";
 import { ReviewFixes } from "./ReviewFixes";
 import { useEditions } from "./EditionScope";
@@ -53,6 +55,8 @@ import "./template-models.css";
 const ProcessChat = lazy(() => import("./ProcessChat").then(({ ProcessChat }) => ({ default: ProcessChat })));
 const TeamTunnelThread = lazy(() => import("./TeamTunnel").then(({ TeamTunnelThread }) => ({ default: TeamTunnelThread })));
 const TeamDelivery = lazy(() => import("./TeamDelivery").then(({ TeamDelivery }) => ({ default: TeamDelivery })));
+const BranchProgress = lazy(() => import("./BranchProgress").then(({ BranchProgress }) => ({ default: BranchProgress })));
+const BranchFollowupComposer = lazy(() => import("./BranchFollowupComposer").then(({ BranchFollowupComposer }) => ({ default: BranchFollowupComposer })));
 const TeamComposer = lazy(() => import("./TeamComposer").then(({ TeamComposer }) => ({ default: TeamComposer })));
 
 export { templateDraft };
@@ -79,10 +83,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   // never migrate to another project or overwrite a later edit to the draft.
   useEffect(() => { if (reviewDraft) setReviewDraft(undefined); }, [reviewDraft]);
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
-  const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"]>();
+  const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"] & { submission?: { team: string; workspace: string } }>();
   const [inboxFocus, setInboxFocus] = useState<NonNullable<Destination["origin"]>["resultInbox"]>();
-  const originTeam = answerOrigin?.receipt?.team ?? initialTeam;
-  const originProject = answerOrigin?.receipt?.workspace ?? (answerOrigin?.memoryCheck ? initialData?.workspace ?? project : project);
+  const originTeam = answerOrigin?.submission?.team ?? answerOrigin?.receipt?.team ?? initialTeam;
+  const originProject = answerOrigin?.submission?.workspace ?? answerOrigin?.receipt?.workspace ?? (answerOrigin?.memoryCheck ? initialData?.workspace ?? project : project);
   const [channel, setChannel] = useState<{
     project?: string; team: string; id: string; focusMessageId?: string; fromDispatch?: boolean;
   }>();
@@ -116,6 +120,13 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const [adminProfiles, setAdminProfiles] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState("");
   const activeTeam = mode === "team" ? team : undefined;
+  const plan = useMemo(() => activeTeam && readBranchPlan(activeTeam.goal), [activeTeam?.goal]);
+  const followupKey = useMemo(() => plan && activeTeam && data && JSON.stringify([
+    data.token, data.workspace, activeTeam.id, activeTeam.created_at, plan,
+  ]), [plan, activeTeam?.id, activeTeam?.created_at, data?.token, data?.workspace]);
+  const [supplement, setSupplement] = useState<BranchFollowup>();
+  const branchRequest = supplement && supplement.scope === followupKey ? supplement : undefined;
+  const branchPaused = !!(state.loading || state.pollError || navigation?.busy || settings || details || createOpen);
   const impact = useDeliveryImpact(details || view === "delivery" ? activeTeam : undefined,
     data, state, id => { setDetails(false); selectAgent(id); }, navigation?.busy);
   // Reuse the preview read for both entry points. A revision applies to
@@ -428,6 +439,20 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                 ? text => setReviewDraft({ project, team: activeTeam.id, session: agent.session_id!, text }) : undefined} />}
           </>}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
+        {activeTeam && data && plan && followupKey && <Suspense fallback={null}>
+          <BranchProgress team={activeTeam} plan={plan} token={data.token} workspace={data.workspace}
+            paused={branchPaused} disabled={state.busy} sessions={activity.sessions}
+            onWrite={(agent, session, write) => {
+              selectAgent(agent);
+              setAnswerOrigin({ agent, session, write, submission: { team: activeTeam.id, workspace: data.workspace } });
+            }}
+            onAgent={selectAgent} onTunnel={(id, message) => openTunnel(activeTeam.id, id, message)}
+            onPrepare={!branchRequest && !running && !adminBusy && !branchPaused && !state.busy &&
+                activeTeam.status !== "waiting_input" ? (text, ids) => {
+              selectAgent("overview");
+              setSupplement({ scope: followupKey, text, ids });
+            } : undefined} />
+        </Suspense>}
         {activeTeam && <BudgetNotice team={activeTeam} />}
         {view === "chat" && recovery && <TeamRecovery {...recovery} />}
         {view === "chat" && activeTeam && agent && <AgentModelChoice key={activeTeam.id} agent={agent} />}
@@ -512,13 +537,22 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               startedAt={activeTeam.events.filter((event) => event.kind === "started" || event.kind === "admin_started").at(-1)?.at} />}
           {view !== "tunnel" && view !== "delivery" && <div className="lp-composer-wrap">
             {pending && <p className="model-warning" role="status">{pending.question}</p>}
+            {branchRequest && data && plan && !conversation && !reviewDraft && view === "chat" ?
+              <Suspense fallback={<div role="status">正在准备补交清单…</div>}>
+                <BranchFollowupComposer key={branchRequest.scope} request={branchRequest} team={activeTeam} plan={plan}
+                  token={data.token} workspace={data.workspace} disabled={state.busy || branchPaused || !!adminBusy || running ||
+                    activeTeam.status === "waiting_input"}
+                  onEdit={text => setSupplement(old => old?.scope === branchRequest.scope ? { ...old, text } : old)}
+                  onCancel={() => setSupplement(old => old?.scope === branchRequest.scope ? undefined : old)}
+                  onSend={sendFollowUp} />
+              </Suspense> :
             <MessageComposer key={composerDraftKey(project, activeTeam.id, agent?.id) ?? activeTeam.id} draftKey={composerDraftKey(project, activeTeam.id, agent?.id)} agent={conversation} agents={simple ? undefined : workers}
               reviewDraft={reviewDraft && reviewDraft.project === project && reviewDraft.team === activeTeam.id ? reviewDraft : undefined}
               recipientLabel={activeTeam.admin ? "ARIS" : "整个团队"} files={activeTeam.files}
               running={!!running && !!agent && !adminBusy} busy={state.busy || !!adminBusy || (!agent && running)}
               onTargetChange={(id) => selectAgent(id || "overview")}
               preview={data && !agent && !running ? { token: data.token, workspace: data.workspace, teamId: activeTeam.id } : undefined}
-              onSend={sendFollowUp} />
+              onSend={sendFollowUp} />}
           </div>}
         </> : <><div className="lp-empty-chat"><Emblem size={30} /><p>开始一个新的会话</p><span>直接提问或交代任务，ARIS 会按需协作。</span>{!profiles.length && <button className="aw-button" onClick={() => setMode("models")}>连接 KEI API</button>}</div><div className="lp-composer-wrap">
           {newProfile && selectedTemplate && (!selectedTemplate.builtin || unavailable) &&

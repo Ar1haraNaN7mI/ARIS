@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowLeftIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { JointProposalEditor, resolveJoint, type JointDraft, type JointPreview } from "./JointProposalEditor";
+import { BranchCoverage, type BranchTask } from "./BranchCoverage";
 import { BranchSnapshot } from "./BranchSnapshot";
 import { Timestamp } from "./MergedProposalSources";
 import { ProposalComparison, type TextFields } from "./ProposalComparison";
@@ -11,8 +12,11 @@ export type Resolution = TextFields & { id: string };
 export type Before = { selected: string; drafts: Map<string, TextFields> };
 type Props = {
   token: string; entries: Entry[]; preview: Preview; previous?: Before; busy: boolean; stale: boolean;
+  tasks: BranchTask[] | null; incomplete: boolean;
   onBack: () => void; onRefresh: (before: Before) => void; onMerge: (entries: Resolution[]) => void;
 };
+
+const noTasks: BranchTask[] = [];
 
 function plan(items: JointPreview[], drafts: Map<string, JointDraft>, entries: Entry[]) {
   const members = new Set(items.map(item => item.current.id));
@@ -31,7 +35,7 @@ function plan(items: JointPreview[], drafts: Map<string, JointDraft>, entries: E
     : row.unchanged ? "无改动" : !row.valid ? "标题或内容为空" : duplicates.has(row.name) ? "标题重复" : "" }));
 }
 
-export function MemoryBranchesEditor({ token, entries, preview, previous, busy, stale, onBack, onRefresh, onMerge }: Props) {
+export function MemoryBranchesEditor({ token, entries, preview, previous, busy, stale, onBack, onRefresh, onMerge, tasks, incomplete }: Props) {
   const [drafts, setDrafts] = useState(new Map<string, JointDraft>());
   const [selected, setSelected] = useState(previous?.selected);
   const [step, setStep] = useState<"edit" | "exit" | "confirm" | "snapshot">("edit");
@@ -66,6 +70,7 @@ export function MemoryBranchesEditor({ token, entries, preview, previous, busy, 
   if ((step === "confirm" || step === "snapshot") && !stale) return <>
     <h3>合并分支「{preview.name}」</h3>
     <p>以下 {count} 条记忆将一起更新，每条新增一个正式版本。{proposals} 份方案将随版本留档，其他分支保持原样。</p>
+    <BranchCoverage token={token} tasks={tasks ?? noTasks} incomplete={incomplete || !tasks} preview={preview} disabled={busy} />
     {rows.map(row => <details key={row.id}>
       <summary>{row.item.current.title} · v{row.item.current_version} → {row.text.title.trim()}</summary>
       <ProposalComparison before={row.item.current} after={{ ...row.text, title: row.text.title.trim() }}
