@@ -114,7 +114,38 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 "当前项目已切换，请在原项目查看分工"
             );
             let team = runtime.teams.inspection(&runtime, string(params, "id")?)?;
-            json!({"team": team})
+            json!({"team": team, "proposal_followup":true})
+        }
+        "teams/answerProposal" => {
+            let mut params = params.clone();
+            tokio::task::spawn_blocking(move || -> Result<Value> {
+                let model = string(&params, "model")?.to_owned();
+                let revision = string(&params, "revision")?.to_owned();
+                let fields = params.as_object_mut().context("缺少转交信息")?;
+                fields.remove("model");
+                fields.remove("revision");
+                let request: aris_core::harness::ProposalFollowup =
+                    serde_json::from_value(params).context("请重新打开原稿并核对转交信息")?;
+                anyhow::ensure!(
+                    runtime.workspace_root.to_str() == Some(request.workspace.as_str()),
+                    "当前项目已变化，请重新打开备选方案"
+                );
+                // Keep the selected local KEI route stable across admission.
+                // No HTTP request or model call is made under this guard.
+                let _guard = lock_kei_write(&runtime)?;
+                let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
+                let snapshot = local_snapshot(&runtime.outer_home, &config)?;
+                let profile = &snapshot["profile_status"][request.profile_id.as_str()];
+                anyhow::ensure!(
+                    snapshot["revision"] == revision
+                        && profile["state"] == "ready"
+                        && profile["model"] == model,
+                    "KEI 模型或配置已变化，请重新核对原作者。"
+                );
+                let team = runtime.teams.answer_proposal(runtime.clone(), &request)?;
+                Ok(json!({"accepted":true,"team":team}))
+            })
+            .await??
         }
         "teams/deliverable" => {
             let team = runtime.teams.get(string(params, "id")?)?;

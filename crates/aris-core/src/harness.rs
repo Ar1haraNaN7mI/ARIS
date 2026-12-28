@@ -10,6 +10,10 @@ pub(crate) use dispatch::Meter as LaneMeter;
 mod edition_revision;
 pub use edition_revision::EditionRevision;
 pub(crate) mod followup;
+pub(crate) mod proposal_followup;
+pub use proposal_followup::ProposalFollowup;
+mod proposal_retention;
+pub(crate) mod proposal_tools;
 pub mod recovery;
 mod research;
 mod retained;
@@ -437,6 +441,7 @@ enum Preparation<'a> {
     Recover(recovery::Request<'a>),
     Edition(&'a EditionRevision),
     ReviewFixes(&'a ReviewFixBatch),
+    Proposal(&'a ProposalFollowup),
 }
 
 /// A controller is identified by its durable session, never its role or name.
@@ -779,11 +784,9 @@ impl TeamStore {
                     "Previous process stopped. Completed outputs and checkpoints were retained.",
                 );
                 if let Some(runtime) = &runtime {
-                    crate::review_intents::stage_team(
-                        runtime,
-                        &team,
-                        &team.events[team.events.len() - 1..],
-                    )?;
+                    let terminal = team.events.len() - 1;
+                    proposal_retention::finish(runtime, &mut team)?;
+                    crate::review_intents::stage_team(runtime, &team, &team.events[terminal..])?;
                 }
                 self.save(&team)?;
                 drop(_state);
@@ -1909,8 +1912,16 @@ impl TeamStore {
         cascade: bool,
     ) -> Result<Team> {
         ensure!(!text.trim().is_empty(), "message is required");
+        ensure!(
+            text.trim_start().lines().next() != Some("【备选方案 · 请原作者处理审阅意见】"),
+            "请从备选方案的审阅记录转交，保留原交付。"
+        );
         self.mutate(id, |team| {
             ensure!(!team.archived, "请先恢复已归档的会话");
+            ensure!(
+                !proposal_retention::is_active(team),
+                "原作者正在处理审阅意见，请在本轮结束后继续。"
+            );
             budget::before_request(team)?;
             ensure!(team.status != "planning" && !(team.status == "cancelling" && team.admin.as_ref().is_some_and(|a| a.phase == "planning")),
                 "Wait for the admin to finish planning, or cancel it first");
@@ -2097,6 +2108,24 @@ impl TeamStore {
             .collect())
     }
 
+    pub fn answer_proposal(
+        self: &Arc<Self>,
+        runtime: Arc<Runtime>,
+        request: &ProposalFollowup,
+    ) -> Result<Team> {
+        let id = &request.team_id;
+        self.inspection(&runtime, id)?;
+        let lease = self.run_lock(id)?;
+        self.start_with_preview(
+            runtime,
+            id,
+            lease.into(),
+            Preparation::Proposal(request),
+            None,
+            None,
+        )
+    }
+
     /// Transfers the controller lease directly into execution with no unlock gap.
     pub fn start_reserved(
         self: &Arc<Self>,
@@ -2124,14 +2153,17 @@ impl TeamStore {
         done: Option<tokio::sync::oneshot::Sender<RefreshOutcome>>,
         prior: Option<&continuation::Continuation>,
     ) -> Result<Team> {
-        let (revision, repair, edition, fixes) = match preparation {
-            Preparation::Ordinary => (None, None, None, None),
-            Preparation::Refresh(revision, ticket) => (Some((revision, ticket)), None, None, None),
-            Preparation::Recover(request) => (None, Some(request), None, None),
-            Preparation::Edition(request) => (None, None, Some(request), None),
-            Preparation::ReviewFixes(batch) => (None, None, None, Some(batch)),
+        let (revision, repair, edition, fixes, proposal) = match preparation {
+            Preparation::Ordinary => (None, None, None, None, None),
+            Preparation::Refresh(revision, ticket) => {
+                (Some((revision, ticket)), None, None, None, None)
+            }
+            Preparation::Recover(request) => (None, Some(request), None, None, None),
+            Preparation::Edition(request) => (None, None, Some(request), None, None),
+            Preparation::ReviewFixes(batch) => (None, None, None, Some(batch), None),
+            Preparation::Proposal(request) => (None, None, None, None, Some(request)),
         };
-        let author_request = edition.is_some() || fixes.is_some();
+        let author_request = edition.is_some() || fixes.is_some() || proposal.is_some();
         let mut team = if revision.is_some() || repair.is_some() || author_request {
             self.read(id)?
         } else {
@@ -2142,16 +2174,20 @@ impl TeamStore {
         runtime.project_budget()?.ensure_available()?;
         let file_leases = self.artifact_leases(&team)?;
         let leased_files = author_request.then(|| Self::artifact_names(&team));
-        let stage_authors = |team: &mut Team| -> Result<()> {
+        let stage_authors = |team: &mut Team| -> Result<Option<File>> {
             if let Some(request) = edition {
                 request.stage(&runtime, team)?;
             }
             if let Some(batch) = fixes {
                 batch.stage(&runtime, team)?;
             }
-            Ok(())
+            if let Some(request) = proposal {
+                proposal_retention::begin(team, &request.agent_id)?;
+                return request.stage(&runtime, team).map(Some);
+            }
+            Ok(None)
         };
-        stage_authors(&mut team)?;
+        drop(stage_authors(&mut team)?);
         if let Some((expected, ticket)) = revision {
             Self::stage_refresh(&runtime, &mut team, expected, ticket)?;
         }
@@ -2183,6 +2219,9 @@ impl TeamStore {
             refresh_turns: done.as_ref().map(|_| Arc::default()),
             ..ActiveTeam::default()
         };
+        // During the second check keep the note locked through the durable
+        // team write, so a merge or edit cannot overtake the dispatch.
+        let mut note_guard = None;
         let team = self.mutate(id, |team| {
             // A model check is deliberately outside the state transaction.
             // Recompute under both leases before saving any pending state.
@@ -2193,7 +2232,7 @@ impl TeamStore {
                     "交付文件清单已变化，请重新核对修订范围。"
                 );
                 budget::before_run(team)?;
-                stage_authors(team)?;
+                note_guard = stage_authors(team)?;
             }
             let recovery = if let Some(request) = repair {
                 let run = recovery::Run::snapshot(team);
@@ -2226,6 +2265,12 @@ impl TeamStore {
             );
             self.capture(team, "Before run")?;
             let consulting = consultation::pending(team).map(|a| a.id.clone());
+            if let Some(request) = proposal {
+                ensure!(
+                    consulting.as_ref() == Some(&request.agent_id),
+                    "原作者会话已变化。"
+                );
+            }
             let selected: HashSet<_> = team
                 .agents
                 .iter()
@@ -2282,6 +2327,8 @@ impl TeamStore {
             }
             Ok(())
         })?;
+        drop(note_guard);
+        let preserve_author = proposal.is_some();
         let wakeup = active.wakeup.clone();
         self.active_runs.lock().insert(id.into(), active);
         let store = self.clone();
@@ -2311,6 +2358,9 @@ impl TeamStore {
                         recovery::finish(t, false);
                         crate::tunnel::close_all(t, "interrupted", &error.to_string());
                         Self::event(t, None, "error", &error.to_string());
+                        if preserve_author {
+                            proposal_retention::finish(&runtime, t)?;
+                        }
                         Ok(())
                     })
                 }
@@ -2350,6 +2400,7 @@ impl TeamStore {
     ) -> Result<Team> {
         let started = Instant::now();
         let initial = self.read(id)?;
+        let preserve_author = proposal_retention::is_active(&initial);
         let mut forecast = dispatch::Forecast::default();
         let mut forecast_mode = None;
         let mut admin_window = initial
@@ -2407,6 +2458,9 @@ impl TeamStore {
                     }
                     Self::event(t, None, "cancelled", "All active agents stopped");
                     recovery::finish(t, false);
+                    if preserve_author {
+                        proposal_retention::finish(&runtime, t)?;
+                    }
                     self.capture(t, "After cancellation")
                 })?;
                 return Ok(cancelled);
@@ -2476,6 +2530,7 @@ impl TeamStore {
                         return Ok(());
                     }
                     if t.agents.iter().any(|a| selected_for_run(t,a) && a.status=="waiting_input") {
+                        ensure!(!preserve_author, "审阅转交不接受参数断点。");
                         t.status="waiting_input".into();
                         recovery::finish(t, false);
                         Self::event(t,None,"waiting_input","A role is waiting for information to continue");
@@ -2550,6 +2605,9 @@ impl TeamStore {
                         },
                     );
                     recovery::finish(t, false);
+                    if preserve_author {
+                        ensure!(proposal_retention::finish(&runtime, t)?, "原交付记录缺失");
+                    }
                     self.capture(t, "After run")
                 })?;
                 if matches!(terminal.status.as_str(), "running" | "cancelling") {
@@ -2781,6 +2839,10 @@ impl TeamStore {
                 }
             }
             consulting = !cowork_only && !launch.final_review && consultation::starting(t, &agent);
+            ensure!(
+                !proposal_retention::is_active(t) || consulting,
+                "审阅转交不能作为普通任务执行"
+            );
             let current = t
                 .agents
                 .iter_mut()
@@ -2828,12 +2890,16 @@ impl TeamStore {
             }
             let session = runtime.sessions.get_or_load(&agent.session_id)?;
             let checkpoint=session.read().pending_mcp.clone();
+            ensure!(
+                !proposal_retention::is_active(&team) || checkpoint.is_none(),
+                "请先处理原作者会话中的待补充参数。"
+            );
             let consultation = if consulting && checkpoint.is_none() {
                 Some(consultation::Plan::new(&runtime, &team, &agent)?)
             } else { None };
             let discussion = consultation.is_some();
-            if discussion {
-                runner = runner.with_consultation();
+            if let Some(plan) = &consultation {
+                runner = runner.with_consultation(plan.proposal.clone());
             }
             let prepared = if cowork_only || consultation.is_some() { None } else {
                 let fallback = if agent.delivery.is_none() { brief::worker_prompt(&team, &agent) } else { String::new() };
@@ -2963,6 +3029,7 @@ impl TeamStore {
                         }
                     }
                     AgentEvent::TextDelta(text) => {
+                        if discussion { continue; }
                         output.push_str(&text);
                         self.live_outputs
                             .lock()
@@ -3072,7 +3139,7 @@ impl TeamStore {
                 // Even a failed discussion cannot become the public reply. Its
                 // incomplete task remains visible for recovery, without a new receipt.
                 if !cowork_only && !discussion { current.output = output; }
-                if let Some(question) = &question {
+                if let Some(question) = question.as_ref().filter(|_| !discussion) {
                     append_question(&mut current.output, question);
                 }
                 if preserved.is_some() {
@@ -3106,7 +3173,7 @@ impl TeamStore {
                 Self::event(t, Some(&agent.id), "agent_finished", &message);
                 Ok(())
             })?;
-            if !cowork_only {
+            if !cowork_only && !discussion {
                 crate::tunnel::sources::published(&runtime,&published,&agent.id);
             }
             self.live_outputs

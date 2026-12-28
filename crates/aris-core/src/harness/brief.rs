@@ -75,8 +75,18 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     let settled: std::collections::HashSet<String> = team
         .events
         .iter()
-        .filter(|e| e.kind == "consultation_preserved" && e.agent_id.as_ref() == Some(&agent.id))
+        .filter(|e| {
+            matches!(
+                e.kind.as_str(),
+                "consultation_preserved" | "proposal_followup"
+            ) && e.agent_id.as_ref() == Some(&agent.id)
+        })
         .filter_map(|e| {
+            // A dedicated proposal consultation builds its own single-use
+            // brief. Even an interrupted request must stay out of normal runs.
+            if e.kind == "proposal_followup" {
+                return Some(e.message.clone());
+            }
             let proof = serde_json::from_str::<Value>(&e.message).ok()?;
             if proof["session_id"] != agent.session_id {
                 return None;

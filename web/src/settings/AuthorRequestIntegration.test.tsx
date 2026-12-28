@@ -26,7 +26,7 @@ const opinion = "跨月退款如何处理？";
 const answer = "跨月退款在实际退款月份单列。";
 const edit = "用户草稿，待确认结算时间";
 const model = "kei-writing-test";
-const writes = () => vi.mocked(rpc).mock.calls.filter(c => c[1] === "teams/message");
+const writes = () => vi.mocked(rpc).mock.calls.filter(c => ["teams/message", "teams/answerProposal"].includes(c[1]));
 const button = (name: string) => screen.getByRole("button", { name });
 
 function setup(verdict: "question" | "revise" | "approve", lostResponse = false) {
@@ -90,6 +90,16 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse = false)
       sync: { reset: true, event_count: events.length, cursor: "end" } };
   }
   const loadSession = vi.fn(reply);
+  const capabilities: { proposal_followup?: boolean } = { proposal_followup: true };
+  function finish(status: "completed" | "cancelled" | "failed" | "interrupted", patch = {}) {
+    // The restored team's status deliberately does not describe the follow-up.
+    team.status = "completed";
+    const data = { status, message_id: "dispatch", team_id: team.id, subagent_id: writer.subagent_id, session_id: author.session_id,
+      turn_id: status === "completed" ? "clarify" : null,
+      task_id: status === "completed" ? "answer-task" : null, run_id: status === "completed" ? "answer-run" : null,
+      retained_task_id: writer.task_id, retained_run_id: writer.run_id, ...patch };
+    team.events.push({ kind: "proposal_retention_finished", at: at(7), agent_id: writer.id, message: JSON.stringify(data) });
+  }
   vi.mocked(rpc).mockImplementation(async (_, method, params) => {
     switch (method) {
       case "projectMemory/history": return { workspace, versions };
@@ -102,13 +112,14 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse = false)
         })) }] };
       case "projects/history": return { workspace, conversations: [{ id: team.id, kind: "team", archived: false }] };
       case "settings/get": return { effective: { permissions: "auto", memory_inject: true, memory_generate: true } };
-      case "kei/config": return { configured: true, profiles: [{ id: writer.profile_id, name: "写作", family: "gpt", model }],
+      case "kei/config": return { configured: true, revision: "config-v2", profiles: [{ id: writer.profile_id, name: "写作", family: "gpt", model }],
         profile_status: { [writer.profile_id]: { state: "ready", key_source: "gateway", model } } };
-      case "teams/inspect": return { workspace, team: structuredClone(team) };
+      case "teams/inspect": return { workspace, team: structuredClone(team), ...capabilities };
       case "sessions/get": return loadSession();
-      case "teams/message":
+      case "teams/answerProposal":
         team.messages!.push({ id: "dispatch", source: "user", at: at(4), agent_id: writer.id,
           text: String(params?.message), cascade: false, queued: false });
+        team.events.push({ kind: "proposal_followup", at: at(4), agent_id: writer.id, message: "dispatch" });
         team.status = "running";
         team.dispatch_agent_ids = [writer.id];
         if (lostResponse) throw new Error("响应中断");
@@ -116,7 +127,7 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse = false)
       default: throw new Error("Unexpected RPC: " + method);
     }
   });
-  return { notice, review, team, loadSession, reply };
+  return { notice, review, team, loadSession, reply, finish, capabilities };
 }
 
 async function preview(joint = false) {
@@ -135,6 +146,8 @@ async function preview(joint = false) {
   const panel = screen.getByRole("region", { name: "合并审阅明细" });
   expect(panel.textContent).toContain(model);
   expect(panel.textContent).toContain(author.agent_name);
+  expect(panel.textContent).toContain("原会话中单独处理");
+  expect(panel.textContent).toContain("保留原交付");
   expect(writes()).toHaveLength(0);
   return send;
 }
@@ -149,7 +162,10 @@ it.each(["question", "revise"] as const)("routes one %s to the original author a
   await progress();
   expect(writes()).toHaveLength(1);
   const params = writes()[0][2];
-  expect(params).toEqual({ id: author.team_id, agent_id: author.agent_id, cascade: false, message: expect.any(String) });
+  expect(writes()[0][1]).toBe("teams/answerProposal");
+  expect(params).toEqual({ workspace, team_id: author.team_id, agent_id: author.agent_id, session_id: author.session_id,
+    profile_id: "writer-profile", subagent_id: "sub-writer", task_id: "task", run_id: "run",
+    message: expect.any(String), review_text: opinion, review_read_at: at(2), model, revision: "config-v2" });
   for (const id of [review.message_id, review.tunnel_id, first.updated_at, current.updated_at, author.session_id])
     expect(params?.message).toContain(id);
   for (const text of [edit, opinion, first.content]) expect(params?.message).not.toContain(text);
@@ -176,14 +192,82 @@ it("rechecks the exact opinion when sending even if its message ID has not chang
   expect(screen.getByLabelText<HTMLInputElement>("合并后标题").value).toBe(edit);
 });
 
+it("asks for a kernel update if preservation support disappears after the preview", async () => {
+  const { capabilities } = setup("question");
+  const send = await preview();
+  delete capabilities.proposal_followup;
+  fireEvent.click(send);
+  await screen.findByText(/更新 ARIS 内核/);
+  expect(screen.queryByRole("button", { name: "发送给原作者" })).toBeNull();
+  expect(writes()).toHaveLength(0);
+  expect(screen.getByLabelText<HTMLInputElement>("合并后标题").value).toBe(edit);
+});
+
+it.each([
+  ["failed", "本次处理失败"], ["cancelled", "本次处理已取消"], ["interrupted", "本次处理中断"],
+] as const)("shows %s even if the restored team completed and no author turn started", async (status, label) => {
+  const { finish, loadSession, reply } = setup("question");
+  fireEvent.click(await preview());
+  const progress = await screen.findByRole("button", { name: "查看处理进度" });
+  finish(status);
+  const snapshot = reply();
+  snapshot.session.events = [];
+  snapshot.sync.event_count = 0;
+  loadSession.mockReturnValueOnce(snapshot);
+  fireEvent.click(progress);
+  await screen.findByText(new RegExp(label + " · 原交付已保留"));
+  expect(screen.queryByText(/本次处理已完成|开工后可刷新/)).toBeNull();
+  expect(screen.queryByText(answer)).toBeNull();
+  expect(writes()).toHaveLength(1);
+});
+
+it("ignores unrelated terminal events and never treats duplicate or mismatched receipts as success", async () => {
+  const { team, finish } = setup("question");
+  fireEvent.click(await preview());
+  const progress = await screen.findByRole("button", { name: "查看处理进度" });
+  finish("completed", { message_id: "earlier-dispatch" });
+  fireEvent.click(progress);
+  await screen.findByText(/等待本次处理结果/);
+  expect(screen.queryByText(/原交付已保留/)).toBeNull();
+  finish("completed", { session_id: "other" });
+  fireEvent.click(button("刷新处理进度"));
+  await screen.findByText(/处理回执不一致/);
+  team.events.pop();
+  finish("completed", { turn_id: "unrelated" });
+  fireEvent.click(button("查看处理进度"));
+  await screen.findByText(/与原作者轮次不符/);
+  expect(screen.queryByText(answer)).toBeNull();
+  team.events.pop();
+  finish("completed");
+  finish("failed");
+  fireEvent.click(button("查看处理进度"));
+  await screen.findByText(/处理回执不一致/);
+  expect(screen.queryByText(/原交付已保留/)).toBeNull();
+  expect(writes()).toHaveLength(1);
+});
+
+it("keeps the failed status visible if the session log is unavailable", async () => {
+  const { finish, loadSession } = setup("question");
+  fireEvent.click(await preview());
+  const progress = await screen.findByRole("button", { name: "查看处理进度" });
+  finish("failed");
+  loadSession.mockImplementationOnce(() => { throw new Error("session unavailable"); });
+  fireEvent.click(progress);
+  await screen.findByText(/本次处理失败/);
+  expect(screen.getByText(/轮次记录不完整/)).toBeTruthy();
+  expect(screen.queryByText(answer)).toBeNull();
+  expect(writes()).toHaveLength(1);
+});
+
 it("reconciles a lost acknowledgement from the team log without resending", async () => {
-  const { team } = setup("revise", true);
+  const { finish } = setup("revise", true);
   fireEvent.click(await preview());
   await screen.findByRole("button", { name: "查看处理进度" });
   fireEvent.click(button("刷新审阅"));
-  team.status = "completed";
+  finish("completed");
   fireEvent.click(await screen.findByRole("button", { name: "查看处理进度" }));
   await screen.findByText(/同轮提交第 2 稿/);
+  expect(screen.getByText(/本次处理已完成 · 原交付已保留/)).toBeTruthy();
   fireEvent.click(button("载入最新版本并保留编辑"));
   await screen.findByRole("button", { name: "按新版重新预览" });
   expect(screen.getByLabelText<HTMLInputElement>("合并后标题").value).toBe(edit);
@@ -212,16 +296,19 @@ it("keeps approvals informational on a pending draft", async () => {
   expect(writes()).toHaveLength(0);
 });
 
-it("links the author's verified reply to the reviewed draft in the published timeline", async () => {
-  const { team } = setup("question");
+it("still links the author's legacy reply to the reviewed draft in the published timeline", async () => {
+  const { team, capabilities } = setup("question");
   fireEvent.click(await preview());
   await screen.findByRole("button", { name: "查看处理进度" });
   cleanup();
   team.status = "completed";
+  team.events.pop();
+  delete capabilities.proposal_followup;
   render(<MemoryTimeline token={props.token} workspace={workspace} id={current.id} onBack={vi.fn()} onUpdate={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "第 1 稿审阅" }));
   fireEvent.click(await screen.findByRole("button", { name: "查看处理进度" }));
   await screen.findByText(answer);
+  expect(screen.queryByText(/原交付已保留/)).toBeNull();
   expect(rpc).toHaveBeenCalledWith(props.token, "sessions/get", { id: author.session_id }, expect.any(AbortSignal));
   expect(screen.queryByRole("button", { name: "发送给原作者" })).toBeNull();
   expect(writes()).toHaveLength(1);

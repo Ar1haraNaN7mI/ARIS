@@ -21,6 +21,13 @@ type Props = {
 
 type Action = "prepare" | "send" | "read";
 const clock = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const outcomeLabels = {
+  pending: "等待本次处理结果",
+  completed: "本次处理已完成 · 原交付已保留",
+  failed: "本次处理失败 · 原交付已保留",
+  cancelled: "本次处理已取消 · 原交付已保留",
+  interrupted: "本次处理中断 · 原交付已保留",
+};
 
 export function AuthorRequest(props: Props) {
   const { input, published, messages, token } = props;
@@ -103,8 +110,8 @@ function Request({ token, input, published, disabled, messages }: Props) {
     {preview && <div className="ar-summary">
       <strong>{preview.teamName} · {preview.author} · {preview.model}</strong>
       <div>{revise ? "核实建议，按需续写第 " + target.version + " 稿。新稿仍由你确认合并。" :
-        "请作者说明依据，保留第 " + target.version + " 稿。"} 只转交这条意见的定位信息，保留当前编辑。</div>
-      <div className="ar-cost">发送会调用模型并产生用量。{preview.final ? "最终交付" : "原作者"}泳道将清空当前输出并重新运行，原会话记录仍可查看。</div>
+        "请作者说明依据，保留第 " + target.version + " 稿。"} 当前编辑留在本页。</div>
+      <div className="ar-cost">原作者会在原会话中单独处理这条意见，保留{preview.final ? "原最终交付" : "原交付"}。发送会调用模型并产生用量。</div>
       <details><summary>查看完整指派</summary><p dir="auto">{authorMessage(input)}</p></details>
       <div className="ar-actions">
         <button type="button" className="sc-button sc-primary" disabled={busy} onClick={() => void perform("send")}>
@@ -120,15 +127,18 @@ function Evidence({ token, input, progress, disabled }: {
   token: string; input: AuthorInput; progress: AuthorProgress; disabled: boolean;
 }) {
   const refresh = useContext(RefreshProposals);
-  const { message, author, round, newer, unavailable, changed } = progress;
+  const { message, author, round, newer, unavailable, changed, outcome, evidenceProblem } = progress;
   const { workspace, target, draft } = input;
   const before = draft.versions?.find(v => v.version === target.version);
   const session = target.author_session_id;
   return <div className="ar-summary">
-    <div role="status"><strong>{author}</strong> · {message.queued ? "等待开工" :
+    <div role="status"><strong>{author}</strong> · {outcome ? outcomeLabels[outcome] : message.queued ? "等待开工" :
       !round ? "尚未匹配到处理轮次。开工后可刷新，精简记录可能缺少指派原文。" :
-      [round.ended ? "本轮已结束" : "已开工", round.read ? "已取回意见" : "尚无取回意见的完整回执",
-        newer && "同轮提交第 " + newer.version + " 稿"].filter(Boolean).join(" · ")}</div>
+      round.ended ? "本轮已结束" : "已开工"}</div>
+    {evidenceProblem && <div role="alert" className="mi-warning">{evidenceProblem}</div>}
+    {outcome === "completed" && !round && !evidenceProblem && <div>尚未匹配到本次转交的会话轮次。</div>}
+    {round && <div>{round.read ? "已取回意见" : "尚无取回意见的完整回执"}
+      {newer && " · 同轮提交第 " + newer.version + " 稿"}</div>}
     {round?.answer && <div><strong>同轮答复</strong><p dir="auto">{round.answer}</p></div>}
     {before && newer && <details open>
       <summary>对照修订前后</summary>

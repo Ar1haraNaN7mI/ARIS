@@ -23,7 +23,7 @@ export class AuthorSendUncertain extends Error {
 }
 
 type Settings = { effective: { memory_inject: boolean; memory_generate: boolean; permissions: string } };
-type Inspection = { workspace?: string; team: Team };
+type Inspection = { workspace?: string; team: Team; proposal_followup?: boolean };
 const changed = "原作者、模型或审阅记录已变化，请刷新后重新核对。";
 const archived = "来源会话已归档，请先在项目侧栏恢复会话。";
 
@@ -71,12 +71,16 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
     throw new Error("无法核对原团队和派工记录。");
   if (team.archived) throw new Error(archived);
   if (authorDispatches(input, team).length) throw new AuthorAlreadySent();
+  if (inspected.proposal_followup !== true)
+    throw new Error("请更新 ARIS 内核后再转交审阅意见，以便保留原交付。");
   if (team.status !== "completed" || team.admin?.phase === "planning" || team.messages.some(m => m.queued))
     throw new Error("请等原团队完成当前任务后再转交。");
   if (team.usage_budget?.blocked) throw new Error("原团队的任务预算已用尽，请先检查预算。");
   const author = exactWorker(team, author_id, author_session_id);
   if (!author || author.status !== "completed" || !hasText(author.subagent_id) || !hasText(author.profile_id) ||
       team.agents.some(a => a !== author && a.subagent_id === author.subagent_id)) throw new Error(changed);
+  if (!hasText(author.task_id) || !hasText(author.run_id))
+    throw new Error("原作者缺少可核对的交付记录，暂时无法转交。");
   checkDraft(input, view);
   if (!matchesAuthorOpinion(input, team)) throw new Error("审阅意见或通道已变化，请刷新审阅记录。");
   const access = snapshot?.effective;
@@ -93,6 +97,7 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
   const models = usableProfiles(config).filter(p => p.id === profileId);
   if (status?.state !== "ready" || models.length !== 1 || !hasText(models[0].model))
     throw new Error("原作者的模型不可用，请在 KEI API 中检查模型和密钥。");
+  if (!hasText(config.revision)) throw new Error("无法核对 KEI 配置版本，请刷新模型配置。");
   const message = authorMessage(input);
   const sharedName = author.name && team.agents.some(a => a !== author && a.name === author.name);
   const preview: AuthorPreview = {
@@ -100,12 +105,16 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
     model: models[0].model, profileId,
     teamName: team.name || team.id, final: author.delivery === "final",
   };
-  // Bind the displayed route, original turn, exact notice and official version.
-  // Raw feedback stays here and is never inserted into the user instruction.
-  const fingerprint = JSON.stringify([workspace, message, read.at, read.review.text, preview, config.revision,
-    status.protocol, author.subagent_id, author.run_id, author.task_id, author.delivery, team.created_at,
+  // The service compares the review verbatim before accepting this task. The
+  // model's user instruction contains only the stable references in message.
+  const params = {
+    workspace, team_id: teamId, agent_id: author.id, session_id: author_session_id, profile_id: profileId,
+    subagent_id: author.subagent_id, task_id: author.task_id, run_id: author.run_id, message,
+    review_text: read.review.text, review_read_at: read.at, model: preview.model, revision: config.revision,
+  };
+  const fingerprint = JSON.stringify([params, preview, status.protocol, author.delivery, team.created_at,
     team.messages.length, team.messages.at(-1)?.id]);
-  return { preview, fingerprint, message, team, author, messages: team.messages };
+  return { preview, fingerprint, params, team, author, messages: team.messages };
 }
 
 // A confirmation belongs to this particular preview. Do not retain the text of
@@ -124,11 +133,9 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
   signal.throwIfAborted();
   if (previews.get(preview) !== checked.fingerprint) throw new Error(changed);
   previews.delete(preview);
-  const { team: before, author, message, messages } = checked;
+  const { team: before, author, params, messages } = checked;
   try {
-    const reply = await rpc<Inspection & { accepted: boolean }>(token, "teams/message", {
-      id: before.id, agent_id: author.id, message, cascade: false,
-    }, signal);
+    const reply = await rpc<Inspection & { accepted: boolean }>(token, "teams/answerProposal", params, signal);
     const team = reply?.team;
     if (reply?.accepted !== true || team?.id !== before.id || team.archived || team.status !== "running" ||
         (reply.workspace !== undefined && reply.workspace !== input.workspace) ||
@@ -138,14 +145,18 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
     const worker = exactWorker(team, author.id, input.target.author_session_id);
     const sent = authorDispatches(input, team);
     if (!worker || worker.profile_id !== author.profile_id || worker.subagent_id !== author.subagent_id ||
-        sent.length !== 1 || sent[0] !== team.messages.at(-1) || sent[0].text !== message ||
+        sent.length !== 1 || sent[0] !== team.messages.at(-1) || sent[0].text !== params.message ||
         sent[0].queued !== false || sent[0].cascade !== false || messages.some(m => m.id === sent[0].id))
+      throw new AuthorSendUncertain();
+    const started = team.events.filter(e => e.kind === "proposal_followup" && e.message === sent[0].id);
+    if (started.length !== 1 || started[0].agent_id !== author.id ||
+        before.events.some(e => e.kind === "proposal_followup" && e.message === sent[0].id))
       throw new AuthorSendUncertain();
     if (!matchesAuthorOpinion(input, team)) throw new AuthorSendUncertain();
     return sent[0];
   } catch {
-    // teams/message persists the instruction before starting execution. Even
-    // an explicit startup error can therefore follow a successful append.
+    // The service may have saved a dispatch before an interruption. On an
+    // ambiguous result only a read can establish whether it already ran.
     throw new AuthorSendUncertain();
   }
 }

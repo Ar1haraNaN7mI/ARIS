@@ -7,7 +7,7 @@ import type { ProposalVersion } from "./memoryOrigins";
 
 vi.mock("../api", () => ({ rpc: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); });
-const writes = () => vi.mocked(rpc).mock.calls.filter(c => c[1] === "teams/message");
+const writes = () => vi.mocked(rpc).mock.calls.filter(c => ["teams/message", "teams/answerProposal"].includes(c[1]));
 const stamp = "2026-12-06T08:00:00.000000001Z", at = "2026-12-06T08:00:00.000000002Z";
 
 function fixture(verdict: "question" | "revise" = "revise") {
@@ -46,23 +46,26 @@ function fixture(verdict: "question" | "revise" = "revise") {
   const effective = { permissions: "auto", memory_inject: true, memory_generate: true };
   const sent: TeamMessage = { id: "dispatch", agent_id: "a", source: "user", queued: false, cascade: false,
     at, text: authorMessage(input) };
+  const capabilities: { proposal_followup?: boolean } = { proposal_followup: true };
   const receipt = { accepted: true, team: { ...structuredClone(team), status: "running", dispatch_agent_ids: ["a"], messages: [sent] } };
+  const started = { kind: "proposal_followup", agent_id: "a", at, message: sent.id };
+  receipt.team.events.push(started);
   const write = vi.fn(async () => receipt);
   vi.mocked(rpc).mockImplementation(async (_, method) => {
     switch (method) {
       case "projects/history": return directory;
       case "settings/get": return { effective };
       case "projectMemory/proposals": return view;
-      case "teams/inspect": return { team: structuredClone(team) };
+      case "teams/inspect": return { team: structuredClone(team), ...capabilities };
       case "kei/config": return config;
-      case "teams/message": return write();
+      case "teams/answerProposal": return write();
       default: throw new Error("Unexpected RPC " + method);
     }
   });
   const controller = new AbortController();
   const prepare = () => prepareAuthorRequest("local", input, controller.signal);
   const send = (preview: Awaited<ReturnType<typeof prepare>>) => sendAuthorRequest("local", input, preview, controller.signal);
-  return { input, team, author, directory, view, effective, config, controller, prepare, send, receipt, sent, write };
+  return { input, team, author, directory, view, effective, config, controller, prepare, send, receipt, sent, write, started, capabilities };
 }
 
 it.each(["question", "revise"] as const)("rechecks and explicitly dispatches one %s only to its author", async verdict => {
@@ -73,12 +76,35 @@ it.each(["question", "revise"] as const)("rechecks and explicitly dispatches one
   expect(writes()).toHaveLength(0);
   expect(await f.send(preview)).toEqual(f.sent);
   expect(writes()).toHaveLength(1);
-  expect(writes()[0][2]).toEqual({ id: "team", agent_id: "a", cascade: false, message: f.sent.text });
+  expect(writes()[0][1]).toBe("teams/answerProposal");
+  expect(writes()[0][2]).toEqual({ workspace: "/monthly", team_id: "team", agent_id: "a", session_id: "sa",
+    profile_id: "a", subagent_id: "worker-a", task_id: "task-a", run_id: "run-a", message: f.sent.text,
+    review_text: f.input.read.review.text, review_read_at: f.input.read.at, model: "resolved", revision: "one" });
   expect(f.sent.text).not.toContain(f.input.read.review.text);
   expect(f.sent.text).not.toContain(f.input.draft.versions![0].content);
   expect(f.sent.text.includes("project_memory_propose")).toBe(verdict === "revise");
   expect(vi.mocked(rpc).mock.calls.filter(c => c[1] === "teams/inspect")).toHaveLength(2);
   expect(rpc).toHaveBeenCalledWith("local", "projectMemory/proposals", { id: "note", proposal_id: "cash" }, f.controller.signal);
+});
+
+it("requires retention support even before showing the confirmation and never falls back to a regular follow-up", async () => {
+  const f = fixture();
+  delete f.capabilities.proposal_followup;
+  await expect(f.prepare()).rejects.toThrow(/更新 ARIS 内核/);
+  expect(writes()).toHaveLength(0);
+});
+
+it("rejects an incomplete delivery identity or a missing KEI revision before displaying the preview", async () => {
+  const f = fixture();
+  f.author.task_id = null;
+  await expect(f.prepare()).rejects.toThrow(/交付记录/);
+  f.author.task_id = "task-a";
+  f.author.run_id = "";
+  await expect(f.prepare()).rejects.toThrow(/交付记录/);
+  f.author.run_id = "run-a";
+  delete f.config.revision;
+  await expect(f.prepare()).rejects.toThrow(/KEI 配置版本/);
+  expect(writes()).toHaveLength(0);
 });
 
 it("allows a clarification in read-only mode without enabling project memory writes", async () => {
@@ -94,6 +120,7 @@ it("allows a clarification in read-only mode without enabling project memory wri
 type Fixture = ReturnType<typeof fixture>;
 const changes: [string, (f: Fixture) => void][] = [
   ["workspace", f => { f.directory.workspace = "/other"; }],
+  ["capability lost", f => { f.capabilities.proposal_followup = false; }],
   ["ambiguous team", f => { f.directory.conversations.push(f.directory.conversations[0]); }],
   ["archive", f => { f.directory.conversations[0].archived = true; }],
   ["team run", f => { f.team.status = "running"; }],
@@ -101,6 +128,7 @@ const changes: [string, (f: Fixture) => void][] = [
   ["reused role", f => { f.author.session_id = "another"; }],
   ["changed worker", f => { f.author.subagent_id = "new"; }],
   ["new turn", f => { f.author.run_id = "other"; }],
+  ["new task", f => { f.author.task_id = "other"; }],
   ["memory read", f => { f.effective.memory_inject = false; }],
   ["memory write", f => { f.effective.memory_generate = false; }],
   ["read-only tools", f => { f.effective.permissions = "read-only"; }],
@@ -155,6 +183,11 @@ const badReplies: [string, (f: Fixture) => void][] = [
   ["wrong session", f => { f.receipt.team.agents[0].session_id = "other"; }],
   ["extra recipient", f => { f.receipt.team.dispatch_agent_ids.push("r"); }],
   ["duplicate append", f => { f.receipt.team.messages.push({ ...f.sent }); }],
+  ["missing receipt", f => { f.receipt.team.events.pop(); }],
+  ["misdirected receipt", f => { f.started.agent_id = "r"; }],
+  ["receipt for another message", f => { f.started.message = "other"; }],
+  ["replayed receipt", f => { f.team.events.push({ ...f.started }); }],
+  ["duplicate receipt", f => { f.receipt.team.events.push({ ...f.started }); }],
   ["wrong agent", f => { f.sent.agent_id = "r"; }],
   ["different text", f => { f.sent.text += "!"; }],
   ["queued", f => { f.sent.queued = true; }],

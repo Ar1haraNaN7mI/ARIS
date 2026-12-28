@@ -1,6 +1,6 @@
 //! A direct discussion runs as another charged task in the same session. Its
 //! reply stays in chat. The worker's public result keeps its original receipt.
-use super::{Team, TeamAgent, TeamEvent, TeamMessage};
+use super::{proposal_followup, proposal_retention, Team, TeamAgent, TeamEvent, TeamMessage};
 use crate::{synthesis::DeliveryKind, Runtime, TaskStore};
 use anyhow::{ensure, Context, Result};
 use aris_protocol::{RunState, TaskRecord, TaskState};
@@ -11,10 +11,11 @@ mod tests;
 
 const MARKER: &str = "【仅协商，保留原交付】";
 
-fn target(message: &TeamMessage) -> Option<&str> {
+fn target<'a>(team: &Team, message: &'a TeamMessage) -> Option<&'a str> {
     if message.cascade
         || message.source.as_deref() != Some("user")
-        || message.text.lines().next() != Some(MARKER)
+        || (message.text.lines().next() != Some(MARKER)
+            && proposal_followup::policy(team, message).is_none())
     {
         return None;
     }
@@ -29,13 +30,15 @@ pub(super) fn requested(team: &Team, count: usize) -> Option<(String, String)> {
         return None;
     }
     let message = team.messages.last().filter(|m| m.queued)?;
-    let id = target(message)?;
+    let id = target(team, message)?;
     let agent = team.agents.iter().find(|a| a.id == id)?;
+    let draft = proposal_followup::policy(team, message).is_some();
     if agent.status != "completed"
         || agent.task_id.is_none()
         || agent.run_id.is_none()
-        || agent.delivery == Some(DeliveryKind::Supporting)
-        || (agent.delivery.is_none()
+        || (!draft && agent.delivery == Some(DeliveryKind::Supporting))
+        || (!draft
+            && agent.delivery.is_none()
             && team.agents.iter().any(|a| a.depends_on.contains(&agent.id)))
     {
         return None;
@@ -45,7 +48,7 @@ pub(super) fn requested(team: &Team, count: usize) -> Option<(String, String)> {
 
 fn trigger(team: &Team, running: bool) -> Option<&TeamAgent> {
     let message = team.messages.iter().rev().find(|m| !m.queued)?;
-    let id = target(message)?;
+    let id = target(team, message)?;
     if team.execution_budget.is_some()
         || !matches!(team.dispatch_agent_ids.as_deref(), Some([only]) if only == id)
     {
@@ -106,6 +109,7 @@ pub(crate) fn active(team: &Team, agent: &TeamAgent, task_id: &str) -> bool {
 pub(super) struct Plan {
     publication: String,
     message: String,
+    pub(super) proposal: Option<proposal_followup::Policy>,
 }
 
 impl Plan {
@@ -116,14 +120,26 @@ impl Plan {
             .rev()
             .find(|m| !m.queued)
             .context("缺少本轮协商指令")?;
+        let proposal = proposal_followup::policy(team, message);
+        ensure!(
+            proposal_retention::is_active(team) == proposal.is_some(),
+            "审阅转交记录已变化"
+        );
         Ok(Self {
             publication: crate::synthesis::consultation_turn(runtime, team, agent)?,
             message: message.id.clone(),
+            proposal,
         })
     }
 
     pub(super) fn prompt(&self, team: &Team, agent: &TeamAgent) -> String {
         let request = team.messages.iter().rev().find(|m| m.id == self.message);
+        if self.proposal.is_some() {
+            return format!("只处理本轮审阅意见。先用 agent_tunnel 的 read 和 project_memory_search 取回指定意见和稿件，收到回执后再决定如何答复。仅允许按本轮指派续写指定备选稿。\n{}",
+                json!({"type":"aris.brief","agent_id":agent.id,"name":agent.name,
+                    "instructions":[{"id":self.message,"source":"user","to":agent.id,
+                        "at":request.map(|m| &m.at),"text":request.map(|m| &m.text)}]}));
+        }
         format!("This is a discussion only. Keep the existing publication and all files unchanged. Follow this user's current request using project_results and agent_tunnel. Report the actual outcome in chat.\n{}",
             json!({"type":"aris.brief","agent_id":agent.id,"name":agent.name,
                 "instructions":[{"id":self.message,"source":"user","text":request.map(|m| &m.text)}]}))
@@ -170,6 +186,9 @@ pub(crate) fn retained(
     agent: &TeamAgent,
     task: &TaskRecord,
 ) -> bool {
+    if proposal_retention::retained(tasks, events, agent, task) {
+        return true;
+    }
     let Some((prior, run)) = agent.task_id.as_deref().zip(agent.run_id.as_deref()) else {
         return false;
     };

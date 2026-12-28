@@ -191,6 +191,7 @@ impl AgentHandle {
 
 type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
 use crate::harness::{budget::CapacityReserve, capacity_offer::SideTurn, LaneMeter};
+use crate::harness::{proposal_followup::Policy as ProposalPolicy, proposal_tools::ProposalTools};
 
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
@@ -200,6 +201,7 @@ pub struct AgentLoop {
     execution_limits: Option<(usize, u32, usize)>,
     side_turn: Option<SideTurn>,
     consultation: bool,
+    proposal: Option<ProposalPolicy>,
     required_files: Vec<String>,
 }
 
@@ -211,6 +213,7 @@ struct TurnControl {
     execution_limits: Option<(usize, u32, usize)>,
     side_turn: Option<SideTurn>,
     consultation: bool,
+    proposal: Option<ProposalPolicy>,
     required_files: Vec<String>,
 }
 
@@ -231,6 +234,7 @@ impl AgentLoop {
             execution_limits: None,
             side_turn: None,
             consultation: false,
+            proposal: None,
             required_files: Vec::new(),
         }
     }
@@ -249,6 +253,7 @@ impl AgentLoop {
             execution_limits: None,
             side_turn: None,
             consultation: false,
+            proposal: None,
             required_files: Vec::new(),
         })
     }
@@ -289,8 +294,9 @@ impl AgentLoop {
         self
     }
 
-    pub(crate) fn with_consultation(mut self) -> Self {
+    pub(crate) fn with_consultation(mut self, proposal: Option<ProposalPolicy>) -> Self {
         self.consultation = true;
+        self.proposal = proposal;
         self
     }
 
@@ -489,6 +495,7 @@ impl AgentLoop {
         let execution_limits = self.execution_limits;
         let side_turn = self.side_turn.clone();
         let consultation = self.consultation;
+        let proposal = self.proposal.clone();
         let required_files = self.required_files.clone();
         let dispatch_progress = self.dispatch_progress.clone();
         tokio::spawn(async move {
@@ -510,6 +517,7 @@ impl AgentLoop {
                     execution_limits,
                     side_turn,
                     consultation,
+                    proposal,
                     required_files,
                 },
             )
@@ -547,8 +555,10 @@ async fn run_turn_inner(
         execution_limits,
         side_turn,
         consultation,
+        proposal,
         required_files,
     } = control;
+    let mut proposal = proposal.map(ProposalTools::new);
     let cowork_only = side_turn.is_some();
     let idle = side_turn.as_ref().filter(|s| s.idle_only());
     let turn_id = Uuid::new_v4().to_string();
@@ -1211,7 +1221,11 @@ async fn run_turn_inner(
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
                 .filter(|definition| idle.is_none() || SideTurn::visible(&definition.name))
                 .filter(|definition| {
-                    !consultation || crate::tunnel::result_threads::visible(&definition.name)
+                    !consultation
+                        || match &proposal {
+                            Some(scope) => scope.visible(&definition.name),
+                            None => crate::tunnel::result_threads::visible(&definition.name),
+                        }
                 })
                 .filter(|definition| match definition.name.as_str() {
                     crate::project_memory::SEARCH => access.0,
@@ -1837,7 +1851,17 @@ async fn run_turn_inner(
                     })
                     .await;
             }
-            if consultation && !crate::tunnel::result_threads::allows(&name, &args) {
+            if proposal
+                .as_ref()
+                .is_some_and(|scope| !scope.allows(&name, &args, _step))
+            {
+                local_result = Some(aris_tools::ToolResult::error(
+                    "本次只处理指定稿件。先取回指定通道和原稿，下一步才能按指派续写该方案。正式记忆和文件保持原样，本次操作未执行。",
+                ));
+            } else if consultation
+                && proposal.is_none()
+                && !crate::tunnel::result_threads::allows(&name, &args)
+            {
                 local_result = Some(aris_tools::ToolResult::error(
                     "This consultation preserves the existing publication. Only read evidence or use the cross-team discussion actions of agent_tunnel. No action ran.",
                 ));
@@ -2085,6 +2109,9 @@ async fn run_turn_inner(
                 content: content.clone(),
                 at: receipt_at,
             });
+            if let Some(scope) = proposal.as_mut().filter(|_| tool_result.ok) {
+                scope.observe(&name, &args, &content, _step);
+            }
             if let Some(receipt) = tool_result.data.take().filter(|_| tool_result.ok) {
                 if crate::project_results::action(&name, &args) == Some("read") {
                     if team_worker && idle.is_none() {
