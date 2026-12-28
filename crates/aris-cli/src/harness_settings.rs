@@ -776,6 +776,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inbox_reminder_rpc_rejects_guessed_or_foreign_targets_without_creating_a_store() {
+        let f = Fixture::new();
+        let rt = f.runtime();
+        let folder = rt.project_memory.home().join("result-threads");
+        let base = json!({"workspace":rt.workspace_root,
+            "tunnel_id":"eb39903a-2b68-435e-a204-bd8c944d2e1a",
+            "message_id":"998fb522-0918-40b8-ac5a-04cb6bd22279",
+            "action":"prioritize", "expected_revision":""});
+        for patch in [
+            json!({"workspace":rt.outer_home}),
+            json!({}),
+            json!({"dispatch":true}),
+            json!({"action":"snooze"}),
+            json!({"remind_at":null}),
+            json!({"expected_revision":null}),
+            json!({"action":"accept"}),
+        ] {
+            let mut params = base.clone();
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let err = crate::team_service::dispatch(rt.clone(), "teams/organizeInbox", &params)
+                .await
+                .unwrap()
+                .unwrap_err();
+            if patch.get("workspace").is_some() {
+                assert!(err.to_string().contains("当前项目已切换"));
+            }
+            assert!(!folder.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn inbox_rpc_rejects_cross_project_and_partial_thread_lookups() {
         let f = Fixture::new();
         let rt = f.runtime();

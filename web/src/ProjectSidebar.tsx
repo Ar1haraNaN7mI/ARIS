@@ -15,7 +15,7 @@ import { ProjectActions } from "./ProjectActions";
 import { ConversationMenu } from "./ConversationMenu";
 import { invalidateAttention, useProjectAttention, type AttentionState } from "./projectAttention";
 import { ConversationAttention, ProjectAttentionPanel } from "./ProjectAttentionPanel";
-import { ResultInbox } from "./ResultInbox";
+import { ResultInbox, ResultInboxShortcut } from "./ResultInbox";
 import { inboxTarget, type InboxItem } from "./resultInboxModel";
 import "./ProjectSidebar.css";
 
@@ -139,6 +139,9 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, atte
     : (history ?? []).filter(item => !!item.archived === archive).sort(sortEntries),
     [active, mode, teams, sessions, history, archive]);
   const affected = attention?.summary?.conversations;
+  const inbox = active && navigation && available && !archive && !query &&
+    attention?.summary?.result_inbox?.workspace === path && attention.summary.result_inbox.enabled
+    ? attention.summary.result_inbox : undefined;
   const markers = useMemo(() => affected && new Map(affected.map(row => [row.kind + ":" + row.id, row])), [affected]);
   const matchProject = name.toLowerCase().includes(query);
   const visible = matchProject ? rows : rows.filter(row =>
@@ -194,6 +197,7 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, atte
         </svg>
         <span>{name}{duplicate && <small>{parent}</small>}</span>
       </button>
+      {!open && inbox && <ResultInboxShortcut items={inbox.items} locked={locked} expand={toggle} />}
       {active && <button className="pr-compose" title="项目用量" aria-label="项目用量" disabled={locked}
         onClick={() => window.dispatchEvent(new Event("aris-open-project-usage"))}><BarChartIcon /></button>}
       {active && <button className="pr-compose" title="项目记忆" aria-label="项目记忆"
@@ -210,9 +214,9 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, atte
     </div>
     {available && open && <div className="pr-rows">
       {attention && !archive && !query && <ProjectAttentionPanel workspace={path} state={attention} locked={locked} />}
-      {active && navigation && available && !archive && !query && attention?.summary?.result_inbox?.workspace === path &&
-        <ResultInbox summary={attention.summary.result_inbox} locked={locked} loading={!!attention.inboxLoading}
-          current={props.currentInboxItem} refresh={attention.refreshInbox ?? attention.refresh}
+      {attention && inbox &&
+        <ResultInbox summary={inbox} locked={locked} loading={!!attention.inboxLoading}
+          current={props.currentInboxItem} refresh={attention.refreshInbox ?? attention.refresh} organize={attention.organizeInbox}
           onOpen={item => {
             const owner = inboxTarget(item);
             go(path, { kind: "team", id: owner.team_id, origin: { session: owner.session_id, agent: owner.agent_id,

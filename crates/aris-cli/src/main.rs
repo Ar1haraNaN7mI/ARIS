@@ -17,6 +17,7 @@ mod sim_optimizer;
 mod team_budget;
 mod team_estimate;
 mod team_impact;
+mod team_inbox;
 mod team_output;
 mod team_planner;
 mod team_queue;
@@ -585,11 +586,9 @@ enum TeamCmd {
         json: bool,
     },
     /// 查看当前项目有哪些跨团队问题待答复或待确认
-    ResultInbox {
-        /// 输出双方角色、原稿及待处理消息的定位信息
-        #[arg(long)]
-        json: bool,
-    },
+    ResultInbox(team_inbox::List),
+    /// 给当前这条待办加优先标记或设定提醒，不启动任何角色
+    ResultReminder(team_inbox::Change),
     /// 查看一个角色的跨团队成果协商和双方原文，不启动任务
     ResultThreads {
         team_id: String,
@@ -724,7 +723,8 @@ impl TeamCmd {
             | Self::MemoryImpact { .. }
             | Self::ResultDiff { .. }
             | Self::ResultReaders { .. }
-            | Self::ResultInbox { .. }
+            | Self::ResultInbox(_)
+            | Self::ResultReminder(_)
             | Self::ResultThreads { .. }
             | Self::Estimate { .. }
             | Self::QueueStatus { .. }
@@ -3163,7 +3163,6 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     let memory_preview = matches!(&command, TeamCmd::MemoryImpact { json: false, .. });
     let result_diff = matches!(&command, TeamCmd::ResultDiff { json: false, .. });
     let result_readers = matches!(&command, TeamCmd::ResultReaders { json: false, .. });
-    let text_inbox = matches!(&command, TeamCmd::ResultInbox { json: false });
     let threads = match &command {
         TeamCmd::ResultThreads {
             tunnel_id,
@@ -3247,11 +3246,8 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Get { id, .. } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
-        TeamCmd::ResultInbox { .. } => (
-            "teams/resultInbox",
-            json!({"workspace":runtime.workspace_root}),
-            false,
-        ),
+        TeamCmd::ResultInbox(args) => return team_inbox::list(runtime, args).await,
+        TeamCmd::ResultReminder(args) => return team_inbox::change(runtime, args).await,
         TeamCmd::ResultThreads {
             team_id, agent_id, ..
         }
@@ -3380,10 +3376,6 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     }
     if result_readers {
         println!("{}", team_result_diff::render_readers(&result)?);
-        return Ok(());
-    }
-    if text_inbox {
-        println!("{}", team_result_diff::render_inbox(&result)?);
         return Ok(());
     }
     if text_threads {

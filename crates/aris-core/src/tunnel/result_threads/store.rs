@@ -11,6 +11,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) mod reminders;
 #[cfg(test)]
 mod tests;
 
@@ -178,7 +179,7 @@ fn plain(path: &Path, directory: bool) -> Result<bool> {
     }
 }
 
-fn directory(rt: &Runtime, create: bool) -> Result<Option<PathBuf>> {
+pub(super) fn directory(rt: &Runtime, create: bool) -> Result<Option<PathBuf>> {
     // PathGuard reserves the per-project memory home for managed tools.
     let home = rt.project_memory.home();
     if !plain(home, true)? {

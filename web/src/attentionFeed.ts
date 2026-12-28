@@ -5,6 +5,7 @@ import {
 } from "./projectAttention";
 import type { Team } from "./teamTypes";
 import { checkedInbox } from "./resultInboxModel";
+import { createInboxOrganizer } from "./inboxOrganizer";
 
 const probeDelay = 90_000;
 const reviewDelay = 10_000;
@@ -63,6 +64,7 @@ export function createAttentionFeed(token: string, workspace: string): Attention
     let queued = false, force = false, due = 0;
     let lastScan: number | undefined;
     let lastProbe: number | undefined;
+    let edits = 0;
     const schedule = (delay: number, scan = false) => {
       if (!alive) return;
       force ||= scan;
@@ -74,11 +76,23 @@ export function createAttentionFeed(token: string, workspace: string): Attention
       timer = setTimeout(run, Math.max(0, due - Date.now()));
     };
 
+    const inbox = createInboxOrganizer({
+      token, workspace, current: () => state.summary?.result_inbox,
+      reload: () => schedule(150),
+      accept: result_inbox => {
+        if (!alive || !state.summary) return;
+        edits++;
+        publish({ summary: { ...state.summary, result_inbox } });
+      },
+    });
+    publish({ organizeInbox: inbox.organize });
+
     async function run() {
       if (active || !alive || document.hidden) return;
       const controller = new AbortController();
       active = controller;
       const scan = force;
+      const beforeEdits = edits;
       force = queued = false;
       // Avoid flicker on a quiet background poll. A deliberate refresh or
       // a changed revision gets an explicit progress indicator.
@@ -96,6 +110,12 @@ export function createAttentionFeed(token: string, workspace: string): Attention
       try {
         light = await query(false);
         if (!alive) return;
+        if (beforeEdits !== edits) {
+          // A receipt arrived after this probe began. Leave it visible
+          // and fetch a snapshot that also includes any newer messages.
+          schedule(0, scan);
+          return;
+        }
         lastProbe = Date.now();
         const previous = state.summary;
         const changed = previous?.revision !== light.revision;
@@ -112,7 +132,8 @@ export function createAttentionFeed(token: string, workspace: string): Attention
             publish({ loading: true, inboxLoading: false, error: "",
               summary: changed ? light : { ...light, conversations: previous?.conversations } });
           next = await query(true);
-          if (light.result_inbox) next.result_inbox = light.result_inbox;
+          const currentInbox = beforeEdits === edits ? light.result_inbox : state.summary?.result_inbox;
+          if (currentInbox) next.result_inbox = currentInbox;
           lastScan = Date.now();
         } else if (light.has_history && previous) {
           next = { ...light, conversations: previous.conversations,
@@ -122,6 +143,10 @@ export function createAttentionFeed(token: string, workspace: string): Attention
         if (alive && !force) publish({ summary: next, loading: false, inboxLoading: false, error: "" });
       } catch {
         if (!alive || force) return;
+        if (beforeEdits !== edits) {
+          schedule(0, scan);
+          return;
+        }
         // Do not present stale badges as a clean scan after a failed read.
         publish({ loading: false, inboxLoading: false, summary: light, error: light
           ? "会话影响暂时无法核对，请刷新项目提醒。"
@@ -153,6 +178,7 @@ export function createAttentionFeed(token: string, workspace: string): Attention
     schedule(350);
     return () => {
       alive = false;
+      inbox.close();
       manual = undefined;
       clearTimeout(timer);
       active?.abort();

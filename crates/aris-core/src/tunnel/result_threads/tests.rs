@@ -6,6 +6,8 @@ use crate::harness::{
     TeamSpec,
 };
 
+mod reminders;
+
 fn response(req: &Request, id: &str) -> Value {
     let tool = req.body["messages"]
         .as_array()

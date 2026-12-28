@@ -135,6 +135,13 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             tokio::task::spawn_blocking(move || aris_core::tunnel::result_threads::inbox(&runtime))
                 .await??
         }
+        "teams/organizeInbox" => {
+            let change = params.clone();
+            tokio::task::spawn_blocking(move || {
+                aris_core::tunnel::result_threads::organize_inbox(&runtime, &change)
+            })
+            .await??
+        }
         "teams/resultThreads" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

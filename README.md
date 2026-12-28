@@ -338,15 +338,36 @@ aris team result-readers <团队ID> <交付角色ID> --json
 
 在答复旁点「对照问答用量」，可以对照读者提问和作者答复两个完整轮次的模型、请求次数和 Token。多轮协商中，每条答复都对应它直接回答的那次提问或追问。先查看本地用量，再按需点「用 KEI Key 核对所列轮次」查询两边的日志。
 
-在项目目录运行 `aris team result-inbox` 可以查看待办，并按提示复制单条查询命令。JSON 清单只含定位信息和显示名称。去掉两个编号参数后，可从任一参与者查阅该角色的全部协商，包含交付轮次、提问轮次、双方会话及逐条回复关系。
+**把要先处理的问题放到前面**
+
+例如，月报发布前要先确认续签口径，点这条提问旁的星标。等下午拿到数据再答复的问题，可以点时钟，选择 15 分钟后、1 小时后、明早 9 点或自定本地时间。展开「稍后」可以改时间或提前恢复。优先标记和提醒时间彼此独立。
+
+收件箱先列优先项，再列其余已到期和普通待办。选择负责团队可集中处理轮到该团队的消息，同组内可切换「最新在前」和「等待最久」。折叠当前项目时，铃铛显示优先或已到期的条数，点一下展开待办。正在暂缓的条目单列在「稍后」，按提醒时间排序。
+
+这些设置由本机项目的桌面端和命令行共用，只对该条消息有效。暂缓期间，智能体下次开工时也会跳过这条提醒，仍可主动查看原讨论。收到新答复或追问后，新消息立即按正常待办处理。到期时 ARIS 在项目内提示，关闭窗口期间错过的提醒会在下次打开时显示。到期本身不会派工、发消息或调用 KEI。
+
+在项目目录运行 `aris team result-inbox` 可以查看待办，复制清单里的查询或整理命令。默认清单包含稍后项，`--active` 只看当前待办。JSON 清单只含定位信息、显示名称和提醒状态。查询协商时去掉两个编号参数，可从任一参与者查阅该角色的全部协商，包含交付轮次、提问轮次、双方会话及逐条回复关系。
 
 ```powershell
 aris team result-inbox
+aris team result-inbox --active --team <负责团队ID> --oldest
+aris team result-inbox --later
 aris team result-inbox --json
 aris team result-threads <接收团队ID> <接收角色ID> --tunnel-id <通道ID> --message-id <末条消息ID>
 aris team result-threads <团队ID> <角色ID>
 aris team result-threads <团队ID> <角色ID> --json
 ```
+
+第一次整理某条消息时省略 `--revision`，后续使用最近一次返回的修订号。修改别的待办不会影响这个编号。另一窗口已更改同一条提醒时，重新查看收件箱就能拿到最新修订号。每次选择一项操作。
+
+```powershell
+aris team result-reminder <通道ID> <末条消息ID> --prioritize
+aris team result-reminder <通道ID> <末条消息ID> --revision <最新修订号> --snooze 1h
+aris team result-reminder <通道ID> <末条消息ID> --revision <最新修订号> --resume
+aris team result-reminder <通道ID> <末条消息ID> --revision <最新修订号> --unprioritize
+```
+
+`--snooze` 支持 `15m`、`1h`、`tomorrow`（本地明早 9 点）及带时区的 RFC3339 时间。脚本可加 `--json` 读取 `priority`、`remind_at` 和 `reminder_revision`。
 
 #### 对比接收方读到的原稿和当前交付
 

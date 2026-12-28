@@ -1,3 +1,17 @@
+.pr-header .pr-inbox-shortcut {
+  flex: none;
+  padding: 0 4px;
+  gap: 2px;
+  min-height: 26px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--pr-accent);
+  background: var(--pr-selected);
+}
+.pr-inbox-shortcut svg { width: 13px; height: 13px; }
+.pr-inbox-shortcut:focus-visible { outline: 2px solid var(--pr-accent); }
+.pr-inbox-shortcut:disabled { cursor: default; opacity: .65; }
 .project-sidebar .pr-inbox {
   margin-block: 2px 5px;
   min-width: 0;
@@ -21,7 +35,7 @@
 .pr-inbox svg { flex: none; }
 .pr-inbox button:enabled:hover { background: var(--pr-hover); }
 .pr-inbox button:disabled { opacity: .65; cursor: default; }
-.pr-inbox button:focus-visible { outline: 2px solid var(--pr-accent); outline-offset: -2px; }
+.pr-inbox :is(button, select, input):focus-visible { outline: 2px solid var(--pr-accent); outline-offset: -2px; }
 .pr-inbox .pr-inbox-toggle, .pr-inbox-toggle > span, .pr-inbox-tools, .pr-inbox-tools button {
   display: flex;
   align-items: center;
@@ -32,9 +46,13 @@
 .pr-inbox-toggle > span:first-child { font-weight: 600; font-size: 11.5px; }
 .pr-inbox-toggle > span:last-child { margin-inline-start: auto; }
 .pr-inbox-toggle > span:last-child svg { width: 12px; height: 12px; }
+.pr-inbox-due { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
 .pr-inbox-toggle[aria-expanded="true"] .pr-inbox-arrow { transform: rotate(90deg); }
 .pr-inbox section { border-top: 1px solid var(--line); padding: 3px; }
 .pr-inbox p { margin: 4px 6px; overflow-wrap: anywhere; }
+.pr-inbox [role="alert"] { color: var(--danger, #ad4634); }
+:root[data-theme="dark"] .pr-inbox [role="alert"] { color: #ffb899; }
+.pr-inbox .pr-inbox-tools button { padding-inline: 5px; }
 .pr-inbox-tools button:last-child { margin-inline-start: auto; color: var(--pr-accent); }
 .pr-inbox-tools [aria-pressed="true"] {
   color: var(--pr-accent);
@@ -42,6 +60,27 @@
   font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--line);
 }
+.pr-inbox .pr-inbox-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  color: var(--pr-accent);
+}
+.pr-inbox-order { display: flex; gap: 4px; margin: 3px 1px; }
+.pr-inbox :is(select, input) {
+  box-sizing: border-box;
+  font: inherit;
+  padding: 3px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  min-width: 0;
+  min-height: 26px;
+}
+.pr-inbox select { flex: 1 1 0; cursor: pointer; text-overflow: ellipsis; }
+.pr-inbox select + select { flex: 0 0 78px; }
 .pr-inbox ul {
   margin: 3px 0 0;
   padding: 0;
@@ -49,7 +88,49 @@
   max-height: min(340px, 42dvh);
   overflow: auto;
 }
-.pr-inbox li { border-top: 1px solid var(--line); }
+.pr-inbox li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  border-top: 1px solid var(--line);
+}
+.pr-inbox-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  color: var(--muted);
+}
+.pr-inbox-actions button { display: grid; place-items: center; }
+.pr-inbox-actions button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--surface);
+  color: var(--pr-accent);
+}
+.pr-inbox-reminder, .pr-inbox-picker {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--pr-accent);
+}
+.pr-inbox-reminder { justify-content: space-between; padding-inline-start: 6px; }
+.pr-inbox-reminder time { font-size: 10.5px; }
+.pr-inbox-reminder button { font-weight: 600; }
+.pr-inbox-picker {
+  padding: 4px;
+  margin-bottom: 5px;
+  gap: 4px;
+  background: var(--surface);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.pr-inbox .pr-inbox-picker button { padding: 3px 4px; background: var(--pr-selected); }
+.pr-inbox .pr-inbox-picker button:enabled:hover { text-decoration: underline; }
+.pr-inbox-picker label, .pr-inbox-picker p {
+  color: var(--muted);
+  width: 100%;
+  line-height: 1.5;
+  margin: 0;
+}
+.pr-inbox-picker input { display: block; width: 100%; margin-top: 2px; }
 .pr-inbox .pr-inbox-item[aria-current="location"] {
   box-shadow: inset 2px 0 var(--pr-accent);
   background: color-mix(in srgb, var(--pr-accent) 9%, transparent);
@@ -78,5 +159,6 @@
   color: var(--muted);
 }
 @media (pointer: coarse) {
-  .pr-inbox .pr-inbox-toggle, .pr-inbox-tools button { min-height: 34px; }
+  .pr-inbox :is(button, select, input) { min-height: 34px; }
+  .pr-inbox-actions button { min-width: 34px; }
 }

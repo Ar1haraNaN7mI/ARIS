@@ -114,3 +114,44 @@ it("does not fall back to a recycled role or to its team's overview", async () =
   expect(reads()).toHaveLength(0);
   expect(lastConversation(workspace)).toBeFalsy();
 }, 15_000);
+
+it("organizes a single incoming message from the sidebar without opening its transcript or running a role", async () => {
+  const mock = vi.mocked(rpc), other = mock.getMockImplementation()!;
+  const changes: Record<string, unknown>[] = [];
+  let priority = false, remind_at: string | null = null;
+  mock.mockImplementation(async (token, method, params, signal) => {
+    if (method !== "teams/organizeInbox") return other(token, method, params, signal);
+    changes.push(params!);
+    if (params?.action === "prioritize") priority = true;
+    if (params?.action === "snooze") remind_at = String(params.remind_at);
+    if (params?.action === "resume") remind_at = null;
+    return { workspace, tunnel_id, message_id: question.id, priority, remind_at, reminder_revision: "v" + changes.length };
+  });
+  render(<App initialData={boot} />);
+  const draft = await screen.findByLabelText("新消息");
+  fireEvent.click(await screen.findByRole("button", { name: /^协商收件箱/ }, { timeout: 4_000 }));
+  const click = async (name: RegExp) => fireEvent.click(await screen.findByRole("button", { name }));
+  await click(/^优先处理 财务/);
+  await screen.findByRole("button", { name: /^取消优先 财务/ });
+  await click(/^本月$/);
+  await click(/^查看 1 条优先或到期的协商$/);
+  await click(/^稍后提醒 财务/);
+  await click(/^1 小时后$/);
+  await screen.findByRole("button", { name: /^查看稍后 1$/ });
+  await click(/^本月$/);
+  expect(screen.queryByRole("button", { name: /条优先或到期的协商/ })).toBeNull();
+  await click(/^本月$/);
+  await click(/^查看稍后 1$/);
+  await click(/^提前恢复 财务/);
+  await click(/^全部$/);
+  await screen.findByRole("button", { name: /^取消优先 财务/ });
+  const base = { workspace, tunnel_id, message_id: question.id };
+  expect(changes).toEqual([
+    { ...base, action: "prioritize", expected_revision: "" },
+    { ...base, action: "snooze", expected_revision: "v1", remind_at: expect.any(String) },
+    { ...base, action: "resume", expected_revision: "v2" },
+  ]);
+  expect(screen.getByLabelText("新消息")).toBe(draft);
+  expect(methods().filter(method => /^(projects\/open|teams\/(?!list|organizeInbox)|kei\/(?!config)|usage\/)/.test(method)))
+    .toEqual([]);
+}, 15_000);

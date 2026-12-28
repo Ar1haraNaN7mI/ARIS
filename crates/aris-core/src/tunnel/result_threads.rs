@@ -12,6 +12,7 @@ use crate::{project_results, Runtime};
 use anyhow::{ensure, Context, Result};
 pub use inbox::{inbox, inspect_pending};
 use serde_json::{json, Value};
+pub use store::reminders::organize_inbox;
 use store::{Binding, Endpoint, Thread};
 
 const STALE: &str = "协商对应的角色、会话或项目已变化，请从原角色重新查看。";
@@ -217,6 +218,12 @@ pub fn inspect(rt: &Runtime, team_id: &str, agent_id: &str, session_id: &str) ->
 fn index(rt: &Runtime, who: &Endpoint, pending: bool) -> Result<Value> {
     ensure!(enabled(rt), DENIED);
     let (threads, mut incomplete) = store::list(rt, &who.team_id)?;
+    let root = if pending && !threads.is_empty() {
+        store::directory(rt, false)?
+    } else {
+        None
+    };
+    let now = chrono::Utc::now();
     let mut rows = Vec::new();
     for t in threads {
         let Ok((me, _)) = side(&t, who) else { continue };
@@ -232,12 +239,29 @@ fn index(rt: &Runtime, who: &Endpoint, pending: bool) -> Result<Value> {
             incomplete = true;
             continue;
         }
-        rows.push(
+        let mut rank = 2;
+        if let Some(root) = &root {
+            match store::reminders::read(rt, root, &t.id, &last.id, &t.binding) {
+                Ok(Some(reminder)) => {
+                    let (order, later) = reminder.rank(now);
+                    if later.is_some() {
+                        continue;
+                    }
+                    rank = order;
+                }
+                Ok(None) => {}
+                Err(_) => incomplete = true,
+            }
+        }
+        rows.push((
+            rank,
             json!({"tunnel_id":t.id,"role":me,"published_turn":t.binding.published_turn,
             "last":last.kind,"message_id":last.id,"incoming":incoming,"closed":closed}),
-        );
+        ));
     }
     ensure!(enabled(rt), DENIED);
+    rows.sort_by_key(|(rank, _)| *rank);
+    let rows = rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
     Ok(json!({"type":"aris.result_threads","threads":rows,"incomplete":incomplete}))
 }
 

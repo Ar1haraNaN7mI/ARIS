@@ -5,7 +5,7 @@ use super::{
     Binding, Endpoint, Runtime, Thread, DENIED,
 };
 use anyhow::{ensure, Result};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -70,34 +70,68 @@ fn participants<'a>(rt: &Runtime, heads: &'a [Head]) -> HashMap<&'a Endpoint, Op
     rows
 }
 
+// Both a read and a write must reject every ambiguous routing key, even
+// when the two copies have different filenames or one team was renamed.
+fn pending(rt: &Runtime) -> Result<(Vec<Head>, bool)> {
+    let mut heads = Vec::new();
+    let mut malformed = false;
+    let incomplete = store::visit_pending(rt, |thread| match head(thread) {
+        Some(item) => heads.push(item),
+        None => malformed = true,
+    })? || malformed;
+    let mut messages = HashMap::new();
+    let mut editions = HashMap::new();
+    let mut results = HashMap::new();
+    let mut conflicts = HashSet::new();
+    for (i, h) in heads.iter().enumerate() {
+        let b = &h.binding;
+        let edition = (&b.reader, &b.publisher, &b.published_turn);
+        for prior in [
+            messages.insert(&h.message_id, i),
+            editions.insert(edition, i),
+            results.insert((&b.reader, &b.publisher, &b.result_id), i),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            conflicts.extend([prior, i]);
+        }
+    }
+    if conflicts.is_empty() {
+        return Ok((heads, incomplete));
+    }
+    Ok((
+        heads
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, h)| (!conflicts.contains(&i)).then_some(h))
+            .collect(),
+        true,
+    ))
+}
+
+pub(super) fn pending_binding(rt: &Runtime, tunnel: &str, message: &str) -> Result<Binding> {
+    let h = pending(rt)?
+        .0
+        .into_iter()
+        .find(|h| h.tunnel_id == tunnel && h.message_id == message)
+        .ok_or_else(|| anyhow::anyhow!(UPDATED))?;
+    own_team(rt, &h.binding.reader)?;
+    own_team(rt, &h.binding.publisher)?;
+    Ok(h.binding)
+}
+
 pub fn inbox(rt: &Runtime) -> Result<Value> {
     let disabled =
         || json!({"workspace":rt.workspace_root,"enabled":false,"items":[],"incomplete":false});
     if !enabled(rt) {
         return Ok(disabled());
     }
-    let mut heads = Vec::new();
-    let mut malformed = false;
-    let mut incomplete = store::visit_pending(rt, |thread| match head(thread) {
-        Some(item) => heads.push(item),
-        None => malformed = true,
-    })? || malformed;
-    heads.sort_unstable_by(|a, b| {
-        b.time
-            .cmp(&a.time)
-            .then_with(|| a.tunnel_id.cmp(&b.tunnel_id))
-    });
+    let (heads, mut incomplete) = pending(rt)?;
     let roles = participants(rt, &heads);
+    let root = store::directory(rt, false)?;
+    let now = Utc::now();
     let mut items = Vec::new();
-    let mut messages = HashMap::new();
-    let mut editions = HashMap::new();
-    for h in &heads {
-        let b = &h.binding;
-        *messages.entry(&h.message_id).or_insert(0usize) += 1;
-        *editions
-            .entry((&b.reader, &b.publisher, &b.published_turn))
-            .or_insert(0usize) += 1;
-    }
     for h in &heads {
         let b = &h.binding;
         let pair = (roles.get(&b.reader), roles.get(&b.publisher));
@@ -108,21 +142,31 @@ pub fn inbox(rt: &Runtime) -> Result<Value> {
             incomplete = true;
             continue;
         };
-        if messages[&h.message_id] != 1
-            || editions[&(&b.reader, &b.publisher, &b.published_turn)] != 1
-        {
-            incomplete = true;
-            continue;
-        }
-        items.push(json!({
+        let mut item = json!({
             "tunnel_id":h.tunnel_id,"message_id":h.message_id,"kind":h.kind,"at":h.at,
             "result_id":b.result_id,"reader_turn":b.reader_turn,"published_turn":b.published_turn,
             "reader":reader,"publisher":publisher,
-        }));
+        });
+        let mut rank = (2, None);
+        if let Some(root) = &root {
+            match store::reminders::read(rt, root, &h.tunnel_id, &h.message_id, b) {
+                Ok(Some(reminder)) => {
+                    rank = reminder.rank(now);
+                    item["priority"] = json!(reminder.priority);
+                    item["remind_at"] = json!(reminder.remind_at);
+                    item["reminder_revision"] = json!(reminder.reminder_revision);
+                }
+                Ok(None) => {}
+                Err(_) => incomplete = true,
+            }
+        }
+        items.push(((rank, std::cmp::Reverse(h.time), &h.tunnel_id), item));
     }
     if !enabled(rt) {
         return Ok(disabled());
     }
+    items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let items = items.into_iter().map(|(_, item)| item).collect::<Vec<_>>();
     Ok(json!({"workspace":rt.workspace_root,"enabled":true,"items":items,"incomplete":incomplete}))
 }
 

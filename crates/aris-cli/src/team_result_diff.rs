@@ -217,10 +217,18 @@ pub(crate) fn render_inbox(report: &Value) -> Result<String> {
         return Ok("协商收件箱已关闭。请在本项目启用成果读取和智能体协作。".into());
     }
     let rows = report["items"].as_array().context("缺少协商收件箱记录")?;
-    let reviews = rows.iter().filter(|r| r["kind"] == "reply").count();
+    let now = chrono::Utc::now();
+    let later = rows
+        .iter()
+        .filter(|r| crate::team_inbox::later(r, now))
+        .count();
+    let reviews = rows
+        .iter()
+        .filter(|r| r["kind"] == "reply" && !crate::team_inbox::later(r, now))
+        .count();
     let mut out = vec![format!(
-        "协商收件箱 · 待答复 {} · 待确认 {reviews}",
-        rows.len() - reviews
+        "协商收件箱 · 待答复 {} · 待确认 {reviews} · 稍后 {later}",
+        rows.len() - reviews - later
     )];
     if report["incomplete"] == true {
         out.push("部分协商无法核对，仅列出已确认的记录。".into());
@@ -249,7 +257,8 @@ pub(crate) fn render_inbox(report: &Value) -> Result<String> {
             _ => anyhow::bail!("无法识别协商收件箱状态"),
         };
         out.push(format!(
-            "\n{kind}  {} → {}  {}",
+            "\n{kind}{}  {} → {}  {}",
+            crate::team_inbox::labels(row, now),
             label(from)?,
             label(to)?,
             text(row, "at")?.replace(char::is_control, " ")
@@ -273,6 +282,9 @@ pub(crate) fn render_inbox(report: &Value) -> Result<String> {
             ));
         } else {
             out.push("  请用 --json 查看待处理的通道与消息编号。".into());
+        }
+        if let Some(command) = crate::team_inbox::suggestion(row) {
+            out.push(format!("  {command}"));
         }
     }
     Ok(out.join("\n"))
@@ -339,7 +351,10 @@ mod tests {
         else {
             panic!()
         };
-        assert!(action.inspection_only() && matches!(action, TeamCmd::ResultInbox { json: true }));
+        assert!(
+            action.inspection_only()
+                && matches!(action, TeamCmd::ResultInbox(ref args) if args.json)
+        );
         let args = [
             "aris",
             "team",
