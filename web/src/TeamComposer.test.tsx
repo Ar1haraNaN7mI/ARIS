@@ -2,14 +2,93 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamComposer } from "./TeamComposer";
 import * as api from "./api";
-import type { KeiConfig, TeamDraft } from "./teamTypes";
+import type { KeiConfig, TeamDraft, TeamTemplate } from "./teamTypes";
 vi.mock("./api", async (original) => ({ ...(await original<typeof import("./api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const config: KeiConfig = { base_url: "https://gateway.example/v1", configured: true, profiles: [
   { id: "research", name: "真实模型一", family: "grok", model: "gateway-model-a", protocol: "chat_completions" },
   { id: "delivery", name: "真实模型二", family: "gpt", model: "gateway-model-b", protocol: "responses" },
 ] };
+const example: TeamTemplate = { id: "sample", name: "示例模板", goal: "检查数据", builtin: true,
+  category: "调研", description: "", files: ["data.csv"], agents: [
+    { id: "writer", name: "撰稿", role: "writer", profile_id: "delivery", prompt: "起草", depends_on: [], files: ["draft.md"] },
+    { id: "editor", name: "校对", role: "editor", profile_id: "missing", prompt: "校对", depends_on: ["writer"], files: ["final.md"], delivery: "final" },
+  ] };
+const assignments = () => screen.getAllByLabelText<HTMLSelectElement>("负责模型").map(select => select.value);
 describe("Editable team templates", () => {
+  it("shares the explicit model across built-in entry points, keeping custom templates and hand-edited drafts pinned", async () => {
+    const custom = { ...example, id: "mine", name: "我的模板", builtin: false };
+    vi.mocked(api.rpc).mockResolvedValue({ templates: [custom, example] });
+    const props = { token: "test", initialTemplate: example, config, selectedProfile: "research",
+      busy: false, onCreate: vi.fn(), onConfigure: vi.fn() };
+    const view = render(<TeamComposer {...props} />);
+    expect(assignments()).toEqual(["research", "research"]);
+    await screen.findByRole("option", { name: /我的模板/ });
+    const picker = screen.getByLabelText(/模板库/);
+    fireEvent.change(picker, { target: { value: custom.id } });
+    expect(assignments()).toEqual(["delivery", "missing"]);
+    expect(screen.getByText(/自建模板沿用各角色/)).toBeTruthy();
+    fireEvent.change(picker, { target: { value: example.id } });
+    expect(assignments()).toEqual(["research", "research"]);
+    fireEvent.click(screen.getByText("写作"));
+    expect(assignments()).toEqual(["research", "research", "research"]);
+    fireEvent.change(screen.getAllByLabelText("负责模型")[0], { target: { value: "delivery" } });
+    view.rerender(<TeamComposer {...props} config={{ ...config, profiles: [config.profiles[0]] }} />);
+    expect(assignments()).toEqual(["delivery", "research", "research"]);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /创建团队/ }).disabled).toBe(true);
+  });
+
+  it("previews only unavailable roles after import, and undo preserves later model and prompt edits", async () => {
+    const create = vi.fn().mockResolvedValue({});
+    const draft: TeamDraft = { ...example, agents: [...example.agents,
+      { ...example.agents[0], id: "fact", name: "事实核查", profile_id: "needs-key" }] };
+    const props = { initialTemplate: example, initialDraft: draft, selectedProfile: "research",
+      busy: false, onCreate: create, onConfigure: vi.fn() };
+    const view = render(<TeamComposer {...props} />);
+    expect(assignments()).toEqual(["delivery", "missing", "needs-key"]);
+    const keiconfig: KeiConfig = { ...config,
+      profiles: [...config.profiles, { ...config.profiles[1], id: "needs-key", name: "旧档案" }],
+      profile_status: { "needs-key": { state: "missing_key", key_source: "profile" } } };
+    view.rerender(<TeamComposer {...props} config={keiconfig} />);
+    expect(assignments()).toEqual(["delivery", "missing", "needs-key"]);
+    const preview = screen.getByLabelText("模型修复预览");
+    expect(preview.textContent).toContain("旧档案");
+    expect(preview.textContent).toContain("缺少独立 Key");
+    expect(preview.textContent).toContain("改用 真实模型一 · gateway-model-a");
+    expect(preview.textContent).not.toContain("撰稿");
+    fireEvent.click(screen.getByText("仅修复未就绪角色（2）"));
+    expect(assignments()).toEqual(["delivery", "research", "research"]);
+    const changes = screen.getByText("本次草稿已更换 2 位角色的模型");
+    fireEvent.click(changes);
+    expect(changes.closest("details")?.textContent).toContain("旧档案 · gateway-model-b已改用 真实模型一 · gateway-model-a");
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.change(screen.getAllByLabelText("职责与交付要求")[1], { target: { value: "校对引用" } });
+    fireEvent.change(screen.getAllByLabelText("负责模型")[2], { target: { value: "delivery" } });
+    fireEvent.click(screen.getByText("撤销更换"));
+    expect(assignments()).toEqual(["delivery", "missing", "delivery"]);
+    fireEvent.click(screen.getByText("仅修复未就绪角色（1）"));
+    fireEvent.click(screen.getByRole("button", { name: /创建团队/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    const saved: TeamDraft = create.mock.calls[0][0];
+    expect(saved.agents[1]).toEqual({ ...example.agents[1], profile_id: "research", prompt: "校对引用" });
+    expect(saved.agents[0]).toEqual(example.agents[0]);
+    expect(example.agents[1].profile_id).toBe("missing");
+  });
+
+  it("leaves a vision assignment blocked until a compatible KEI profile is available", () => {
+    const role = { ...example.agents[0], requires_vision: true };
+    const props = { initialDraft: { ...example, agents: [role] }, busy: false, selectedProfile: "delivery",
+      onCreate: vi.fn(), onConfigure: vi.fn() };
+    const view = render(<TeamComposer {...props} config={config} />);
+    expect(screen.getByText(/请先接入支持视觉输入/)).toBeTruthy();
+    expect(screen.queryByText(/仅修复未就绪角色/)).toBeNull();
+    view.rerender(<TeamComposer {...props} config={{ ...config, profiles: [
+      ...config.profiles, { ...config.profiles[0], id: "vision", vision: true },
+    ] }} />);
+    fireEvent.click(screen.getByText("仅修复未就绪角色（1）"));
+    expect(assignments()).toEqual(["vision"]);
+  });
+
   it("retains an unavailable assignment until the user explicitly changes it or repairs its Key", async () => {
     const create = vi.fn().mockResolvedValue({});
     const configure = vi.fn();

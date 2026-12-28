@@ -170,6 +170,44 @@ it("only falls back for built-in family preferences and keeps custom bindings in
   expect(templateDraft({ ...template, builtin: false }, "用户目标", usable).agents[0].profile_id).toBe("astra");
   expect(templateDraft({ ...template, builtin: true }, "用户目标", usable).agents[0].profile_id).toBe("other");
 });
+it.each([true, false])("applies a top-bar KEI selection only to a built-in template (builtin=%s)", async builtin => {
+  const template = { id: "sample", name: "检查模板", goal: "核查", builtin, description: "", category: "调研",
+    files: [], agents: [worker] };
+  vi.mocked(rpc).mockResolvedValue({ templates: [template] });
+  mocks.state = { ...mocks.state, config: { configured: true, profiles: [
+    { id: "astra", name: "Astra", family: "gpt", model: "gpt-test" },
+    { id: "gemini", name: "Gemini", family: "gemini", model: "" },
+  ], profile_status: {
+    astra: { state: "ready", key_source: "profile", model: "gpt-test" },
+    gemini: { state: "ready", key_source: "profile", model: "gemini-from-kei" },
+  } } };
+  mocks.create.mockResolvedValueOnce(undefined);
+  render(<TeamWorkspace onChat={vi.fn()} />);
+  await screen.findByRole("option", { name: "检查模板" });
+  fireEvent.change(screen.getByLabelText("当前模型"), { target: { value: "gemini" } });
+  fireEvent.change(screen.getByLabelText("选择工作流模板"), { target: { value: template.id } });
+  expect(!!screen.queryByText(/自建模板沿用各角色/)).toBe(!builtin);
+  const composer = screen.getByLabelText("新消息");
+  fireEvent.change(composer, { target: { value: "核查数据" } });
+  fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
+  expect(mocks.create.mock.calls[0][0].agents[0].profile_id).toBe(builtin ? "gemini" : "astra");
+  fireEvent.click(screen.getByText("自定义"));
+  const assigned = await screen.findByLabelText<HTMLSelectElement>("负责模型");
+  expect(assigned.value).toBe(builtin ? "gemini" : "astra");
+});
+
+it("uses a ready default when the chosen KEI profile is offline, respecting a vision requirement", () => {
+  const usable = [
+    { id: "other", name: "Other", family: "gpt" as const, model: "alternative" },
+    { id: "astra", name: "Astra", family: "gpt" as const, model: "astra", vision: true },
+  ];
+  const template = { id: "sample", name: "检查", goal: "核查", builtin: true, description: "", category: "调研",
+    files: [], agents: [worker, { ...worker, id: "scan", requires_vision: true }] };
+  const plan = (selection: string) => templateDraft(template, "核查", usable, selection).agents.map(a => a.profile_id);
+  expect(plan("unavailable")).toEqual(["astra", "astra"]);
+  expect(plan("other")).toEqual(["other", "astra"]);
+});
 it("holds an unsent follow-up when the lane loses its private credential", async () => {
   const config = {
     configured: true, profiles: [

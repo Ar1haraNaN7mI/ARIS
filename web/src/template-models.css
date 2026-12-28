@@ -1,0 +1,59 @@
+.template-model-hint {
+  max-width: 740px;
+  margin: 0 auto 8px;
+  color: #396778;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.team-composer .template-repair {
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: #f1fafc;
+  border-left: 2px solid #35a6c3;
+  color: #375a67;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.template-repair ul {
+  margin: 7px 0;
+  padding: 0;
+  max-height: 13rem;
+  overflow: auto;
+}
+.template-repair li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 2fr));
+  gap: 3px 10px;
+  border-top: 1px solid #d5e9ef;
+  padding: 6px 0;
+}
+.template-replacement { color: #096f87; }
+.template-repair-actions, .template-repair.applied {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.template-repair.applied { justify-content: space-between; }
+.template-repair.applied details { flex: 1 1 220px; min-width: 0; }
+.template-repair.applied summary { cursor: pointer; }
+.team-composer .template-repair button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #096f87;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+.team-composer .template-repair .outline-button {
+  background: #fff;
+  border: 1px solid #a3ceda;
+}
+.team-composer .template-repair button:hover:not(:disabled) { background: #d9f1f7; }
+@media (max-width: 620px) {
+  .template-repair li { grid-template-columns: minmax(0, 1fr); }
+}
