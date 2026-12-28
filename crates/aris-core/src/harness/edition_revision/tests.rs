@@ -210,12 +210,17 @@ async fn only_the_author_receives_the_revision_once_and_explicit_followup_keeps_
             && e.agent_id.as_ref() == Some(&revision.agent_id)
             && e.message == revision.request_id
     });
-    assert_eq!(matches.count(), 1);
+    let events: Vec<_> = matches.collect();
+    assert_eq!(events.len(), 1);
+    let names = events[0].edition_names.as_ref().unwrap();
+    assert_eq!(names.team_name, done.name);
+    assert_eq!(names.agent_name, done.agents[0].name);
     let req = request(&mut rx).await;
     let packet = worker_packet(&req);
     assert_eq!(packet["agent_id"], revision.agent_id);
     assert_eq!(packet["instructions"][0]["id"], revision.request_id);
     assert_eq!(packet["instructions"][0]["text"], revision.message);
+    assert!(packet["instructions"][0].get("edition_names").is_none());
     req.reply
         .send("April: 1405 shipments and 13 returns.".into())
         .unwrap();

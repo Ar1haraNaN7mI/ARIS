@@ -19,8 +19,10 @@ use std::{
 
 mod comparison;
 mod readers;
+mod revision;
 pub use comparison::{compare, link};
 pub use readers::readers;
+pub use revision::{revision_pair, revision_turns};
 
 pub const NAME: &str = "project_results";
 const SHORTLIST: usize = 3;
@@ -130,11 +132,13 @@ fn terms(text: &str) -> HashSet<String> {
 }
 
 fn eligible(team: &Team, agent: &TeamAgent) -> bool {
+    team.status == "completed" && agent.status == "completed" && publication_role(team, agent)
+}
+
+fn publication_role(team: &Team, agent: &TeamAgent) -> bool {
     // Supporting material travels through its own verified final publication.
     // Legacy teams may lack delivery labels; consider their terminal lanes.
     !team.archived
-        && team.status == "completed"
-        && agent.status == "completed"
         && match agent.delivery {
             Some(DeliveryKind::Supporting) => false,
             Some(DeliveryKind::Final | DeliveryKind::Independent) => true,

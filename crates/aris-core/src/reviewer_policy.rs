@@ -698,6 +698,7 @@ mod tests {
             at: chrono::DateTime::from_timestamp_millis(ms)
                 .unwrap()
                 .to_rfc3339(),
+            edition_names: None,
             agent_id: id.map(str::to_string),
             kind: kind.into(),
             message: id.map_or_else(String::new, |s| format!("{s}: completed")),

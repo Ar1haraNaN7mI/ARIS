@@ -24,6 +24,7 @@ mod team_planner;
 mod team_queue;
 mod team_result_diff;
 mod team_revision;
+mod team_revision_changes;
 mod team_service;
 mod web_access;
 mod web_host;
@@ -591,6 +592,8 @@ enum TeamCmd {
     ResultEditions(team_editions::Args),
     /// 按已采纳的意见生成原作者修订清单，预览后加 --send 执行
     ReviseEdition(team_revision::Args),
+    /// 核对一次修订的派工底稿、交付版本和每条意见对应的原文位置
+    RevisionChanges(team_revision_changes::Args),
     /// 查看当前项目有哪些跨团队问题待答复或待确认
     ResultInbox(team_inbox::List),
     /// 给当前这条待办加优先标记或设定提醒，不启动任何角色
@@ -730,6 +733,7 @@ impl TeamCmd {
             | Self::ResultDiff { .. }
             | Self::ResultReaders { .. }
             | Self::ResultEditions(_)
+            | Self::RevisionChanges(_)
             | Self::ResultInbox(_)
             | Self::ResultReminder(_)
             | Self::ResultThreads { .. }
@@ -3256,6 +3260,7 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
         TeamCmd::ResultEditions(args) => return team_editions::run(runtime, args).await,
+        TeamCmd::RevisionChanges(args) => return team_revision_changes::run(runtime, args).await,
         TeamCmd::ReviseEdition(args) => {
             let (params, send) = args.params(&runtime)?;
             if !send {

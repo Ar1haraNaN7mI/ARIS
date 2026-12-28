@@ -1,8 +1,12 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { rpc } from "./api";
 import { marker, type ResultThread } from "./resultThreadModel";
-import { revisionRounds } from "./revisionRounds";
+import { confirmedRounds, revisionRounds } from "./revisionRounds";
 import type { Dispatch } from "./revisionHistoryModel";
 import type { ModelReceipt, SessionEvent } from "./types";
+
+vi.mock("./api", () => ({ rpc: vi.fn() }));
+afterEach(() => { vi.resetAllMocks(); });
 
 const at = "2026-12-12T08:59:20Z";
 const publisher = { team_id: "main", agent_id: "editor", session_id: "writer", team_name: "同名", agent_name: "主笔" };
@@ -53,6 +57,58 @@ const valid = [{ turn: "work", ended: true, read: ["one"] }];
 const answer = { type: "assistant_message", id: "final", at, text: "已补全续签口径。" };
 const trace = { type: "memory_trace", id: "trace", at, turn_id: "work", assistant_id: answer.id,
   references: [{ id: "rule", updated_at: at, provided: true, searched: false, cited: true }] };
+
+const locator = { workspace: "C:/reports", team_id: publisher.team_id, agent_id: publisher.agent_id,
+  session_id: publisher.session_id, request_id: dispatch.id };
+const index = { id: dispatch.id, encoding: "jsonl-utf8-parts", content_path: ".aris/evidence/main/abc.txt",
+  size_bytes: 41200, part_count: 4, sha256: "b".repeat(64), read_with: "read_file" };
+const paged = { ...packet, instructions: [index] };
+const confirm = (events: SessionEvent[], signal = new AbortController().signal) =>
+  confirmedRounds("local", locator.workspace, dispatch, events, signal);
+
+it("confirms all indexed turns once without opening paths and preserves local order, answers and inline progress", async () => {
+  const finished = [...step("work", pair(first)), ...step("work", [answer, trace], "finish")];
+  const log = [...round("work", finished, prompt(paged)), ...round("inline"),
+    ...round("unverified", undefined, prompt(paged)), ...round("later", step("later", pair(second)), prompt(paged)),
+    ...round("live").slice(0, -1)];
+  const inline = [{ turn: "inline", ended: true, read: ["one"] }, { turn: "live", ended: false, read: ["one"] }];
+  expect(revisionRounds(dispatch, log)).toEqual(inline);
+  vi.mocked(rpc).mockResolvedValue({ ...locator, turns: ["later", "absent", "work"] });
+  const { signal } = new AbortController();
+  expect(await confirm(log, signal)).toEqual([
+    { ...valid[0], answer: { text: answer.text, references: trace.references } }, inline[0],
+    { turn: "later", ended: true, read: ["two"] }, inline[1],
+  ]);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc).toHaveBeenCalledWith("local", "teams/revisionTurns", locator, signal);
+});
+
+it("skips lookup for unrelated, ambiguous, mixed, unfinished or cross-turn indexed instructions", async () => {
+  for (const row of [{ ...index, id: "other" }, { ...index, encoding: "other" }, { ...index, content_path: "" },
+    { ...index, ...instruction }, { ...index, to: "foreign" }])
+    expect(await confirm(round("work", undefined, prompt({ ...packet, instructions: [row] })))).toEqual([]);
+  const page = round("page", undefined, prompt(paged));
+  const log = [...round(), ...round("wrong", undefined, prompt({ ...paged, agent_id: "foreign" })),
+    ...round("double", undefined, prompt({ ...paged, instructions: [index, index] })),
+    ...round("foreign-step", step("other", pair(first)), prompt(paged)),
+    ...round("empty", [], prompt(paged)), ...round(dispatch.currentTurn, undefined, prompt(paged)),
+    ...page, ...page, ...round("open", undefined, prompt(paged)).slice(0, -1)];
+  expect(await confirm(log)).toEqual(valid);
+  expect(rpc).not.toHaveBeenCalled();
+});
+
+it("drops unconfirmed pages, refuses mismatched lookup scopes and respects cancellation", async () => {
+  const log = [...round("page", undefined, prompt(paged)), ...round()];
+  vi.mocked(rpc).mockResolvedValueOnce({ ...locator, turns: ["work"] });
+  expect(await confirm(log)).toEqual(valid);
+  vi.mocked(rpc).mockResolvedValueOnce({ ...locator, session_id: "other", turns: ["page"] });
+  await expect(confirm(log)).rejects.toThrow("回执不一致");
+  const controller = new AbortController();
+  vi.mocked(rpc).mockResolvedValueOnce({ ...locator, turns: ["page"] });
+  const pending = confirm(log, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});
 
 it("attaches only the final worker answer and its adjacent project memory to the completed round", () => {
   const body = [...step("work", pair(first)), ...step("work", [answer, trace], "finish")];

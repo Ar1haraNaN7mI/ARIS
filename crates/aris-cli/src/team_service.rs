@@ -126,6 +126,14 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             tokio::task::spawn_blocking(move || crate::team_revision::handle(runtime, params, send))
                 .await??
         }
+        "teams/revisionChanges" | "teams/revisionTurns" => {
+            let turns = method == "teams/revisionTurns";
+            let params = params.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::team_revision_changes::inspect(&runtime, params, turns)
+            })
+            .await??
+        }
         "teams/resultEditions" => {
             let params = params.clone();
             tokio::task::spawn_blocking(move || crate::team_editions::inspect(&runtime, params))

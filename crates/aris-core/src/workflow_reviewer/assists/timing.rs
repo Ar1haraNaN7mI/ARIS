@@ -170,6 +170,7 @@ mod tests {
     fn event(id: &str, kind: &str, ms: i64) -> TeamEvent {
         TeamEvent {
             agent_id: (!id.is_empty()).then(|| id.to_owned()),
+            edition_names: None,
             kind: kind.to_owned(),
             at: at(ms),
             message: String::new(),

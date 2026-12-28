@@ -163,6 +163,11 @@ impl EditionRevision {
         );
         // Ordinary explicit follow-up, restricted to the author. Do not
         // inherit the admin's previous dispatch limits or reset usage_budget.
+        let names = super::EditionNames {
+            team_name: team.name.clone(),
+            agent_name: author.name.clone(),
+        };
+        let scientific_workflow = team.research_for_worker(&self.agent_id);
         team.execution_budget = None;
         team.messages.push(TeamMessage {
             id: self.request_id.clone(),
@@ -170,7 +175,7 @@ impl EditionRevision {
             text: self.message.trim().to_owned(),
             source: Some("user".into()),
             workflow_task: None,
-            scientific_workflow: false,
+            scientific_workflow,
             at: now(),
             queued: true,
             cascade: false,
@@ -185,12 +190,13 @@ impl EditionRevision {
             "user_message",
             self.message.trim(),
         );
-        TeamStore::event(
-            team,
-            Some(&self.agent_id),
-            "edition_revision",
-            &self.request_id,
-        );
+        team.events.push(super::TeamEvent {
+            at: now(),
+            agent_id: Some(self.agent_id.clone()),
+            kind: "edition_revision".into(),
+            message: self.request_id.clone(),
+            edition_names: Some(names),
+        });
         apply_queued_messages(team);
         team.status = "idle".into();
         Ok(())

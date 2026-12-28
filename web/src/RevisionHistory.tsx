@@ -2,7 +2,8 @@ import { lazy, Suspense, useEffect, useId, useState } from "react";
 import { ChevronRightIcon, CounterClockwiseClockIcon, MixIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import { compareRevision, revisionHistory, type Dispatch } from "./revisionHistoryModel";
-import { revisionRounds } from "./revisionRounds";
+import { confirmedRounds } from "./revisionRounds";
+import type { RevisionItem } from "./revisionPlan";
 import { ModelReceipts } from "./ModelReceipts";
 import { receiptGroups } from "./receiptSummary";
 import type { SessionResult } from "./types";
@@ -10,9 +11,11 @@ import type { ResultThread } from "./resultThreadModel";
 import "./revision-history.css";
 
 const ResultChanges = lazy(() => import("./ResultChanges").then(m => ({ default: m.ResultChanges })));
+const RevisionInspection = lazy(() => import("./RevisionInspection").then(m => ({ default: m.RevisionInspection })));
 const MemoryReferences = lazy(() => import("./MemoryReferences").then(m => ({ default: m.MemoryReferences })));
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
-type Props = { token: string; workspace: string; threads: ResultThread[]; disabled: boolean; refresh?: string };
+type Props = { token: string; workspace: string; threads: ResultThread[]; disabled: boolean; refresh?: string;
+  onPrepare?: (items: RevisionItem[]) => void };
 type Source = Omit<Props, "refresh">;
 
 export function RevisionHistory(props: Props) {
@@ -94,14 +97,24 @@ function History(source: Source) {
 function Receipt({ record, source }: { record: Dispatch; source: Source }) {
   const { result_id, published_turn, publisher } = record.items[0].thread.binding;
   const [evidence, show] = useState(false);
+  const [changes, compare] = useState(false);
   return <details className="rh-record">
     <summary>
       <time dateTime={record.at} title={record.at}>{date.format(new Date(record.at))}</time>
       <strong>{record.items.length} 条意见</strong>
       {record.currentTurn !== published_turn ? "旧稿意见用于新版" : "按当时原稿修订"}
     </summary>
-    <button className="rh-toggle" type="button" aria-expanded={evidence} disabled={source.disabled && !evidence}
-      onClick={() => show(!evidence)}>作者查阅与模型回执<ChevronRightIcon aria-hidden="true" /></button>
+    <div className="rh-tools">
+      <button className="rh-toggle" type="button" aria-expanded={changes} disabled={source.disabled && !changes}
+        onClick={() => compare(!changes)}><MixIcon aria-hidden="true" />按意见核对改动<ChevronRightIcon aria-hidden="true" /></button>
+      <button className="rh-toggle" type="button" aria-expanded={evidence} disabled={source.disabled && !evidence}
+        onClick={() => show(!evidence)}>作者查阅与模型回执<ChevronRightIcon aria-hidden="true" /></button>
+    </div>
+    {changes && <Suspense fallback={<p role="status">正在打开本轮对照…</p>}>
+      <RevisionInspection token={source.token} workspace={source.workspace} disabled={source.disabled}
+        dispatch={record} onPrepare={source.onPrepare}
+        renderEvidence={turn => <Evidence key={turn} source={source} record={record} onlyTurn={turn} />} />
+    </Suspense>}
     {evidence && <Evidence source={source} record={record} />}
     <div className="rh-ids">
       <div>派工编号 <code>{record.id}</code></div>
@@ -130,16 +143,17 @@ function Receipt({ record, source }: { record: Dispatch; source: Source }) {
   </details>;
 }
 
-function Evidence({ record, source }: { record: Dispatch; source: Source }) {
+function Evidence({ record, source, onlyTurn }: { record: Dispatch; source: Source; onlyTurn?: string }) {
   const author = record.items[0].thread.binding.publisher;
   const result = useRead(source, async (token, workspace, _threads, signal) => {
     const { session } = await rpc<SessionResult>(token, "sessions/get", { id: author.session_id }, signal);
     signal.throwIfAborted();
     if (!session || session.id !== author.session_id || session.cwd !== workspace || session.archived ||
         !Array.isArray(session.events)) throw new Error("作者会话或项目已变化，请刷新派工记录。");
-    const rounds = revisionRounds(record, session.events);
+    const rounds = await confirmedRounds(token, workspace, record, session.events, signal);
     const receipts = receiptGroups(session.events);
-    return rounds.map(row => ({ ...row, events: (receipts.get(row.turn) ?? []).filter(e => e.receipt.stage === "worker") }));
+    return rounds.filter(row => !onlyTurn || (row.ended && row.turn === onlyTurn))
+      .map(row => ({ ...row, events: (receipts.get(row.turn) ?? []).filter(e => e.receipt.stage === "worker") }));
   });
   if (!result) return <p role="status">正在核对作者收到的清单…</p>;
   if ("error" in result) return <p role="alert">{result.error}</p>;

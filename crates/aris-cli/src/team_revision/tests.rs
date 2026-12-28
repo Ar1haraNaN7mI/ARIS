@@ -101,6 +101,9 @@ fn preview_pairs_the_accepted_answer_with_its_direct_question_in_user_order() {
     let payload: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert_eq!(&payload, p);
     assert!(prompt.contains("read_thread"));
+    let heading = payload["review_heading"].as_str().unwrap();
+    assert!(heading.starts_with("## 修订说明 · ") && prompt.contains(&format!("「{heading}」")));
+    assert!(prompt.contains("交付文件只含成稿") && prompt.contains("已删除引用原稿"));
     for text in [
         "仅限原会话",
         "另行派工",

@@ -1,0 +1,49 @@
+.ri-panel {
+  --ri-accent: var(--ed-accent, #096881);
+  --ri-quiet: color-mix(in srgb, var(--ri-accent) 7%, transparent);
+  margin: 6px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ri-accent) 35%, var(--line));
+  border-radius: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .ri-panel { --ri-accent: var(--ed-accent, #85d9ef); }
+.ri-tools, .ri-index { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ri-tools { justify-content: space-between; }
+.ri-meta, .ri-hint { color: var(--muted); }
+.ri-panel p { margin: 5px 0; }
+.ri-panel pre, .ri-summary p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ri-panel pre { max-height: 35vh; overflow: auto; margin: 6px 0; }
+.ri-panel p[role="alert"] { color: var(--danger, #a24534); }
+:root[data-theme="dark"] .ri-panel p[role="alert"] { color: #ffbbac; }
+.ri-panel :is(button, select, input):focus-visible { outline: 2px solid var(--ri-accent); outline-offset: 1px; }
+.ri-index { margin: 6px 0; }
+.ri-button, .ri-search, .ri-panel select {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--surface, transparent);
+}
+.ri-search { width: 100%; margin-block: 8px 0; }
+.ri-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  color: var(--ri-accent);
+  cursor: pointer;
+}
+.ri-button:enabled:hover, .ri-button[aria-pressed="true"] { border-color: var(--ri-accent); background: var(--ri-quiet); }
+.ri-button[aria-pressed="true"] { font-weight: 650; }
+.ri-summary { border-left: 2px solid var(--ri-accent); background: var(--ri-quiet); padding: 6px 10px; margin: 6px 0 10px; }
+.ri-label { color: var(--ri-accent); font-weight: 650; }
+.ri-prepare { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); justify-content: start; }
+@media (max-width: 560px) {
+  .ri-panel { padding-inline: 6px; }
+  .ri-button { min-height: 36px; }
+}

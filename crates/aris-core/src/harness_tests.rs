@@ -6444,6 +6444,7 @@ async fn clearing_memory_while_reviewer_waits_keeps_report_without_relearning() 
     let stamp = |ms| (origin + chrono::Duration::milliseconds(ms)).to_rfc3339();
     let event = |ms, kind: &str, lane: Option<&str>| TeamEvent {
         at: stamp(ms),
+        edition_names: None,
         kind: kind.into(),
         agent_id: lane.map(str::to_owned),
         message: lane.map_or_else(String::new, |id| format!("{id}: completed")),

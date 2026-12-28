@@ -2,6 +2,7 @@ import { comparable, nonempty, record } from "./resultDocument";
 import { answerReferences } from "./memoryTrace";
 import { checkedThread, marker, sameThread, type ResultThread } from "./resultThreadModel";
 import type { Dispatch } from "./revisionHistoryModel";
+import { revisionTurns } from "./revisionLookup";
 import type { MemoryReference, SessionEvent } from "./types";
 
 type Answer = { text: string; references: MemoryReference[] };
@@ -15,7 +16,7 @@ function json(text?: string): unknown {
 // The caller has verified the dispatch against the team ledger and the
 // session's id/cwd. SessionEvent itself carries no session id. Retain the
 // actual instruction and its timestamp instead of matching any user quote.
-function brief(event: SessionEvent, dispatch: Dispatch, agent: string) {
+function brief(event: SessionEvent, dispatch: Dispatch, agent: string): "inline" | "indexed" | false {
   if (event.type !== "user_message" || !nonempty(event.id) || !nonempty(event.text)) return false;
   // Both worker_prompt and synthesis::prepare serialize one JSON object on
   // the last line, after optional retained-delivery or pagination guidance.
@@ -24,10 +25,20 @@ function brief(event: SessionEvent, dispatch: Dispatch, agent: string) {
       !Array.isArray(packet.instructions)) return false;
   const rows = packet.instructions.filter(row => record(row) && row.id === dispatch.id);
   const row = rows[0];
-  if (rows.length !== 1 || row.source !== "user" || row.to !== agent || row.at !== dispatch.sentAt) return false;
-  if (row.text_ref === undefined) return row.text === dispatch.message;
-  return row.text === undefined && (row.text_ref === "assignment" || row.text_ref === "goal") &&
-    packet[row.text_ref] === dispatch.message;
+  if (rows.length !== 1) return false;
+  // synthesis::index_record keeps only the instruction id beside the index.
+  // The server reconstructs the original row, including its author and date.
+  // Never follow a path supplied by a transcript or accept a mixed inline row.
+  if (row.encoding !== undefined || row.content_path !== undefined) {
+    if (row.encoding !== "jsonl-utf8-parts" || !nonempty(row.content_path) ||
+        ["text", "text_ref", "source", "to", "at", "agent_id"].some(field => field in row)) return false;
+    return "indexed";
+  }
+  if (row.source !== "user" || row.to !== agent || row.at !== dispatch.sentAt) return false;
+  const matches = row.text_ref === undefined ? row.text === dispatch.message :
+    row.text === undefined && (row.text_ref === "assignment" || row.text_ref === "goal") &&
+      packet[row.text_ref] === dispatch.message;
+  return matches ? "inline" : false;
 }
 
 function readThread(call: SessionEvent, result: SessionEvent, selection: Selection) {
@@ -114,8 +125,7 @@ function stepAnswer(step: SessionEvent[]): Answer | undefined {
   return { text: reply.text, references };
 }
 
-function inspectTurn(dispatch: Dispatch, selection: Selection, turn: string, events: SessionEvent[], ended: boolean) {
-  if (!events.length || !brief(events[0], dispatch, dispatch.items[0].thread.binding.publisher.agent_id)) return;
+function inspectTurn(selection: Selection, turn: string, events: SessionEvent[], ended: boolean) {
   const ids = new Set<string>(), steps = new Set<string>(), read = new Set<string>();
   let start = -1, worker = false;
   let lastStep: SessionEvent[] | undefined;
@@ -145,7 +155,7 @@ function inspectTurn(dispatch: Dispatch, selection: Selection, turn: string, eve
   return { turn, ended, read: [...read], ...(answer && { answer }) };
 }
 
-export function revisionRounds(dispatch: Dispatch, events: SessionEvent[]): Round[] {
+function collectRounds(dispatch: Dispatch, events: SessionEvent[], indexed?: Set<string>): Round[] {
   const binding = dispatch.items[0]?.thread.binding;
   if (!binding || !nonempty(dispatch.message) || !nonempty(dispatch.id) || !nonempty(dispatch.sentAt) ||
       !Array.isArray(events) || events.some(event => !record(event))) return [];
@@ -175,8 +185,28 @@ export function revisionRounds(dispatch: Dispatch, events: SessionEvent[]): Roun
     while (end < events.length && !["turn_start", "turn_end"].includes(events[end].type)) end++;
     const ended = events[end]?.type === "turn_end";
     if ((ended && events[end].id !== id) || (ends.get(id) ?? 0) !== Number(ended)) continue;
-    const round = inspectTurn(dispatch, selection, id, events.slice(i + 1, end), ended);
-    if (round) rounds.push(round);
+    if (end === i + 1) continue;
+    const kind = brief(events[i + 1], dispatch, binding.publisher.agent_id);
+    if (!kind || (kind === "indexed" && (!indexed || !ended || id === dispatch.currentTurn))) continue;
+    const round = inspectTurn(selection, id, events.slice(i + 1, end), ended);
+    if (!round) continue;
+    if (kind === "indexed") indexed!.add(id);
+    rounds.push(round);
   }
   return rounds;
+}
+
+export function revisionRounds(dispatch: Dispatch, events: SessionEvent[]): Round[] {
+  return collectRounds(dispatch, events);
+}
+
+export async function confirmedRounds(token: string, workspace: string, dispatch: Dispatch, events: SessionEvent[],
+  signal: AbortSignal): Promise<Round[]> {
+  signal.throwIfAborted();
+  const indexed = new Set<string>();
+  const rounds = collectRounds(dispatch, events, indexed);
+  if (!indexed.size) return rounds;
+  const verified = new Set(await revisionTurns(token, workspace, dispatch, signal));
+  signal.throwIfAborted();
+  return rounds.filter(({ turn }) => !indexed.has(turn) || verified.has(turn));
 }

@@ -234,12 +234,21 @@ pub struct TeamAgent {
     pub error: Option<String>,
 }
 
+/// Publication IDs include both display names. Freeze them on the local
+/// dispatch event so renaming a team won't break historical comparisons.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditionNames {
+    pub team_name: String,
+    pub agent_name: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamEvent {
     pub at: String,
     pub agent_id: Option<String>,
     pub kind: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition_names: Option<EditionNames>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handoff {
@@ -901,6 +910,7 @@ impl TeamStore {
     pub(crate) fn event(team: &mut Team, agent_id: Option<&str>, kind: &str, message: &str) {
         team.events.push(TeamEvent {
             at: now(),
+            edition_names: None,
             agent_id: agent_id.map(str::to_owned),
             kind: kind.into(),
             message: message.into(),
@@ -2770,6 +2780,7 @@ impl TeamStore {
             recovery::admit(t, &agent, &timestamp);
             t.events.push(TeamEvent {
                 at: timestamp,
+                edition_names: None,
                 agent_id: Some(agent.id.clone()),
                 kind: "agent_started".into(),
                 message: agent.name.clone(),

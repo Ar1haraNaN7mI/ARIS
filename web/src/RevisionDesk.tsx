@@ -3,7 +3,7 @@ import { CheckCircledIcon, ChevronRightIcon, ListBulletIcon, PaperPlaneIcon } fr
 import { errorText } from "./api";
 import { RevisionHistory } from "./RevisionHistory";
 import { RevisionPicker } from "./RevisionPicker";
-import { dispatchRevision, previewRevision, type RevisionPreview, type Selection } from "./revisionPlan";
+import { dispatchRevision, previewRevision, type RevisionItem, type RevisionPreview, type Selection } from "./revisionPlan";
 import { openRevision, revisionKey, saveRevision } from "./revisionScratch";
 import type { ResultThread } from "./resultThreadModel";
 import "./revision-desk.css";
@@ -29,6 +29,9 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
   const [pending, setPending] = useState<"prepare" | "send">();
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<string>();
+  const [lastSent, rememberSent] = useState<string>();
+  const [prepared, announce] = useState("");
+  const draft = useRef<HTMLElement>(null);
   const controller = useRef<AbortController | null>(null);
   const busy = disabled || !!pending;
   const { items, instruction } = choice;
@@ -41,9 +44,32 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
 
   function change(next: Selection) {
     if (busy) return;
+    announce("");
     setError("");
     setPreview(undefined);
     edit({ choice: next, status: saveRevision(storage, next) ? "草稿已保存在本窗口。" : "当前窗口无法暂存草稿。" });
+  }
+
+  // A fresh picker starts with every opinion checked. For a new review
+  // select just the requested sources. Merge into existing drafts by ID
+  // without replacing any notes or pre-authorising another dispatch.
+  function prepare(rows: RevisionItem[]) {
+    if (busy || controller.current || !rows.length) return;
+    const editing = !receipt && !!status;
+    const current = editing ? items.slice() : [];
+    for (const row of rows) {
+      const acceptedId = row.thread.messages.at(-1)?.id;
+      const thread = accepted.find(t => t.id === row.thread.id && t.messages.at(-1)?.id === acceptedId);
+      if (!thread) return;
+      const i = current.findIndex(item => item.thread.id === thread.id);
+      if (i < 0) current.push({ thread, note: row.note });
+    }
+    change({ items: current, instruction: editing ? instruction : "" });
+    announce(editing ? "已合入当前草稿，保留了原有选择和要求。请核对后再发送。" :
+      "已从派工记录带入所选意见和逐条要求。请核对后再发送。");
+    setReceipt(undefined);
+    setOpen(true);
+    requestAnimationFrame(() => draft.current?.focus());
   }
 
   async function run(send: boolean) {
@@ -60,6 +86,7 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
         signal.throwIfAborted();
         saveRevision(storage);
         setReceipt(id);
+        rememberSent(id);
       } else {
         setPreview(undefined);
         const report = await previewRevision(token, workspace, choice, signal);
@@ -90,7 +117,7 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
         <ChevronRightIcon aria-hidden="true" />
       </button>
     </div>
-    {open && <section className="rd-plan" aria-busy={!!pending} aria-label="整理本稿修订意见">
+    {open && <section className="rd-plan" aria-busy={!!pending} aria-label="整理本稿修订意见" ref={draft} tabIndex={-1}>
       {receipt ? <>
         <div role="status" className="rd-sent"><CheckCircledIcon aria-hidden="true" />
           已向 {label} 发送 {items.length} 条意见</div>
@@ -98,6 +125,7 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
         <button className="er-button" type="button" disabled={busy}
           onClick={() => onOpen(items[0].thread)}>查看作者会话</button>
       </> : <>
+        {prepared && <p role="status">{prepared}</p>}
         <p>从整份稿件的已采纳意见中选择，按下方顺序交给原作者。留空时，作者按原问答和采纳记录核对。</p>
         <RevisionPicker threads={accepted} items={items} onChange={items => change({ items, instruction })} disabled={busy} />
         <label className="rd-note">整稿要求（可选）
@@ -127,6 +155,6 @@ function Desk({ token, workspace, threads, disabled, accepted, onOpen, onSubmitt
         </div>
       </>}
     </section>}
-    <RevisionHistory token={token} workspace={workspace} threads={threads} disabled={busy} refresh={receipt} />
+    <RevisionHistory token={token} workspace={workspace} threads={threads} disabled={busy} refresh={lastSent} onPrepare={prepare} />
   </div>;
 }

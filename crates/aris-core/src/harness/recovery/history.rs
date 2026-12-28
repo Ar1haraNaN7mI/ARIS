@@ -189,6 +189,7 @@ pub(in crate::harness) fn admit(team: &mut Team, agent: &TeamAgent, at: &str) {
         // Same admission as agent_started. Preserve order in time-sorted views.
         team.events.push(TeamEvent {
             at: at.into(),
+            edition_names: None,
             agent_id: Some(agent.id.clone()),
             kind: "recovery_started".into(),
             message: id,

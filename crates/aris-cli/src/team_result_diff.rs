@@ -70,7 +70,7 @@ pub(crate) fn hunks(out: &mut Vec<String>, before: &str, after: &str) {
     emit(a.len(), b.len());
 }
 
-fn changes(out: &mut Vec<String>, before: &Value, current: &Value) -> Result<()> {
+pub(crate) fn changes(out: &mut Vec<String>, before: &Value, current: &Value) -> Result<()> {
     let start = out.len();
     let (old, new) = (text(before, "text")?, text(current, "text")?);
     if old != new {

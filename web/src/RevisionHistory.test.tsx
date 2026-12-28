@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { RevisionHistory } from "./RevisionHistory";
+import { RevisionDesk } from "./RevisionDesk";
 import { revisionHistory } from "./revisionHistoryModel";
 import type { ResultThread } from "./resultThreadModel";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), rpc: vi.fn() }));
 const mock = vi.mocked(rpc);
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 const token = "local", workspace = "C:/figures", at = "2026-12-10T08:02:04Z";
 const publisher = { team_id: "sales", agent_id: "lead", team_name: "销售", agent_name: "主笔", session_id: "original" };
 const published_turn = "publish", result_id = "sales.v1";
@@ -43,12 +44,111 @@ const pair = { ...anchor("b"), before, current, status: "changed", native_read: 
 const link = { ...anchor("b"), publisher: current.result, workspace, run_id: "run3", current: false, reread: false };
 const click = (name = "修订派工记录") => fireEvent.click(screen.getByRole("button", { name }));
 const compare = "协商原稿与当前交付对比";
+const inspectLabel = "按意见核对改动";
+const stamped = { ...plan, review_heading: "## 修订说明 · 123456abcdef" };
+const withNotes = { ...team, messages: [{ ...message, text: text(stamped) }] };
+const args = { workspace, team_id: publisher.team_id, agent_id: publisher.agent_id, session_id: publisher.session_id, request_id: "req" };
+const statement = "已修改 · 正文 · 「18 单」 · 补入未结订单";
+const inspection = {
+  ...args, delivered_turn: "publish3", plan: stamped,
+  before: { ...before, result: { ...before.result, result_id: "sales.v2", turn_id: "publish2" },
+    text: "## 当月\n当月 17 单。\n不动\n旧注释" },
+  after: { ...current, text: "## 当月\n当月 18 单。\n不动\n新注释\n\n" + stamped.review_heading + "\n1. " + statement +
+    "\n2. 待确认 · 第三方口径" },
+  review: { before_header: null, after_header: 6, entries: [
+    { number: 1, statement, state: "located", side: "after", quote: "18 单", status: "已修改", line: 2 },
+    { number: 2, statement: "待确认 · 第三方口径", state: "pending" },
+  ] },
+};
+const readChanges = async (turns = ["publish3"]) => {
+  mock.mockResolvedValueOnce({ ...args, turns }).mockResolvedValueOnce(inspection);
+  click(inspectLabel);
+  await screen.findByText("在改动中找到引文", {}, { timeout: 4500 });
+};
 const show = (next = team) => {
   mock.mockResolvedValueOnce({ team: next }).mockResolvedValueOnce(edition);
   render(<StrictMode><RevisionHistory {...source} /></StrictMode>);
   expect(mock).not.toHaveBeenCalled();
   click();
 };
+
+it("opens only the dispatched pair, marks additional changes locally, and adds just the requested items to a draft", async () => {
+  mock.mockResolvedValueOnce({ team: withNotes }).mockResolvedValueOnce(edition);
+  const submitting = vi.fn();
+  render(<StrictMode><RevisionDesk {...source} onOpen={vi.fn()} onSubmitting={submitting} /></StrictMode>);
+  click();
+  fireEvent.click((await screen.findByText("2 条意见")).closest("summary")!);
+  expect(mock).toHaveBeenCalledTimes(2);
+  await readChanges();
+  expect(screen.getByText("2 处改动 · 引文定位 1/2 条")).toBeTruthy();
+  expect(screen.getByRole("group", { name: "修改前原文" }).textContent).toContain("17 单");
+  expect(screen.getByRole("group", { name: "修改后原文" }).querySelector("mark")?.textContent).toBe("18 单");
+  click("2 · 待核对");
+  expect(screen.getByText("作者待确认")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("查找改动"), { target: { value: "新注释" } });
+  click("标记到第 2 条");
+  expect(screen.getByText("2 · 已标记")).toBeTruthy();
+  click(inspectLabel);
+  await readChanges();
+  click("2 · 已标记");
+  expect(screen.getByRole("group", { name: "修改后原文" }).textContent).toBe("新注释");
+  click("取消标记");
+  click("将第 2 条加入修订草稿");
+  expect(screen.getByDisplayValue("保留脚注 b")).toBeTruthy();
+  expect(screen.getAllByLabelText(/^补充要求/)).toHaveLength(1);
+  fireEvent.change(screen.getByDisplayValue("保留脚注 b"), { target: { value: "我新写的要求" } });
+  fireEvent.change(screen.getByLabelText(/^整稿要求/), { target: { value: "保持整体结构" } });
+  click("1 · 已定位");
+  click("将第 1 条加入修订草稿");
+  expect(screen.getByDisplayValue("保持整体结构")).toBeTruthy();
+  expect(screen.getByDisplayValue("我新写的要求")).toBeTruthy();
+  expect(screen.getByDisplayValue("保留脚注 c")).toBeTruthy();
+  expect(screen.queryByText("发送给原作者")).toBeNull();
+  expect(submitting).not.toHaveBeenCalled();
+  expect(mock.mock.calls.slice(2).map(c => c[1])).toEqual(
+    ["teams/revisionTurns", "teams/revisionChanges", "teams/revisionTurns", "teams/revisionChanges"]);
+}, 15_000);
+
+it("clears a previous comparison while changing turns and retries the selected delivery only", async () => {
+  show(withNotes);
+  fireEvent.click((await screen.findByText("2 条意见")).closest("summary")!);
+  await readChanges(["interrupted", "publish3"]);
+  mock.mockRejectedValueOnce(new Error("该轮尚未交付。"));
+  fireEvent.change(screen.getByRole("combobox", { name: "执行轮次" }), { target: { value: "interrupted" } });
+  expect(screen.queryByText("在改动中找到引文")).toBeNull();
+  await screen.findByText("该轮尚未交付。");
+  mock.mockResolvedValueOnce(inspection);
+  click("重新读取");
+  await screen.findByText(/项目、作者或修订派工与回执不一致/);
+  expect(mock.mock.calls.slice(-2).map(c => c[2])).toEqual(Array(2).fill({ ...args, delivered_turn: "interrupted" }));
+  expect(screen.queryByText("在改动中找到引文")).toBeNull();
+});
+
+it("opens receipts for the displayed delivery only, without querying KEI or including an earlier continuation", async () => {
+  show(withNotes);
+  fireEvent.click((await screen.findByText("2 条意见")).closest("summary")!);
+  await readChanges(["interrupted", "publish3"]);
+  const prompt = JSON.stringify({ type: "aris.brief", agent_id: agent.id, instructions: [
+    { id: message.id, to: agent.id, at: message.at, source: "user", text: text(stamped) },
+  ] });
+  const events = ["interrupted", "publish3"].flatMap(id => [
+    { type: "turn_start", id },
+    { type: "user_message", id: id + "-brief", text: prompt },
+    { type: "step_start", id: id + "-step", turn_id: id },
+    { type: "model_receipt", id: id + "-paid", turn_id: id, receipt: { status: "success", stage: "worker",
+      call_id: id + "-call", attempt: 1, elapsed_ms: 34, route: "primary", usage: { model: "local", protocol: "responses" } } },
+    { type: "assistant_message", id: id + "-answer", text: id === "publish3" ? inspection.after.text : "上一轮待补参数" },
+    { type: "step_end", id: id + "-step", turn_id: id },
+    { type: "turn_end", id },
+  ].map(e => ({ ...e, at })));
+  const methods = mock.mock.calls.map(c => c[1]);
+  mock.mockResolvedValueOnce({ session: { id: publisher.session_id, cwd: workspace, events } });
+  click("本轮模型回执与项目记忆");
+  await screen.findByText("模型回执");
+  expect(screen.getAllByText("作者本轮答复")).toHaveLength(1);
+  expect(screen.queryByText("上一轮待补参数")).toBeNull();
+  expect(mock.mock.calls.map(c => c[1])).toEqual([...methods, "sessions/get"]);
+});
 
 it("lazily verifies real events, preserves source order, deduplicates coverage and uses dispatch time", async () => {
   const earlier = { ...plan, instruction: "首次修订", current_id: result_id, current_turn: published_turn, items: [selection("b")] };

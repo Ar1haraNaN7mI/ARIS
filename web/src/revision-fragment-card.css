@@ -1,0 +1,92 @@
+.rfc-card {
+  --rfc-before: #96501b;
+  --rfc-after: var(--ed-accent, #076d88);
+  --rfc-quote: #ffe39a;
+  --rfc-quote-text: #422e04;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  font-size: 12px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  user-select: text;
+  overflow-wrap: anywhere;
+  margin-block: 6px;
+}
+:root[data-theme="dark"] .rfc-card {
+  --rfc-before: #ffbb85;
+  --rfc-after: var(--ed-accent, #85d9ef);
+  --rfc-quote: #6f4c0b;
+  --rfc-quote-text: #fff2c2;
+}
+.rfc-head, .rfc-caption, .rfc-tools, .rfc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  min-width: 0;
+}
+.rfc-card .rfc-head, .rfc-tools button {
+  background: transparent;
+  color: var(--rfc-after);
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 5px;
+  min-height: 28px;
+  font: inherit;
+  cursor: pointer;
+}
+.rfc-card .rfc-head { width: 100%; text-align: start; }
+.rfc-head bdi { min-width: 0; flex: 1 1 90px; color: var(--ink); }
+.rfc-head svg { flex: none; }
+.rfc-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.rfc-head small, .rfc-side small, .rfc-tools { color: var(--muted); font-size: 11px; }
+.rfc-card .rfc-head:hover, .rfc-tools button:hover:enabled {
+  background: color-mix(in srgb, var(--rfc-after) 8%, transparent);
+}
+.rfc-head:focus-visible, .rfc-tools button:focus-visible { outline: 2px solid var(--rfc-after); outline-offset: -2px; }
+.rfc-tools button:disabled { opacity: .55; cursor: default; }
+.rfc-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 5px; }
+.rfc-side {
+  --rfc-color: var(--rfc-after);
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--rfc-color) 6%, var(--surface));
+  border-inline-start: 2px solid color-mix(in srgb, var(--rfc-color) 65%, transparent);
+}
+.rfc-side[data-side="before"] { --rfc-color: var(--rfc-before); }
+.rfc-caption { color: var(--rfc-color); margin-block-end: 3px; }
+.rfc-caption bdi { color: var(--muted); min-width: 0; }
+.rfc-text {
+  min-width: 0;
+  max-height: min(30dvh, 16rem);
+  overflow: auto;
+  position: relative;
+  white-space: pre-wrap;
+  tab-size: 4;
+  line-height: 1.75;
+}
+.rfc-text :is(ins, del) {
+  background: color-mix(in srgb, var(--rfc-color) 20%, transparent);
+  color: inherit;
+  text-decoration-color: var(--rfc-color);
+  text-underline-offset: 2px;
+}
+.rfc-text mark {
+  background: var(--rfc-quote);
+  color: var(--rfc-quote-text);
+  box-shadow: inset 0 -1px currentColor;
+}
+.rfc-text mark :is(ins, del) { background: transparent; text-decoration-color: currentColor; }
+.rfc-controls { margin-block-start: 4px; }
+@container (max-width: 320px) {
+  .rfc-side { padding-inline: 5px; }
+  .rfc-caption bdi { flex-basis: 100%; }
+  .rfc-tools { gap: 2px; }
+}
+@media (pointer: coarse) {
+  .rfc-card .rfc-head, .rfc-tools button { min-height: 36px; }
+}
