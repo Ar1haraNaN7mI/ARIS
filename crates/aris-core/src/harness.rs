@@ -2,6 +2,7 @@
 pub(crate) mod brief;
 pub mod budget;
 pub(crate) mod capacity;
+pub use capacity::{branch_capacity, BranchCapacity, BranchSeat};
 pub(crate) mod capacity_offer;
 pub(crate) mod consultation;
 pub mod continuation;
@@ -11,7 +12,7 @@ mod edition_revision;
 pub use edition_revision::EditionRevision;
 pub(crate) mod followup;
 pub(crate) mod proposal_followup;
-pub use proposal_followup::ProposalFollowup;
+pub use proposal_followup::{branch_opinions, BranchOpinion, ProposalFollowup};
 pub(crate) mod proposal_retention;
 pub(crate) mod proposal_tools;
 pub mod recovery;

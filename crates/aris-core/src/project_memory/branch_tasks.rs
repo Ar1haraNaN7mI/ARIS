@@ -169,6 +169,16 @@ pub fn inspect(
     team_id: &str,
     expected: Option<(&str, &[Target])>,
 ) -> Result<(Plan, Progress)> {
+    let (_, plan, progress) = snapshot(rt, team_id, expected)?;
+    Ok((plan, progress))
+}
+
+/// Keep the evidence and bindings used for a continuation on the same team read.
+pub fn snapshot(
+    rt: &Runtime,
+    team_id: &str,
+    expected: Option<(&str, &[Target])>,
+) -> Result<(crate::harness::Team, Plan, Progress)> {
     let team = rt
         .teams
         .inspection(rt, team_id)
@@ -182,7 +192,7 @@ pub fn inspect(
         );
     }
     let progress = rt.project_memory.team_branch_progress(team_id, &plan)?;
-    Ok((plan, progress))
+    Ok((team, plan, progress))
 }
 
 #[cfg(test)]

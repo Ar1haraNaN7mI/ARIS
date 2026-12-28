@@ -4,6 +4,9 @@ use super::{admin_workers, budget, selected_for_run, Runtime, TaskState, Team, T
 use crate::{kei_balance, synthesis::impact::estimate, tunnel};
 use aris_llm::KeiHealthSnapshot;
 
+mod branch;
+pub use branch::{branch_capacity, BranchCapacity, BranchSeat};
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

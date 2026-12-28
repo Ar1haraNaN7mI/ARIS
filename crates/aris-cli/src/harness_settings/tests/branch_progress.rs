@@ -119,3 +119,79 @@ async fn desktop_and_cli_agree_on_submission_stamps_without_opening_a_team_run()
     assert!(text.contains("1/2") && text.contains("执笔") && text.contains("kei-test"));
     assert_eq!(rt.teams.inspection(rt, &team.id).unwrap().status, "idle");
 }
+
+#[tokio::test]
+async fn schedule_is_local_and_rejects_a_superseded_confirmation_before_admin_start() {
+    const SCHEDULE: &str = "projectMemory/branchSchedule";
+    let f = Fixture::new();
+    let rt = f.runtime();
+    let (team, note, args) = start(&f);
+    f.call(
+        "settings/update",
+        json!({"patch":{"memory_inject":true,"memory_generate":true}}),
+    )
+    .unwrap();
+    let mut gateway = aris_core::KeiConfig::default();
+    let mut gpt = gateway.profile("gpt").unwrap();
+    let key = "ARIS_BRANCH_SCHEDULE_FIXTURE";
+    gpt.api_key_env = Some(key.into());
+    gpt.base_url = Some("http://127.0.0.1:1/v1".into());
+    aris_core::credentials::save_named_api_key(&rt.outer_home, key, "private-fixture").unwrap();
+    gateway.profiles = vec![gpt];
+    aris_core::save_kei_config(&rt.outer_home, &gateway).unwrap();
+    let schedule = f.call(SCHEDULE, args.clone()).unwrap();
+    assert_eq!(schedule["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(schedule["steps"][0]["seat"]["agent_id"], "editor");
+    assert_eq!(schedule["steps"][0]["kind"], "draft");
+    assert_eq!(schedule["guard"].as_str().unwrap().len(), 64);
+    for private in [
+        "不回传的正文",
+        "private-fixture",
+        "key_group",
+        "127.0.0.1",
+        "月报口径",
+    ] {
+        assert!(!schedule.to_string().contains(private));
+    }
+    let mut other = args.clone();
+    other["notes"][1]["updated_at"] = json!("changed");
+    assert!(f.call(SCHEDULE, other).is_err());
+    assert_eq!(schedule, f.call(SCHEDULE, args.clone()).unwrap());
+    let mut actor = Actor::agent();
+    actor.via = "team".into();
+    actor.team_id = Some(team.id.clone());
+    actor.agent_id = Some("editor".into());
+    actor.session_id = Some(team.agents[0].session_id.clone());
+    rt.project_memory
+        .propose_in_branch(
+            ProposalInput {
+                id: note.id,
+                updated_at: note.updated_at.to_rfc3339(),
+                title: note.title,
+                content: "待审投稿".into(),
+                proposal_id: None,
+                version: None,
+                name: "稿件".into(),
+            },
+            actor,
+            Some("发布"),
+        )
+        .unwrap();
+    let fresh = f.call(SCHEDULE, args).unwrap();
+    assert_ne!(schedule["guard"], fresh["guard"]);
+    assert_eq!(fresh["steps"][0]["kind"], "review");
+    assert!(
+        fresh["steps"][0].get("seat").is_none(),
+        "the sole author cannot review their own work"
+    );
+    let params = json!({"id":team.id,"message":"按已确认的分工续办项目记忆分支。",
+        "branch_schedule":{"workspace":rt.workspace_root,"guard":schedule["guard"],"steps":[0]}});
+    let error = crate::team_planner::admin(rt.clone(), &params)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("重新查看续办分工"));
+    let after = rt.teams.inspection(rt, &team.id).unwrap();
+    assert_eq!(after.status, "idle");
+    assert!(after.admin.is_none() && after.messages.is_empty());
+    assert_eq!(rt.project_budget().unwrap().requests, 0);
+}

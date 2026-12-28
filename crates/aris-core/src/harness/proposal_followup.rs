@@ -12,6 +12,8 @@ use std::fs::File;
 
 #[cfg(test)]
 mod tests;
+mod evidence;
+pub use evidence::{branch_opinions, BranchOpinion};
 pub(crate) mod inbox;
 mod route;
 pub(crate) use route::Route;

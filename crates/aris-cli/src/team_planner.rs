@@ -1,6 +1,7 @@
 //! Model-generated plans and bounded admin control calls. Only the admin can
 //! create/dispatch roles; worker tools and arbitrary execution stay separate.
 mod availability;
+pub(crate) mod branch_schedule;
 mod prior;
 pub(crate) mod routing;
 mod spending;
@@ -568,6 +569,8 @@ fn validate_file(file: &str, workspace: &Path) -> Result<()> {
 struct AdminRequest {
     message: String,
     #[serde(default)]
+    branch_schedule: Option<branch_schedule::Selection>,
+    #[serde(default)]
     budget: Option<aris_core::harness::budget::Limits>,
     #[serde(default)]
     id: Option<String>,
@@ -879,7 +882,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         params.get("budget").is_none_or(Value::is_object),
         "任务预算必须为对象"
     );
-    let request: AdminRequest = serde_json::from_value(params.clone())
+    ensure!(params.get("branch_schedule").is_none_or(Value::is_object),
+        "请提供本次确认的分工清单。");
+    let mut request: AdminRequest = serde_json::from_value(params.clone())
         .context("teams/admin expects {message, id?, profile_id?, allow_new_roles?, budget?}")?;
     if let Some(limits) = &request.budget {
         ensure!(
@@ -889,6 +894,8 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         limits.validate()?;
     }
     ensure!(!request.message.trim().is_empty(), "message is required");
+    // Reject obsolete local schedules before balance refresh or a model call.
+    let confirmed = branch_schedule::confirm(&runtime,&mut request)?;
     let project = runtime.project_budget()?;
     project.ensure_available()?;
     let preflight = runtime.kei_preflight().await;
@@ -931,6 +938,10 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         }, request.budget.clone())?,
     };
     let lease = runtime.teams.admin_lease(&team.id)?;
+    if let Some(scope) = &confirmed {
+        let choice = request.branch_schedule.as_ref().context("缺少续办清单")?;
+        scope.verify_lease(&runtime, &team.id, choice)?;
+    }
     ensure!(
         runtime
             .teams
@@ -982,6 +993,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
     preview.usage_budget = project.effective(team.usage_budget.as_ref());
     let turn_id = uuid::Uuid::new_v4().to_string();
     let catalog_public: Vec<_> = catalog.into_iter().map(|(p, _)| p).collect();
+    if let Some(scope) = &confirmed {
+        scope.check_catalog(&team,&catalog_public)?;
+    }
     let trial = runtime.learn.propose_dispatch(&config.model);
     let scheduling = aris_core::reviewer_policy::for_execution(&runtime);
     let dispatch_advice = format!("{}\n{}", trial.instruction(), scheduling.policy.rule());
@@ -1004,6 +1018,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         &dispatch_advice,
         skill,
     )?;
+    if let Some(scope) = &confirmed {
+        scope.attach(messages.last_mut().context("Missing admin request")?)?;
+    }
     let (mut reserved, lease) = runtime.teams.reserve_admin(&team.id, state, lease)?;
     {
         let mut s = admin_session.write();
@@ -1040,8 +1057,10 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
         // Keep ownership through failure reporting if worker startup rejects a profile or file lease.
         let lease = Arc::new(lease);
         let operation = async {
-            let actor = aris_core::project_memory::Actor::user_admin(&reserved);
-            let receipt = runtime.remember_declaration_as(&request.message, actor);
+            let receipt = if confirmed.is_none() {
+                let actor = aris_core::project_memory::Actor::user_admin(&reserved);
+                runtime.remember_declaration_as(&request.message, actor)
+            } else { None };
             let new_roles = request.allow_new_roles && admin_worker_capacity(&reserved) > 0;
             let sampled_at = chrono::Utc::now();
             let mut catalog_public = if new_roles {
@@ -1069,7 +1088,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let gate = runtime.project_attempt_gate(runtime.team_attempt_gate(&reserved));
             let mut had_limits = false;
             let mut hints = workflows::Hints::for_task(workflow_task, Some(&id), sampled_at);
-            let (response, additions, assignments, late, baseline) = loop {
+            let (response, additions, mut assignments, late, baseline) = loop {
                 let (snapshot,prices) = prior::load(&runtime,&reserved,true).await?;
                 let update = if attempt > 1 || rewriting_answer || reconsidered || budget_replanned || delivery_correction.is_some() {
                     ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
@@ -1102,6 +1121,10 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     spending::clear(&reserved, &mut messages[request_index], request.allow_new_roles)?;
                 }
                 had_limits = available.is_some();
+                if let Some(scope) = &confirmed {
+                    scope.recheck(&runtime,&id)?;
+                    scope.restrict(&mut tools);
+                }
                 let planning = new_roles && !tools.is_empty() && !rewriting_answer;
                 if hints.refresh(&runtime, &mut messages[request_index], planning)? && rewriting_answer {
                     // This unpublished draft could quote a withdrawn graph or vote count.
@@ -1264,6 +1287,10 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                     }
                 }
             };
+            if let Some(scope) = &confirmed {
+                scope.recheck(&runtime,&id)?;
+                scope.bind(&id,&mut assignments)?;
+            }
             let delegated = !assignments.is_empty();
             let created: HashSet<_> = additions.iter().map(|agent| agent.id.clone()).collect();
             let selected: Vec<_> = assignments.iter().map(|assignment| assignment.agent_id.clone()).collect();
