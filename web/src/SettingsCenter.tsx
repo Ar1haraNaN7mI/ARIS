@@ -166,6 +166,7 @@ export function SettingsCenter({
     setSelected("project-memory");
     setSearch("");
     onOpenChange(true);
+    return true;
   }), [data?.workspace, open, reviewEditing, onOpenChange]);
   useEffect(() => {
     function openProjectMemory() {

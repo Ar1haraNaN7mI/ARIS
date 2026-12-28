@@ -4,7 +4,7 @@ import {
   LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
-import type { AttentionDestination } from "../projectAttention";
+import type { AttentionDestination, SuggestionTarget } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
@@ -132,12 +132,13 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   const [notice, setNotice] = useState("");
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
-  const [milestones, setMilestones] = useState(false);
   const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget; restore?: RestoreLink }>();
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
   // A reminder seeds normal navigation once. Returning to the main list or
   // changing projects must not recreate its filters.
   const page = attention?.workspace === workspace ? attention.page : undefined;
+  const [milestones, setMilestones] = useState<boolean | SuggestionTarget>(() =>
+    page === "milestones" ? attention?.suggestion ?? true : false);
   const [inbox, setInbox] = useState<InboxSearch | undefined>(() =>
     page === "proposals" || page === "issues" ? { filter: page, query: "" } : undefined);
   const [inboxOpen, setInboxOpen] = useState(!!inbox);
@@ -279,6 +280,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   </MemoryReading.Provider>;
 
   if (milestones && !timeline && !updates && snapshot) return <MemoryMilestones token={token} workspace={workspace}
+    initialSuggestion={typeof milestones === "object" ? milestones : undefined}
     entries={snapshot.entries} onBack={() => {
       setMilestones(false);
       // Other sessions can keep editing while an older batch is open. This
@@ -298,9 +300,12 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setQuery("");
       setFilter("all");
     }}
-    onHistory={(id, restored) => setTimeline({ restore: {
-      id, stamps: restored.map(({ id, updated_at }) => ({ id, updated_at })),
-    } })} />;
+    onHistory={(id, restored) => {
+      setMilestones(true);
+      setTimeline({ restore: {
+        id, stamps: restored.map(({ id, updated_at }) => ({ id, updated_at })),
+      } });
+    }} />;
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     restoreLink={timeline.restore}

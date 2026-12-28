@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import { WorkflowReview } from "./WorkflowReview";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { watchAttentionOpen } from "./projectAttention";
 
 vi.mock("./api", () => ({ rpc: vi.fn(), errorText: (error: Error) => error.message }));
 const harness = vi.hoisted(() => vi.fn());
@@ -183,7 +184,10 @@ it("finds a review after a large workflow finishes collecting its evidence", asy
 });
 
 it("attaches the session review to the completed answer in independent chat", async () => {
-  read.mockResolvedValue({ review: current });
+  const suggestion = { id: "sample", review_id: current.id, name: "答复引用", count: 2,
+    kind: "citation", created_at: "2026-11-01T12:00:02Z", reason: "答复引用了两条项目记忆。" };
+  read.mockResolvedValue({ review: { ...current, subject_kind: "task", subject_id: "task", session_id: "chat",
+    milestone_suggestion: suggestion } });
   harness.mockReturnValue({
     data: { token: "token", workspace: "/workspace", model: { name: "KEI", ready: true }, profile: { username: "审阅", badge_id: "AR" }, skills: [], plugins: [] },
     sessions: [], approvals: [], notices: [], currentId: "chat",
@@ -196,4 +200,12 @@ it("attaches the session review to the completed answer in independent chat", as
   fireEvent.click(await screen.findByText("工作流复盘"));
   expect(screen.getByText("任务已完成")).toBeTruthy();
   expect(read).toHaveBeenCalledWith("token", "reviewer/get", { session_id: "chat" }, expect.any(AbortSignal));
+  const navigate = vi.fn().mockReturnValue(true);
+  const stop = watchAttentionOpen(navigate);
+  try {
+    fireEvent.click(screen.getByText("查看快照建议"));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      workspace: "/workspace", page: "milestones", suggestion: { id: "sample", review_id: current.id },
+    });
+  } finally { stop(); }
 });

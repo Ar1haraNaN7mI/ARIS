@@ -2,10 +2,12 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import type { OrganizeInbox, ResultInboxSummary } from "./resultInboxModel";
 
 export type AttentionConversation = { kind: "team" | "chat"; id: string };
+export type SuggestionTarget = { id: string; review_id: string };
 export type AttentionDestination = {
   workspace: string;
-  page: "updates" | "proposals" | "issues" | "reviews" | "accepted" | "sync";
+  page: "updates" | "proposals" | "issues" | "reviews" | "accepted" | "sync" | "milestones";
   conversation?: AttentionConversation;
+  suggestion?: SuggestionTarget;
 };
 export type AttentionSummary = {
   workspace: string; revision: string; has_history: boolean;
@@ -35,7 +37,7 @@ export function useProjectAttention(workspace?: string) {
 
 // In-process destinations only. Opening the settings portal should never
 // remount the composer, send a message, or publish IDs on DOM events.
-type Open = (destination: AttentionDestination) => void;
+type Open = (destination: AttentionDestination) => void | boolean;
 type Invalidate = (workspace: string, reason: "activity" | "settings") => void;
 const routes = new Set<Open>();
 const dirty = new Set<Invalidate>();
@@ -44,8 +46,10 @@ export function watchAttentionOpen(listener: Open) {
   routes.add(listener);
   return () => { routes.delete(listener); };
 }
-export function openAttention(destination: AttentionDestination) {
-  for (const listener of routes) listener(destination);
+export function openAttention(destination: AttentionDestination, unavailable?: () => void) {
+  let opened = false;
+  for (const listener of routes) if (listener(destination) === true) opened = true;
+  if (!opened) unavailable?.();
 }
 export function watchAttentionChanges(listener: Invalidate) {
   dirty.add(listener);

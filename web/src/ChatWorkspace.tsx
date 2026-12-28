@@ -355,6 +355,7 @@ export function ChatWorkspace({
             {data && currentId && snapshot?.session.id === currentId && !live?.running && !pending &&
               (["completed", "failed", "cancelled"].includes(snapshot.state || "") || events.at(-1)?.type === "turn_end") &&
               <WorkflowReview key={snapshot.task_id || events.at(-1)?.id} token={data.token} subject="session_id" id={currentId}
+                workspace={data.workspace}
                 startedAt={events.filter((event) => event.type === "turn_start").at(-1)?.at} />}
             {notice}
           </div>

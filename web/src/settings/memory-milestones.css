@@ -27,8 +27,21 @@
 .ms-reason { margin: 0 7px 8px 30px; font-size: 12px; }
 .ms-panel .mt-detail { font-size: 12px; user-select: text; }
 .ms-panel .mt-detail small { color: var(--sc-muted); }
+.ms-panel[hidden] { display: none; }
+.ms-panel .ms-source { margin-block: 6px; white-space: normal; }
 .ms-confirm { padding: 9px 11px; border-radius: 7px; background: var(--sc-nav); }
 .ms-confirm p { margin: 0 0 8px; font-size: 12px; }
+.ms-panel h4 { margin: 14px 0 6px; font-size: 12px; font-weight: 600; }
+.ms-suggestions { border-inline-start: 2px solid var(--pm-accent); padding-inline-start: 10px; }
+.ms-suggestions h4, .ms-ignore { color: var(--pm-accent); }
+.ms-suggestions h4 span { margin-inline-start: 4px; font-weight: normal; font-variant-numeric: tabular-nums; }
+.ms-suggestions .pm-list { max-height: min(240px, 31dvh); margin-top: 0; }
+.ms-ignore { flex: none; padding: 6px 8px; border: none; border-radius: 6px; font-size: 12px; background: transparent; }
+.ms-ignore:hover { background: var(--sc-hover); }
+.ms-review-reason { display: block; margin-block: 4px 0; font-size: 12px; font-weight: normal; white-space: pre-wrap; }
+.ms-review .ms-review-reason { padding: 8px 11px; background: var(--sc-nav); border-radius: 7px; }
+.ms-review .sc-field { margin-block: 12px; }
+.ms-review .pm-actions { margin-bottom: 8px; }
 @media (max-width: 480px) {
   .ms-panel .pm-heading { gap: 5px; }
   .ms-panel .pm-heading .sc-button { padding-inline: 7px; }

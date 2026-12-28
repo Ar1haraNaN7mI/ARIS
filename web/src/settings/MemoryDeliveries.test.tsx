@@ -24,6 +24,23 @@ const directory = { conversations: [{ id: group.team_id, kind: "team", archived:
 const roles = group.lanes.map(({ agent_id, session_id }) => ({ agent_id, session_id }));
 const impact = { team_id: group.team_id, workspace, lanes: roles };
 
+it.each([
+  ["missing teams", { deliveries: [] }],
+  ["missing lanes", { teams: [group, { ...archived, lanes: undefined }] }],
+  ["invalid files", { teams: [{ ...group, lanes: [{ ...lane, files: null }] }] }],
+  ["invalid result source", { teams: [{ ...group, lanes: [{ ...lane, via_results: [{}] }] }] }],
+])("keeps the timeline usable and waits for an explicit retry with %s", async (_, broken) => {
+  vi.mocked(rpc).mockResolvedValueOnce({ ...head, ...broken }).mockResolvedValueOnce({ ...head, teams: [] });
+  render(<MemoryDeliveries {...props} auto />);
+  expect((await screen.findByRole("alert")).textContent).toContain("交付记录不完整");
+  expect(screen.queryByRole("button", { name: "预估用量与费用" })).toBeNull();
+  expect(screen.queryByText(/未发现需要核对/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "重新核对受影响的交付" }));
+  await screen.findByText(/未发现需要核对/);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
 it("estimates only the saved memory snapshot and aborts an outstanding request on draft edits", async () => {
   vi.mocked(rpc).mockResolvedValueOnce(report).mockImplementationOnce(() => new Promise(() => {}));
   const view = render(<MemoryDeliveries {...props} auto />);

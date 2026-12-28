@@ -57,7 +57,8 @@ type Props = {
   fromUpdates?: never;
   delivery?: never;
   restoreLink?: never;
-  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void; update?: boolean; fromThread?: boolean };
+  reference: { version: number; updated_at: string; onUnavailable: (reason: string) => void;
+    update?: boolean; fromThread?: boolean; snapshot?: Entry };
   onUpdate?: never;
 });
 
@@ -66,6 +67,24 @@ const actionIcons = {
   rollback: CounterClockwiseClockIcon, deleted: TrashIcon, legacy: ClockIcon,
 };
 const revisionKey = ({ entry, version }: Revision) => entry.id + ":" + version;
+const missingSnapshot = "快照原版本已不可用，请返回快照预览并刷新。";
+
+function sameEntry(snapshot: Entry, entry?: Entry) {
+  return !!snapshot && !!entry && snapshot.id === entry.id && snapshot.updated_at === entry.updated_at &&
+    snapshot.title === entry.title && snapshot.content === entry.content && snapshot.source === entry.source;
+}
+
+// Single-note history is returned newest first with one row per version.
+// A tombstone at the head is fine for a saved pin, never as the pin itself.
+function snapshotMatches(history: History, workspace: string, snapshot: Entry, version: number) {
+  if (history?.workspace !== workspace || history.unavailable_entries || !Array.isArray(history.versions)) return false;
+  const rows = history.versions;
+  const target = rows[rows.length - version];
+  return target?.action !== "deleted" && sameEntry(snapshot, target?.entry) &&
+    rows.every((row, index) => row?.version === rows.length - index && row.entry?.id === snapshot.id &&
+      !!row.actor && Object.hasOwn(actionIcons, row.action) && [row.entry.title, row.entry.content,
+        row.entry.source, row.entry.updated_at].every(field => typeof field === "string" && field.length > 0));
+}
 
 function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed }: SourceProps & {
   row: Revision; before?: Revision; history: Revision[];
@@ -127,12 +146,19 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
 export function MemoryTimeline(props: Props) {
   const { token, workspace, id, reference } = props;
   // Retire the entire disclosure before showing a new project or a read-only reference.
-  return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery, props.restoreLink])} {...props} />;
+  return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at,
+    reference?.snapshot !== undefined, props.delivery, props.restoreLink])} {...props} />;
 }
 
 function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, onBatchUpdates, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink }: Props) {
   const navigation = useContext(MemoryNavigation);
-  const [history, setHistory] = useState<History>();
+  const [loaded, setHistory] = useState<History>();
+  const snapshot = reference?.snapshot;
+  const fromSnapshot = snapshot !== undefined;
+  // A caller can replace the preview text without changing its version key.
+  // Withdraw the previous disclosure immediately, before the next request.
+  const history = !fromSnapshot || (loaded && reference && sameEntry(snapshot, loaded.versions.at(-reference.version)?.entry))
+    ? loaded : undefined;
   const versions = history?.versions;
   const missing = history?.unavailable_entries ?? 0;
   const [query, setQuery] = useState("");
@@ -338,10 +364,15 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         setNotice(method === "rollback" ? (change.undo ? "已撤销回滚，恢复了 v" : "已回滚到 v") +
           row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
       }
+      if (reference && fromSnapshot && (!workspace || !id || id !== snapshot?.id ||
+          !reference.updated_at || reference.updated_at !== snapshot.updated_at ||
+          !Number.isSafeInteger(reference.version) || reference.version < 1)) throw new Error(missingSnapshot);
       const params = reference ? { id, references_only: true } : id ? { id } : {};
       const result = await rpc<History>(token, "projectMemory/history", params, signal);
       if (signal.aborted) return;
-      if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
+      if (reference && fromSnapshot) {
+        if (!snapshotMatches(result, workspace, snapshot, reference.version)) throw new Error(missingSnapshot);
+      } else if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
       // The write snapshot can predate a concurrent edit or deletion. Reuse
       // the verified history read to refresh this note in the parent list.
       if (change?.method === "rollback") {
@@ -356,7 +387,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       // today's text or expose a note deleted since the disclosure opened.
       let selected = reference ? result.versions.find(row => row.version === reference.version
         && row.entry.updated_at === reference.updated_at && row.action !== "deleted") : result.versions[0];
-      if (reference && (!selected || result.versions[0]?.action === "deleted"))
+      if (reference && (!selected || (!fromSnapshot && result.versions[0]?.action === "deleted")))
         throw new Error((reference.update ? "变更" : reference.fromThread ? "提问" : "回答") + "时的记忆版本已不可用，请刷新来源。");
       if (link) {
         const head = result.versions[0];
@@ -420,8 +451,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       if (list.current) list.current.scrollTop = 0;
     } catch (failure) {
       if (!signal.aborted) {
-        if (deliveryTarget && !change) { setHistory(undefined); setOpen(""); setGraph(undefined); }
-        (reference?.onUnavailable ?? setError)(errorText(failure));
+        if ((deliveryTarget && !change) || fromSnapshot) { setHistory(undefined); setOpen(""); setGraph(undefined); }
+        const reason = errorText(failure);
+        (reference?.onUnavailable ?? setError)(fromSnapshot && reason !== missingSnapshot
+          ? "暂时无法核对快照原版本，请返回快照预览并刷新。" : reason);
       }
     } finally {
       if (request.current === controller) {
@@ -434,7 +467,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   useEffect(() => {
     void load();
     return () => { request.current?.abort(); request.current = null; };
-  }, [token, workspace, id, reference?.version, reference?.updated_at]);
+  }, [token, workspace, id, reference?.version, reference?.updated_at,
+    snapshot?.id, snapshot?.updated_at, snapshot?.title, snapshot?.content, snapshot?.source]);
 
   useEffect(() => {
     if (reference && versions) list.current?.querySelector('[data-reference="true"] .mt-summary')
@@ -548,7 +582,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         </Suspense>}
     </section>;
   }
-  const backLabel = reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
+  const backLabel = fromSnapshot ? "返回快照预览"
+    : reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
     : restoreLink ? restoreLink.batch ? "返回版本历史" : restoreLink.fromTimeline ? "返回项目记忆" : "返回项目快照"
     : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
@@ -571,7 +606,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           {hasCreation ? "查看创建记录" : "查看最早记录"}
         </button>
         {citedVersion && <button className="sc-button" type="button" disabled={busy}
-          onClick={() => showVersion(citedVersion)}>回到{reference?.fromThread ? "随稿" : reference?.update ? "变更" : "回答"}版本 v{citedVersion.version}</button>}
+          onClick={() => showVersion(citedVersion)}>回到{fromSnapshot ? "快照" : reference?.fromThread ? "随稿" : reference?.update ? "变更" : "回答"}版本 v{citedVersion.version}</button>}
         <button className="sc-button" type="button" disabled={busy}
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
@@ -668,7 +703,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               <span className="mt-line">
                 <strong>v{row.version}</strong>
                 <span>{changes(row, before)}</span>
-                {referenced && <span className="mt-current">{reference?.update ? "变更记录中的版本" :
+                {referenced && <span className="mt-current">{fromSnapshot ? "快照中的版本" : reference?.update ? "变更记录中的版本" :
                   reference?.fromThread ? "提问时的随稿版本" : "回答时的版本"}</span>}
                 {reviewed && <span className="mt-current">复核依据</span>}
                 {logs && <span className="mt-current">复核记录 {logs.reduce((n, log) => n + log.events.length, 0)} 条</span>}
@@ -725,7 +760,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
             disabled={busy} onOpen={current && !busy ? onDecision : undefined} />}
           {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
             receipts={!reference && !error ? { token, workspace } : undefined}
-            onSource={!reference && navigation ? openSource : undefined} busy={busy || !!navigation?.busy} sourceError={sourceError} />}
+            onSource={(!reference || fromSnapshot) && navigation ? openSource : undefined}
+            busy={busy || !!navigation?.busy} sourceError={sourceError} />}
           {!reference && (expanded || purge === key) &&
             <MemoryImpact token={token} workspace={workspace} current={head.entry} version={deleted ? undefined : row.version}
               busy={busy} deliveriesVisible={saved === head} onRefresh={() => void load()}

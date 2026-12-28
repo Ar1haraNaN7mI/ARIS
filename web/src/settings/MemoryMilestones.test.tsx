@@ -38,6 +38,22 @@ async function open(plan: unknown = preview) {
   return view;
 }
 
+it("opens a saved snapshot's pinned revision, not the latest head, and returns to the same comparison", async () => {
+  await open();
+  click(a.title);
+  const actor = { kind: "agent", via: "team", session_id: "origin", agent_name: "设计" };
+  mock.mockResolvedValueOnce({ workspace, versions: [
+    { version: 2, action: "edited", actor, entry: current },
+    { version: 1, action: "created", actor, entry: a },
+  ] });
+  fireEvent.click(button("查看 v1 的来源和修改记录"));
+  expect((await screen.findByText("快照中的版本")).closest("button")?.textContent).toContain("v1");
+  expect(screen.queryByRole("button", { name: /恢复 2 条记忆/ })).toBeNull();
+  fireEvent.click(button("返回快照预览"));
+  expect(button("查看 v1 的来源和修改记录")).toBeTruthy();
+  expect(mock).toHaveBeenCalledTimes(3);
+});
+
 it("saves exactly the selected timestamps across a search and hidden choices, retaining neither body nor title in the request", async () => {
   const created = { ...milestone, count: 2 };
   mock.mockResolvedValueOnce({ workspace, milestones: [] }).mockResolvedValueOnce({ workspace, milestone: created });

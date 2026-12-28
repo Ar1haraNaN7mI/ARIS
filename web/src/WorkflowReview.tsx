@@ -4,6 +4,8 @@ import { errorText, rpc } from "./api";
 import { AssistReview, assistSnapshot } from "./AssistReview";
 import { DeliveryAudit, deliveryAudit, type AuditRevision } from "./DeliveryAudit";
 import { nonempty, record } from "./resultDocument";
+import { openAttention } from "./projectAttention";
+import type { Suggestion } from "./settings/MilestoneSuggestions";
 import { ReviewFixes } from "./ReviewFixes";
 import { capturedRechecks, type FollowupPlan } from "./ReviewFollowups";
 import "./workflow-review.css";
@@ -19,6 +21,9 @@ type ReviewChange = {
 
 type Review = {
   id: string;
+  subject_kind?: string;
+  subject_id?: string;
+  session_id?: string;
   status: "queued" | "running" | "completed" | "failed";
   completed_at?: string;
   model?: string | null;
@@ -27,6 +32,7 @@ type Review = {
   assist_advice?: unknown;
   delivery_audit?: unknown;
   fix_rechecks?: unknown;
+  milestone_suggestion?: Suggestion | null;
   findings: { evidence: string; lesson: string }[];
   changes: ReviewChange[];
   error?: string | null;
@@ -62,6 +68,33 @@ function FindingEvidence({ name, records }: { name: string; records?: Record<str
     <summary>查看执行证据 · {name}</summary>
     {open && <pre>{JSON.stringify(records[name], null, 2)}</pre>}
   </details>;
+}
+
+function ReviewSnapshot({ review, subject, id, workspace }: Pick<ReviewProps, "subject" | "id" | "workspace"> & {
+  review: Review;
+}) {
+  const [error, setError] = useState("");
+  const row = review.milestone_suggestion;
+  // Match reviewer/get exactly. Task reviews can belong to a chat via session_id.
+  const matches = subject === "session_id" ? review.session_id === id
+    : review.subject_kind === (subject === "team_id" ? "team" : "task") && review.subject_id === id;
+  if (!matches || !nonempty(workspace) || !nonempty(id))
+    return <p className="wr-read-error" role="status">无法核对建议所属的项目或会话，请回到原会话查看。</p>;
+  if (review.status !== "completed" || !row || !nonempty(row.id) || !nonempty(row.review_id) ||
+      row.review_id !== review.id || !nonempty(row.name) || !nonempty(row.reason) || !nonempty(row.kind) ||
+      !Number.isSafeInteger(row.count) || row.count < 1 || !nonempty(row.created_at) || !Number.isFinite(Date.parse(row.created_at)))
+    return <p className="wr-read-error" role="status">本次复盘的快照建议记录不完整，请到项目快照中查看现有建议。</p>;
+  return <section aria-label="快照建议">
+    <h3>快照建议 · {row.count} 条记忆</h3>
+    <strong>{row.name}</strong>
+    <p>{row.reason}</p>
+    <button type="button" className="wr-memory" onClick={() => {
+      setError("");
+      openAttention({ workspace, page: "milestones", suggestion: { id: row.id, review_id: review.id } },
+        () => setError("项目快照暂时无法打开，请确认当前项目并关闭已打开的设置。"));
+    }}>查看快照建议 <ArrowRightIcon aria-hidden="true" /></button>
+    {error && <p className="wr-read-error" role="status">{error}</p>}
+  </section>;
 }
 
 export function WorkflowReview(props: ReviewProps) {
@@ -120,7 +153,9 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
   const review = history.find((item) => item.id === selected) || latest;
   const showingPriorRun = review.id === latest.id && startedAt && review.completed_at && Date.parse(review.completed_at) < Date.parse(startedAt);
   const memory = review.changes?.filter(change => change.target === "project_memory") ?? [];
-  const changes = review.changes?.filter(change => change.target !== "project_memory") ?? [];
+  const snapshot = !!review.milestone_suggestion || review.changes?.some(change => change.target === "project_memory_snapshot");
+  const changes = review.changes?.filter(change =>
+    change.target !== "project_memory" && change.target !== "project_memory_snapshot") ?? [];
   const adopted = changes.filter(change => change.status === "applied").length;
   const assists = subject === "team_id" ? assistSnapshot(review.evidence?.work_sharing) : undefined;
   const audit = subject === "team_id" && review.status === "completed" ? deliveryAudit(review.delivery_audit) : undefined;
@@ -143,6 +178,7 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
       <span className={`wr-status wr-${review.status}`} aria-live="polite">
         {showingPriorRun && "上次复盘 · "}{reviewStates[review.status]}{adopted > 0 && ` · ${adopted} 项改进已生效`}
         {!!audit?.count && ` · ${audit.count} 项交付待核对`}
+        {snapshot && " · 快照建议"}
         {rechecks && ` · 修订复查通过 ${rechecks.resolved}/${rechecks.resolved + rechecks.partial + rechecks.pending}`}
       </span>
       <ChevronRightIcon className="wr-chevron" aria-hidden="true" />
@@ -192,6 +228,7 @@ function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview,
           查看项目记忆 <ArrowRightIcon aria-hidden="true" />
         </button>
       </section>}
+      {snapshot && <ReviewSnapshot key={review.id} review={review} subject={subject} id={id} workspace={workspace} />}
       {changes.length > 0 && <section aria-label="优化评测">
         <h3>优化评测</h3>
         <ul>{changes.map((change, index) => <li key={index}>

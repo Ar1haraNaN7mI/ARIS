@@ -64,7 +64,8 @@ it("reuses a label from another note, filters stamped versions and rolls back ag
   vi.mocked(rpc).mockResolvedValueOnce({ workspace, entry: restored.entry, entries: [restored.entry] })
     .mockResolvedValueOnce({ ...notes, versions: [restored, ...notes.versions],
       version_labels: [...notes.version_labels, mark(["上线前-2", "上线前"])] })
-    .mockResolvedValueOnce({ workspace, id, latest_updated_at: restored.entry.updated_at, deliveries: [] });
+    .mockResolvedValueOnce({ workspace, id, latest_updated_at: restored.entry.updated_at,
+      latest_version: 3, incomplete: false, deleted: false, teams: [] });
   click("回滚到 v1");
   await waitFor(() => expect(summaries()).toHaveLength(4));
   expect(rpc).toHaveBeenNthCalledWith(3, token, "projectMemory/rollback",

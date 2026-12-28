@@ -30,6 +30,22 @@ export function MemoryDeliveries(props: Props) {
   return <Scan {...props} key={JSON.stringify([token, workspace, current.id, current.updated_at])} />;
 }
 
+// A missing list is an unreadable response, not a confirmed empty impact.
+function validTeams(teams: Group[]) {
+  const text = (s: unknown) => typeof s === "string";
+  const files = (xs: string[]) => Array.isArray(xs) && xs.every(text);
+  return Array.isArray(teams) && teams.every(group =>
+    !!group && text(group.team_id) && !!group.team_id && text(group.name) &&
+    typeof group.archived === "boolean" && (group.blocked == null || text(group.blocked)) &&
+    Array.isArray(group.lanes) && group.lanes.every(lane =>
+      !!lane && text(lane.agent_id) && !!lane.agent_id && text(lane.session_id) && text(lane.name) &&
+      Object.hasOwn(status, lane.status) && Object.hasOwn(evidence, lane.relation) &&
+      (lane.version == null || Number.isSafeInteger(lane.version)) && files(lane.files) &&
+      (lane.via_results == null || (Array.isArray(lane.via_results) && lane.via_results.every(source =>
+        !!source && files(source.files) && [source.agent_id, source.agent_name, source.team_id, source.team_name,
+          source.session_id, source.turn_id, source.result_id, source.saved_at].every(text))))));
+}
+
 function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [open, setOpen] = useState(!!auto);
@@ -60,6 +76,7 @@ function Scan({ token, workspace, current, busy, dirty, auto, onRefresh }: Props
       if (value.workspace !== workspace || value.id !== current.id)
         throw new Error("项目或记忆已变化，请重新打开项目记忆。");
       if (value.latest_updated_at !== current.updated_at) setStale(true);
+      else if (!validTeams(value.teams)) throw new Error("交付记录不完整，请重新核对。");
       else setReport(value);
     }).catch(reason => { if (!signal.aborted) setError(errorText(reason)); });
     return () => request.abort();
