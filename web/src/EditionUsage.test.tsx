@@ -5,6 +5,7 @@ import { rpc } from "./api";
 import type { Summary } from "./ConversationBreakdown";
 import type { ConversationReport } from "./ConversationUsage";
 import { EditionUsage } from "./EditionUsage";
+import { GroupedTurnUsage } from "./GroupedTurnUsage";
 import { checkedUsage, combinedUsage, editionTurns } from "./editionUsageModel";
 import type { ResultThread } from "./resultThreadModel";
 
@@ -186,4 +187,96 @@ it("rejects ambiguous owners, invalid turn receipts and inconsistent lane totals
   expect(checkedUsage({ ...value, totals: { ...value.totals, output_tokens: 999 } }, workspace, turn, true)).toBeUndefined();
   expect(combinedUsage([reading], true)?.totals).toMatchObject({ input_tokens: null, billed_usd: null, incomplete: true });
   expect(combinedUsage([reading], false)?.totals).toMatchObject({ input_tokens: null, billed_usd: .12, incomplete: false });
+});
+
+const turns = ["one", "one", "two"].map((session_id, index) => ({
+  session_id, turn_id: "turn-" + index, key: "read-" + index, messages: 1,
+  who: "研究 · 编审", actions: new Set(["第 " + (index + 1) + " 稿"]),
+}));
+const shared = { workspace, token, turns, incomplete: false, label: "方案用量", description: "每轮计算一次。", groupBySpeaker: true };
+
+it("groups identical names by session and keeps a mixed-model turn under one combination without querying again", async () => {
+  mock.mockImplementation(async (_, __, p) => {
+    const data = report(p);
+    if (p?.session_id === "one") data.lanes[0].models = p.turn_id === "turn-0" ? ["codex", "gemini"] : ["gemini", "codex"];
+    return data;
+  });
+  render(<GroupedTurnUsage {...shared} />);
+  expect(mock).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: shared.label }));
+  const ui = within(screen.getByRole("region", { name: "方案用量明细" }));
+  await ui.findByText("完整回执 3/3 轮");
+  ui.getByText(shared.description);
+  fireEvent.click(ui.getByText("按会话"));
+  ui.getByText("会话 one · 2 轮 · 4 次请求");
+  ui.getByText("会话 two · 1 轮 · 2 次请求");
+  fireEvent.click(ui.getByText("按请求模型"));
+  const group = ui.getByText("codex + gemini").closest("details")!;
+  fireEvent.click(group.querySelector("summary")!);
+  within(group).getByText("2 轮 · 2 次调用 · 4 次请求 · 2 次重试");
+  expect(within(group).queryByText("会话 two · 轮次 turn-2")).toBeNull();
+  ui.getByText("3 轮 · 3 次调用 · 6 次请求 · 3 次重试");
+  expect(mock).toHaveBeenCalledTimes(3);
+  fireEvent.click(ui.getByRole("button", { name: /^用 KEI Key/ }));
+  await ui.findByText("KEI 额度折算 $0.36");
+  within(group).getByText("KEI 额度折算 $0.24");
+  fireEvent.click(ui.getByText("逐轮"));
+  expect(ui.queryByText("codex + gemini")).toBeNull();
+  expect(mock).toHaveBeenCalledTimes(6);
+});
+
+it.each([
+  { calls: 2 }, { attempts: 3, matched_attempts: 3 }, { input_tokens: 101 }, { cache_read_tokens: null },
+  { output_tokens: 31 }, { models: ["another-model"] },
+])("quarantines an altered receipt on billing and requires a new local read before retrying #%#", async patch => {
+  mock.mockImplementation(async (_, __, p) => {
+    if (!p?.with_billing || p.session_id !== "one") return report(p);
+    const data = report(p, "models" in patch ? {} : patch);
+    if ("models" in patch) data.lanes[0].models = patch.models!;
+    return data;
+  });
+  render(<EditionUsage {...props} />);
+  toggle();
+  await panel().findByText("完整回执 3/3 轮");
+  check();
+  await panel().findByText("完整回执 2/3 轮");
+  panel().getByText(/核对时部分轮次的回执有变化/);
+  expect(panel().queryByText("KEI 额度折算 $0.36")).toBeNull();
+  expect(panel().queryByText(/another-model/)).toBeNull();
+  expect(panel().queryByRole("button", { name: /^用 KEI Key/ })).toBeNull();
+  mock.mockImplementation(async (_, __, p) => report(p));
+  fireEvent.click(panel().getByRole("button", { name: /重读缺失回执/ }));
+  await panel().findByText("完整回执 3/3 轮");
+  expect(mock.mock.calls[6][2]).toEqual({ workspace, session_id: "one", turn_id: "same" });
+  check();
+  await panel().findByText("KEI 额度折算 $0.36");
+  expect(mock).toHaveBeenCalledTimes(8);
+});
+
+it("resets and cancels for changes to speaker, role actions, count, scope, credentials or disabled state", () => {
+  mock.mockImplementation(() => new Promise<never>(() => {}));
+  const { rerender } = render(<GroupedTurnUsage {...shared} />);
+  for (const next of [
+    { ...shared, turns: turns.map(t => ({ ...t, who: "新名称" })) },
+    { ...shared, turns: turns.map(t => ({ ...t, who: "新名称", actions: new Set(["审阅"]) })) },
+    { ...shared, turns: turns.map(t => ({ ...t, who: "新名称", actions: new Set(["审阅"]), messages: 2 })) },
+    shared, { ...shared, token: "next" }, { ...shared, token: "next", incomplete: true },
+    { ...shared, token: "next", incomplete: true, disabled: true },
+  ]) {
+    fireEvent.click(screen.getByRole("button", { name: shared.label }));
+    const signal = mock.mock.calls.at(-1)![3]!;
+    expect(signal.aborted).toBe(false);
+    rerender(<GroupedTurnUsage {...next} />);
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByRole("region")).toBeNull();
+  }
+});
+
+it("never dispatches duplicate or unsafe turn locators", () => {
+  const { rerender } = render(<GroupedTurnUsage {...shared} turns={[...turns, { ...turns[0], key: "different" }]} />);
+  screen.getByText(/轮次编号无效或重复/);
+  rerender(<GroupedTurnUsage {...shared} turns={[{ ...turns[0], turn_id: "../elsewhere" }]} />);
+  screen.getByText(/轮次编号无效或重复/);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(mock).not.toHaveBeenCalled();
 });

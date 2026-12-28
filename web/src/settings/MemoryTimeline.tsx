@@ -1,6 +1,8 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Difference } from "./MemoryDifference";
 import { MemoryRange } from "./MemoryRange";
+import { MergeReview } from "./MergeReview";
+import { publishedInputs } from "./mergeReviewUsage";
 import { actionLabels, allChanges, changes, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
@@ -78,6 +80,9 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   return <div className="mt-detail">
     {confirmation && <ConfirmationSource confirmation={confirmation} busy={busy} onSource={onSource} />}
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
+    {receipts && proposals.length > 0 && <MergeReview {...receipts} memoryId={source.entry.id}
+      stamp={source.entry.updated_at} drafts={publishedInputs(proposals)} text={source.entry}
+      published={source.version} disabled={busy} />}
     {proposals.map(proposal => <ProposalSource key={proposal.id} source={source} proposal={proposal}
       receipts={receipts} busy={busy} onSource={onSource} />)}
     {current && <button type="button" className="sc-button mt-compare-current" disabled={busy}

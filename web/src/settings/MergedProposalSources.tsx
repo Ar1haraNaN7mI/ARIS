@@ -4,6 +4,7 @@ import type { Destination } from "../ProjectSidebar";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import { ProposalHistory } from "./ProposalComparison";
 import { ProposalReviews } from "./ProposalReviews";
+import { sameSubmitter } from "./mergeReviewUsage";
 import { authorTurn, byline, sourceTarget, writingTurn, type MergedProposal, type Revision } from "./memoryOrigins";
 
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
@@ -67,8 +68,7 @@ export function ProposalSource({ source, proposal, ...props }: SourceProps & {
     <span>起草人 · {byline(proposal.creator)}</span>
     <span>最后提交者 · {byline(proposal.author)}</span>
     <span>{proposal.adjusted ? "合并时有调整" : "合并时沿用原稿"}</span>
-    {scope && latest && latest.version === proposal.version && latest.actor.team_id === proposal.author.team_id &&
-      latest.actor.agent_id === proposal.author.agent_id && latest.actor.session_id === proposal.author.session_id &&
+    {scope && latest && latest.version === proposal.version && sameSubmitter(latest.actor, proposal.author) &&
       <ProposalReviews version={latest} scope={scope} />}
     {scope && !!proposal.versions?.length && <ProposalHistory versions={proposal.versions} scope={scope}
       baseline={source.entry} label={"正式合并版 v" + source.version} />}

@@ -143,6 +143,7 @@ it.each([
   { workspace: "/other" }, { current: { ...current, id: "other" } },
   { current: { ...current, updated_at: "later" } }, { proposals: [day, day] },
   { proposals: [sales, other] }, { proposals: [sales, draft("b", "时间", "分析员", "new", 4)] },
+  { proposals: [sales, { ...day, versions: [{ ...day.versions[0], actor: { ...day.versions[0].actor, turn_id: "wrong" } }] }] },
   { content: [{ text: "", choices: [{ text: "foreign", proposal_ids: ["c"] }] }] },
 ])("does not display or commit a mismatched preview %#", async patch => {
   await chooseTwo();

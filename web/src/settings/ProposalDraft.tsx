@@ -1,4 +1,5 @@
 import { Difference } from "./MemoryDifference";
+import { MergeReview } from "./MergeReview";
 import { fields, ProposalComparison, type TextFields } from "./ProposalComparison";
 import type { ProposalVersion } from "./memoryOrigins";
 import type { Entry } from "./ProjectMemory";
@@ -27,11 +28,11 @@ export function startDraft(view: Proposals, proposal?: Proposal, action: Draft["
 }
 
 type Props = {
-  view: Proposals; draft: Draft; busy: boolean; retryRequired: boolean;
+  token: string; view: Proposals; draft: Draft; busy: boolean; retryRequired: boolean;
   change: (draft?: Draft) => void; submit: () => void;
 };
 
-export function ProposalDraft({ view, draft, busy, retryRequired, change, submit }: Props) {
+export function ProposalDraft({ token, view, draft, busy, retryRequired, change, submit }: Props) {
   const { current } = view;
   const proposal = view.proposals.find(item => item.id === draft.proposal_id);
   const latest = proposal?.versions[0];
@@ -105,6 +106,8 @@ export function ProposalDraft({ view, draft, busy, retryRequired, change, submit
         <details><summary>对照当前正式版与方案</summary>
           <ProposalComparison before={current} after={proposal.versions[0]} labels={["当前正式版", draft.name]} />
         </details>
+        {!retryRequired && <MergeReview token={token} workspace={view.workspace} memoryId={current.id}
+          stamp={current.updated_at} drafts={[proposal]} text={draft} disabled={busy} />}
       </>}
       {editor("title")}{editor("content")}
       {unchanged && <span className="mp-credit">{merge ? "与当前正式版相同。可返回放弃这个方案。" : "修改标题或内容后即可保存。"}</span>}

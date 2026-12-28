@@ -8,7 +8,8 @@ export type Turn = {
 };
 export type Reading = { totals: Summary; models: string[]; cached: boolean; billing: boolean };
 
-const valid = (id: string) => !!id?.trim() && !id.includes("..") && !/[\/\\:\p{Cc}]/u.test(id);
+export const validTurnId = (id?: string): id is string => typeof id === "string" && !!id.trim() &&
+  !id.includes("..") && !/[\/\\:\p{Cc}]/u.test(id);
 
 // Match the per-session identifiers accepted by the local usage reader. A
 // writer can answer several readers in one turn, including different teams.
@@ -23,11 +24,11 @@ export function editionTurns(threads: ResultThread[]): Turn[] | undefined {
     for (const endpoint of [publisher, binding.reader]) {
       const { session_id, team_id, agent_id } = endpoint;
       const identity = JSON.stringify([team_id, agent_id]);
-      if (!valid(session_id) || (owners.has(session_id) && owners.get(session_id) !== identity)) return;
+      if (!validTurnId(session_id) || (owners.has(session_id) && owners.get(session_id) !== identity)) return;
       owners.set(session_id, identity);
     }
     for (const { from, kind, turn_id } of messages) {
-      if (!valid(turn_id)) return;
+      if (!validTurnId(turn_id)) return;
       const { team_name, team_id, agent_name, agent_id, session_id } = binding[from];
       if (session_id === publisher.session_id && turn_id === published_turn) continue;
       const key = JSON.stringify([session_id, turn_id]);
@@ -48,6 +49,27 @@ const counts = ["turns", "calls", "attempts", "priced_attempts", "matched_attemp
 const tokens = ["input_tokens", "output_tokens", "cache_read_tokens"] as const;
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const money = (n: number | null) => n === null || (Number.isFinite(n) && n >= 0);
+
+export function validTurnSet(turns: Turn[]) {
+  const identities = new Set<string>(), keys = new Set<string>();
+  for (const turn of turns) {
+    const identity = JSON.stringify([turn.session_id, turn.turn_id]);
+    if (!validTurnId(turn.session_id) || !validTurnId(turn.turn_id) || keys.has(turn.key) || identities.has(identity)) return false;
+    keys.add(turn.key);
+    identities.add(identity);
+  }
+  return true;
+}
+
+// Cached public prices and account matches can change on a later read.
+// The underlying local request counters, token counts and models must not.
+export function sameRequests(a: Reading, b: Reading) {
+  const models = [...b.models].sort();
+  return a.totals.incomplete === b.totals.incomplete && a.totals.turns === b.totals.turns &&
+    a.totals.calls === b.totals.calls && a.totals.attempts === b.totals.attempts &&
+    tokens.every(key => a.totals[key] === b.totals[key]) && a.models.length === b.models.length &&
+    [...a.models].sort().every((model, index) => model === models[index]);
+}
 
 function validSummary(s: Summary, billing: boolean) {
   if (!s || typeof s.incomplete !== "boolean" || !counts.every(k => count(s[k])) ||

@@ -69,6 +69,8 @@
 .cu-estimates .cu-line > span:first-child { color: var(--cu-muted); }
 .cu-reestimate { padding-inline-start: 9px; border-left: 1px solid var(--cu-line); }
 .cu-receipt-links { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.cu-receipt-links > .rc-receipts { flex: 1 0 100%; min-width: 0; }
+.cu-panel .cu-actions button[aria-pressed="true"] { font-weight: 600; }
 .cu-followup-body button { margin: 3px 0; }
 .cu-followup-body .cu-change { flex-basis: 100%; padding-inline-start: 19px; font-weight: 400; color: var(--cu-muted); }
 .cu-comparison, .cu-routes { margin-block: 5px; padding-inline-start: 9px; border-left: 1px solid var(--cu-line); }

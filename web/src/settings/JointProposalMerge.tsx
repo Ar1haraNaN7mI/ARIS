@@ -4,6 +4,7 @@ import type { Entry, Snapshot } from "./ProjectMemory";
 import type { Proposal, Proposals } from "./ProposalDraft";
 import { ProposalComparison, Submission, type TextFields } from "./ProposalComparison";
 import { JointProposalEditor, type JointPreview } from "./JointProposalEditor";
+import { sameSubmitter } from "./mergeReviewUsage";
 import "./JointProposalMerge.css";
 
 type Props = {
@@ -35,7 +36,8 @@ function matches(view: Proposals, selected: Proposal[], preview: JointPreview) {
     const latest = other?.versions?.[0];
     return other?.base_version === item.base_version && other.name === item.name &&
       latest?.version === expected.version && latest.updated_at === expected.updated_at &&
-      latest.title === expected.title && latest.content === expected.content;
+      latest.title === expected.title && latest.content === expected.content &&
+      sameSubmitter(latest.actor, expected.actor);
   });
 }
 
@@ -92,7 +94,7 @@ export function JointProposalMerge({ token, view, busy, retryRequired, onPending
     }
   }
 
-  if (preview) return <JointProposalEditor key={epoch} preview={preview} previous={previous}
+  if (preview) return <JointProposalEditor key={epoch} token={token} preview={preview} previous={previous}
     busy={busy} stale={stale} canPreview={ready && selected.length === preview.proposals.length}
     onRefresh={text => void send("preview", text)} onConfirm={text => void send("save", text)}
     onChoose={text => { setPrevious(text); setPreview(undefined); }} />;

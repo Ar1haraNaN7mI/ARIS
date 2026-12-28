@@ -2,19 +2,20 @@ import { useId, useState } from "react";
 import type { Proposals } from "./ProposalDraft";
 import { fields, ProposalComparison, type TextFields } from "./ProposalComparison";
 import { byline } from "./memoryOrigins";
+import { MergeReview } from "./MergeReview";
 
 type Field = keyof TextFields;
 type MergePart = { text: string; choices: { text: string; proposal_ids: string[] }[] };
 export type JointPreview = Proposals & Record<Field, MergePart[]>;
 type Props = {
-  preview: JointPreview; previous?: TextFields;
+  token: string; preview: JointPreview; previous?: TextFields;
   busy: boolean; stale: boolean; canPreview: boolean;
   onRefresh: (text: TextFields) => void; onConfirm: (text: TextFields) => void; onChoose: (text: TextFields) => void;
 };
 
 const keys = ["title", "content"] as const;
 
-export function JointProposalEditor({ preview, previous, busy, stale, canPreview, onRefresh, onConfirm, onChoose }: Props) {
+export function JointProposalEditor({ token, preview, previous, busy, stale, canPreview, onRefresh, onConfirm, onChoose }: Props) {
   const prefix = useId();
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const [edited, setEdited] = useState<Partial<TextFields>>({});
@@ -98,6 +99,8 @@ export function JointProposalEditor({ preview, previous, busy, stale, canPreview
       {unresolved ? "还有 " + unresolved + " 处冲突。请选择每处要保留的内容，再编辑合并稿。未选择处暂显示正式版。"
         : "已合并可独立采用的改动。请核对下方差异，也可以直接编辑。"}
     </span>}
+    {!stale && canPreview && <MergeReview token={token} workspace={preview.workspace} memoryId={current.id}
+      stamp={current.updated_at} drafts={proposals} text={text} disabled={busy} />}
     {keys.map(field)}
     <ProposalComparison before={current} after={{ ...text, title: text.title.trim() }}
       labels={["当前正式版", "合并稿"]} />

@@ -164,7 +164,7 @@ function ProposalPanel({ token, workspace, id, onBack, onMerged, onChange, targe
     {notice && <p className="pm-notice" role="status">{notice}</p>}
     {view && (joint && !target ? <JointProposalMerge token={token} view={view} busy={busy} retryRequired={!!error}
       onPending={setPending} onError={setError} onExit={() => setJoint(false)} onMerged={onMerged} />
-      : draft ? <ProposalDraft view={view} draft={draft} busy={busy} retryRequired={!!error}
+      : draft ? <ProposalDraft token={token} view={view} draft={draft} busy={busy} retryRequired={!!error}
       change={edit} submit={() => void sync(draft)} /> : <>
       {!target && <div className="mp-tools">
         {active && <select className="sc-input" aria-label="选择备选方案" disabled={busy} value={active.id}
