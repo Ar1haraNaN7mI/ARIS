@@ -47,7 +47,7 @@ pub(super) struct Request<'a> {
     pub changes: &'a [Change],
 }
 
-fn needs_vision(agent: &TeamAgent) -> bool {
+pub(super) fn needs_vision(agent: &TeamAgent) -> bool {
     agent.requires_vision
         || agent
             .model_choice

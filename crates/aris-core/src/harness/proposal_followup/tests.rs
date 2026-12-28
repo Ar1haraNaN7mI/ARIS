@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 mod inbox_checks;
+mod route;
 
 #[test]
 fn only_the_exact_v1_browser_instruction_can_enter_the_focused_turn() {
@@ -69,6 +70,7 @@ fn submission(rt: &Runtime, team: &Team, note: &project_memory::Entry) -> Propos
         agent_id: author.id.clone(),
         session_id: author.session_id.clone(),
         profile_id: author.profile_id.clone(),
+        route_profile_id: None,
         subagent_id: author.subagent_id.clone().unwrap(),
         task_id: author.task_id.clone().unwrap(),
         run_id: author.run_id.clone().unwrap(),
@@ -117,6 +119,8 @@ fn rejects_changes(rt: &Runtime, team: &Team, followup: &ProposalFollowup) {
 
 fn retained_outcome(before: &Team, after: &Team, status: &str) {
     assert_eq!(after.status, "completed", "{:?}", after.events);
+    assert_eq!(after.agents[0].profile_id, before.agents[0].profile_id);
+    assert_eq!(after.agents[0].session_id, before.agents[0].session_id);
     assert_eq!(after.agents[0].task_id, before.agents[0].task_id);
     assert_eq!(after.agents[0].run_id, before.agents[0].run_id);
     assert_eq!(after.agents[0].output, before.agents[0].output);
@@ -238,6 +242,7 @@ enum Scenario {
     Clarify,
     Revise,
     RetryCancelled,
+    RetryWithAlternate,
     RetryInterrupted,
     RetryFailed,
     CancelAfterWrite,
@@ -263,6 +268,9 @@ async fn check_followup(scenario: Scenario) {
     file_tools(rt);
     let note = rt.project_memory.save("主色", "天青色", None).unwrap();
     let mut roles = vec![worker("author", &[]), worker("reviewer", &[])];
+    if scenario == Scenario::RetryWithAlternate {
+        route::require_vision(rt, &mut roles[0]);
+    }
     for role in &mut roles {
         role.delivery = Some(synthesis::DeliveryKind::Independent);
     }
@@ -347,8 +355,10 @@ async fn check_followup(scenario: Scenario) {
     tampered.text = old.text;
     assert!(policy(&preview, &tampered).is_none());
 
-    let dispatch = match scenario {
-        Scenario::RetryCancelled => cancel_twice(rt, &mut rx, &done, &task, &plan).await,
+    let mut dispatch = match scenario {
+        Scenario::RetryCancelled | Scenario::RetryWithAlternate => {
+            cancel_twice(rt, &mut rx, &done, &task, &plan).await
+        }
         Scenario::RetryFailed => {
             inbox_checks::fail_before_start(rt, &preview, &plan);
             let mut retry = task.clone();
@@ -378,14 +388,20 @@ async fn check_followup(scenario: Scenario) {
         }
         _ => task.clone(),
     };
+    let route_config = (scenario == Scenario::RetryWithAlternate)
+        .then(|| route::replace_missing_profile(rt, &mut dispatch));
     let started = rt.teams.answer_proposal(rt.clone(), &dispatch).unwrap();
     assert_eq!(
         started.dispatch_agent_ids,
         Some(vec![task.agent_id.clone()])
     );
     assert_eq!(started.agents[0].output, done.agents[0].output);
+    assert_eq!(started.agents[0].profile_id, task.profile_id);
     assert!(rt.teams.answer_proposal(rt.clone(), &task).is_err());
     let work = request(&mut rx).await;
+    if route_config.is_some() {
+        assert_eq!(work.body["model"], route::MODEL);
+    }
     if scenario == Scenario::RetryFailed {
         inbox_checks::latest(rt, &started, &plan, "pending", 2, 1);
     }
@@ -403,7 +419,11 @@ async fn check_followup(scenario: Scenario) {
         "notice",
         json!({"action":"read","tunnel_id":plan.tunnel_id}),
     );
-    worker_tool_reply(request(&mut rx).await, "draft", SEARCH, query);
+    let lookup = request(&mut rx).await;
+    if route_config.is_some() {
+        assert_eq!(lookup.body["model"], route::MODEL);
+    }
+    worker_tool_reply(lookup, "draft", SEARCH, query);
     if revise {
         args["proposal_id"] = json!(key);
         args["version"] = json!(1);
@@ -411,6 +431,9 @@ async fn check_followup(scenario: Scenario) {
         worker_tool_reply(request(&mut rx).await, "revise", PROPOSE, args);
     }
     let answer = request(&mut rx).await;
+    if route_config.is_some() {
+        assert_eq!(answer.body["model"], route::MODEL);
+    }
     generation(false);
     let after = if scenario == Scenario::CancelAfterWrite {
         rt.teams.cancel(&team.id).unwrap();
@@ -431,11 +454,14 @@ async fn check_followup(scenario: Scenario) {
     assert_eq!(
         attempts.len(),
         match scenario {
-            Scenario::RetryCancelled => 3,
+            Scenario::RetryCancelled | Scenario::RetryWithAlternate => 3,
             Scenario::RetryInterrupted | Scenario::RetryFailed => 2,
             _ => 1,
         }
     );
+    if let Some(config) = route_config.as_deref() {
+        route::assert_receipts(rt, &after, attempts, &dispatch, config);
+    }
     let links: Vec<_> = after
         .events
         .iter()
@@ -472,7 +498,7 @@ async fn check_followup(scenario: Scenario) {
     // Neither replaying an old retry nor pointing at a completed answer or a
     // cancelled attempt that already submitted its draft can charge again.
     for prior in attempts {
-        let mut replay = task.clone();
+        let mut replay = dispatch.clone();
         replay.retry_of = Some(prior.id.clone());
         assert!(rt.teams.answer_proposal(rt.clone(), &replay).is_err());
     }
@@ -497,6 +523,11 @@ async fn revision_adds_only_the_next_draft_without_replacing_the_publication() {
 #[tokio::test]
 async fn explicit_retry_only_follows_the_latest_cancelled_attempt_until_an_answer() {
     check_followup(Scenario::RetryCancelled).await;
+}
+
+#[tokio::test]
+async fn retry_with_a_one_off_vision_model_preserves_the_original_delivery_and_kei_config() {
+    check_followup(Scenario::RetryWithAlternate).await;
 }
 
 #[tokio::test]

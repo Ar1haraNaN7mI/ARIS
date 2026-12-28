@@ -13,6 +13,8 @@ use std::fs::File;
 #[cfg(test)]
 mod tests;
 pub(crate) mod inbox;
+mod route;
+pub(crate) use route::Route;
 
 const STALE: &str = "稿次、原作者或审阅意见已变化，请刷新后重新核对。";
 const MARKER: &str = "【备选方案 · 请原作者处理审阅意见】";
@@ -26,6 +28,9 @@ pub struct ProposalFollowup {
     pub agent_id: String,
     pub session_id: String,
     pub profile_id: String,
+    /// Never replaces the original author's binding. Only for this dispatch.
+    #[serde(default)]
+    pub route_profile_id: Option<String>,
     pub subagent_id: String,
     pub task_id: String,
     pub run_id: String,

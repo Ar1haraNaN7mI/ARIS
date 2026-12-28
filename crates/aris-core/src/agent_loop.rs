@@ -192,12 +192,14 @@ impl AgentHandle {
 type DispatchProgress = Arc<parking_lot::Mutex<std::time::Instant>>;
 use crate::harness::{budget::CapacityReserve, capacity_offer::SideTurn, LaneMeter};
 use crate::harness::{proposal_followup::Policy as ProposalPolicy, proposal_tools::ProposalTools};
+use crate::harness::proposal_followup::Route as ProposalRoute;
 
 pub struct AgentLoop {
     runtime: Arc<Runtime>,
     attempt_gate: Option<Arc<dyn aris_llm::AttemptGate>>,
     dispatch_progress: Option<DispatchProgress>,
     profile: Option<crate::kei::ModelProfileConfig>,
+    proposal_route: Option<Box<ProposalRoute>>,
     execution_limits: Option<(usize, u32, usize)>,
     side_turn: Option<SideTurn>,
     consultation: bool,
@@ -231,6 +233,7 @@ impl AgentLoop {
             attempt_gate: None,
             dispatch_progress: None,
             profile: None,
+            proposal_route: None,
             execution_limits: None,
             side_turn: None,
             consultation: false,
@@ -250,12 +253,20 @@ impl AgentLoop {
             attempt_gate: None,
             dispatch_progress: None,
             profile: Some(profile),
+            proposal_route: None,
             execution_limits: None,
             side_turn: None,
             consultation: false,
             proposal: None,
             required_files: Vec::new(),
         })
+    }
+
+    pub(crate) fn with_proposal_route(runtime: Arc<Runtime>, route: Box<ProposalRoute>) -> Self {
+        let mut runner = Self::new(runtime);
+        runner.profile = Some(route.profile.clone());
+        runner.proposal_route = Some(route);
+        runner
     }
 
     pub(crate) fn with_team_budget(
@@ -347,7 +358,8 @@ impl AgentLoop {
     }
 
     /// Only the dependency coordinator can invoke a registered subagent. The
-    /// profile and conversation come from the persisted role, never a caller.
+    /// conversation stays bound to the persisted role. A one-off KEI choice
+    /// must match the coordinator's exact admitted review and native task.
     pub(crate) async fn run_team_task(
         &self,
         task_id: String,
@@ -378,12 +390,13 @@ impl AgentLoop {
                 && session.read().id == agent.session_id,
             "subagent task/session binding mismatch"
         );
-        anyhow::ensure!(
-            self.profile
-                .as_ref()
-                .is_some_and(|profile| profile.id == agent.profile_id),
-            "subagent must use its assigned model profile"
-        );
+        let allowed_profile = match &self.proposal_route {
+            Some(route) => self.consultation
+                && self.proposal.as_ref().is_some_and(|plan| route.matches(&team, agent, &task_id, plan))
+                && self.profile.as_ref().is_some_and(|p| p.id == route.profile.id),
+            None => self.profile.as_ref().is_some_and(|p| p.id == agent.profile_id),
+        };
+        anyhow::ensure!(allowed_profile, "subagent must use its assigned model profile");
         anyhow::ensure!(
             std::path::Path::new(&owner.workspace).canonicalize()?
                 == self.runtime.workspace_root.canonicalize()?,
@@ -423,7 +436,13 @@ impl AgentLoop {
         session.read().task_resume_prompt(Some(&user_text), "")?;
         // Freeze the client and prompt before spawning. Updating another agent's
         // settings cannot alter this turn, including subsequent tool-loop steps.
-        let (mut llm_config, profile_id) = if let Some(profile) = &self.profile {
+        let (mut llm_config, profile_id) = if let Some(route) = &self.proposal_route {
+            anyhow::ensure!(
+                task_override.is_some() && self.consultation && self.proposal.is_some(),
+                "本次模型仅用于原作者审阅"
+            );
+            (route.config.clone(), Some(route.profile.id.clone()))
+        } else if let Some(profile) = &self.profile {
             let gateway =
                 crate::kei::load_kei_config(&self.runtime.outer_home, &self.runtime.config.kei)?;
             (

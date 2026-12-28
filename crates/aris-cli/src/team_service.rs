@@ -114,7 +114,8 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 "当前项目已切换，请在原项目查看分工"
             );
             let team = runtime.teams.inspection(&runtime, string(params, "id")?)?;
-            json!({"team": team, "proposal_followup":true, "proposal_followup_retry":true})
+            json!({"team": team, "proposal_followup":true, "proposal_followup_retry":true,
+                "proposal_followup_route":true})
         }
         "teams/answerProposal" => {
             let mut params = params.clone();
@@ -135,7 +136,7 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 let _guard = lock_kei_write(&runtime)?;
                 let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
                 let snapshot = local_snapshot(&runtime.outer_home, &config)?;
-                let profile = &snapshot["profile_status"][request.profile_id.as_str()];
+                let profile = &snapshot["profile_status"][request.requested_profile_id()];
                 anyhow::ensure!(
                     snapshot["revision"] == revision
                         && profile["state"] == "ready"

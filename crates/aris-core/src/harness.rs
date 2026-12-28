@@ -495,6 +495,7 @@ struct ActiveTeam {
     refresh_notes: HashMap<String, Vec<crate::project_memory::ReferenceKey>>,
     refresh_turns: Option<Arc<Mutex<Vec<RefreshTurn>>>>,
     followup: Option<followup::ActiveRun>,
+    proposal_route: Option<Box<proposal_followup::Route>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2204,8 +2205,13 @@ impl TeamStore {
                     || team.admin.as_ref().is_some_and(|a| a.phase == "delegated")),
             "team is already running"
         );
+        let proposal_route = proposal
+            .map(|request| proposal_followup::Route::prepare(&runtime, &team, request, &kei))
+            .transpose()?;
         for agent in &team.agents {
-            if !selected_for_run(&team, agent) || (repair.is_some() && agent.status == "completed")
+            if !selected_for_run(&team, agent)
+                || (repair.is_some() && agent.status == "completed")
+                || proposal.is_some_and(|request| request.agent_id == agent.id)
             {
                 continue;
             }
@@ -2217,6 +2223,7 @@ impl TeamStore {
         }
         let mut active = ActiveTeam {
             refresh_turns: done.as_ref().map(|_| Arc::default()),
+            proposal_route,
             ..ActiveTeam::default()
         };
         // During the second check keep the note locked through the durable
@@ -2270,6 +2277,7 @@ impl TeamStore {
                     consulting.as_ref() == Some(&request.agent_id),
                     "原作者会话已变化。"
                 );
+                active.proposal_route.as_mut().context("缺少本次转交的模型档案")?.bind(team)?;
             }
             let selected: HashSet<_> = team
                 .agents
@@ -2872,12 +2880,19 @@ impl TeamStore {
         }
         let mut reserve = None;
         let outcome: Result<()> = async {
-            let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
-            let profile = kei.profile(&agent.profile_id)?;
+            let runner = if proposal_retention::is_active(&team) {
+                let route = self.active_runs.lock().get_mut(id)
+                    .and_then(|run| run.proposal_route.take())
+                    .context("本次转交的模型档案已失效，请核对转交记录。")?;
+                AgentLoop::with_proposal_route(runtime.clone(), route)
+            } else {
+                let kei = crate::kei::load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
+                AgentLoop::with_profile(runtime.clone(), kei.profile(&agent.profile_id)?)?
+            };
             let side = cowork_only.then(|| capacity_offer::SideTurn::scope(&team, &agent.id, &invitations));
             let idle_only = side.as_ref().is_some_and(|s| s.idle_only());
             reserve = idle_only.then(|| budget::CapacityReserve::new(&runtime, id));
-            let mut runner = AgentLoop::with_profile(runtime.clone(), profile)?
+            let mut runner = runner
                 .with_team_budget(&team, reserve.clone(), meter)
                 .with_side_turn(side)
                 .with_dispatch_progress(progress.clone());
