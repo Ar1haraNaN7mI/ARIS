@@ -161,7 +161,10 @@ pub fn delivery_check(runtime: &Runtime, task_id: &str) -> Result<Option<Deliver
         .iter()
         .find(|agent| agent.id == owner.agent_id)
         .context("Delivery worker is missing")?;
-    if agent.delivery.is_none() || !agent.files.iter().any(|path| is_text_output(path)) {
+    if agent.delivery.is_none()
+        || !agent.files.iter().any(|path| is_text_output(path))
+        || crate::harness::consultation::active(&team, agent, task_id)
+    {
         return Ok(None);
     }
     ensure!(
@@ -173,6 +176,28 @@ pub fn delivery_check(runtime: &Runtime, task_id: &str) -> Result<Option<Deliver
         agent: agent.clone(),
         proof: prepare_files(runtime, &team, agent)?,
     }))
+}
+
+/// The worker is pending/running while consulting. Its previous native task
+/// must still prove the exact publication and its saved documents.
+pub(crate) fn consultation_turn(
+    runtime: &Runtime,
+    team: &Team,
+    agent: &TeamAgent,
+) -> Result<String> {
+    let mut prior = agent.clone();
+    prior.status = "completed".into();
+    let (snapshot, _) = reuse::verified_receipt(runtime, team, &prior)?
+        .context("原交付回执无法核对，请先检查历史成果")?;
+    ensure!(
+        snapshot.owner.artifacts.iter().all(|file| {
+            artifact_path(&runtime.workspace_root, &file.path)
+                .and_then(|path| file_digest(&path))
+                .is_ok_and(|digest| digest == file.sha256)
+        }),
+        "原交付文件已变化，请先核对文件版本"
+    );
+    Ok(snapshot.owner.turn_id)
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -1220,7 +1245,7 @@ fn recorded_web_evidence(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> R
 /// A content-addressed, reversible text representation for a model with a
 /// finite turn window. Each JSONL line is one UTF-8 page. The reference has
 /// constant size even for a many-page input and uses the normal read_file tool.
-pub(crate) fn index_context_text(runtime: &Runtime, scope: &str, text: &str) -> Result<Value> {
+pub(crate) fn context_parts(text: &str) -> Result<(String, usize)> {
     let mut input = text.chars().peekable();
     let mut written = Vec::new();
     let mut count = 0usize;
@@ -1233,12 +1258,18 @@ pub(crate) fn index_context_text(runtime: &Runtime, scope: &str, text: &str) -> 
         )?;
         written.push(b'\n');
     }
-    let encoded = std::str::from_utf8(&written)?;
-    let path = write_evidence(runtime, scope, encoded)?;
-    Ok(
-        json!({"content_path":path,"encoding":"jsonl-utf8-parts","part_count":count,"size_bytes":text.len(),"sha256":hash(text.as_bytes()),
-        "read_with":"read_file(path=content_path,offset=1,limit=1); read successive lines and join their text fields in order."}),
-    )
+    Ok((String::from_utf8(written)?, count))
+}
+
+pub(crate) fn index_context_text(runtime: &Runtime, scope: &str, text: &str) -> Result<Value> {
+    let (encoded, count) = context_parts(text)?;
+    let path = write_evidence(runtime, scope, &encoded)?;
+    Ok(context_reference(&path, text, count))
+}
+
+pub(crate) fn context_reference(path: &str, text: &str, count: usize) -> Value {
+    json!({"content_path":path,"encoding":"jsonl-utf8-parts","part_count":count,"size_bytes":text.len(),"sha256":hash(text.as_bytes()),
+        "read_with":"read_file(path=content_path,offset=1,limit=1); read successive lines and join their text fields in order."})
 }
 
 /// Preserve provenance for a structured record while exposing just its identity

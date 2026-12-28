@@ -14,7 +14,7 @@ import { RecoveryIcon } from "./RecoveryIcon";
 import { recoveryAction, recoveryStatus } from "./recoveryTrace";
 import { MemoryUpdate, UpdateIcon } from "./MemoryReferences";
 import { receiptDuration } from "./receiptSummary";
-import { toolState, toolStateLabels } from "./toolPresentation";
+import { toolOutcome } from "./peerTools";
 import { actionLabels, messageAction, type CollaborationAction } from "./collaborationActions";
 import { newTraceNodes, projectWorkspaceTrace, traceLabels, type ReceiptState, type TraceHistory, type TraceKind, type TraceNode } from "./workspaceTrace";
 import { createLightLayer, type LightLayer } from "./vendor/lancer-light-ui/src/index";
@@ -27,7 +27,7 @@ function eventTitle(node: TraceNode) {
   if (node.source === "peer" || node.reservation) return node.label;
   if (node.tool) {
     const name = node.action ? `${actionLabels[node.action]} (${node.tool.name})` : node.tool.title;
-    const state = node.source === "team" && !node.toolReturned ? "已调用" : toolStateLabels[toolState(node.ok, !!node.toolReturned, !!node.running)];
+    const state = node.source === "team" && !node.toolReturned ? "已调用" : toolOutcome(node).label;
     return `${name} · ${state}${node.kind === "artifact" ? ` · ${node.label}` : ""}`;
   }
   const label = node.action ? actionLabels[node.action] : traceLabels[node.kind];
@@ -348,7 +348,7 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
             data-recovery-state={node.recovery?.lane.status}
             style={{ left: rail - 9, top: node.y - 10, width: left + columnWidth - rail + 2, "--lc": lane.color } as CSSProperties}
             aria-label={`${lane.agent.name} · ${eventTitle(node)}`} aria-expanded={node.receipts || node.update || node.recovery || node.reservation ? currentDetail?.id === node.id : undefined} onClick={() => choose(node)} onMouseEnter={(event) => showTip(node, event.currentTarget)} onMouseLeave={() => setTip(undefined)} onFocus={(event) => showTip(node, event.currentTarget)} onBlur={() => setTip(undefined)}>
-            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolState(node.ok, !!node.toolReturned, !!node.running)} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} late={node.update?.stage === "late"} />}</span>
+            <span className="wt-marker" data-anchor-key={`tree:${node.teamId}:${node.id}`} data-tree-anchor={node.id} data-event-lane={lane.id} data-event-type={node.kind}>{node.tool ? <ToolIcon kind={node.tool.kind} glyph={node.tool.glyph} action={node.action} state={toolOutcome(node).state} /> : <TraceGlyph kind={node.kind} action={node.action} failed={node.ok === false} receiptState={node.receiptState} late={node.update?.stage === "late"} />}</span>
             <span className="wt-node-label">
               {node.recovery ? <>
                 <span>续办 · {recoveryAction(node.recovery.lane)}</span>

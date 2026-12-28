@@ -5,7 +5,9 @@ import { FileTextIcon, PersonIcon } from "@radix-ui/react-icons";
 import { sessionTimeline } from "./AgentTranscript";
 import { ToolIcon } from "./ToolIcon";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
-import { presentTool, toolState, toolStateLabels } from "./toolPresentation";
+import { ResultQuestion } from "./ResultQuestion";
+import { threadTarget } from "./resultThreadModel";
+import { presentTool } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
 import { sessionModelIdentities, type SessionModelIdentity } from "./sessionModelIdentity";
@@ -15,7 +17,7 @@ import type { CapacityOffer } from "./capacityOffer";
 import { RunningBorder } from "./RunningBorder";
 import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
-import { peerActivities, peerTools, type PeerTool } from "./peerTools";
+import { peerActivities, peerTools, toolOutcome, type PeerTool } from "./peerTools";
 import { draftPresentation, type DraftView } from "./draftPresentation";
 import { isDraftEvent } from "./proposalReviews";
 import type { PeerActivity } from "./peerSources";
@@ -67,7 +69,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     if (activity && !activity.review && (!agentId || activity.reader === agentId || activity.source.owner_id === agentId)) {
       entries.push({ id: `peer-source:${team.id}:${index}`, at: event.at, activity });
     }
-    if (event.kind !== "cowork_turn_started" && event.kind !== "cowork_turn_finished"
+    if (event.kind !== "cowork_turn_started" && event.kind !== "cowork_turn_finished" && event.kind !== "consultation_preserved"
       && event.kind !== "final_review" && event.kind !== "dependency_refresh") continue;
     if (agentId && agentId !== event.agent_id) continue;
     const agent = team.agents.find((member) => member.id === event.agent_id);
@@ -84,7 +86,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
   for (const agent of conversationAgents(team).filter((item) => !agentId || item.id === agentId)) {
     const snapshot = sessions[agent.id];
     const events = agent.session_id && snapshot?.session.id === agent.session_id ? snapshot.session.events : [];
-    const sourceTools = peerTools(events, agent.id, sources, drafts);
+    const sourceTools = peerTools(events, team.id, agent, sources, drafts);
     const identities = sessionModelIdentities(events, profiles);
     const isAdmin = !!team.admin && agent.session_id === team.admin.session_id;
     let firstAdminUser = true;
@@ -171,13 +173,17 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
   const recipient = members.find(agent => agent.id === agentId);
   const session = recipient?.session_id;
   const snapshot = agentId ? sessions[agentId] : undefined;
+  const target = threadTarget(workspace, team, recipient);
+  const prepare = recipient && onPrepareReview && !teamIsActive(team) && team.status !== "waiting_input"
+    && recipient.status !== "running" && recipient.status !== "waiting_input" && !pendingMcpInput(snapshot)
+    ? (text: string) => onPrepareReview(recipient, text) : undefined;
+  const question = target && snapshot?.session.id === target.session_id && !snapshot.session.archived
+    ? { target, prepare } : undefined;
   const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}`).join("|");
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(
     JSON.stringify([team.id, agentId]), session, snapshot, jump, version, undefined, {
       token, workspace, teamId: team.id, actorId: recipient?.id, archived: team.archived,
-      onPrepareReview: recipient && onPrepareReview && !teamIsActive(team) && team.status !== "waiting_input"
-        && recipient.status !== "running" && recipient.status !== "waiting_input" && !pendingMcpInput(snapshot)
-        ? text => onPrepareReview(recipient, text) : undefined,
+      onPrepareReview: prepare,
     });
   return <div className="lp-chat-scroll" {...scrollProps}><div className="lp-chat-content">{entries.map((entry) => {
     const agent = entry.agent;
@@ -227,7 +233,8 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       const toolName = event.name || result?.name || "";
       const action = entry.peerTool?.action ?? toolAction(toolName, event.arguments);
       const tool = presentTool(toolName, event.arguments);
-      const state = toolState(result?.ok, !!result, live);
+      const { state, label: outcome } = toolOutcome({ ok: result?.ok, toolReturned: !!result,
+        running: live, unverified: entry.peerTool?.unverified });
       const adminTool = team.admin && agent?.session_id === team.admin.session_id ? adminTools.get(toolName) : undefined;
       const recipients = adminTool ? recipientsFromReceipt(team, result) : [];
       const writing = !!result && result === selected;
@@ -238,12 +245,14 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
           className={`lp-tool-step ${live ? "running" : ""} ${result?.ok === false ? "failed" : ""}`}>
           <summary>{live && <RunningBorder />}<ToolIcon kind={tool.kind} glyph={tool.glyph} action={action} state={state} />
             <strong title={tool.title}>{adminTool || (action && actionLabels[action]) || tool.label}</strong><span className="lp-tool-owner">{agent?.name}</span>
-            <small>{toolStateLabels[state]}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>
+            <small>{outcome}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>
           </summary>
           <div className="lp-tool-body">
             {toolName === "project_results" && result &&
-              <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content}
-                token={token} workspace={workspace} sessionId={agent?.session_id} turnId={entry.tool.turnId} />}
+              <ResultQuestion.Provider value={agent?.id === agentId ? question : undefined}>
+                <ProjectResultReceipt args={event.arguments} ok={result.ok} content={result.content}
+                  token={token} workspace={workspace} sessionId={agent?.session_id} turnId={entry.tool.turnId} />
+              </ResultQuestion.Provider>}
             {entry.peerTool ? <pre>{entry.peerTool.detail}</pre> : <>
               {event.type === "tool_call" && <details open={!result || toolName !== "project_results"}><summary>输入参数</summary><pre>{pretty(event.arguments)}</pre></details>}
               {result && toolName !== "project_results" && <details open><summary>工具返回</summary><pre>{pretty(result.content)}</pre></details>}

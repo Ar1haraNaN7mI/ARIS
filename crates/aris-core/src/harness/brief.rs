@@ -70,10 +70,28 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     if !peers.is_empty() {
         packet["available_peers"] = Value::Array(peers);
     }
+    // Keep the discussion in the original chat, without replaying its actions
+    // (such as accepting an answer) on a later edit or dependency refresh.
+    let settled: std::collections::HashSet<String> = team
+        .events
+        .iter()
+        .filter(|e| e.kind == "consultation_preserved" && e.agent_id.as_ref() == Some(&agent.id))
+        .filter_map(|e| {
+            let proof = serde_json::from_str::<Value>(&e.message).ok()?;
+            if proof["session_id"] != agent.session_id {
+                return None;
+            }
+            proof["message_id"].as_str().map(str::to_owned)
+        })
+        .collect();
     let instructions: Vec<_> = team
         .messages
         .iter()
-        .filter(|m| !m.queued && m.agent_id.as_deref().is_none_or(|id| id == agent.id))
+        .filter(|m| {
+            !m.queued
+                && m.agent_id.as_deref().is_none_or(|id| id == agent.id)
+                && !settled.contains(&m.id)
+        })
         .map(|m| {
             let source = m.source.as_deref().unwrap_or(if team.admin.is_some() {
                 "unknown"

@@ -75,7 +75,136 @@ fn only_the_exact_projected_native_tool_result_can_authorize_a_read() {
     assert!(queue.prepare(rt, &session, &[full, partial]).is_empty());
     queue.search("complete", proof.clone());
     let exact = ChatMessage::tool_result("shared", content);
-    assert_eq!(queue.prepare(rt, &session, &[exact]), vec![proof]);
+    assert_eq!(
+        queue.prepare(rt, &session, &[exact]),
+        vec![Delivery::Draft(proof)]
+    );
+}
+
+#[test]
+fn publication_and_thread_indexes_require_every_original_page_in_the_correct_scope() {
+    use crate::tunnel::sources::{self, Grant};
+    use aris_llm::ChatMessage;
+    let fixture = crate::tests::RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let chat = rt.sessions.create();
+    let session = chat.read().id.clone();
+    let event = |id: &str, name: &str, body: &str| {
+        chat.write().append(crate::SessionEvent::ToolResult {
+            id: id.into(),
+            call_id: "shared".into(),
+            name: name.into(),
+            ok: true,
+            content: body.to_owned(),
+            at: Utc::now(),
+        });
+    };
+    let message = |body: String| ChatMessage::tool_result("shared", body);
+    for is_thread in [false, true] {
+        let text = "长文".repeat(1300);
+        let (name, body, scope, expected) = if is_thread {
+            (
+                "agent_tunnel",
+                json!({"type":"aris.result_thread","thread":{"id":"room","messages":[
+                    {"id":"first"},{"id":"latest","text":text}
+                ]}})
+                .to_string(),
+                sources::page_scope(&session),
+                Grant::Thread("latest".into()),
+            )
+        } else {
+            (
+                crate::project_results::NAME,
+                json!({"action":"read","result":{"result_id":"publication"},"text":text})
+                    .to_string(),
+                crate::project_results::page_scope(&session),
+                Grant::Publication("publication".into()),
+            )
+        };
+        let mut queue = Reads::default();
+        event(name, name, &body);
+        let enqueue = |q: &mut Reads| {
+            if is_thread {
+                q.thread(
+                    name,
+                    &json!({"action":"read_thread","tunnel_id":"room"}),
+                    &body,
+                );
+            } else {
+                q.publication(
+                    name,
+                    &json!({"action":"read","result_id":"publication"}),
+                    &json!({"source":{"result_id":"publication"},"bytes":body.len()}),
+                );
+            }
+        };
+        let indexed = |scope: &str| crate::synthesis::index_context_text(rt, scope, &body).unwrap();
+        let send_index = |queue: &mut Reads, index: &Value| {
+            enqueue(queue);
+            assert!(queue
+                .prepare(
+                    rt,
+                    &session,
+                    &[message(format!("Read pages\n{index}\nOpening"))]
+                )
+                .is_empty());
+        };
+        let foreign = indexed("another-session");
+        send_index(&mut queue, &foreign);
+        queue.page(rt, "wrong", &json!({"path":foreign["content_path"]}));
+        assert!(!queue.pending());
+        let index = indexed(&scope);
+        send_index(&mut queue, &index);
+        let path = index["content_path"].as_str().unwrap();
+        let encoded = std::fs::read_to_string(rt.workspace_root.join(path)).unwrap();
+        let pages: Vec<_> = encoded.lines().collect();
+        assert_eq!(pages.len(), 2);
+        let mut page = |id: &str, line: &str| {
+            let body = format!("1|{line}");
+            event(id, "read_file", &body);
+            queue.page(rt, id, &json!({"path":path}));
+            queue.prepare(rt, &session, &[message(body)])
+        };
+        assert!(page("second", pages[1]).is_empty());
+        assert!(page("duplicate", pages[1]).is_empty());
+        assert!(page("tamper", r#"{"part":1,"text":"replaced"}"#).is_empty());
+        assert_eq!(page("original", pages[0]), vec![Delivery::Worker(expected)]);
+        assert!(page("again", pages[0]).is_empty());
+    }
+}
+
+#[test]
+fn only_the_native_read_actions_can_stage_worker_grants() {
+    let mut queue = Reads::default();
+    let thread =
+        json!({"type":"aris.result_thread","thread":{"id":"room","messages":[{"id":"top"}]}})
+            .to_string();
+    queue.thread(
+        "other",
+        &json!({"action":"read","tunnel_id":"room"}),
+        &thread,
+    );
+    queue.thread(
+        "wrong",
+        &json!({"action":"read_thread","tunnel_id":"other"}),
+        &thread,
+    );
+    queue.thread(
+        "empty",
+        &json!({"action":"read_thread","tunnel_id":"room"}),
+        "{}",
+    );
+    queue.publication(
+        "search",
+        &json!({"action":"search","result_id":"doc"}),
+        &json!({"source":{"result_id":"doc"},"bytes":100}),
+    );
+    queue.publication(
+        "wrong",
+        &json!({"action":"read","result_id":"another"}),
+        &json!({"source":{"result_id":"doc"},"bytes":100}),
+    );
+    assert!(!queue.pending());
 }
 
 #[test]

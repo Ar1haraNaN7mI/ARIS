@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
 import type { Team } from "./teamTypes";
@@ -8,6 +8,7 @@ import { Transcript } from "./chat/ChatTranscript";
 import { TeamTimeline } from "./TeamConversation";
 import { ProcessChat } from "./ProcessChat";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
+import { MemoryNavigation } from "./settings/MemoryNavigation";
 import "./ResultChanges";
 import "./ResultUsage";
 
@@ -59,6 +60,75 @@ const turn = (id: string, doc: typeof before, text: string): SessionEvent[] => [
 const received = [...turn(turnId, before, "上报 160 元"), ...turn("read-next", current, "上报 190 元")];
 const log = (events = received, cwd = workspace) => ({ session: { id: sessionId, cwd, events } });
 const teamProps = { team, sessions: { writer: session }, token, workspace, onSelectAgent: vi.fn() };
+
+const currentMeta = { ...current.result, result_id: "finance.current" };
+const sourceLink = { workspace, ...anchor, publisher: currentMeta, run_id: "r", current: false, reread: false };
+const sender = { workspace, team_id: "ops", agent_id: "writer", session_id: sessionId };
+const inbox = { ...sender, incomplete: false, threads: [] };
+function askFromReceipt() {
+  const agent = { ...team.agents[0], subagent_id: "worker" };
+  const open = vi.fn(), prepare = vi.fn();
+  const view = (status: Team["status"]) => <MemoryNavigation.Provider value={{ open, busy: false }}>
+    <ProcessChat {...teamProps} profiles={[]} team={{ ...team, status, agents: [agent] }}
+      agentId="writer" onPrepareReview={prepare} />
+  </MemoryNavigation.Provider>;
+  const rendered = render(view("completed"));
+  mock.mockResolvedValueOnce({ ...diff, current: { ...current, result: currentMeta }, reread: null, native_read: true });
+  fireEvent.click(screen.getByText("与当前稿对比"));
+  return { open, prepare, agent, busy: () => rendered.rerender(view("running")) };
+}
+async function enterQuestion() {
+  fireEvent.click(await screen.findByText("向原作者提问"));
+  const note = "这三十元计入哪一项？" + "补充说明".repeat(2000);
+  fireEvent.change(screen.getByLabelText("想向会计核对什么"), { target: { value: note } });
+  fireEvent.click(screen.getByText("在当前角色起草"));
+  return note;
+}
+
+it("asks from the actual worker receipt without opening another conversation or sending a message", async () => {
+  const { open, prepare, agent } = askFromReceipt();
+  mock.mockResolvedValueOnce(sourceLink).mockResolvedValueOnce(inbox);
+  const note = await enterQuestion();
+  await screen.findByText("已放入当前角色草稿，确认发送后才执行。");
+  expect(prepare).toHaveBeenCalledOnce();
+  const [actor, text] = prepare.mock.calls[0];
+  expect(actor).toEqual(agent);
+  expect(text).toContain('project_results {"action":"read","result_id":"finance.current"}');
+  expect(text).toContain('agent_tunnel {"action":"ask_author","result_id":"finance.current"}');
+  expect(text).toContain(note);
+  expect(text).not.toMatch(/财务|month.md|会计|本期合计/);
+  expect(open).not.toHaveBeenCalled();
+  expect(mock.mock.calls.map(call => call.slice(1, 3))).toEqual([
+    ["teams/compareResult", anchor],
+    ["teams/resultLink", { workspace, ...anchor, current_id: "finance.current" }],
+    ["teams/resultThreads", sender],
+  ]);
+});
+
+it("keeps an active discussion after a rename and refuses duplicate questions", async () => {
+  const { prepare } = askFromReceipt();
+  mock.mockResolvedValueOnce(sourceLink).mockResolvedValueOnce({ ...inbox, threads: [{
+    id: "t", binding: {
+      reader: { ...sender, team_name: "运营", agent_name: "主笔" }, publisher, result_id: "finance.previous-name",
+      reader_turn: "read", published_turn: currentMeta.turn_id,
+    }, messages: [{ id: "q", kind: "question", from: "reader", text: "口径？", at, turn_id: "read", scientific_workflow: false }],
+  }] });
+  await enterQuestion();
+  await screen.findByText(/这份稿件已有进行中的讨论/);
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it("cancels draft preparation when the reader takes another task", async () => {
+  const { prepare, busy } = askFromReceipt();
+  let finish!: (result: unknown) => void;
+  mock.mockResolvedValueOnce(sourceLink).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await enterQuestion();
+  await waitFor(() => expect(mock).toHaveBeenCalledTimes(3));
+  busy();
+  await act(async () => finish(inbox));
+  expect(prepare).not.toHaveBeenCalled();
+  expect(screen.getByText("当前角色空闲后可起草提问。")).toBeTruthy();
+});
 const toggle = () => fireEvent.click(screen.getByText("与当前稿对比"));
 const latest = () => screen.findByText("正文已修改", {}, { timeout: 4000 });
 

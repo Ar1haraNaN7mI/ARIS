@@ -5,6 +5,7 @@ import { capacityOffer, capacityReservation, missingOffer, missingReservation, t
 import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
 import { draftPresentation, missingDraft, type DraftView } from "./draftPresentation";
 import { isDraftEvent } from "./proposalReviews";
+import { discussionOnly } from "./resultThreadModel";
 
 type TeamEvent = Team["events"][number];
 type Actor = { id: string; name: string };
@@ -43,6 +44,17 @@ function reuseRecord(team: Team, event: TeamEvent): ReusedDelivery | undefined {
   return { recipient, turn: data.turn, sources };
 }
 
+function preserved(team: Team, event: TeamEvent) {
+  const p = parseObject(event.message);
+  if (!p || !hasText(event.agent_id) || ![p.message_id, p.session_id, p.task_id, p.run_id, p.turn_id,
+    p.retained_task_id, p.retained_run_id, p.retained_turn_id].every(hasText) ||
+    p.task_id === p.retained_task_id || p.run_id === p.retained_run_id || p.turn_id === p.retained_turn_id) return false;
+  const owners = team.agents.filter(a => a.id === event.agent_id || a.session_id === p.session_id);
+  return owners.length === 1 && owners[0].id === event.agent_id && owners[0].session_id === p.session_id &&
+    team.messages?.some(m => m.id === p.message_id && m.source === "user" && m.agent_id === event.agent_id &&
+      m.text.split(/\r?\n/, 1)[0] === discussionOnly);
+}
+
 // Project the same durable events for chat, the timeline and the lane graph.
 // A new admin request can independently replan for the same reason.
 export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row[] {
@@ -53,6 +65,15 @@ export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row
   const resolveRecovery = recoveryResolver(team);
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
+    // The user message and lane start already appear. Do not repeat their
+    // opaque scheduling identifiers as timeline text.
+    if (event.kind === "consultation_requested" || event.kind === "consultation_started") continue;
+    if (event.kind === "consultation_preserved") {
+      const verified = preserved(team, event);
+      rows.push({ index, event: verified ? { ...event, message: "本轮回复留在会话中，交付仍沿用协商前的版本。" }
+        : { ...event, agent_id: null, kind: "consultation_unverified", message: "原交付的保留记录无法核对。" } });
+      continue;
+    }
     if (event.kind === "admin_started") replanned = false;
     if (isDraftEvent(event)) {
       const draft = drafts.events.get(event);

@@ -15,6 +15,7 @@ import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
 import { DeliveryFeedback } from "./DeliveryFeedback";
 import { ResultReaders } from "./ResultReaders";
+import { ResultThreads } from "./ResultThreads";
 import type { AnswerJump } from "./useTranscriptScroll";
 import { BudgetNotice, TaskBudget } from "./TaskBudget";
 import { TeamRecovery } from "./TeamRecovery";
@@ -338,6 +339,10 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
             {view === "chat" && agent && <ResultReaders token={data.token} workspace={data.workspace}
               team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
+            {view === "chat" && agent && <ResultThreads token={data.token} workspace={data.workspace}
+              team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy}
+              onPrepare={project && !pending && !running && !adminBusy && !state.pollError && activeTeam.status !== "waiting_input"
+                ? text => setReviewDraft({ project, team: activeTeam.id, session: agent.session_id!, text }) : undefined} />}
           </>}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {activeTeam && <BudgetNotice team={activeTeam} />}
@@ -369,7 +374,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             : view === "browser" && agent && data
             ? <div className="lp-content-scroll"><ComputerSettings token={data.token} agentId={agent.session_id || agent.id} /></div>
             : <ProcessChat team={activeTeam} token={data?.token} workspace={data?.workspace} sessions={activity.sessions}
-                onPrepareReview={project && !running && !state.busy && !navigation?.busy && activeTeam.status !== "waiting_input"
+                onPrepareReview={project && !running && !adminBusy && !state.pollError && !state.busy && !navigation?.busy && activeTeam.status !== "waiting_input"
                   ? (actor, text) => {
                     if (!actor.session_id) return;
                     if (!answerOrigin?.resultRead || conversation?.session_id !== actor.session_id) selectAgent(actor.id);

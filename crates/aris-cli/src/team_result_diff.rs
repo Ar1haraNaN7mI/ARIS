@@ -212,12 +212,97 @@ pub(crate) fn render_readers(report: &Value) -> Result<String> {
     Ok(out.join("\n"))
 }
 
+pub(crate) fn render_threads(report: &Value) -> Result<String> {
+    let rows = report["threads"].as_array().context("缺少成果协商记录")?;
+    let mut out = vec![format!("跨团队成果协商 · {} 条", rows.len())];
+    if report["incomplete"] == true {
+        out.push("部分协商的参与者或记录无法核对。".into());
+    }
+    for row in rows {
+        let binding = &row["binding"];
+        let label = |key: &str| -> Result<String> {
+            Ok(format!(
+                "{} · {}",
+                text(&binding[key], "team_name")?,
+                text(&binding[key], "agent_name")?
+            )
+            .replace(char::is_control, " "))
+        };
+        out.push(format!(
+            "\n{} ↔ {}  交付轮次 {}",
+            label("reader")?,
+            label("publisher")?,
+            text(binding, "published_turn")?.replace(char::is_control, " ")
+        ));
+        out.push(format!("通道 {}", text(row, "id")?));
+        for message in row["messages"].as_array().context("缺少消息")? {
+            let kind = match text(message, "kind")? {
+                "question" => "提问",
+                "reply" => "答复",
+                "followup" => "追问",
+                "accept" => "已采纳",
+                "close" => "结束协商",
+                _ => anyhow::bail!("未知的协商动作"),
+            };
+            let who = if message["from"] == "publisher" {
+                "作者"
+            } else {
+                "读者"
+            };
+            out.push(format!("  {}  {who} · {kind}", text(message, "at")?));
+            for line in text(message, "text")?.lines() {
+                out.push(format!("    {}", line.replace(char::is_control, " ")));
+            }
+        }
+    }
+    Ok(out.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Cli, Commands, TeamCmd};
     use clap::Parser;
     use serde_json::json;
+    #[test]
+    fn discussion_history_is_read_only_and_preserves_sender_and_message_boundaries() {
+        let Some(Commands::Team { action }) = Cli::try_parse_from([
+            "aris",
+            "team",
+            "result-threads",
+            "source",
+            "author",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert!(action.inspection_only());
+        assert!(matches!(action, TeamCmd::ResultThreads { json: true, .. }));
+        let rendered = render_threads(&json!({
+            "incomplete": true,
+            "threads": [{
+                "id":"topic", "binding": {"published_turn":"draft",
+                    "reader":{"team_name":"简报","agent_name":"编辑"},
+                    "publisher":{"team_name":"月报","agent_name":"编辑"}},
+                "messages":[
+                    {"kind":"question","from":"reader","text":"新增还是累计？","at":"10:00"},
+                    {"kind":"reply","from":"publisher","text":"新增\n按签约日计算。","at":"10:01"},
+                    {"kind":"accept","from":"reader","text":"已更新。","at":"10:02"}
+                ]
+            }]
+        }))
+        .unwrap();
+        assert!(rendered.contains("部分协商的参与者或记录无法核对"));
+        assert!(rendered.contains("简报 · 编辑 ↔ 月报 · 编辑  交付轮次 draft"));
+        assert!(rendered.contains("通道 topic\n  10:00  读者 · 提问"));
+        assert!(
+            rendered.contains("作者 · 答复\n    新增\n    按签约日计算。\n  10:02  读者 · 已采纳")
+        );
+    }
+
     #[test]
     fn reader_list_is_local_and_links_to_the_readers_own_turn() {
         let Some(Commands::Team { action }) = Cli::try_parse_from([

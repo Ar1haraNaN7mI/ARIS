@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod delivery;
-pub(crate) use delivery::Reads;
+pub(crate) use delivery::{Delivery, Reads};
 
 #[cfg(test)]
 mod tests;

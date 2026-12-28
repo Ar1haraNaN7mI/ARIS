@@ -3,6 +3,7 @@ pub(crate) mod brief;
 pub mod budget;
 pub(crate) mod capacity;
 pub(crate) mod capacity_offer;
+pub(crate) mod consultation;
 pub mod continuation;
 mod dispatch;
 pub(crate) use dispatch::Meter as LaneMeter;
@@ -1061,6 +1062,9 @@ impl TeamStore {
                         .cmp(&right.updated_at)
                         .then_with(|| left.id.cmp(&right.id))
                 }) {
+                    if consultation::retained(tasks, &team.events, agent, task) {
+                        continue;
+                    }
                     agent.task_id = Some(task.id.clone());
                     agent.run_id = tasks.latest_run_for_task(&task.id).map(|run| run.id);
                 }
@@ -2183,6 +2187,7 @@ impl TeamStore {
                 "all agents completed; send a message to continue"
             );
             self.capture(team, "Before run")?;
+            let consulting = consultation::pending(team).map(|a| a.id.clone());
             let selected: HashSet<_> = team
                 .agents
                 .iter()
@@ -2195,7 +2200,9 @@ impl TeamStore {
                 {
                     agent.status = pending();
                     agent.error = None;
-                    agent.output.clear();
+                    if consulting.as_ref() != Some(&agent.id) {
+                        agent.output.clear();
+                    }
                 }
             }
             team.status = "running".into();
@@ -2662,7 +2669,7 @@ impl TeamStore {
                 }
                 let publishing = !turn.cowork_only
                     && turn.agent.delivery == Some(crate::synthesis::DeliveryKind::Final);
-                publication_ran |= publishing;
+                publication_ran |= publishing && !consultation::starting(&team, &turn.agent);
                 let launch = causes.take(&worker_id, publishing && final_review);
                 in_flight.insert(worker_id.clone());
                 let store = self.clone();
@@ -2726,6 +2733,7 @@ impl TeamStore {
         let lane_started = Instant::now();
         let mut cowork_starts = Vec::new();
         let mut invitations = Vec::new();
+        let mut consulting = false;
         let team = self.mutate(id, |t| {
             if cowork_only {
                 invitations = crate::tunnel::begin_side_turn(t, &agent.id);
@@ -2734,6 +2742,7 @@ impl TeamStore {
                     return Ok(());
                 }
             }
+            consulting = !cowork_only && !launch.final_review && consultation::starting(t, &agent);
             let current = t
                 .agents
                 .iter_mut()
@@ -2779,16 +2788,24 @@ impl TeamStore {
                 );
             }
             let session = runtime.sessions.get_or_load(&agent.session_id)?;
-            let prepared = if cowork_only { None } else {
+            let checkpoint=session.read().pending_mcp.clone();
+            let consultation = if consulting && checkpoint.is_none() {
+                Some(consultation::Plan::new(&runtime, &team, &agent)?)
+            } else { None };
+            let discussion = consultation.is_some();
+            if discussion {
+                runner = runner.with_consultation();
+            }
+            let prepared = if cowork_only || consultation.is_some() { None } else {
                 let fallback = if agent.delivery.is_none() { brief::worker_prompt(&team, &agent) } else { String::new() };
                 Some(crate::synthesis::prepare(&runtime, &team, &agent, fallback)?)
             };
-            let mut prompt = match &prepared {
-                Some(delivery) => delivery.prompt.clone(),
-                None => brief::cowork_prompt(&agent, &invitations, idle_only),
+            let mut prompt = match (&prepared, &consultation) {
+                (Some(delivery), _) => delivery.prompt.clone(),
+                (_, Some(plan)) => plan.prompt(&team, &agent),
+                _ => brief::cowork_prompt(&agent, &invitations, idle_only),
             };
             let mut reused=vec![];
-            let checkpoint=session.read().pending_mcp.clone();
             if let Some(checkpoint)=&checkpoint {
                 // A generated team brief also includes old model text. Only the human's
                 // supplemental message can supply identifiers on a checkpointed turn.
@@ -2805,6 +2822,12 @@ impl TeamStore {
                 prompt.insert_str(0, "Final publication review: compare updated sources with the prior draft, apply material changes and confirm the publication. Close this check without new peer requests.\n");
             }
             let task = self.prepare_task(&runtime, &team, &agent, &prompt)?;
+            if consultation.is_some() {
+                self.mutate(id, |t| {
+                    Self::event(t, Some(&agent.id), "consultation_started", &task.id);
+                    Ok(())
+                })?;
+            }
             let mcp = checkpoint.map(|c| c.task_id == task.id && c.waiting() && supplied);
             let (tx, mut rx) = mpsc::channel(256);
             let handle = runner
@@ -2828,6 +2851,7 @@ impl TeamStore {
                 _ => {}
             }
             let mut output = String::new();
+            let mut consultation_turn = None;
             let mut clock = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 let event = tokio::select! {
@@ -2858,6 +2882,9 @@ impl TeamStore {
                 }
                 match event {
                     AgentEvent::TurnStarted(turn_id) => {
+                        if consultation.is_some() {
+                            consultation_turn = Some(turn_id.clone());
+                        }
                         // Use the worker's own stream, before any subsequent
                         // failure, cancellation, or replacement of its run ID.
                         if let Some(turns) = &refresh_turns {
@@ -2974,6 +3001,7 @@ impl TeamStore {
             if native_task.state == TaskState::Failed && error.is_none() {
                 error = Some("Native subagent task failed".into());
             }
+            let mut preserved = None;
             if native_task.state == TaskState::Completed
                 && error.is_none()
                 && self.read(id)?.status != "cancelling"
@@ -2986,6 +3014,10 @@ impl TeamStore {
                     latest_run.as_deref(),
                     prepared,
                 )?; }
+                if let Some(plan) = consultation {
+                    preserved = Some(plan.receipt(&runtime, &team, &agent, &native_task,
+                        latest_run.as_deref(), consultation_turn.as_deref())?);
+                }
             }
             let published = self.mutate(id, |t| {
                 let cancelling = t.status == "cancelling";
@@ -2998,11 +3030,18 @@ impl TeamStore {
                     .iter_mut()
                     .find(|a| a.id == agent.id)
                     .context("agent missing")?;
-                if !cowork_only { current.output = output; }
+                // Even a failed discussion cannot become the public reply. Its
+                // incomplete task remains visible for recovery, without a new receipt.
+                if !cowork_only && !discussion { current.output = output; }
                 if let Some(question) = &question {
                     append_question(&mut current.output, question);
                 }
-                current.run_id = latest_run;
+                if preserved.is_some() {
+                    current.task_id.clone_from(&agent.task_id);
+                    current.run_id.clone_from(&agent.run_id);
+                } else {
+                    current.run_id = latest_run;
+                }
                 current.status = if cancelling {
                     "cancelled"
                 } else if waiting {
@@ -3021,6 +3060,9 @@ impl TeamStore {
                 .into();
                 current.error = if cowork_only { None } else { error };
                 let message = format!("{}: {}", current.name, current.status);
+                if let Some(proof) = preserved {
+                    Self::event(t, Some(&agent.id), "consultation_preserved", &proof);
+                }
                 recovery::settle(t, &agent);
                 Self::event(t, Some(&agent.id), "agent_finished", &message);
                 Ok(())
@@ -3134,11 +3176,14 @@ fn apply_queued_messages(team: &mut Team) -> HashSet<String> {
             break;
         }
     }
+    let consultation = consultation::requested(team, queued.len());
     for agent in &mut team.agents {
         if affected.contains(&agent.id) {
             agent.status = pending();
             agent.error = None;
-            agent.output.clear();
+            if consultation.as_ref().is_none_or(|(id, _)| *id != agent.id) {
+                agent.output.clear();
+            }
         }
     }
     if !matches!(team.status.as_str(), "running" | "cancelling") {
@@ -3159,6 +3204,9 @@ fn apply_queued_messages(team: &mut Team) -> HashSet<String> {
         "messages_applied",
         "Queued instructions applied at the next execution boundary",
     );
+    if let Some((id, message)) = consultation {
+        TeamStore::event(team, Some(&id), "consultation_requested", &message);
+    }
     affected
 }
 

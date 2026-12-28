@@ -80,6 +80,9 @@ impl ToolHandler for ReadFileTool {
             .get("limit")
             .and_then(|v| v.as_u64())
             .map(|n| n as usize);
+        if let Some(page) = crate::tunnel::result_threads::pages::read(ctx, path, offset, limit) {
+            return page.map_err(|e| ToolError::Message(e.to_string()));
+        }
         let resolved = resolve_path(ctx, path);
         self.fs
             .read_range(&resolved, offset, limit)

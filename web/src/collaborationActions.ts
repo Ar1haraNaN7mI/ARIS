@@ -1,7 +1,8 @@
 import type { TeamTunnel, TunnelMessage } from "./teamTypes";
 import { reviewSource } from "./peerSources";
 
-export type CollaborationAction = TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
+export type ResultThreadTool = "ask_author" | "result_threads" | "read_thread" | "reply_thread" | "accept_thread" | "close_thread";
+export type CollaborationAction = ResultThreadTool | "followup_thread" | "consultation_preserved" | TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
   "delivery_reused" | "admin_replanned" | "capacity_offer" | "capacity_reserved" | "idle_invite" |
   "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft" |
   "end_followup" | "handoff" | "dispatch" | "create" | "cowork_turn_started" | "cowork_turn_finished" | "final_review" | "dependency_refresh";
@@ -18,6 +19,9 @@ export const actionLabels: Record<CollaborationAction, string> = {
   final_review: "终稿复核", dependency_refresh: "按依赖更新",
   sources: "查看来源目录", read_source: "查阅来源", review_source: "交叉审阅", source_answer: "审阅答复",
   read_draft: "查阅记忆方案", review_draft: "审阅记忆方案",
+  ask_author: "向原作者提问", result_threads: "查看成果协商", read_thread: "读取协商原文",
+  reply_thread: "跨团队答复", followup_thread: "继续追问", accept_thread: "采纳答复", close_thread: "结束成果协商",
+  consultation_preserved: "已保留原交付",
 };
 
 export function messageAction(message: TunnelMessage, tunnel?: TeamTunnel): CollaborationAction {
@@ -38,6 +42,8 @@ export function toolAction(name: string | undefined, args: unknown): Collaborati
   if (name === "project_memory_search" && args && typeof args === "object" && "proposal_id" in args) return "read_draft";
   if (name !== "agent_tunnel" || !args || typeof args !== "object" || !("action" in args)) return;
   switch (args.action) {
+    case "ask_author": case "result_threads": case "read_thread": case "reply_thread":
+    case "accept_thread": case "close_thread": return args.action;
     case "sources": case "read_source": case "review_source": case "review_draft": return args.action;
     case "open": case "close": case "read": case "accept": return args.action;
     case "send":

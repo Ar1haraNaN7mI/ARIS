@@ -120,6 +120,31 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/resultThreads" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Participant {
+                workspace: String,
+                team_id: String,
+                agent_id: String,
+                session_id: String,
+            }
+            let role: Participant =
+                serde_json::from_value(params.clone()).context("请指定项目、团队和协商角色会话")?;
+            anyhow::ensure!(
+                runtime.workspace_root.to_string_lossy() == role.workspace,
+                "当前项目已切换，请回到原项目查看成果协商"
+            );
+            tokio::task::spawn_blocking(move || {
+                aris_core::tunnel::result_threads::inspect(
+                    &runtime,
+                    &role.team_id,
+                    &role.agent_id,
+                    &role.session_id,
+                )
+            })
+            .await??
+        }
         "teams/resultReaders" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

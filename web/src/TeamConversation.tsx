@@ -9,7 +9,8 @@ import { dispatchWave } from "./dispatchWave";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import { actionLabels } from "./collaborationActions";
-import { peerActivities, peerTools } from "./peerTools";
+import { peerActivities, peerToolLabel, peerTools } from "./peerTools";
+import { isResultThreadAction } from "./resultThreadTools";
 import { draftPresentation } from "./draftPresentation";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
 import { tunnelRequestState } from "./tunnelMessages";
@@ -21,6 +22,7 @@ import { sessionTimeline } from "./AgentTranscript";
 import { ToolIcon } from "./ToolIcon";
 import { presentTool, toolState } from "./toolPresentation";
 import { ProjectResultReceipt } from "./ProjectResultReceipt";
+import { discussionOnly } from "./resultThreadModel";
 import { RecoveryDetails } from "./RecoveryDetails";
 import { RecoveryIcon } from "./RecoveryIcon";
 import type { RecoveryBinding } from "./recoveryTrace";
@@ -31,6 +33,8 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
   const [sending, setSending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const changeText = (next: string) => { setText(next); saveDraft(draftKey, next); onDraftChange?.(next); };
+  const discussion = agent && text.includes(discussionOnly) && text.trim().split(/\r?\n/).includes(discussionOnly);
+  const preserve = discussion && text.trimStart().split(/\r?\n/, 1)[0] === discussionOnly;
   const applied = useRef<typeof reviewDraft>(undefined);
   useLayoutEffect(() => {
     if (!reviewDraft || applied.current === reviewDraft || busy || sending) return;
@@ -55,6 +59,15 @@ export function MessageComposer({ agent, agents, files = [], running, busy, onSe
     changeText(`${before}@${path} ${text.slice(end)}`); setFilesOpen(false); input.current?.focus();
   };
   return <form className="aw-compose" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    {discussion && <div className="aw-compose-footer" role="status">
+      <span>{preserve ? "本轮只协商。要改稿，请移除首行。" : "有其他草稿在前，合并发送会按普通任务处理。"}</span>
+      <button type="button" className="lp-compose-action" disabled={busy || sending}
+        onClick={() => {
+          const body = text.split(/\r?\n/).filter(line => line.trim() !== discussionOnly).join("\n").trim();
+          changeText(preserve ? body : discussionOnly + "\n" + body);
+          input.current?.focus();
+        }}>{preserve ? "移除首行" : "本轮只协商"}</button>
+    </div>}
     <textarea ref={input} aria-label={newChat ? "新消息" : agent ? `发送给 ${agent.name}` : `发送给${recipientLabel}`} value={text} onChange={(event) => { changeText(event.target.value); setFilesOpen(/@[^\s@]*$/.test(event.target.value.slice(0, event.target.selectionStart))); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); } if (event.key === "Escape") setFilesOpen(false); }} placeholder={newChat ? "说说你想完成什么…" : agent ? `继续和 ${agent.name} 讨论…` : "继续讨论，或提出新的要求…"} rows={2} disabled={busy || sending} />
     {filesOpen && <div className="lp-file-picker" role="listbox" aria-label="引用共享文件">{files.length ? files.map((path) => <button type="button" role="option" aria-selected={false} key={path} onClick={() => insertFile(path)}>{path}</button>) : <span>当前会话暂无共享文件</span>}</div>}
     <div className="aw-compose-footer"><span className="lp-key-hint">↵ 发送</span><button type="button" className="lp-compose-action" onClick={() => setFilesOpen((value) => !value)}>@ 引用文件</button>{agents && onTargetChange && <select aria-label="消息接收者" value={agents.some((member) => member.id === agent?.id) ? agent!.id : ""} onChange={(event) => onTargetChange(event.target.value || undefined)}><option value="">{recipientLabel}</option>{agents.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>}{toolbar}
@@ -87,7 +100,8 @@ export function ReusedSources({ reuse, onSelectAgent }: { reuse: ReusedDelivery;
 }
 
 function isCollaborationEvent(kind: string) {
-  return kind === "delivery_reused" || kind === "admin_replanned" || kind === "capacity_offer" || kind === "capacity_reserved";
+  return kind === "delivery_reused" || kind === "admin_replanned" || kind === "capacity_offer" || kind === "capacity_reserved"
+    || kind === "consultation_preserved";
 }
 
 function RecoveryEntry({ team, run, lane, token, workspace }: RecoveryBinding & { team: Team; token?: string; workspace?: string }) {
@@ -124,7 +138,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
       const updates = agent.session_id ? memoryUpdates(session.events) : undefined;
       const groups = agent.session_id ? receiptGroups(session.events) : undefined;
       const receipts = new Map<SessionEvent, SessionEvent[]>();
-      const tools = peerTools(session.events, agent.id, sources, drafts);
+      const tools = peerTools(session.events, team.id, agent, sources, drafts);
       for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);
       const project = new Map<SessionEvent, { view: ReturnType<typeof presentTool>; args: unknown; result?: SessionEvent; turnId?: string }>();
       if (session.events.some(event => event.name === "project_results")) {
@@ -146,7 +160,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           receipts: receipts.get(event),
           project: project.get(event), activity: undefined, reuse: undefined, recovery: undefined, offer: undefined, draft: undefined, action: tool?.action,
           type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
-          title: tool ? actionLabels[tool.action] + (tool.result?.ok === false ? " · 失败" : tool.result ? "" : " · 未收到结果")
+          title: tool ? peerToolLabel(tool, true)
             : update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
           body: tool?.detail || event.text || event.content || event.reasoning || (event.arguments ? JSON.stringify(event.arguments, null, 2) : ""),
           failed: tool?.result?.ok === false || event.ok === false, kind: event.type,
@@ -188,7 +202,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
           <summary>查看{entry.draft ? "意见原文" : entry.action === "review_draft" || entry.action === "read_draft" ? "方案回执"
-            : entry.offer ? "当时的分工" : entry.kind === "capacity_reserved" ? "预留原因" : entry.action ? "来源详情"
+            : entry.offer ? "当时的分工" : entry.kind === "capacity_reserved" ? "预留原因"
+            : isResultThreadAction(entry.action) ? "协商回执" : entry.action ? "来源详情"
             : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
           {entry.project?.result ? <ProjectResultReceipt args={entry.project.args} content={entry.project.result.content}
             ok={entry.project.result.ok} token={token} workspace={workspace} turnId={entry.project.turnId}

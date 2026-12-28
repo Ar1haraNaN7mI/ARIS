@@ -4,6 +4,7 @@
 mod cowork;
 mod idle;
 pub(crate) mod proposal_review;
+pub mod result_threads;
 pub(crate) mod sources;
 mod wire;
 pub(crate) use cowork::current_worker_model;
@@ -320,6 +321,8 @@ fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
         "sources" | "read_source" => return sources::read(runtime, actor, args),
         "review_source" => return sources::review(runtime, actor, args),
         "review_draft" => return proposal_review::review(runtime, actor, args),
+        "ask_author" | "result_threads" | "read_thread" | "reply_thread" | "accept_thread"
+        | "close_thread" => return result_threads::perform(runtime, actor, action, args),
         _ => {}
     }
     if action == "read" {
@@ -623,7 +626,9 @@ impl ToolHandler for TunnelTool {
         ToolDefinition::builtin("agent_tunnel",
             "Coordinate asynchronously via compact JSON. Send parameters, facts and artifact references in data; use text for an exact question, reason or wording. Address send/ask/invite by to+topic or tunnel_id. open/send notify; ask requests an answer; invite requests work. Set resume_on_reply when your next step needs the return. Answer with send+reply_to. For co-work use accept_work then complete_work, or decline_work, with reply_to=invite ID. propose/accept records agreement via proposal_id. Writes return message IDs; read retrieves the full exchange. Up to two outstanding channels per worker. Continue without polling.",
             json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source","review_draft"]},
+                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source","review_draft","ask_author","result_threads","read_thread","reply_thread","accept_thread","close_thread"]},
+                "include_original":{"anyOf":[{"type":"boolean"},{"type":"null"},{"enum":[""]}],"description":"On read_thread, use true to verify and retrieve the exact publication under discussion, including its original files and sources. Available only to the two participants. Omit when a conversation alone is enough."},
+                "result_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Cross-team: after a complete project_results read THIS turn, ask_author with its result_id and a concrete discrepancy in text. One thread per reader and publication. For replies use result_threads to list, read_thread with tunnel_id for the exchange, then reply_thread (answer or follow-up), accept_thread or close_thread with tunnel_id, reply_to=latest message ID and text. Do not poll or wait. This never starts a task or edits a publication."},
                 "source_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"sources lists team evidence. Use read_source with the exact ID to open one page or finished delivery. After reading, review_source with that ID and a concrete discrepancy in text asks its owner once per turn. Set resume_on_reply only when you need their reply."},
                 "to":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Exact peer worker id. Pair with topic to open a tunnel or send directly."},
                 "alternatives":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"description":"For a new invite via to+topic only: optionally list other available peer IDs equally qualified for this work. Omit for a specific owner or named recipient. ARIS may choose ONE listed substitute based on project evidence. Use the returned recipient and tunnel ID; do not send a second invitation."},

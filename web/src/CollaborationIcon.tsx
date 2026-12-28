@@ -4,6 +4,14 @@ import type { CollaborationAction } from "./collaborationActions";
 // declines share a person outline; their action marks stay distinct in monochrome.
 const person = "M10 9a3 3 0 1 0-6 0 3 3 0 0 0 6 0ZM2 18v-1a5 5 0 0 1 10 0v1";
 const outlines: Record<CollaborationAction, string> = {
+  ask_author: "M2 3h10v10H7l-4 4v-4H2z M5.4 6a1.6 1.6 0 1 1 2.6 1.2L7 8.4 M7 10.5h.01 M14 8h4m-2-2 2 2-2 2",
+  result_threads: "M2 3h5v4H2z M13 3h5v4h-5z M4.5 7v3H15.5V7 M10 10v3 M6 13h8v4H6z",
+  read_thread: "M2 3h12v5M2 3v11h3l3 3v-3h1 M5 6h6 M5 9h3 M16.7 12.8a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 1 1 6.4 0 M16 15l2 3",
+  reply_thread: "M7 5H3v11h5l3 2v-2h6V5h-5 M10 8 7 5l3-3 M7 5h3a4 4 0 0 1 4 4 M6 12h8",
+  followup_thread: "M4 5h9l-2-2 M13 5l-2 2 M16 15H7l2 2 M7 15l2-2 M2 8v4 M18 8v4 M8.5 9a1.5 1.5 0 1 1 2.5 1l-1 1 M10 12.4h.01",
+  accept_thread: "M2 3h16v10h-7l-4 4v-4H2z M4.5 8l2 2 4-4 M9.5 9l1.5 1.5 4-4",
+  close_thread: "M3 3h14v11h-5l-4 3v-3H3z M7.5 6l5 5 M12.5 6l-5 5",
+  consultation_preserved: "M8 17H3V2h9l4 4v2 M11 2v5h5 M6 7h2 M6 10h3 M11 11h7v3q0 3-3.5 4Q11 17 11 14Z M13 14l1 1 2-2",
   capacity_offer: "M2.5 11a7.5 7.5 0 0 1 15 0 M5 9l1.5 1 M10 5.8V8 M15 9l-1.5 1 M10 15l-2.5-4 M8 17h4",
   capacity_reserved: "M2 5a6 2.5 0 1 0 12 0 6 2.5 0 1 0-12 0 M2 5v8q0 2.5 5 2.5 M2 9q0 2.5 5 2.5 M10 12h8v6h-8z M12 12v-2a2 2 0 0 1 4 0v2",
   idle_invite: "M2 10h3c5 0 4-5 9-5h3 M14 2l3 3-3 3 M5 10c5 0 4 5 9 5h3 M14 12l3 3-3 3",

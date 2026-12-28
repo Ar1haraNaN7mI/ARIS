@@ -403,6 +403,58 @@ impl Session {
     }
 
     fn fork_prefix(&self, end: usize) -> Session {
+        // Evidence paths are scoped to the source session. Once the copy
+        // has a new ID its ordinary history projection cannot recognize them.
+        // Keep call/response pairs, without transporting their private bodies.
+        let mut scoped = HashMap::<&str, &str>::new();
+        let mut events = Vec::with_capacity(end);
+        for event in &self.events[..end] {
+            match event {
+                // Request accounting and memory impact stay with the owner.
+                SessionEvent::ModelReceipt { .. }
+                | SessionEvent::MemoryTrace { .. }
+                | SessionEvent::MemoryUpdate { .. } => continue,
+                SessionEvent::TurnStart { .. }
+                | SessionEvent::TurnEnd { .. }
+                | SessionEvent::StepStart { .. }
+                | SessionEvent::StepEnd { .. } => scoped.clear(),
+                SessionEvent::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                    ..
+                } => {
+                    scoped.remove(call_id.as_str());
+                    if crate::project_results::is_page(&self.id, name, arguments)
+                        || crate::tunnel::sources::is_lookup(&self.id, name, arguments)
+                    {
+                        scoped.insert(call_id, name);
+                    }
+                }
+                SessionEvent::ToolResult {
+                    id,
+                    call_id,
+                    name,
+                    ok,
+                    at,
+                    ..
+                } if scoped.remove(call_id.as_str()) == Some(name.as_str()) => {
+                    events.push(SessionEvent::ToolResult {
+                        id: id.clone(),
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        ok: *ok,
+                        content:
+                            "Prior evidence page. Retrieve the current source before using it."
+                                .into(),
+                        at: *at,
+                    });
+                    continue;
+                }
+                _ => {}
+            }
+            events.push(event.clone());
+        }
         Session {
             schema_version: SESSION_SCHEMA_VERSION,
             id: Uuid::new_v4().to_string(),
@@ -416,20 +468,7 @@ impl Session {
             pending_mcp: None,
             compacted_scientific: self.compacted_scientific,
             compacted_attempts: self.compacted_attempts.as_ref().map(|_| Default::default()),
-            // Copy the conversation, but keep request accounting and memory
-            // impact tied to the session that actually produced each answer.
-            events: self.events[..end]
-                .iter()
-                .filter(|event| {
-                    !matches!(
-                        event,
-                        SessionEvent::ModelReceipt { .. }
-                            | SessionEvent::MemoryTrace { .. }
-                            | SessionEvent::MemoryUpdate { .. }
-                    )
-                })
-                .cloned()
-                .collect(),
+            events,
         }
     }
 
@@ -1164,6 +1203,10 @@ impl SessionStore {
             "session changed during result lookup: {id}"
         );
         Ok(Some(visit(&chat)))
+    }
+
+    pub(crate) fn session_archived(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.summary(id)?.archived)
     }
 
     pub(crate) fn session_cwd(&self, id: &str) -> anyhow::Result<Option<String>> {

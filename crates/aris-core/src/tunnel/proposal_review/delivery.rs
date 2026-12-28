@@ -1,14 +1,41 @@
-//! One turn's private receipt queue. A search and a verdict can occur in the
-//! same tool batch. Only grant a read after the draft reaches the next prompt.
+//! One turn's private receipt queue. Reads and replies may be in the same
+//! tool batch. Only confirm a read after it reaches a successful next request.
 use super::{project_memory, Runtime};
-use crate::{Session, SessionEvent};
+use crate::{
+    project_results,
+    tunnel::sources::{self, Grant},
+    Session, SessionEvent,
+};
 use aris_llm::{ChatMessage, ContentPart, Role};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Draft(Value),
+    Worker(Grant),
+}
+
+impl Delivery {
+    fn tool(&self) -> &'static str {
+        match self {
+            Self::Draft(_) => project_memory::SEARCH,
+            Self::Worker(Grant::Publication(_)) => project_results::NAME,
+            Self::Worker(Grant::Thread(_)) => "agent_tunnel",
+        }
+    }
+
+    fn scope(&self, session: &str) -> String {
+        match self {
+            Self::Worker(Grant::Thread(_)) => sources::page_scope(session),
+            _ => project_results::page_scope(session),
+        }
+    }
+}
+
 enum Pending {
-    Search(Value),
+    Document(Delivery, usize),
     Page(String),
 }
 
@@ -19,7 +46,7 @@ pub(crate) struct Reads {
 }
 
 struct Pages {
-    proof: Value,
+    proof: Delivery,
     hash: String,
     count: usize,
     parts: BTreeMap<usize, String>,
@@ -55,8 +82,87 @@ impl Pages {
 }
 
 impl Reads {
+    pub(crate) fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// A tool result can be saved even when the next request is cancelled.
+    /// Only use the last transport attempt from this exact model step.
+    pub(crate) fn confirmed(chat: &Session, turn: &str, step: &str) -> bool {
+        let mut success = None;
+        for event in chat.events.iter().rev() {
+            match event {
+                SessionEvent::ModelReceipt {
+                    turn_id, receipt, ..
+                } if success.is_none() => {
+                    success = Some(
+                        turn_id == turn
+                            && receipt.stage == "worker"
+                            && receipt.transport.status == aris_llm::AttemptStatus::Success,
+                    );
+                }
+                SessionEvent::StepStart { id, turn_id, .. } => {
+                    return id == step && turn_id == turn && success == Some(true)
+                }
+                SessionEvent::StepEnd { .. }
+                | SessionEvent::TurnStart { .. }
+                | SessionEvent::TurnEnd { .. } => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(crate) fn search(&mut self, receipt: &str, proof: Value) {
-        self.pending.push((receipt.into(), Pending::Search(proof)));
+        if let Some(bytes) = proof["bytes"].as_u64() {
+            self.pending.push((
+                receipt.into(),
+                Pending::Document(Delivery::Draft(proof), bytes as usize),
+            ));
+        }
+    }
+
+    pub(crate) fn publication(&mut self, receipt: &str, args: &Value, data: &Value) {
+        let (Some(id), Some(bytes)) =
+            (data["source"]["result_id"].as_str(), data["bytes"].as_u64())
+        else {
+            return;
+        };
+        if !id.is_empty() && args["action"] == "read" && args["result_id"] == id {
+            let proof = Delivery::Worker(Grant::Publication(id.into()));
+            self.pending
+                .push((receipt.into(), Pending::Document(proof, bytes as usize)));
+        }
+    }
+
+    pub(crate) fn thread(&mut self, receipt: &str, args: &Value, content: &str) {
+        if args["action"].as_str().map(str::trim) != Some("read_thread") {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(content) else {
+            return;
+        };
+        let thread = &value["thread"];
+        let requested = args["tunnel_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if value["type"] != "aris.result_thread"
+            || requested.is_none()
+            || thread["id"].as_str() != requested
+        {
+            return;
+        }
+        if let Some(id) = thread["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .and_then(|last| last["id"].as_str())
+            .filter(|id| !id.is_empty())
+        {
+            let proof = Delivery::Worker(Grant::Thread(id.into()));
+            self.pending
+                .push((receipt.into(), Pending::Document(proof, content.len())));
+        }
     }
 
     pub(crate) fn page(&mut self, rt: &Runtime, receipt: &str, args: &Value) {
@@ -84,7 +190,7 @@ impl Reads {
         rt: &Runtime,
         session: &str,
         messages: &[ChatMessage],
-    ) -> Vec<Value> {
+    ) -> Vec<Delivery> {
         if self.pending.is_empty() {
             return Vec::new();
         }
@@ -97,7 +203,7 @@ impl Reads {
 
     // Native event IDs identify the exact tool execution. Provider call IDs
     // may repeat, so also compare the full content or its immutable digest.
-    fn projected(&mut self, chat: &Session, messages: &[ChatMessage]) -> Vec<Value> {
+    fn projected(&mut self, chat: &Session, messages: &[ChatMessage]) -> Vec<Delivery> {
         let mut ready = Vec::new();
         for (receipt, kind) in self.pending.drain(..) {
             let Some(SessionEvent::ToolResult {
@@ -125,8 +231,8 @@ impl Reads {
                 continue;
             };
             match kind {
-                Pending::Search(proof)
-                    if name == project_memory::SEARCH && proof["bytes"] == content.len() =>
+                Pending::Document(proof, bytes)
+                    if name == proof.tool() && bytes == content.len() =>
                 {
                     if content == body {
                         ready.push(proof);
@@ -148,7 +254,16 @@ impl Reads {
                         continue;
                     };
                     let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
-                    if reference["sha256"] == hash && count > 0 && count <= content.len() as u64 {
+                    let scoped = project_results::is_scoped_page(
+                        &proof.scope(&chat.id),
+                        "read_file",
+                        &serde_json::json!({"path":path}),
+                    );
+                    if scoped
+                        && reference["sha256"] == hash
+                        && count > 0
+                        && count <= content.len() as u64
+                    {
                         self.pages.entry(path.into()).or_insert_with(|| Pages {
                             proof,
                             hash,

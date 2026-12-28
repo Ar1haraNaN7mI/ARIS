@@ -4,7 +4,7 @@ import { dispatchWave } from "./dispatchWave";
 import type { CapacityOffer, CapacityReservation } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import type { RecoveryBinding } from "./recoveryTrace";
-import { peerActivities, peerTools } from "./peerTools";
+import { peerActivities, peerToolLabel, peerTools } from "./peerTools";
 import { draftPresentation, taggedOpinion, type DraftPresentation } from "./draftPresentation";
 import { isDraftEvent } from "./proposalReviews";
 import { isSourceEvent, missingReview, missingSource, peerTitle, reviewSource, sourceText, type PeerActivity } from "./peerSources";
@@ -24,7 +24,7 @@ export type TraceNode = {
   id: string; revision: string; teamId: string; laneId?: string; agentId?: string; at: string;
   kind: TraceKind; label: string; detail: string; source: "team" | "session" | "checkpoint" | "handoff" | "tunnel" | "peer";
   tunnelId?: string; tunnelMessageId?: string; sentNodeId?: string; tunnelOrder?: number;
-  action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean;
+  action?: CollaborationAction; tool?: ToolView; toolReturned?: boolean; unverified?: boolean;
   eventId?: string; anchorEventId?: string; ok?: boolean; running?: boolean; arguments?: unknown; result?: string; toolTurnId?: string;
   identity?: SessionModelIdentity;
   receipts?: ReceiptEvent[]; receiptState?: ReceiptState;
@@ -107,7 +107,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const identities = sessionModelIdentities(events, profiles);
   const groups = receiptGroups(events);
   const updates = memoryUpdates(events);
-  const sourceTools = peerTools(events, agent.id, sources, drafts);
+  const sourceTools = peerTools(events, team.id, agent, sources, drafts);
   const pending = new Map<string, TraceNode>();
   let turnId: string | undefined;
   const occurrences = new Map<string, number>();
@@ -165,12 +165,13 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
     const occurrence = occurrences.get(recordKey) || 0; occurrences.set(recordKey, occurrence + 1);
     const id = nodeId(team.id, "session", agent.id, agent.session_id || "", event.type, event.id, String(occurrence));
     if (sourceTool) {
-      const { action, result, detail } = sourceTool;
+      const { action, result, detail, unverified } = sourceTool;
       nodes.push({ id, revision: result ? `${id}/result/${key(result.id)}` : id, teamId: team.id,
         laneId: traceLaneId(team.id, agent.id), agentId: agent.id, at: result?.at || event.at,
         kind: "tool", source: "session", eventId: result?.id || event.id, anchorEventId: event.id,
-        label: actionLabels[action] + (result?.ok === false ? " · 失败" : ""), detail, action, tool: presentTool(event.name || "agent_tunnel", event.arguments),
-        toolReturned: !!result, ok: result?.ok, running: !result && !sourceTool.turnEnded && agent.status === "running" && team.status === "running",
+        label: peerToolLabel(sourceTool), detail, action, tool: presentTool(event.name || "agent_tunnel", event.arguments),
+        toolReturned: !!result, unverified, ok: unverified ? undefined : result?.ok,
+        running: !result && !sourceTool.turnEnded && agent.status === "running" && team.status === "running",
         identity: identities.get(event.id), parentIds: [], parentKinds: {}, y: 0 });
       continue;
     }
@@ -230,6 +231,7 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
     case "tunnel_resumed": kind = "start"; action = "resume"; label = "继续处理协作请求"; break;
     case "cowork_turn_started": kind = "start"; action = event.kind; label = actionLabels[action]; break;
     case "cowork_turn_finished": kind = "note"; action = event.kind; label = actionLabels[action]; break;
+    case "consultation_preserved":
     case "dependency_refresh":
     case "final_review": kind = "note"; action = event.kind; label = actionLabels[action]; break;
     case "tunnel_followup_ended": action = "end_followup"; label = "协作跟进已结束"; break;

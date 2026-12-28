@@ -4,6 +4,7 @@ import { conversationAgents, ADMIN_VIEW } from "./teamConversationModel";
 import type { ProjectNavigation, Destination } from "./ProjectSidebar";
 import type { ResultReader } from "./ResultReaders";
 import type { Team } from "./teamTypes";
+import { checkedThreads, discussionOnly, type ThreadTarget } from "./resultThreadModel";
 
 type Open = Pick<ProjectNavigation, "open">;
 type Origin = NonNullable<Destination["origin"]>;
@@ -59,6 +60,36 @@ export async function openResultAuthor(token: string, workspace: string, reader:
     resultAuthor: { workspace, team: publisher.team_id, run: link.run, turn: publisher.turn_id,
       prior: before.turn_id, focus: focus?.trim() },
   } }, undefined, signal);
+}
+
+export async function resultQuestionDraft(token: string, target: ThreadTarget, reader: Omit<Read, "result_id">,
+  before: ResultMeta, publisher: ResultMeta, signal: AbortSignal, focus: string) {
+  const { result_id } = publisher;
+  if (!focus.trim() || target.session_id !== reader.session_id || target.team_id === publisher.team_id ||
+      target.session_id === publisher.session_id || before.team_id !== publisher.team_id ||
+      before.agent_id !== publisher.agent_id || before.session_id !== publisher.session_id ||
+      !result_id.startsWith(publisher.team_id + ".") || !/^[a-zA-Z0-9._:-]+$/.test(result_id)) throw new Error(changed);
+  const anchor = { session_id: reader.session_id, turn_id: reader.turn_id, result_id: before.result_id };
+  const link = await checkLink(token, target.workspace, anchor, publisher, signal);
+  if (link.current !== (before.turn_id === publisher.turn_id)) throw new Error(changed);
+  const raw = await rpc<unknown>(token, "teams/resultThreads", target, signal);
+  signal.throwIfAborted();
+  const report = checkedThreads(raw, target);
+  if (report.threads.some(({ side, binding, messages }) => side === "reader" &&
+    binding.publisher.team_id === publisher.team_id && binding.publisher.agent_id === publisher.agent_id &&
+    binding.publisher.session_id === publisher.session_id && binding.published_turn === publisher.turn_id &&
+    !["close", "accept"].includes(messages.at(-1)!.kind))) {
+    throw new Error("这份稿件已有进行中的讨论，请在当前角色上方的「成果协商」中继续。");
+  }
+  return [
+    discussionOnly,
+    "请用 project_results " + JSON.stringify({ action: "read", result_id }) +
+      " 读取当前交付。长文请读完所有分页，版本有变化时告诉我。",
+    "收到完整内容后，用 agent_tunnel " + JSON.stringify({ action: "ask_author", result_id }) +
+      " 向原作者提问，在 text 中写明需要核对的事实和问题。",
+    "保留现有交付，提问后直接告诉我结果，无需等待或轮询。",
+    "我要核对的问题：" + focus.trim(),
+  ].join("\n");
 }
 
 // Resolve again using the roster loaded after the project switch. In

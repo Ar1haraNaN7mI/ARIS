@@ -199,6 +199,7 @@ pub struct AgentLoop {
     profile: Option<crate::kei::ModelProfileConfig>,
     execution_limits: Option<(usize, u32, usize)>,
     side_turn: Option<SideTurn>,
+    consultation: bool,
     required_files: Vec<String>,
 }
 
@@ -209,6 +210,7 @@ struct TurnControl {
     handle: AgentHandle,
     execution_limits: Option<(usize, u32, usize)>,
     side_turn: Option<SideTurn>,
+    consultation: bool,
     required_files: Vec<String>,
 }
 
@@ -228,6 +230,7 @@ impl AgentLoop {
             profile: None,
             execution_limits: None,
             side_turn: None,
+            consultation: false,
             required_files: Vec::new(),
         }
     }
@@ -245,6 +248,7 @@ impl AgentLoop {
             profile: Some(profile),
             execution_limits: None,
             side_turn: None,
+            consultation: false,
             required_files: Vec::new(),
         })
     }
@@ -282,6 +286,11 @@ impl AgentLoop {
     /// Limits are local to this invocation, never global model/user settings.
     pub fn with_execution_limits(mut self, steps: usize, tokens: u32, tools: usize) -> Self {
         self.execution_limits = Some((steps.max(1), tokens.max(1), tools.max(1)));
+        self
+    }
+
+    pub(crate) fn with_consultation(mut self) -> Self {
+        self.consultation = true;
         self
     }
 
@@ -479,6 +488,7 @@ impl AgentLoop {
         let reservation_id = task_override.clone();
         let execution_limits = self.execution_limits;
         let side_turn = self.side_turn.clone();
+        let consultation = self.consultation;
         let required_files = self.required_files.clone();
         let dispatch_progress = self.dispatch_progress.clone();
         tokio::spawn(async move {
@@ -499,6 +509,7 @@ impl AgentLoop {
                     handle: control_handle,
                     execution_limits,
                     side_turn,
+                    consultation,
                     required_files,
                 },
             )
@@ -535,6 +546,7 @@ async fn run_turn_inner(
         handle: control_handle,
         execution_limits,
         side_turn,
+        consultation,
         required_files,
     } = control;
     let cowork_only = side_turn.is_some();
@@ -881,7 +893,7 @@ async fn run_turn_inner(
             .iter()
             .rev()
             .find(|msg| !msg.queued && msg.agent_id.as_deref() == Some(worker.id.as_str()));
-        if !cowork_only {
+        if !cowork_only && !consultation {
             let active_instruction =
                 instruction.map_or(worker.prompt.as_str(), |message| message.text.as_str());
             crate::coding_checks::add_requested(active_instruction, &mut requested_commands);
@@ -889,7 +901,7 @@ async fn run_turn_inner(
     } else {
         crate::coding_checks::add_requested(&user_text, &mut requested_commands);
     }
-    let output_check = if cowork_only {
+    let output_check = if cowork_only || consultation {
         None
     } else {
         crate::synthesis::delivery_check(&runtime, &task_id)?
@@ -905,6 +917,7 @@ async fn run_turn_inner(
     };
     let mut command_criteria: Vec<_> = task_goal
         .iter()
+        .filter(|_| !consultation)
         .flat_map(|goal| &goal.verification)
         .filter(|criterion| criterion.trim().starts_with(crate::coding_checks::PREFIX))
         .cloned()
@@ -936,8 +949,9 @@ async fn run_turn_inner(
                     s.scientific_context(&s.events)
                 }));
     let mut scientific_loaded = false;
-    let mut indexed_messages = HashMap::new();
-    let mut draft_reads = crate::tunnel::proposal_review::Reads::default();
+    let mut indexed_messages = MessageIndex::default();
+    use crate::tunnel::proposal_review::{Delivery, Reads};
+    let mut reads = Reads::default();
     let mut rule_observations = HashMap::<String, String>::new();
     let mut tool_calls_used = 0usize;
     let mut recovery_failures = std::collections::BTreeSet::new();
@@ -1113,6 +1127,20 @@ async fn run_turn_inner(
         if let Some(context) = inbox {
             messages.push(aris_llm::ChatMessage::user(context));
         }
+        // One metadata-only check on a normal worker's next turn. A
+        // conversation in another team never creates or extends a run.
+        if _step == 0 && !cowork_only && policy.1 {
+            if let Some(owner) = owner.as_ref() {
+                if let Some(incoming) = crate::tunnel::result_threads::hints(
+                    &runtime,
+                    &owner.team_id,
+                    &owner.agent_id,
+                    &session_id,
+                ) {
+                    messages.push(aris_llm::ChatMessage::user(incoming));
+                }
+            }
+        }
         if let Some(checkpoint) = &session.read().pending_mcp {
             messages.push(aris_llm::ChatMessage::user(format!(
                 "You are resuming a saved MCP workflow after an operator reply. Apply supplied values directly to the matching pending operations with their recorded arguments. Reuse completed receipts and prior lookups. Query again only when the reply leaves a field unresolved and there is new information to look up.\n{}",
@@ -1182,6 +1210,9 @@ async fn run_turn_inner(
                 .into_iter()
                 .filter(|definition| team_worker || definition.name != "agent_tunnel")
                 .filter(|definition| idle.is_none() || SideTurn::visible(&definition.name))
+                .filter(|definition| {
+                    !consultation || crate::tunnel::result_threads::visible(&definition.name)
+                })
                 .filter(|definition| match definition.name.as_str() {
                     crate::project_memory::SEARCH => access.0,
                     crate::project_results::NAME => policy.1,
@@ -1359,8 +1390,9 @@ async fn run_turn_inner(
             parallel_tool_calls: model_policy.parallel_tool_calls,
             extra_body: None,
         });
-        let draft_receipts =
-            draft_reads.prepare(&runtime, &session_id, &messages[current_user + 1..]);
+        let projected = reads
+            .pending()
+            .then(|| reads.prepare(&runtime, &session_id, &messages[current_user + 1..]));
         let sent_tools = tools_for_llm.clone();
         memory_trace.track_turn(&runtime.project_memory, &session_id, &turn_id);
         let receipt_runtime = runtime.clone();
@@ -1459,10 +1491,34 @@ async fn run_turn_inner(
                 return Err(e.into());
             }
         };
-        // A cancelled or failed inference does not prove a peer received the
-        // draft. Commit before executing the newly returned review tools.
-        for proof in draft_receipts {
-            crate::tunnel::proposal_review::record_read(&runtime, &session_id, &turn_id, proof);
+        // Commit before executing newly requested tools, never within the
+        // original read batch. No session guard while taking a team lock.
+        if let (Some(projected), Some(owner)) = (projected, owner.as_ref()) {
+            if *cancel_rx.borrow()
+                || *pause_rx.borrow()
+                || !Reads::confirmed(&session.read(), &turn_id, &step_id)
+            {
+                // An unconfirmed request may contain only part of a document.
+                reads = Reads::default();
+            } else {
+                let reader = crate::tunnel::sources::Observation {
+                    owner,
+                    session_id: &session_id,
+                    task_id: &task_id,
+                    run_id: &run_id,
+                };
+                for delivery in projected {
+                    match delivery {
+                        Delivery::Draft(proof) => crate::tunnel::proposal_review::record_read(
+                            &runtime,
+                            &session_id,
+                            &turn_id,
+                            proof,
+                        ),
+                        Delivery::Worker(grant) => reader.received(&runtime, &turn_id, grant),
+                    }
+                }
+            }
         }
         if let Some(update) = memory_update {
             update.record(&mut session.write(), &turn_id);
@@ -1781,7 +1837,11 @@ async fn run_turn_inner(
                     })
                     .await;
             }
-            if idle.is_some_and(|s| !s.allows(&name, &args)) {
+            if consultation && !crate::tunnel::result_threads::allows(&name, &args) {
+                local_result = Some(aris_tools::ToolResult::error(
+                    "This consultation preserves the existing publication. Only read evidence or use the cross-team discussion actions of agent_tunnel. No action ran.",
+                ));
+            } else if idle.is_some_and(|s| !s.allows(&name, &args)) {
                 local_result = Some(aris_tools::ToolResult::error(
                     "This temporary check is read-only. Use agent_tunnel to report findings or decline the original invitation. No action ran.",
                 ));
@@ -1942,6 +2002,7 @@ async fn run_turn_inner(
                                     &runtime,
                                     &call,
                                     &tool_ctx,
+                                    &indexed_messages.private,
                                     definition.metadata.timeout_secs,
                                 )
                                 .await
@@ -1951,6 +2012,7 @@ async fn run_turn_inner(
                                 &runtime,
                                 &call,
                                 &tool_ctx,
+                                &indexed_messages.private,
                                 definition.metadata.timeout_secs,
                             )
                             .await
@@ -2025,13 +2087,19 @@ async fn run_turn_inner(
             });
             if let Some(receipt) = tool_result.data.take().filter(|_| tool_result.ok) {
                 if crate::project_results::action(&name, &args) == Some("read") {
+                    if team_worker && idle.is_none() {
+                        reads.publication(&receipt_id, &args, &receipt);
+                    }
                     crate::project_results::record_read(&mut memory_trace, &args, receipt);
                 } else if name == crate::project_memory::SEARCH && owner.is_some() {
-                    draft_reads.search(&receipt_id, receipt);
+                    reads.search(&receipt_id, receipt);
                 }
             }
             if name == "read_file" && tool_result.ok {
-                draft_reads.page(&runtime, &receipt_id, &args);
+                reads.page(&runtime, &receipt_id, &args);
+            }
+            if name == "agent_tunnel" && tool_result.ok && team_worker && idle.is_none() {
+                reads.thread(&receipt_id, &args, &content);
             }
             if let Some(owner) = owner.as_ref().filter(|_| tool_result.ok) {
                 // Publish only after the original receipt is readable. Do not
@@ -2053,7 +2121,10 @@ async fn run_turn_inner(
                     );
                 }
                 if name == "agent_tunnel"
-                    && args["action"].as_str().map(str::trim) == Some("read_source")
+                    && matches!(
+                        args["action"].as_str().map(str::trim),
+                        Some("read_source" | "read_thread")
+                    )
                     && !scientific_loaded
                 {
                     needs_scientific |= serde_json::from_str::<serde_json::Value>(&content)
@@ -2485,6 +2556,12 @@ fn prepare_turn_cognition(
     snapshot.ticks.into_iter().map(|t| (t.t, t.note)).collect()
 }
 
+#[derive(Default)]
+struct MessageIndex {
+    views: HashMap<[u8; 32], String>,
+    private: crate::tunnel::result_threads::pages::Pages,
+}
+
 fn index_long_messages(
     runtime: &Runtime,
     session_id: &str,
@@ -2492,12 +2569,13 @@ fn index_long_messages(
     input_page: usize,
     tool_page: usize,
     context_index: Option<usize>,
-    cache: &mut HashMap<[u8; 32], String>,
+    cache: &mut MessageIndex,
 ) -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
     let mut evidence_reads = std::collections::HashSet::new();
     let mut result_calls = std::collections::HashSet::new();
     let mut peer_calls = std::collections::HashSet::new();
+    let mut discussions = std::collections::HashSet::new();
     for (index, message) in messages.iter_mut().enumerate() {
         for call in message.tool_calls.iter().flatten() {
             let Some(id) = &call.id else { continue };
@@ -2506,6 +2584,7 @@ fn index_long_messages(
             evidence_reads.remove(id);
             result_calls.remove(id);
             peer_calls.remove(id);
+            discussions.remove(id);
             let Some(function) = &call.function else {
                 continue;
             };
@@ -2527,7 +2606,12 @@ fn index_long_messages(
                 continue;
             };
             if function.name.as_deref() == Some("agent_tunnel") {
-                if crate::tunnel::sources::lookup(&args) {
+                if matches!(
+                    args["action"].as_str().map(str::trim),
+                    Some("read_thread" | "result_threads")
+                ) {
+                    discussions.insert(id.clone());
+                } else if crate::tunnel::sources::lookup(&args) {
                     peer_calls.insert(id.clone());
                 }
                 continue;
@@ -2562,6 +2646,11 @@ fn index_long_messages(
                 .tool_call_id
                 .as_ref()
                 .is_some_and(|id| peer_calls.remove(id));
+        let discussion = message.role == aris_llm::Role::Tool
+            && message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| discussions.remove(id));
         let inline = match message.role {
             aris_llm::Role::Tool => tool_page,
             aris_llm::Role::User => input_page,
@@ -2574,10 +2663,16 @@ fn index_long_messages(
             continue;
         }
         let mut digest = Sha256::new();
-        digest.update([if peer_page { 2 } else { u8::from(result_page) }]);
+        digest.update([if discussion {
+            3
+        } else if peer_page {
+            2
+        } else {
+            u8::from(result_page)
+        }]);
         digest.update(body.as_bytes());
         let key: [u8; 32] = digest.finalize().into();
-        let view = match cache.entry(key) {
+        let view = match cache.views.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let scope = if peer_page {
@@ -2585,11 +2680,15 @@ fn index_long_messages(
                 } else {
                     result_page.then(|| crate::project_results::page_scope(session_id))
                 };
-                let reference = crate::synthesis::index_context_text(
-                    runtime,
-                    scope.as_deref().unwrap_or(session_id),
-                    body,
-                )?;
+                let reference = if discussion {
+                    cache.private.index(session_id, body)?
+                } else {
+                    crate::synthesis::index_context_text(
+                        runtime,
+                        scope.as_deref().unwrap_or(session_id),
+                        body,
+                    )?
+                };
                 let opening: String = body.chars().take(320).collect();
                 entry.insert(format!("Complete text available via read_file. Read the referenced JSONL pages in order (offset and limit count lines); use each record's text to retrieve the original.\n{reference}\nOpening excerpt:\n{opening}"))
             }
@@ -2732,6 +2831,7 @@ async fn execute_tool_with_timeout(
     runtime: &Runtime,
     call: &ToolCall,
     ctx: &ToolContext,
+    private: &crate::tunnel::result_threads::pages::Pages,
     metadata_timeout_secs: Option<u64>,
 ) -> aris_tools::ToolResult {
     let timeout_secs = metadata_timeout_secs
@@ -2743,7 +2843,7 @@ async fn execute_tool_with_timeout(
     };
     let result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
-        runtime.pipeline.execute_with_receipt(call, ctx),
+        private.dispatch(call, ctx, runtime.pipeline.execute_with_receipt(call, ctx)),
     )
     .await
     {
@@ -2913,9 +3013,9 @@ mod tests {
             peer,
             aris_llm::ChatMessage::tool_result("found", text),
         ];
-        let mut cache = HashMap::new();
+        let mut cache = MessageIndex::default();
         index_long_messages(rt, &session.id, &mut messages, 512, 512, None, &mut cache).unwrap();
-        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.views.len(), 3);
         let at = chrono::Utc::now();
         session.events.push(SessionEvent::TurnStart {
             id: "old".into(),
@@ -2951,6 +3051,27 @@ mod tests {
         let current = serde_json::to_string(&session.derive_messages("test")).unwrap();
         assert!(current.contains("prior-publication") && current.contains("ordinary-page"));
         assert!(current.contains("prior-peer"));
+        let fork = session.fork_clone();
+        let mut edited = session.clone();
+        edited.append(SessionEvent::UserMessage {
+            id: "edit".into(),
+            text: "Continue".into(),
+            at,
+        });
+        for copy in [fork, edited.fork_from_last_user().unwrap().0] {
+            for history in [
+                serde_json::to_string(&copy.events).unwrap(),
+                serde_json::to_string(&copy.derive_messages("test")).unwrap(),
+                copy.transcript_lines().join("\n"),
+            ] {
+                assert!(history.contains("ordinary-page"));
+                assert!(!history.contains("prior-publication") && !history.contains("prior-peer"));
+            }
+        }
+        assert_eq!(
+            current,
+            serde_json::to_string(&session.derive_messages("test")).unwrap()
+        );
         session.events.push(SessionEvent::TurnEnd {
             id: "old".into(),
             at,
@@ -2962,6 +3083,70 @@ mod tests {
             assert!(!history.contains("prior-publication") && history.contains("ordinary-page"));
             assert!(!history.contains("prior-peer"));
         }
+    }
+
+    #[tokio::test]
+    async fn discussion_pages_live_only_inside_one_workers_turn() {
+        let fixture = crate::tests::RuntimeFixture::new(Default::default(), false);
+        let rt = &fixture.runtime;
+        crate::harness::native_tests::file_tools(rt);
+        let id = rt.sessions.create().read().id.clone();
+        let owner = ToolContext {
+            agent_id: id.clone(),
+            cwd: rt.workspace_root.clone(),
+            outer_home: rt.outer_home.clone(),
+            workspace_outer: rt.workspace_outer.clone(),
+            cancel: watch::channel(false).1,
+        };
+        let other = ToolContext {
+            agent_id: "another-session".into(),
+            ..owner.clone()
+        };
+        let body = "稿件内容与历史交付\n".repeat(800);
+        let mut request = aris_llm::ChatMessage::assistant("");
+        request.tool_calls = Some(vec![serde_json::from_value(json!({
+            "index":0, "id":"ask", "type":"function", "function":{"name":"agent_tunnel",
+            "arguments":json!({"action":"read_thread","include_original":true}).to_string()}
+        }))
+        .unwrap()]);
+        let mut messages = vec![
+            request,
+            aris_llm::ChatMessage::tool_result("ask", body.clone()),
+        ];
+        let mut cache = MessageIndex::default();
+        index_long_messages(rt, &id, &mut messages, 512, 512, None, &mut cache).unwrap();
+        let reference: serde_json::Value =
+            serde_json::from_str(messages[1].text().lines().nth(1).unwrap()).unwrap();
+        let path = reference["content_path"].as_str().unwrap();
+        assert!(!rt.workspace_root.join(path).exists());
+        let mut call = ToolCall {
+            id: "page".into(),
+            name: "read_file".into(),
+            arguments: json!({"path":path, "offset":1, "limit":1}),
+        };
+        assert!(
+            !execute_tool_with_timeout(rt, &call, &other, &cache.private, None)
+                .await
+                .ok
+        );
+        let mut recovered = String::new();
+        for n in 1..=reference["part_count"].as_u64().unwrap() {
+            call.arguments["offset"] = json!(n);
+            let result = execute_tool_with_timeout(rt, &call, &owner, &cache.private, None).await;
+            assert!(result.ok, "{}", result.content);
+            let part: serde_json::Value =
+                serde_json::from_str(result.content.split_once('|').unwrap().1).unwrap();
+            assert_eq!(part["part"], n);
+            recovered.push_str(part["text"].as_str().unwrap());
+        }
+        assert_eq!(body, recovered);
+        drop(cache);
+        assert!(
+            !execute_tool_with_timeout(rt, &call, &owner, &Default::default(), None)
+                .await
+                .ok
+        );
+        assert!(!rt.workspace_root.join(path).exists());
     }
 
     #[tokio::test]
@@ -2980,7 +3165,7 @@ mod tests {
         let session = rt.sessions.create();
         let id = session.read().id.clone();
         let original = format!("{}报告尾部", "中\"\\".repeat(1100));
-        let mut cache = HashMap::new();
+        let mut cache = MessageIndex::default();
         let mut user = vec![aris_llm::ChatMessage::user(original.clone())];
         index_long_messages(rt, &id, &mut user, 512, 512, None, &mut cache).unwrap();
         let index: serde_json::Value =
@@ -3016,7 +3201,7 @@ mod tests {
             recovered.push_str(record["text"].as_str().unwrap());
         }
         assert_eq!(recovered, original);
-        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.views.len(), 1);
     }
 
     #[tokio::test]

@@ -307,9 +307,15 @@ fn resolve(
                 || runtime
                     .tasks
                     .task_for_session(&lane.session_id)
-                    .as_ref()
-                    .map(|t| &t.id)
-                    != lane.task_id.as_ref())
+                    .is_none_or(|t| {
+                        Some(&t.id) != lane.task_id.as_ref()
+                            && !crate::harness::consultation::retained(
+                                &runtime.tasks,
+                                &current.events,
+                                lane,
+                                &t,
+                            )
+                    }))
         {
             return Ok(None);
         }

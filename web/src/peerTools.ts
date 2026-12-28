@@ -1,13 +1,32 @@
 import { hasText, objectValue, parseObject, peerActivity, reviewSource, sameSource, sourceMeta, sourceText, type PeerActivity } from "./peerSources";
-import type { Team } from "./teamTypes";
+import type { Team, TeamAgent } from "./teamTypes";
+import { actionLabels, type ResultThreadTool } from "./collaborationActions";
+import { toolState, toolStateLabels, type ToolState } from "./toolPresentation";
+import { threadTool } from "./resultThreadTools";
 import type { SessionEvent } from "./types";
 import type { DraftPresentation } from "./draftPresentation";
 
 export type PeerTool = {
-  action: "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft";
+  action: "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft" | ResultThreadTool | "followup_thread";
   event: SessionEvent; result?: SessionEvent;
-  detail: string; covered?: boolean; turnEnded?: boolean;
+  detail: string; covered?: boolean; turnEnded?: boolean; unverified?: boolean;
 };
+
+// An operation may return transport success without a matching receipt.
+// Keep that distinct from both a reported error and a call still in flight.
+export function toolOutcome({ ok, toolReturned, running, unverified }: {
+  ok?: boolean; toolReturned?: boolean; running?: boolean; unverified?: boolean;
+}): { state: ToolState; label: string } {
+  if (unverified && ok !== false) return { state: "unconfirmed", label: "未确认" };
+  const state = toolState(ok, !!toolReturned, !!running);
+  return { state, label: toolStateLabels[state] };
+}
+
+export function peerToolLabel(tool: PeerTool, showMissing = false) {
+  const name = actionLabels[tool.action];
+  if (!tool.unverified && tool.result?.ok !== false && (tool.result || !showMissing)) return name;
+  return name + " · " + toolOutcome({ ok: tool.result?.ok, toolReturned: !!tool.result, unverified: tool.unverified }).label;
+}
 
 export function peerActivities(team: Team) {
   const activities = new Map<Team["events"][number], PeerActivity>();
@@ -20,7 +39,8 @@ export function peerActivities(team: Team) {
 
 // Pair only within a turn. Collapse a successful receipt into a durable actor
 // event once; never hide pending tools, errors, or a distinct repeated read.
-export function peerTools(events: SessionEvent[], actor: string, activities: ReturnType<typeof peerActivities>, drafts: DraftPresentation) {
+export function peerTools(events: SessionEvent[], teamId: string, agent: TeamAgent, activities: ReturnType<typeof peerActivities>, drafts: DraftPresentation) {
+  const actor = agent.id;
   const views = new Map<SessionEvent, PeerTool>();
   const pending = new Map<string, SessionEvent>();
   const records = [...activities.values()].filter(record => record.reader === actor);
@@ -28,8 +48,8 @@ export function peerTools(events: SessionEvent[], actor: string, activities: Ret
   const coveredDrafts = new Set<number>();
   let turn: string | undefined;
   for (const row of events) {
-    if (row.type === "turn_start" || row.type === "turn_end") {
-      turn = row.type === "turn_start" ? row.id : undefined;
+    if (row.type === "turn_start" || row.type === "turn_end" || row.type === "step_start" || row.type === "step_end") {
+      if (row.type === "turn_start" || row.type === "turn_end") turn = row.type === "turn_start" ? row.id : undefined;
       for (const call of pending.values()) {
         const view = views.get(call);
         if (view) view.turnEnded = true;
@@ -48,6 +68,16 @@ export function peerTools(events: SessionEvent[], actor: string, activities: Ret
     const args = parseObject(event.arguments);
     const data = parseObject(result?.content);
     const turnId = event.turn_id || result?.turn_id || turn;
+    if (name === "agent_tunnel") {
+      const discussion = threadTool(teamId, agent, args, data, result, !!turnId && !!call && call.name === name &&
+        (!turn || turn === turnId) && (!result?.turn_id || result.turn_id === turnId));
+      if (discussion) {
+        const view = { ...discussion, event, result };
+        views.set(event, view);
+        if (result) views.set(result, view);
+        continue;
+      }
+    }
     const read = name === "project_memory_search";
     const draft = read ? objectValue(data?.proposal) : data;
     if (read ? args?.proposal_id !== undefined || !!draft :

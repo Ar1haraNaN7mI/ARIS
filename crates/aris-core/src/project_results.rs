@@ -421,12 +421,10 @@ fn read(runtime: &Runtime, result_id: &str) -> Result<ToolResult> {
         }
         ensure!(enabled(runtime), "项目记忆读取已关闭");
         let content = read_payload(&meta, source).to_string();
-        if memory.is_empty() {
-            return Ok(ToolResult::ok(content));
-        }
         // Bind the receipt to this exact validated publication, without a
         // second lookup against a potentially newer team or a mutable file.
-        let data = json!({"source":meta,"memory":memory});
+        // Even a publication with no notes can be discussed with its author.
+        let data = json!({"source":meta,"memory":memory,"bytes":content.len()});
         return Ok(ToolResult::ok_json(content, data));
     }
     anyhow::bail!(GONE)

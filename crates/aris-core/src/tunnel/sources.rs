@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[cfg(test)]
 mod integration;
@@ -21,7 +21,7 @@ pub(crate) fn page_scope(session: &str) -> String {
 pub(crate) fn lookup(args: &Value) -> bool {
     matches!(
         args["action"].as_str().map(str::trim),
-        Some("sources" | "read_source")
+        Some("sources" | "read_source" | "result_threads" | "read_thread")
     )
 }
 
@@ -59,6 +59,15 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Book {
     items: Mutex<Vec<Entry>>,
+    received: Mutex<HashSet<String>>,
+}
+
+/// Runtime-only read permissions. A copied transcript, a second worker and
+/// a subsequent turn on the same worker cannot inherit another turn's proof.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum Grant {
+    Publication(String),
+    Thread(String),
 }
 
 fn fingerprint(team: &str, owner: &str, run: &str, event: &str, data: &impl Serialize) -> String {
@@ -77,6 +86,27 @@ pub(crate) struct Observation<'a> {
 }
 
 impl Observation<'_> {
+    fn receipt_key(&self, turn: &str, grant: &Grant) -> String {
+        fingerprint(
+            &self.owner.team_id,
+            &self.owner.agent_id,
+            self.run_id,
+            turn,
+            &(
+                self.session_id,
+                self.task_id,
+                &self.owner.subagent_id,
+                grant,
+            ),
+        )
+    }
+
+    pub(crate) fn received(&self, runtime: &Runtime, turn: &str, grant: Grant) {
+        if let Some(book) = runtime.teams.source_book(&self.owner.team_id) {
+            book.received.lock().insert(self.receipt_key(turn, &grant));
+        }
+    }
+
     pub(crate) fn record(
         &self,
         runtime: &Runtime,
@@ -122,6 +152,39 @@ impl Observation<'_> {
         // return many pages, so publish all of them with a single lock.
         book.items.lock().extend(rows);
     }
+}
+
+fn received(runtime: &Runtime, actor: &Actor, grant: Grant) -> bool {
+    let Some(book) = runtime.teams.source_book(&actor.team_id) else {
+        return false;
+    };
+    let Some(owner) = runtime
+        .tasks
+        .task(&actor.task_id)
+        .and_then(|task| task.owner)
+    else {
+        return false;
+    };
+    if owner.team_id != actor.team_id || owner.agent_id != actor.agent_id {
+        return false;
+    }
+    let reader = Observation {
+        owner: &owner,
+        session_id: &actor.session_id,
+        task_id: &actor.task_id,
+        run_id: &actor.run_id,
+    };
+    let key = reader.receipt_key(&actor.turn_id, &grant);
+    let found = book.received.lock().contains(&key);
+    found
+}
+
+pub(super) fn received_publication(runtime: &Runtime, actor: &Actor, result_id: &str) -> bool {
+    received(runtime, actor, Grant::Publication(result_id.to_owned()))
+}
+
+pub(super) fn received_thread(runtime: &Runtime, actor: &Actor, message_id: &str) -> bool {
+    received(runtime, actor, Grant::Thread(message_id.to_owned()))
 }
 
 fn delivery(

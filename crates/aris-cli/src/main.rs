@@ -584,6 +584,14 @@ enum TeamCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 查看一个角色的跨团队成果协商和双方原文，不启动任务
+    ResultThreads {
+        team_id: String,
+        agent_id: String,
+        /// 输出完整的协商记录、交付和消息 ID
+        #[arg(long)]
+        json: bool,
+    },
     /// 按上次交付用量预估受影响角色的 KEI 费用，不启动任务
     Estimate {
         /// 团队 ID。跨团队可使用 --memory、--inbox 或 --accepted
@@ -704,6 +712,7 @@ impl TeamCmd {
             | Self::MemoryImpact { .. }
             | Self::ResultDiff { .. }
             | Self::ResultReaders { .. }
+            | Self::ResultThreads { .. }
             | Self::Estimate { .. }
             | Self::QueueStatus { .. }
             | Self::QueueHistory { .. }
@@ -3141,6 +3150,8 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     let memory_preview = matches!(&command, TeamCmd::MemoryImpact { json: false, .. });
     let result_diff = matches!(&command, TeamCmd::ResultDiff { json: false, .. });
     let result_readers = matches!(&command, TeamCmd::ResultReaders { json: false, .. });
+    let threads = matches!(&command, TeamCmd::ResultThreads { .. });
+    let text_threads = matches!(&command, TeamCmd::ResultThreads { json: false, .. });
     let output = match &command {
         TeamCmd::Recover(args) => args.output,
         TeamCmd::Admin { output, .. }
@@ -3215,22 +3226,24 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::Get { id, .. } => ("teams/get", json!({"id":id}), false),
         TeamCmd::Impact { id, .. } => ("teams/impact", json!({"id":id}), false),
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
-        TeamCmd::ResultReaders {
+        TeamCmd::ResultThreads {
+            team_id, agent_id, ..
+        }
+        | TeamCmd::ResultReaders {
             team_id, agent_id, ..
         } => {
             let team = runtime.teams.inspection(&runtime, &team_id)?;
             let mut matches = aris_core::harness::admin_workers(&team).filter(|a| a.id == agent_id);
-            let role = matches
-                .next()
-                .context("请指定当前团队中交付成果的角色 ID")?;
+            let role = matches.next().context("请指定当前团队的工作角色 ID")?;
             anyhow::ensure!(matches.next().is_none(), "角色 ID 不唯一，请核对团队记录");
-            let run = role.run_id.as_deref().context("角色尚无交付记录")?;
-            (
-                "teams/resultReaders",
-                json!({"workspace":runtime.workspace_root,
-                "team_id":team_id,"agent_id":agent_id,"session_id":role.session_id,"run_id":run}),
-                false,
-            )
+            let mut target = json!({"workspace":runtime.workspace_root,
+                "team_id":team_id,"agent_id":agent_id,"session_id":role.session_id});
+            if threads {
+                ("teams/resultThreads", target, false)
+            } else {
+                target["run_id"] = json!(role.run_id.as_deref().context("角色尚无交付记录")?);
+                ("teams/resultReaders", target, false)
+            }
         }
         TeamCmd::ResultDiff {
             session_id,
@@ -3337,6 +3350,10 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     }
     if result_readers {
         println!("{}", team_result_diff::render_readers(&result)?);
+        return Ok(());
+    }
+    if text_threads {
+        println!("{}", team_result_diff::render_threads(&result)?);
         return Ok(());
     }
     if !wait {

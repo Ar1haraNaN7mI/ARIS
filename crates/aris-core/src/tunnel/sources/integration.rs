@@ -1,7 +1,8 @@
 //! Native worker conversations, real tunnel tools, and a single fake public fetch.
 use crate::harness::{
     native_tests::{
-        fixture, request, settled, tool_reply, worker, worker_packet, worker_tool_reply, Request,
+        fixture, fixture_with_learning, request, settled, tool_reply, worker, worker_packet,
+        worker_tool_reply, Request,
     },
     TeamSpec,
 };
@@ -17,6 +18,73 @@ const URL: &str = "https://example.org/market/trials";
 const BODY: &str = "Cohort-71: 25 applications, 8 activations.";
 const QUESTION: &str = "Which count is the denominator?";
 const ANSWER: &str = "The denominator is 25 applications.";
+
+#[tokio::test]
+async fn project_read_is_granted_only_after_the_same_worker_receives_the_publication() {
+    use super::{received_publication, received_thread};
+    use crate::{project_results::NAME, tunnel::actor};
+    let (fixture, mut rx, server) = fixture_with_learning(true).await;
+    let rt = &fixture.runtime;
+    rt.update_settings(crate::SettingsPatch {
+        memory_generate: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    rt.settings.write().approval = crate::ApprovalPolicy::Never;
+    let start = |name: &str, agents| {
+        let team = rt
+            .teams
+            .create(
+                rt,
+                TeamSpec {
+                    name: name.into(),
+                    goal: "Review the figures".into(),
+                    agents,
+                    files: vec![],
+                },
+            )
+            .unwrap();
+        rt.teams.start(rt.clone(), &team.id).unwrap();
+        team
+    };
+    let mut origin = worker("writer", &[]);
+    origin.delivery = Some(crate::synthesis::DeliveryKind::Independent);
+    let source = start("Aurora figures", vec![origin]);
+    request(&mut rx).await.reply.send(BODY.into()).unwrap();
+    assert_eq!(settled(rt, &source.id).await.status, "completed");
+    let team = start("Review", vec![worker("a", &[]), worker("b", &[])]);
+    let (a, b) = pair(&mut rx).await;
+    let query = json!({"action":"search", "query":"Aurora"});
+    worker_tool_reply(a, "find", NAME, query.clone());
+    let found = request(&mut rx).await;
+    let listing = result(&found, "find");
+    let id = listing["results"][0]["result_id"].as_str().unwrap();
+    let mut reader = actor(rt, &team.agents[0].session_id).unwrap();
+    let peer = actor(rt, &team.agents[1].session_id).unwrap();
+    let book = rt.teams.source_book(&team.id).unwrap();
+    worker_tool_reply(found, "read", NAME, json!({"action":"read","result_id":id}));
+    let pending = request(&mut rx).await;
+    assert_eq!(result(&pending, "read")["text"], BODY);
+    assert!(!received_publication(rt, &reader, id));
+    worker_tool_reply(pending, "ack", NAME, query);
+    let acknowledged = request(&mut rx).await;
+    assert!(received_publication(rt, &reader, id));
+    assert!(!received_thread(rt, &reader, id));
+    assert!(!received_publication(rt, &peer, id));
+    assert!(!received_publication(rt, &reader, "another-result"));
+    reader.turn_id = "another-turn".into();
+    assert!(!received_publication(rt, &reader, id));
+    // The second role's in-flight request is cancelled after the identical
+    // result reached the HTTP endpoint, before the model replies.
+    worker_tool_reply(b, "read", NAME, json!({"action":"read","result_id":id}));
+    let interrupted = request(&mut rx).await;
+    assert_eq!(result(&interrupted, "read")["text"], BODY);
+    rt.teams.cancel(&team.id).unwrap();
+    assert_eq!(settled(rt, &team.id).await.status, "cancelled");
+    assert_eq!(book.received.lock().len(), 1);
+    drop((acknowledged, interrupted));
+    server.abort();
+}
 
 struct Fetch(AtomicUsize);
 
