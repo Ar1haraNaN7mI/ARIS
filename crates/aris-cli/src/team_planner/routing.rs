@@ -550,7 +550,7 @@ fn choose(
 }
 
 fn select(
-    agent: &PlannedAgent,
+    (agent, kind): (&PlannedAgent, &str),
     catalog: &[CatalogProfile],
     fixed: Option<&str>,
     budget_fit: Option<aris_core::harness::budget::BudgetFit>,
@@ -558,7 +558,6 @@ fn select(
     load: &batch::Cohort,
     inputs: &[Partner],
 ) -> Result<ModelChoice> {
-    let kind = model_evidence::category(&agent.role, &agent.prompt);
     // Explicit choices already count against the Key. Comparing that role
     // again would reserve it twice and manufacture a spurious suggestion.
     let automatic = agent.profile_id == AUTO && fixed.is_none();

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use aris_core::{
     project_memory::{
         impact::{Impact, ImpactRow},
-        Actor, Kind, ProjectMemory, Revision,
+        Actor, Kind, ProjectMemory, RecallPolicy, Revision,
     },
     projects,
 };
@@ -19,6 +19,7 @@ pub(crate) mod balance;
 pub(crate) mod branches;
 pub(crate) mod budget;
 mod combine;
+pub(crate) mod history_policy;
 mod inbox;
 mod labels;
 mod milestones;
@@ -241,7 +242,7 @@ pub enum MemoryCmd {
         #[arg(long)]
         yes: bool,
     },
-    /// Restore a historical version as a new user-owned revision
+    /// 把旧版恢复为用户的新版本。仅检索会保留，常驻需重新设置
     Rollback {
         id: String,
         #[arg(value_parser = clap::value_parser!(u64).range(1..))]
@@ -396,7 +397,11 @@ fn show_history(
         serde_json::to_writer(&mut out, &rows)?;
         writeln!(out)?;
     } else if !rows.is_empty() {
-        write_history_rows(out, &versions, &rows)?;
+        let policy = history_policy::for_versions(store, &versions).ok();
+        if policy.is_none() {
+            writeln!(warnings, "记忆使用设置暂时无法读取，以下仍显示历史版本。")?;
+        }
+        write_history_rows(out, &versions, &rows, policy.as_ref())?;
     } else if unavailable == 0 && versions.is_empty() {
         writeln!(out, "暂无项目记忆历史。")?;
     } else if !versions.is_empty() {
@@ -409,14 +414,20 @@ fn show_history(
 fn write_history(out: impl Write, versions: &[Revision]) -> Result<()> {
     let tags = Default::default();
     let rows = labels::Filter::default().select(versions, &tags);
-    write_history_rows(out, versions, &rows)
+    write_history_rows(out, versions, &rows, None)
 }
 
 fn write_history_rows(
     mut out: impl Write,
     versions: &[Revision],
     rows: &[labels::Row<'_>],
+    policy: Option<&RecallPolicy>,
 ) -> Result<()> {
+    let states: std::collections::HashMap<_, _> = policy
+        .into_iter()
+        .flat_map(|policy| &policy.items)
+        .map(|state| ((state.id.as_str(), state.updated_at), state))
+        .collect();
     // Project history is interleaved. Resolve each note in version order
     // once, including chains of restores of already confirmed text.
     let mut ordered = versions.iter().collect::<Vec<_>>();
@@ -479,6 +490,9 @@ fn write_history_rows(
             note.id,
             v.version
         )?;
+        if let Some(state) = states.get(&(note.id.as_str(), note.updated_at)) {
+            writeln!(out, "当前用法  {}", history_policy::description(state))?;
+        }
         if row.labels_unavailable {
             writeln!(out, "标签    暂时无法读取")?;
         } else if !row.labels.is_empty() {
@@ -775,8 +789,7 @@ fn run_memory(
             println!("已丢弃方案 {proposal_id}，正式记忆未变。");
         }
         MemoryCmd::Rollback { id, version } => {
-            let entry = store.rollback(&id, version, &latest(&id)?, Actor::user("cli"))?;
-            println!("已将 {} 回滚至 v{version}，历史版本已保留。", entry.title);
+            history_policy::rollback(&store, &id, version, &latest(&id)?, std::io::stdout().lock())?;
         }
         MemoryCmd::Purge { id, yes } => {
             anyhow::ensure!(

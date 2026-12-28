@@ -190,6 +190,118 @@ fn selected_existing_and_later_explicit_roles_claim_their_shared_key_first() {
 }
 
 #[test]
+fn a_reassigned_worker_reserves_this_turns_requests_on_its_original_key() {
+    let mut ps = priced();
+    for p in &mut ps {
+        p.signals.reference_usd = Some(1.0);
+        p.signals.allowance.as_mut().unwrap().remaining_usd = Some(4.0);
+    }
+    for (kind, requests) in [("research", 1), ("coding", 5)] {
+        ps[0].signals.history.insert(
+            kind.into(),
+            aris_core::model_evidence::Evidence {
+                median_requests: Some(requests),
+                ..Default::default()
+            },
+        );
+    }
+    let previous = [serde_json::from_value(json!({
+        "id":"prior", "name":"助手", "role":"通用助手",
+        "prompt":"调研竞品", "profile_id":"a"
+    }))
+    .unwrap()];
+    let choose = |instruction: &str, profile: &str, fixed: Option<&str>| {
+        let mut writer = role("writer", profile);
+        writer.depends_on.push("prior".into());
+        let assignments = [
+            AdminAssignment {
+                agent_id: "prior".into(),
+                instruction: instruction.into(),
+            },
+            AdminAssignment {
+                agent_id: "writer".into(),
+                instruction: writer.prompt.clone(),
+            },
+        ];
+        let roles = [writer];
+        Batch::new(&roles, &previous, &assignments, &ps, None)
+            .allocate(&roles, &ps, fixed)
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let initial = choose("调研竞品", AUTO, None);
+    assert_eq!(initial.profile_id, "a");
+    assert_eq!(
+        initial.key_fit,
+        Some(KeyFit {
+            status: Status::Fits,
+            roles: 2,
+            requests: 2
+        })
+    );
+    // At $1/request, 5 coding requests plus 1 writing request exceed $4.
+    let coding = "编写代码修复网关";
+    let rerouted = choose(coding, AUTO, None);
+    assert_eq!(rerouted.profile_id, "b");
+    assert_eq!(rerouted.reason, Some(Reason::KeyQuota));
+    assert_eq!(rerouted.key_fit.unwrap().requests, 1);
+    let pinned = choose(coding, "a", Some("a"));
+    assert_eq!(pinned.profile_id, "a");
+    assert_eq!(pinned.mode, SelectionMode::Fixed);
+    assert_eq!(
+        pinned.key_fit,
+        Some(KeyFit {
+            status: Status::Shortfall,
+            roles: 2,
+            requests: 6
+        })
+    );
+    assert_eq!(previous[0].prompt, "调研竞品");
+    assert_eq!(previous[0].profile_id, "a");
+}
+
+#[test]
+fn current_assignment_reserves_the_only_reliable_route_before_flexible_roles() {
+    let mut ps = priced();
+    for (i, p) in ps.iter_mut().enumerate() {
+        p.signals.allowance.as_mut().unwrap().remaining_usd = Some(0.1);
+        p.signals.history.insert(
+            "coding".into(),
+            aris_core::model_evidence::Evidence {
+                turns: 6,
+                completed: [6, 1][i],
+                verified: [6, 0][i],
+                median_requests: Some(1),
+                ..Default::default()
+            },
+        );
+    }
+    let roles = [role("writer", AUTO), role("helper", AUTO)];
+    let instructions = [
+        AdminAssignment {
+            agent_id: "writer".into(),
+            instruction: roles[0].prompt.clone(),
+        },
+        AdminAssignment {
+            agent_id: "helper".into(),
+            instruction: "修复网关代码".into(),
+        },
+    ];
+    let choices = Batch::new(&roles, &[], &instructions, &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[0].profile_id, "b");
+    assert_eq!(choices[0].reason, Some(Reason::KeyQuota));
+    assert_eq!(choices[1].profile_id, "a");
+    assert_eq!(choices[1].reason, Some(Reason::Outcome));
+    assert_eq!(choices[1].history.as_ref().unwrap().completed, 6);
+    assert!(choices
+        .iter()
+        .all(|c| c.key_fit.as_ref().unwrap().roles == 1));
+}
+
+#[test]
 fn flexible_role_leaves_room_for_a_later_vision_role_without_reordering_the_team() {
     let mut ps = priced();
     ps[0].signals.vision = true;
@@ -269,7 +381,7 @@ fn estimates_never_escape_health_reliability_and_the_configured_budget() {
         usd: Some(0.15),
     };
     let p = super::super::select(
-        &assign(AUTO),
+        (&assign(AUTO), "writing"),
         &ps,
         None,
         Some(budget),

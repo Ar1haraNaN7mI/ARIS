@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod category;
 mod cowork;
-pub use category::category;
+pub use category::{assignment_category, category};
 mod delivery;
 pub mod feedback;
 mod scope;
@@ -389,6 +389,19 @@ fn brief_category(outcome: &str, agent: &str) -> Option<&'static str> {
     } else {
         nonempty(&brief["assignment"])?
     };
+    // Ratings include the category in their publication digest. Keep older
+    // briefs on the original role-first rule instead of reclassifying them
+    // after an upgrade. Only the core's targeted assignment carries this key.
+    if let Some(saved) = brief.get("assignment_category") {
+        let kind = saved.as_str()?;
+        let last = brief["instructions"].as_array()?.last()?;
+        if last["to"] != agent
+            || !matches!(last["source"].as_str(), Some("user" | "admin"))
+        {
+            return None;
+        }
+        return category::canonical(kind);
+    }
     Some(category(role, prompt))
 }
 

@@ -49,7 +49,7 @@ impl Forecast {
                 (
                     a.id.clone(),
                     a.profile_id.clone(),
-                    model_evidence::category(&a.role, &a.prompt),
+                    super::brief::worker_category(team, a),
                 )
             })
             .collect();

@@ -261,6 +261,32 @@ fn collaboration_resolves_auto_inputs_in_either_order_and_uses_only_direct_roles
 }
 
 #[test]
+fn current_instructions_drive_both_sides_of_an_out_of_order_handoff() {
+    let mut ps = rated(&[("model-a", "coding")]);
+    for p in &mut ps {
+        p.signals.collaborations[0].category = "review".into();
+    }
+    let roles = [role("edit", AUTO, &["draft"]), role("draft", AUTO, &[])];
+    let mut current = assignments(&["draft", "edit"]);
+    current[0].instruction = "编写代码修复网关".into();
+    current[1].instruction = "复核交付结果".into();
+    let choices = Batch::new(&roles, &[], &current, &ps, None)
+        .allocate(&roles, &ps, None)
+        .unwrap();
+    assert_eq!(choices[1].category, "coding");
+    assert_eq!(choices[1].profile_id, "a");
+    let reviewer = &choices[0];
+    assert_eq!(reviewer.category, "review");
+    assert_eq!(reviewer.profile_id, "b");
+    assert_eq!(reviewer.reason, Some(Reason::Collaboration));
+    let handoff = reviewer.collaboration.as_ref().unwrap();
+    assert_eq!(handoff.inputs[0].category, "coding");
+    assert_eq!((handoff.adopted, handoff.revise), (4, 0));
+    assert_eq!(roles[0].role, "writer");
+    assert_eq!(roles[1].prompt, "Write a plan");
+}
+
+#[test]
 fn direct_inputs_preserve_repeated_models_and_resolve_active_legacy_profiles() {
     let mut ps = rated(&[
         ("model-a", "research"),
@@ -278,7 +304,8 @@ fn direct_inputs_preserve_repeated_models_and_resolve_active_legacy_profiles() {
         role("source", "gpt", &[]),
     ];
     roles[2].role = "researcher".into();
-    let assigned = assignments(&["old", "edit", "draft", "source"]);
+    let mut assigned = assignments(&["old", "edit", "draft", "source"]);
+    assigned[0].instruction = "Research the sources".into();
     let choices = Batch::new(&roles, &existing, &assigned, &ps, None)
         .allocate(&roles, &ps, None)
         .unwrap();

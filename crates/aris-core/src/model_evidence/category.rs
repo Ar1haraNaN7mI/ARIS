@@ -6,6 +6,41 @@ pub fn category(role: &str, prompt: &str) -> &'static str {
         .unwrap_or("general")
 }
 
+/// A worker can change jobs without changing its permanent role or model.
+/// A repeated brief (including an assignment_ref) is not a reassignment.
+/// Treat the first actionable clause as the job, not a later test or caveat.
+pub fn assignment_category(role: &str, prompt: &str, instruction: Option<&str>) -> &'static str {
+    let original = || category(role, prompt);
+    let Some(text) = instruction
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(prompt.trim()))
+    else {
+        return original();
+    };
+    let text = text.to_ascii_lowercase();
+    let text = text.replace(" and then ", ",").replace("并补", ",补");
+    text.split(['。', '，', ',', ';', '；', '\n'])
+        .map(str::trim)
+        .filter(|part| {
+            ![
+                "不要",
+                "请勿",
+                "无需",
+                "不必",
+                "禁止",
+                "请不要",
+                "do not ",
+                "don't ",
+                "no ",
+                "avoid ",
+            ]
+            .iter()
+            .any(|prefix| part.starts_with(prefix))
+        })
+        .find_map(classify)
+        .unwrap_or_else(original)
+}
+
 // Chinese role fragments and whole English tokens. Apply the more specific
 // signals first, e.g. a code reviewer or a video editor.
 const RULES: &[(&str, &str, &str)] = &[
@@ -59,7 +94,14 @@ pub(super) fn intents(goal: &str) -> Vec<String> {
 }
 
 pub(super) fn known(kind: &str) -> bool {
-    kind == "general" || RULES.iter().any(|row| row.0 == kind)
+    canonical(kind).is_some()
+}
+
+pub(super) fn canonical(kind: &str) -> Option<&'static str> {
+    if kind == "general" {
+        return Some("general");
+    }
+    RULES.iter().find(|row| row.0 == kind).map(|row| row.0)
 }
 
 fn matches(text: &str) -> impl Iterator<Item = &'static str> {

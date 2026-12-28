@@ -342,6 +342,57 @@ fn sample_is_recent_and_drops_partial_lines_and_incomplete_turns() {
 }
 
 #[test]
+fn targeted_instructions_can_change_the_job_without_rewriting_the_role() {
+    for (instruction, expected) in [
+        (None, "research"),
+        (Some("  撰写说明  "), "research"),
+        (Some("继续"), "research"),
+        (Some("请修复代码并补测试，交给审核员复核"), "coding"),
+        (Some("不要撰写说明，分析原始数据"), "analysis"),
+        (Some("Review the implementation"), "review"),
+        (Some("Do not review, implement the parser"), "coding"),
+        (Some("剪辑演示视频"), "media"),
+        (Some("撰写报告"), "writing"),
+    ] {
+        assert_eq!(
+            assignment_category("研究员", "撰写说明", instruction),
+            expected,
+            "{instruction:?}"
+        );
+    }
+}
+
+#[test]
+fn dispatched_categories_survive_goal_references_and_keep_old_ratings_stable() {
+    let rows = example(1, "completed");
+    let mut brief = json!({
+        "type":"aris.brief", "agent_id":"a", "role":"研究员",
+        "assignment":"调研工具", "goal":"修复代码",
+        "instructions":[{"source":"admin", "to":"a", "text_ref":"goal"}],
+        "source_deliveries":[{"text":"校对文案"}]
+    });
+    let result = |packet: &Value| {
+        let mut events = rows.clone();
+        events[3]["payload"]["task"]["goal"]["outcome"] = json!(format!("worker\n{packet}"));
+        stats(&events)
+    };
+    assert_eq!(result(&brief)[&key("sent")].turns, 1);
+    brief["assignment_category"] = json!("coding");
+    let updated = result(&brief);
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[&("sent".into(), "coding".into())].verified, 1);
+    for (path, bad) in [
+        ("/assignment_category", json!("unexpected")),
+        ("/instructions/0/to", json!("peer")),
+        ("/instructions/0/source", json!("tool")),
+    ] {
+        let mut packet = brief.clone();
+        *packet.pointer_mut(path).unwrap() = bad;
+        assert!(result(&packet).is_empty(), "{path}");
+    }
+}
+
+#[test]
 fn explicit_role_comes_before_assignment_content() {
     for (role, prompt, expected) in [
         ("QA", "Implement a parser", "review"),

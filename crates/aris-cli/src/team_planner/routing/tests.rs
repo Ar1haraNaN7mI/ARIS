@@ -168,7 +168,7 @@ pub(super) fn timed(
 
 fn paired(ps: &[CatalogProfile], id: &str) -> ModelChoice {
     select(
-        &assign(id),
+        (&assign(id), "writing"),
         ps,
         None,
         None,
@@ -326,7 +326,7 @@ fn only_the_matching_direct_inputs_can_override_global_adoption_rates() {
     }
     let evaluate = |profiles: &[CatalogProfile], via: &[Partner], id: &str| {
         select(
-            &assign(id),
+            (&assign(id), "writing"),
             profiles,
             None,
             None,

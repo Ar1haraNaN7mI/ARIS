@@ -8,7 +8,7 @@ use aris_core::harness::{
     budget::{BudgetFit, TeamBudget},
     AdminAssignment, RouteLoadFit, TeamAgent,
 };
-use aris_core::model_evidence::{category, Collaboration, Partner, Quality};
+use aris_core::model_evidence::{assignment_category, Collaboration, Partner, Quality};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -89,6 +89,9 @@ impl Cohort {
 
 pub(in crate::team_planner) struct Batch {
     depth: HashMap<String, usize>,
+    // Freeze the same task category for every pass over the roster. Retain
+    // neither the instruction text nor any change to the worker's profile.
+    categories: HashMap<String, &'static str>,
     load: HashMap<usize, Cohort>,
     assigned: HashMap<String, Partner>,
     budget: Option<BudgetFit>,
@@ -103,14 +106,17 @@ impl Batch {
         catalog: &[CatalogProfile],
         budget: Option<&TeamBudget>,
     ) -> Self {
-        let active: HashSet<_> = assignments.iter().map(|a| a.agent_id.as_str()).collect();
+        let active: HashMap<_, _> = assignments
+            .iter()
+            .map(|a| (a.agent_id.as_str(), a.instruction.as_str()))
+            .collect();
         let roles = new
             .iter()
             .map(|a| (&a.id, &a.depends_on, &a.profile_id, &a.role, &a.prompt))
             .chain(
                 existing
                     .iter()
-                    .filter(|a| active.contains(a.id.as_str()))
+                    .filter(|a| active.contains_key(a.id.as_str()))
                     .map(|a| (&a.id, &a.depends_on, &a.profile_id, &a.role, &a.prompt)),
             )
             .collect::<Vec<_>>();
@@ -122,7 +128,7 @@ impl Batch {
             for &(id, deps, ..) in &roles {
                 let level = deps
                     .iter()
-                    .filter(|d| active.contains(d.as_str()) || new.iter().any(|a| a.id == **d))
+                    .filter(|d| active.contains_key(d.as_str()) || new.iter().any(|a| a.id == **d))
                     .map(|dep| depth.get(dep).copied().unwrap_or_default() + 1)
                     .max()
                     .unwrap_or_default();
@@ -134,6 +140,7 @@ impl Batch {
         }
         let mut batch = Self {
             depth,
+            categories: HashMap::with_capacity(roles.len()),
             load: HashMap::new(),
             assigned: HashMap::new(),
             keys: Ledger::default(),
@@ -148,17 +155,20 @@ impl Batch {
             }),
         };
         for (id, _, profile, role, prompt) in roles {
+            let kind = assignment_category(role, prompt, active.get(id.as_str()).copied());
+            batch.categories.insert(id.clone(), kind);
             if let Some(p) = catalog
                 .iter()
                 .find(|p| p.id == crate::kei_failover::canonical(profile))
             {
-                batch.record(id, p, category(role, prompt));
+                batch.record(id, p);
             }
         }
         batch
     }
 
-    fn record(&mut self, id: &str, profile: &CatalogProfile, kind: &str) {
+    fn record(&mut self, id: &str, profile: &CatalogProfile) {
+        let kind = self.categories[id];
         self.assigned.insert(
             id.into(),
             Partner {
@@ -199,7 +209,7 @@ impl Batch {
     ) -> Result<ModelChoice> {
         let inputs = self.inputs(agent);
         let choice = select(
-            agent,
+            (agent, self.categories[&agent.id]),
             catalog,
             fixed,
             self.budget,
@@ -209,7 +219,7 @@ impl Batch {
         )?;
         if agent.profile_id == AUTO {
             if let Some(p) = catalog.iter().find(|p| p.id == choice.profile_id) {
-                self.record(&agent.id, p, &choice.category);
+                self.record(&agent.id, p);
             }
         }
         Ok(choice)
@@ -233,7 +243,7 @@ impl Batch {
             return false;
         }
         let pool = |a: &PlannedAgent| {
-            let kind = category(&a.role, &a.prompt);
+            let kind = self.categories[&a.id];
             let mut pool = contenders(catalog, kind, a.requires_vision, self.budget)
                 .map(|(pool, _)| pool)
                 .unwrap_or_default();
@@ -253,7 +263,7 @@ impl Batch {
             else {
                 return false;
             };
-            let kind = category(&upstream.role, &upstream.prompt);
+            let kind = self.categories[&upstream.id];
             options.push(
                 pool(upstream)
                     .into_iter()
@@ -265,7 +275,7 @@ impl Batch {
             );
         }
         options.sort_by_key(Vec::len);
-        let kind = category(&agent.role, &agent.prompt);
+        let kind = self.categories[&agent.id];
         // Aliases share a model's votes. Compare rates only for the same
         // complete set of inputs and count each downstream model once.
         let candidates = pool(agent);
@@ -341,7 +351,7 @@ impl Batch {
                 if agent.profile_id != AUTO {
                     continue;
                 }
-                let kind = category(&agent.role, &agent.prompt);
+                let kind = self.categories[&agent.id];
                 let Some((pool, _)) = contenders(catalog, kind, agent.requires_vision, self.budget)
                 else {
                     continue;

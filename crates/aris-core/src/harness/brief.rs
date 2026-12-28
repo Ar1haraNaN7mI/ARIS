@@ -1,5 +1,6 @@
 //! A worker's model-facing assignment. Durable team records keep their full audit metadata.
 use super::{Team, TeamAgent, TeamMessage};
+use crate::model_evidence;
 use serde_json::{json, Value};
 
 mod recall;
@@ -74,8 +75,10 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
     if !peers.is_empty() {
         packet["available_peers"] = Value::Array(peers);
     }
+    let mut current = None;
     let instructions: Vec<_> = active_instructions(team, agent)
         .map(|m| {
+            current = Some(m);
             let source = m.source.as_deref().unwrap_or(if team.admin.is_some() {
                 "unknown"
             } else {
@@ -95,10 +98,27 @@ pub(crate) fn assignment(team: &Team, agent: &TeamAgent) -> Value {
             row
         })
         .collect();
+    if let Some(kind) = directed_category(agent, current) {
+        packet["assignment_category"] = json!(kind);
+    }
     if !instructions.is_empty() {
         packet["instructions"] = Value::Array(instructions);
     }
     packet
+}
+
+// A newer broadcast supersedes old targeted instructions but must not
+// classify every lane as having the same job. Peer output stays out too.
+fn directed_category(agent: &TeamAgent, current: Option<&TeamMessage>) -> Option<&'static str> {
+    let message = current?;
+    (message.agent_id.as_deref() == Some(&agent.id)
+        && matches!(message.source.as_deref(), Some("admin" | "user")))
+    .then(|| model_evidence::assignment_category(&agent.role, &agent.prompt, Some(&message.text)))
+}
+
+pub(super) fn worker_category(team: &Team, agent: &TeamAgent) -> &'static str {
+    directed_category(agent, active_instructions(team, agent).next_back())
+        .unwrap_or_else(|| model_evidence::category(&agent.role, &agent.prompt))
 }
 
 /// The brief and recall must agree on which instructions were actually dispatched.
@@ -137,6 +157,39 @@ fn active_instructions<'a>(
             && !settled.contains(&m.id)
             && !retired.contains(m.id.as_str())
     })
+}
+
+#[test]
+fn forecast_and_frozen_brief_share_only_the_latest_active_directive() {
+    use super::tests::{agent, team};
+    let mut worker = agent("worker", &[], &[]);
+    worker.role = "调研员".into();
+    worker.prompt = "搜集资料".into();
+    let mut t = team(vec![worker.clone()]);
+    t.goal = "修复网关".into();
+    let message = |id, to: Option<&str>, text: &str, queued| {
+        serde_json::from_value(json!({
+            "id": id, "agent_id":to, "source":"admin", "text":text,
+            "at":"now", "queued":queued
+        }))
+        .unwrap()
+    };
+    t.messages = vec![
+        message("old", Some("worker"), "校对文案", false),
+        message("now", Some("worker"), &t.goal, false),
+        message("other", Some("peer"), "剪辑视频", false),
+        message("next", Some("worker"), "审查代码", true),
+    ];
+    let job = assignment(&t, &worker);
+    assert_eq!(job["instructions"][1]["text_ref"], "goal");
+    assert_eq!(job["assignment_category"], "coding");
+    assert_eq!(worker_category(&t, &worker), "coding");
+    t.messages[3].queued = false;
+    assert_eq!(worker_category(&t, &worker), "review");
+    assert_eq!(assignment(&t, &worker)["assignment_category"], "review");
+    t.messages.push(message("all", None, "汇总文案", false));
+    assert_eq!(worker_category(&t, &worker), "research");
+    assert!(assignment(&t, &worker).get("assignment_category").is_none());
 }
 
 /// A handoff often repeats the sender's entire published answer. Reference it

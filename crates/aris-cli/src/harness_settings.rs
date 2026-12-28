@@ -458,6 +458,9 @@ fn memory_delivery(runtime: &Runtime, params: &Value) -> RpcResult {
 }
 
 fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
+    if params.get("workspace").is_some() {
+        branch_workspace(runtime, params)?;
+    }
     let id = if params.get("id").is_some() {
         Some(required_string(params, "id")?)
     } else {
@@ -476,6 +479,11 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
         result["unavailable_entries"] = json!(unavailable);
     }
     if include_metadata {
+        if let Ok(policy) = crate::project_command::history_policy::for_versions(
+            &runtime.project_memory, &versions,
+        ) {
+            result["recall_policy"] = json!(policy);
+        }
         result["labels_supported"] = json!(true);
         match runtime.project_memory.version_labels(&versions) {
             Ok(index) => {
@@ -632,6 +640,9 @@ fn memory_milestones(runtime: &Runtime, method: &str, params: &Value) -> RpcResu
 }
 
 fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
+    if params.get("workspace").is_some() {
+        branch_workspace(runtime, params)?;
+    }
     let id = required_string(params, "id")?;
     let updated_at = required_string(params, "updated_at")?;
     let version = params["version"]
@@ -647,7 +658,9 @@ fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
             aris_core::project_memory::Actor::user("panel"),
         )
         .map_err(internal)?;
-    let mut snapshot = project_memory_snapshot(runtime)?;
+    let mut snapshot = project_memory_snapshot(runtime).map_err(|_| {
+        RpcFailure::internal("已完成回滚，最新列表暂时无法读取。请刷新项目记忆。")
+    })?;
     snapshot["entry"] = json!(entry);
     Ok(snapshot)
 }
@@ -1066,6 +1079,7 @@ mod tests {
 
     mod branches;
     mod branch_progress;
+    mod history_policy;
     mod milestones;
     mod policy;
     mod recall;
