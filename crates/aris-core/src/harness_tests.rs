@@ -5405,10 +5405,47 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     let old = ProjectRead::received(rt, &done, "editor", "load");
     assert_eq!(old.payload, result);
     old.compare(rt, "same");
+    let readers = |publisher: &Team| {
+        let author = &publisher.agents[0];
+        crate::project_results::readers(
+            rt,
+            &publisher.id,
+            &author.id,
+            &author.session_id,
+            author.run_id.as_deref().unwrap(),
+        )
+    };
+    let link =
+        |current| crate::project_results::link(rt, &old.session_id, &old.turn_id, id, current);
+    let list = readers(&first).unwrap();
+    assert_eq!(list["readers"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["incomplete"], false);
+    let row = &list["readers"][0];
+    assert_eq!(row["id"], done.id);
+    assert_eq!(row["agent_id"], "editor");
+    assert_eq!(row["session_id"], old.session_id);
+    assert_eq!(row["turn_id"], old.turn_id);
+    assert_eq!(row["result_id"], id);
+    assert_eq!(row["current"], true);
+    assert_eq!(row["reads"], 1);
+    let location = link(id).unwrap();
+    assert_eq!(location["publisher"], list["publisher"]);
+    assert_eq!(location["run_id"], list["run_id"]);
+    assert_redacted(location.to_string());
+    assert_redacted(list.to_string());
     let compare = |runtime: &Runtime, recipient: &str| {
         crate::project_results::compare(runtime, recipient, &old.turn_id, id)
     };
     assert!(compare(rt, &first.agents[0].session_id).is_err());
+    let copied = rt
+        .sessions
+        .insert(session.read().fork_clone())
+        .read()
+        .id
+        .clone();
+    assert_eq!(compare(rt, &copied).unwrap()["native_read"], false);
+    assert!(crate::project_results::link(rt, &copied, &old.turn_id, id, id).is_err());
+    assert_eq!(readers(&first).unwrap(), list);
 
     let ctx = |runtime: &crate::Runtime| aris_tools::ToolContext {
         agent_id: runtime.sessions.create().read().id.clone(),
@@ -5460,6 +5497,8 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         assert_eq!(tool.call(args.clone(), &caller).await.is_ok(), enabled);
         assert_eq!(tool.call(query.clone(), &caller).await.is_ok(), enabled);
         assert_eq!(compare(rt, &old.session_id).is_ok(), enabled);
+        assert_eq!(readers(&first).is_ok(), enabled);
+        assert_eq!(link(id).is_ok(), enabled);
     }
     // A sidebar rename changes the catalog ID but never rewrites the name
     // at read time. The same publishing turn should still compare cleanly.
@@ -5483,6 +5522,13 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
         renamed["current"]["result"]["turn_id"]
     );
     assert_eq!(renamed["before"]["files"], renamed["current"]["files"]);
+    let after_rename = readers(&first).unwrap();
+    assert_eq!(after_rename["readers"][0], *row);
+    assert!(link(id).is_err());
+    assert_eq!(
+        link(after_rename["publisher"]["result_id"].as_str().unwrap()).unwrap()["current"],
+        true
+    );
     // A new publication overwrites the same path. The recipient must still
     // be able to compare the exact original bytes it saw with the new ones.
     rt.teams
@@ -5514,6 +5560,55 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     let latest = json!({"action":"read","result_id":current["result"]["result_id"]});
     let verified = tool.call(latest.clone(), &caller).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&verified).unwrap(), *current);
+    // Calling a handler directly leaves no native receipt. A real second
+    // worker read advances the existing row rather than adding another one.
+    assert!(readers(&first).is_err());
+    let stale = readers(&updated).unwrap();
+    assert_eq!(stale["readers"].as_array().unwrap().len(), 1);
+    assert_eq!(stale["readers"][0]["current"], false);
+    assert_eq!(stale["readers"][0]["result_id"], id);
+    let current_id = current["result"]["result_id"].as_str().unwrap();
+    assert_eq!(link(current_id).unwrap()["reread"], false);
+    rt.teams
+        .chat_message(&done.id, Some("editor"), "Recheck April.")
+        .unwrap();
+    rt.teams.start(rt.clone(), &done.id).unwrap();
+    worker_tool_reply(
+        request(&mut rx).await,
+        "recheck",
+        "project_results",
+        latest.clone(),
+    );
+    request(&mut rx)
+        .await
+        .reply
+        .send("Checked the corrected report.".into())
+        .unwrap();
+    assert_eq!(settled(rt, &done.id).await.status, "completed");
+    let fresh = readers(&updated).unwrap();
+    assert_eq!(fresh["readers"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["readers"][0]["reads"], 2);
+    assert_eq!(fresh["readers"][0]["current"], true);
+    assert_eq!(fresh["readers"][0]["result_id"], current_id);
+    assert_eq!(link(current_id).unwrap()["reread"], true);
+    crate::projects::edit_conversation(
+        rt,
+        &rt.workspace_root,
+        &rt.workspace_outer,
+        "team",
+        &origin.id,
+        crate::projects::ConversationEdit::Rename("Freight corrected".into()),
+    )
+    .unwrap();
+    let renamed = old.compare(rt, "changed");
+    assert_eq!(renamed["native_read"], true);
+    assert_eq!(renamed["reread"]["result"], current["result"]);
+    let after = readers(&updated).unwrap();
+    assert_eq!(after["readers"], fresh["readers"]);
+    assert_eq!(
+        link(after["publisher"]["result_id"].as_str().unwrap()).unwrap()["reread"],
+        true
+    );
     crate::projects::edit_conversation(
         rt,
         &rt.workspace_root,
@@ -5524,6 +5619,8 @@ async fn project_results_supply_metadata_then_one_verified_publication_to_a_diff
     )
     .unwrap();
     assert!(tool.call(latest, &caller).await.is_err());
+    assert!(readers(&updated).is_err());
+    assert!(link(current_id).is_err());
     old.compare(rt, "unavailable");
     crate::projects::edit_conversation(
         rt,

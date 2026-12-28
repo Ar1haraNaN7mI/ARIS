@@ -4,6 +4,7 @@ import { errorText, rpc } from "./api";
 import { Difference } from "./settings/MemoryDifference";
 import type { SessionResult } from "./types";
 import type { ResultDocument } from "./ResultChanges";
+import type { ResultMeta } from "./resultDocument";
 import { readerTurn } from "./resultRead";
 import "./result-changes.css";
 
@@ -11,7 +12,7 @@ export type ReadPair = {
   token: string; workspace: string;
   reader: { session_id: string; turn_id: string };
   original: ResultDocument; current?: ResultDocument;
-  reread?: { turn_id: string; at: string };
+  reread?: { turn_id: string; at: string; result?: ResultMeta };
 };
 type Replies = { first?: string; last?: string };
 
@@ -32,7 +33,9 @@ export function CheckedReads({ target, children }: { target: ReadPair; children:
         if (session?.id !== reader.session_id || session.cwd !== target.workspace || session.archived || !Array.isArray(session.events))
           throw new Error("接收会话已归档或与原记录不符。");
         const first = readerTurn(session.events, reader.turn_id, original);
-        const last = reread && readerTurn(session.events, reread.turn_id, current ?? original, reread.at);
+        const latest = current ?? original;
+        const actual = reread?.result ? { ...latest, result: reread.result } : latest;
+        const last = reread && readerTurn(session.events, reread.turn_id, actual, reread.at);
         if (last && last.start <= first.start) throw new Error("接收方读取顺序不符，请重新核对。");
         setReply({ first: first.text, last: last?.text });
       } catch (reason) {

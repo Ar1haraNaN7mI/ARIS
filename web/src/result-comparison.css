@@ -25,6 +25,15 @@
   border-block: 1px solid var(--prc-line);
 }
 .prc .prc-reread, .prc .prc-turn > strong { color: var(--prc-accent); }
+.prc .prc-contact { margin-block: 5px; }
+.prc .prc-contact label { display: block; margin-top: 5px; white-space: normal; }
+.prc .prc-contact textarea {
+  display: block; width: 100%; box-sizing: border-box; margin-block: 4px; padding: 7px 9px;
+  border: 1px solid var(--prc-line); border-radius: 6px; background: transparent;
+  color: inherit; font: inherit; line-height: 1.6; resize: vertical;
+}
+.prc .prc-contact textarea:focus-visible { outline: 2px solid var(--prc-accent); }
+.prc .prc-contact button:disabled { opacity: .55; cursor: default; }
 .prc .prc-replies > button[aria-expanded] svg { transform: none; }
 .prc .prc-turn { border-top: 1px solid var(--prc-line); padding-block: 5px; margin-top: 5px; }
 .prc .prc-usage .cu-toolbar { padding: 0; }

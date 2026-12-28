@@ -2,7 +2,7 @@ use aris_llm::ChatMessage;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -925,6 +925,25 @@ struct CachedSummary {
     bytes: u64,
     row: SessionSummary,
     receipts: receipts::ReceiptIndex,
+    result_publishers: HashSet<Uuid>,
+}
+
+/// Candidate filter only. A tool call can fail or lack a matching receipt,
+/// and a valid read can have no associated project memory at all.
+fn result_publishers(chat: &Session) -> impl Iterator<Item = Uuid> + '_ {
+    chat.events.iter().filter_map(|event| {
+        let SessionEvent::ToolCall {
+            name, arguments, ..
+        } = event
+        else {
+            return None;
+        };
+        if crate::project_results::action(name, arguments) != Some("read") {
+            return None;
+        }
+        let (team_id, _) = arguments["result_id"].as_str()?.split_once('.')?;
+        Uuid::parse_str(team_id).ok()
+    })
 }
 
 #[derive(Clone)]
@@ -1023,6 +1042,16 @@ impl SessionStore {
     }
 
     pub fn get_or_load(&self, id: &str) -> anyhow::Result<Arc<RwLock<Session>>> {
+        self.load_session(id, true)
+    }
+
+    /// See live edits, but never promote a historical chat to a resident
+    /// session merely to inspect its receipts. Another CLI may still own it.
+    pub(crate) fn inspect_session(&self, id: &str) -> anyhow::Result<Arc<RwLock<Session>>> {
+        self.load_session(id, false)
+    }
+
+    fn load_session(&self, id: &str, keep: bool) -> anyhow::Result<Arc<RwLock<Session>>> {
         if let Some(s) = self.get(id) {
             return Ok(s);
         }
@@ -1035,6 +1064,9 @@ impl SessionStore {
         let session = Session::load_json(&path)?;
         anyhow::ensure!(session.id == id, "session id does not match file: {id}");
         let session = Arc::new(RwLock::new(session));
+        if !keep {
+            return Ok(session);
+        }
         self.sessions
             .write()
             .insert(id.to_string(), session.clone());
@@ -1062,12 +1094,21 @@ impl SessionStore {
     }
 
     fn saved_summary(&self, id: &str) -> anyhow::Result<Arc<CachedSummary>> {
+        Ok(self.summary_with_snapshot(id)?.0)
+    }
+
+    /// Return the transient transcript on a cache miss so a candidate can
+    /// be verified without decoding its entire history a second time.
+    fn summary_with_snapshot(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<(Arc<CachedSummary>, Option<Session>)> {
         let path = self.saved_path(id)?;
         let meta = path.metadata()?;
         let modified = meta.modified()?;
         if let Some(entry) = self.summaries.read().get(id) {
             if entry.modified == modified && entry.bytes == meta.len() {
-                return Ok(entry.clone());
+                return Ok((entry.clone(), None));
             }
         }
         let chat = Session::load_json(&path)?;
@@ -1077,9 +1118,52 @@ impl SessionStore {
             bytes: meta.len(),
             row: SessionSummary::from_chat(&chat, || Some(modified.into())),
             receipts: receipts::ReceiptIndex::read(&chat, None),
+            result_publishers: result_publishers(&chat).collect(),
         });
         self.summaries.write().insert(id.into(), entry.clone());
-        Ok(entry)
+        Ok((entry, Some(chat)))
+    }
+
+    /// Inspect one possible reader without opening a saved chat. The visitor
+    /// must verify the actual calls and responses. It runs under a live chat's
+    /// read lock, so defer publisher, ledger and filesystem lookups until later.
+    pub(crate) fn result_reader<T>(
+        &self,
+        id: &str,
+        publisher_team_id: &str,
+        accepts: impl FnOnce(Option<&str>) -> bool,
+        visit: impl FnOnce(&Session) -> T,
+    ) -> anyhow::Result<Option<T>> {
+        let publisher = Uuid::parse_str(publisher_team_id)?;
+        if let Some(chat) = self.get(id) {
+            let chat = chat.read();
+            anyhow::ensure!(chat.id == id, "session id does not match lookup: {id}");
+            if chat.archived
+                || !accepts(chat.cwd.as_deref())
+                || !result_publishers(&chat).any(|team| team == publisher)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(visit(&chat)));
+        }
+        let (saved, snapshot) = self.summary_with_snapshot(id)?;
+        if saved.row.archived
+            || !saved.result_publishers.contains(&publisher)
+            || !accepts(saved.row.cwd.as_deref())
+        {
+            return Ok(None);
+        }
+        let chat = match snapshot {
+            Some(chat) => chat,
+            None => Session::load_json(&self.saved_path(id)?)?,
+        };
+        // A different process may have replaced a matching cached file.
+        // A changed binding is a partial lookup, never a cross-project read.
+        anyhow::ensure!(
+            chat.id == id && chat.cwd == saved.row.cwd && !chat.archived,
+            "session changed during result lookup: {id}"
+        );
+        Ok(Some(visit(&chat)))
     }
 
     pub(crate) fn session_cwd(&self, id: &str) -> anyhow::Result<Option<String>> {
@@ -1421,6 +1505,120 @@ mod tests {
                 .starts_with("aris-session-management-"));
             fs::remove_dir_all(path).unwrap();
         }
+    }
+
+    fn result_call(name: &str, action: &str, team: Uuid) -> SessionEvent {
+        SessionEvent::ToolCall {
+            id: Uuid::new_v4().to_string(),
+            call_id: "call_0".into(),
+            name: name.into(),
+            arguments: serde_json::json!({
+                "action":action, "result_id":format!("{team}.{}", "a".repeat(64))
+            }),
+            at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn result_reader_indexes_only_candidate_teams_without_opening_saved_chats() {
+        let fixture = ManagementFixture::new();
+        let store = SessionStore::with_dir(fixture.0.clone());
+        let mut chat = Session::new();
+        chat.cwd = Some("project-a".into());
+        let publisher = Uuid::new_v4();
+        let unrelated = Uuid::new_v4();
+        chat.append(result_call("project_results", "search", unrelated));
+        chat.append(result_call("other_tool", "read", unrelated));
+        // The visitor must see incomplete reads too. Neither a ModelReceipt
+        // nor a MemoryTrace is a prerequisite for being a candidate.
+        chat.append(result_call("project_results", "read", publisher));
+        chat.append(result_call("project_results", "read", publisher));
+        let path = store.saved_path(&chat.id).unwrap();
+        chat.save_json(&path).unwrap();
+        let lookup = |team: Uuid, project: &str| {
+            store.result_reader(
+                &chat.id,
+                &team.to_string(),
+                |cwd| cwd == Some(project),
+                |s| s.events.len(),
+            )
+        };
+        assert_eq!(lookup(publisher, "project-a").unwrap(), Some(4));
+        let preview = store.inspect_session(&chat.id).unwrap();
+        assert_eq!(preview.read().events.len(), 4);
+        assert!(store.get(&chat.id).is_none());
+        assert_eq!(
+            store.saved_summary(&chat.id).unwrap().result_publishers,
+            HashSet::from([publisher])
+        );
+        assert_eq!(lookup(publisher, "project-b").unwrap(), None);
+        assert_eq!(lookup(unrelated, "project-a").unwrap(), None);
+        let mut updated = chat.clone();
+        updated.append(result_call("project_results", "read", unrelated));
+        updated.save_json(&path).unwrap();
+        assert_eq!(lookup(unrelated, "project-a").unwrap(), Some(5));
+        assert_eq!(
+            store.inspect_session(&chat.id).unwrap().read().events.len(),
+            5
+        );
+        updated.archived = true;
+        updated.save_json(&path).unwrap();
+        assert_eq!(lookup(publisher, "project-a").unwrap(), None);
+        fs::write(&path, b"malformed").unwrap();
+        assert!(lookup(publisher, "project-a").is_err());
+        assert!(store.get(&chat.id).is_none());
+    }
+
+    #[test]
+    fn result_reader_rechecks_project_when_a_saved_candidate_changes() {
+        let fixture = ManagementFixture::new();
+        let store = SessionStore::with_dir(fixture.0.clone());
+        let mut chat = Session::new();
+        let team = Uuid::new_v4();
+        chat.cwd = Some("project-a".into());
+        chat.append(result_call("project_results", "read", team));
+        let path = store.saved_path(&chat.id).unwrap();
+        chat.save_json(&path).unwrap();
+        store.saved_summary(&chat.id).unwrap();
+        let id = chat.id.clone();
+        let result = store.result_reader(
+            &id,
+            &team.to_string(),
+            |cwd| {
+                assert_eq!(cwd, Some("project-a"));
+                chat.cwd = Some("project-b".into());
+                chat.save_json(&path).unwrap();
+                true
+            },
+            |_| panic!("a substituted project must never reach the visitor"),
+        );
+        assert!(result.is_err());
+        assert!(store.get(&id).is_none());
+    }
+
+    #[test]
+    fn result_reader_checks_unflushed_live_state_across_project_views() {
+        let store = SessionStore::new().project_view("project-a".into());
+        let other = store.project_view("project-b".into());
+        let chat = store.create();
+        let id = chat.read().id.clone();
+        let team = Uuid::new_v4();
+        let lookup = |view: &SessionStore| {
+            view.result_reader(
+                &id,
+                &team.to_string(),
+                |cwd| cwd.map(Path::new) == view.workspace.as_deref(),
+                |s| s.events.len(),
+            )
+            .unwrap()
+        };
+        assert_eq!(lookup(&store), None);
+        chat.write()
+            .append(result_call("project_results", "read", team));
+        assert_eq!(lookup(&store), Some(1));
+        assert_eq!(lookup(&other), None);
+        chat.write().archived = true;
+        assert_eq!(lookup(&store), None);
     }
 
     #[test]

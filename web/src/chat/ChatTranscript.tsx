@@ -14,15 +14,15 @@ import type { Activity, SessionEvent } from "../types";
 export function Reasoning({ text }: { text: string }) {
   return <details className="reasoning"><summary>模型思考</summary><pre>{text}</pre></details>;
 }
-export function ToolActivity({ item, args, running, token, workspace, sessionId, turnId }: {
-  item: Activity; args?: unknown; running: boolean; token?: string; workspace?: string; sessionId?: string; turnId?: string;
+export function ToolActivity({ item, args, running, token, workspace, sessionId, turnId, focused }: {
+  item: Activity; args?: unknown; running: boolean; token?: string; workspace?: string; sessionId?: string; turnId?: string; focused?: boolean;
 }) {
   const [preferences] = useUiPreferences();
   const tool = presentTool(item.name, args ?? { action: item.action });
   const action = toolAction(item.name, args);
   const state = toolState(item.ok, !!item.finished, running);
   return (
-    <details key={String(preferences.showToolDetails)} className="tool-activity" open={preferences.showToolDetails || undefined}>
+    <details key={String(preferences.showToolDetails)} className="tool-activity" open={focused || preferences.showToolDetails || undefined}>
       <summary>
         <ToolIcon kind={tool.kind} glyph={tool.glyph} action={action} state={state} />
         <span title={tool.title} className="tool-name">{action ? actionLabels[action] : tool.label}</span>
@@ -94,6 +94,7 @@ export function Transcript({ events, running, token, workspace, sessionId, selec
               key={event.id}
               running={running && !entry.turnEnded}
               args={event.arguments}
+              focused={!!result && result === selected && event.name === "project_results"}
               token={token} workspace={workspace} sessionId={sessionId} turnId={entry.turnId}
               item={{
                 id: event.id,

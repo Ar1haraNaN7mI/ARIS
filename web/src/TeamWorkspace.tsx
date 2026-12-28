@@ -2,6 +2,7 @@ import { composerDraftKey, lastConversation, readDraft, rememberConversation } f
 import { ProjectSidebar, type ProjectNavigation, type Destination } from "./ProjectSidebar";
 import { matchesDeliveryRoles, resolveMemoryTunnel } from "./settings/MemoryNavigation";
 import { resolveDraftInvitation } from "./draftInvitation";
+import { authorRequest, resolveResultRole } from "./resultNavigation";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
@@ -13,6 +14,7 @@ import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
 import { DeliveryFeedback } from "./DeliveryFeedback";
+import { ResultReaders } from "./ResultReaders";
 import type { AnswerJump } from "./useTranscriptScroll";
 import { BudgetNotice, TaskBudget } from "./TaskBudget";
 import { TeamRecovery } from "./TeamRecovery";
@@ -166,6 +168,17 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           : member.id === initialOrigin.agent)
         : members.find(member => member.id === last.agent);
       const lane = match?.id ?? "overview";
+      if (initialTeam && (initialOrigin?.resultRead || initialOrigin?.resultAuthor)) {
+        const role = resolveResultRole(saved, initialOrigin, project);
+        if (!role || !match || match.id !== role.id || match.session_id !== role.session_id) {
+          setLocalError("交付或角色会话已变化，或团队正在工作，请刷新读取记录后重试。");
+          return;
+        }
+        if (initialOrigin.resultAuthor) {
+          const text = authorRequest(initialOrigin.resultAuthor);
+          if (text) setReviewDraft({ team: saved.id, project, session: initialOrigin.session!, text });
+        }
+      }
       if (initialTeam && initialOrigin?.draftInvitation) {
         const invitation = resolveDraftInvitation(saved, initialOrigin, project);
         if (!invitation || !match || match.session_id !== invitation.session) {
@@ -191,7 +204,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
         } else {
           setLocalError("协作原文已移除或发生变化，已打开来源会话。");
         }
-      } else if (initialTeam && (initialOrigin?.assistant || initialOrigin?.write)) {
+      } else if (initialTeam && (initialOrigin?.assistant || initialOrigin?.write || initialOrigin?.resultRead)) {
         setAnswerOrigin(initialOrigin);
       }
     }
@@ -323,6 +336,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
               team={activeTeam} save={state.setBudget} />
             {view === "chat" && agent && <DeliveryFeedback token={data.token} workspace={data.workspace}
               team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
+            {view === "chat" && agent && <ResultReaders token={data.token} workspace={data.workspace}
+              team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
           </>}
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {activeTeam && <BudgetNotice team={activeTeam} />}
@@ -357,7 +372,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                 onPrepareReview={project && !running && !state.busy && !navigation?.busy && activeTeam.status !== "waiting_input"
                   ? (actor, text) => {
                     if (!actor.session_id) return;
-                    selectAgent(actor.id);
+                    if (!answerOrigin?.resultRead || conversation?.session_id !== actor.session_id) selectAgent(actor.id);
                     setReviewDraft({ project, team: activeTeam.id, session: actor.session_id, text });
                   } : undefined}
                 jump={answerOrigin && activeTeam.id === originTeam && project === originProject

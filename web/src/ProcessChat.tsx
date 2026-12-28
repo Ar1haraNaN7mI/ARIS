@@ -234,7 +234,8 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       return <div key={entry.id} {...attrs} className="lp-process-row" data-memory-answer={writing || undefined}
         tabIndex={writing ? -1 : undefined} style={{ "--model-color": color, "--light-color": color } as CSSProperties}>
         {writing && marker}
-        <details className={`lp-tool-step ${live ? "running" : ""} ${result?.ok === false ? "failed" : ""}`}>
+        <details open={(writing && toolName === "project_results") || undefined}
+          className={`lp-tool-step ${live ? "running" : ""} ${result?.ok === false ? "failed" : ""}`}>
           <summary>{live && <RunningBorder />}<ToolIcon kind={tool.kind} glyph={tool.glyph} action={action} state={state} />
             <strong title={tool.title}>{adminTool || (action && actionLabels[action]) || tool.label}</strong><span className="lp-tool-owner">{agent?.name}</span>
             <small>{toolStateLabels[state]}{Number.isFinite(duration) && duration >= 0 && ` · ${duration < 1000 ? `${duration} ms` : `${(duration / 1000).toFixed(1)} s`}`}</small>

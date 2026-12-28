@@ -2,13 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { TeamWorkspace, templateDraft } from "./TeamWorkspace";
 import { rpc } from "./api";
-import { lastConversation } from "./workspaceConversations";
+import { composerDraftKey, lastConversation, readDraft, saveDraft } from "./workspaceConversations";
 import type { Team, TeamAgent, TeamTunnel } from "./teamTypes";
 
 const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, harness: vi.fn(), admin: vi.fn(), message: vi.fn(), run: vi.fn(), create: vi.fn(), select: vi.fn() }));
 vi.mock("./useTeams", () => ({ useTeams: () => mocks.state }));
 vi.mock("./useHarness", () => ({ useHarness: mocks.harness }));
-vi.mock("./useTeamActivity", () => ({ useTeamActivity: () => ({ sessions: {}, approvals: [], error: "" }) }));
+vi.mock("./useTeamActivity", () => ({ useTeamActivity: () => ({ sessions: mocks.state.sessions ?? {}, approvals: [], error: "" }) }));
 vi.mock("./api", () => ({ rpc: vi.fn().mockResolvedValue({ templates: [] }) }));
 vi.mock("./SettingsCenter", () => ({ SettingsCenter: () => null }));
 vi.mock("./WorkspaceTrajectory", () => ({ WorkspaceTrajectory: () => null }));
@@ -314,6 +314,66 @@ it("follows a memory source to the original session, never a reused worker ID", 
   render(<TeamWorkspace onChat={vi.fn()} initialTeam={base.id}
     initialOrigin={{ session: worker.session_id!, agent: worker.id }} />);
   expect((await screen.findByLabelText("发送给 Research") as HTMLTextAreaElement).value).toBe("draft");
+});
+it("adds the requested edits to the actual publishing role, never a reused run or the whole team", async () => {
+  const author = { ...worker, run_id: "publish" };
+  const team = { ...base, agents: [author] };
+  mocks.state = { ...mocks.state, team, teams: [team] };
+  const key = composerDraftKey("/workspace", team.id, worker.id);
+  saveDraft(key, "保留这句");
+  const origin = { session: worker.session_id!, agent: worker.id, resultAuthor: {
+    workspace: "/workspace", team: team.id, turn: "published", run: "publish", prior: "old", focus: "请检查附表",
+  } };
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={team.id} initialOrigin={origin} />);
+  const draft = await screen.findByLabelText("发送给 Research") as HTMLTextAreaElement;
+  expect(draft.value).toMatch(/^保留这句\n\n.*published/);
+  expect(draft.value).toContain("请检查附表");
+  expect(draft.value).toContain("轮次 old");
+  expect(readDraft(composerDraftKey("/workspace", team.id))).toBe("");
+  expect(mocks.message).not.toHaveBeenCalled();
+  view.unmount();
+  saveDraft(key, "保留这句");
+  render(<TeamWorkspace onChat={vi.fn()} initialTeam={team.id} initialOrigin={{
+    ...origin, resultAuthor: { ...origin.resultAuthor, run: "outdated" },
+  }} />);
+  expect(await screen.findByText(/交付或角色会话已变化/)).toBeTruthy();
+  expect(readDraft(key)).toBe("保留这句");
+  expect(mocks.admin).not.toHaveBeenCalled();
+});
+it.each([false, true])("opens a verified reader tool result and prepares one draft without sending (Admin=%s)", async admin => {
+  const team: Team = { ...base, admin: {
+    session_id: "controller", profile_id: "astra", model_id: "actual-astra", family: "gpt", phase: "delegated", response: "Done",
+  } };
+  const actor = admin ? "__aris_admin_conversation__" : worker.id;
+  const session = admin ? team.admin!.session_id : worker.session_id!;
+  const at = "2026-12-08T00:00:00Z", name = "project_results", call_id = "read";
+  const content = JSON.stringify({ action: "read", result: { result_id: "original", team_id: "origin", team_name: "月报",
+    agent_id: "writer", agent_name: "编辑", session_id: "author", turn_id: "origin-turn", saved_at: at, files: [] },
+    files: [], references: [], text: "原始正文不得带进指令" });
+  const snapshot = { session: { id: session, cwd: "/workspace", events: [
+    { type: "turn_start", id: "read-turn", at },
+    { type: "tool_call", id: "query", name, call_id, at, arguments: { action: "read", result_id: "original" } },
+    { type: "tool_result", id: "receipt", name, call_id, at, ok: true, content },
+    { type: "turn_end", id: "read-turn", at },
+  ] }, task_id: null, state: "completed" };
+  mocks.state = { ...mocks.state, team, teams: [team], sessions: { [actor]: snapshot } };
+  const key = composerDraftKey("/workspace", team.id, admin ? undefined : actor);
+  saveDraft(key, "保留草稿");
+  const view = render(<TeamWorkspace onChat={vi.fn()} initialTeam={team.id}
+    initialOrigin={{ session, agent: admin ? undefined : actor, resultRead: {
+      workspace: "/workspace", kind: "team", id: team.id, turn: "read-turn", at,
+      resultId: "original", currentId: "updated", prepare: true,
+    } }} />);
+  expect(await screen.findByText("项目成果读取回执")).toBeTruthy();
+  expect(view.container.querySelector("[data-memory-answer] details[open]")).toBeTruthy();
+  const composer = screen.getByLabelText(admin ? "发送给 ARIS" : "发送给 Research") as HTMLTextAreaElement;
+  expect(composer.value).toMatch(/^保留草稿\n\n/);
+  expect(composer.value.match(/"result_id":"updated"/g)).toHaveLength(1);
+  expect(composer.value).not.toContain("原始正文");
+  fireEvent.change(composer, { target: { value: "手工调整" } });
+  expect(readDraft(key)).toBe("手工调整");
+  expect(mocks.message).not.toHaveBeenCalled();
+  expect(mocks.admin).not.toHaveBeenCalled();
 });
 it("restores the main conversation when its controller is stored separately from workers", async () => {
   const team: Team = { ...base, admin: {

@@ -102,6 +102,8 @@ it.each([
   { current: { ...current, result: { ...current.result, session_id: "replacement" } } },
   { current: { ...current, result: { ...current.result, agent_id: "other" } } },
   { current: before }, { status: "same" }, { reread: { turn_id: turnId, at } },
+  { reread: { turn_id: "next", at, result: { ...current.result, session_id: "changed" } } },
+  { reread: { turn_id: "next", at, result: { ...current.result, turn_id: "other" } } },
 ])("does not project a mismatched comparison or make usage requests %#", async change => {
   mock.mockResolvedValueOnce({ ...diff, ...change });
   render(<ProjectResultReceipt {...props} />);
@@ -147,6 +149,18 @@ function report(turn: string, input: number, paid?: number, reader = false) {
     lanes: [{ session_id, models: [turn === "old-turn" ? "gpt" : "gemini"], totals }] };
 }
 const click = async (label: string) => fireEvent.click(await screen.findByText(label, {}, { timeout: 4000 }));
+
+it("checks the actual second reply when the catalog ID changed after the reader saw the new turn", async () => {
+  const renamed = { ...current, result: { ...current.result, team_name: "财务二组", result_id: "renamed" } };
+  mock.mockResolvedValueOnce({ ...diff, current: renamed, reread: { ...diff.reread, result: current.result } })
+    .mockResolvedValueOnce(log());
+  render(<ProjectResultReceipt {...props} />);
+  toggle();
+  await click("对比接收方两次回答");
+  await screen.findByText("接收方两轮读取后的最后一条文字回答");
+  const values = document.querySelectorAll(".prc-replies .mt-difference p");
+  expect(Array.from(values, node => node.textContent)).toEqual(["上报 160 元", "上报 190 元"]);
+});
 
 it("separates delivery and reader calls; only explicit reconciliation sends with_billing", async () => {
   mock.mockResolvedValueOnce(diff).mockResolvedValueOnce(report("old-turn", 300)).mockResolvedValueOnce(report("new-turn", 280));

@@ -120,6 +120,60 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/resultReaders" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Publication {
+                workspace: String,
+                team_id: String,
+                agent_id: String,
+                session_id: String,
+                run_id: String,
+            }
+            let target: Publication =
+                serde_json::from_value(params.clone()).context("请指定项目和完整的交付版本")?;
+            anyhow::ensure!(
+                runtime.workspace_root.to_string_lossy() == target.workspace,
+                "当前项目已切换，请在交付所在项目查看读取记录"
+            );
+            tokio::task::spawn_blocking(move || {
+                aris_core::project_results::readers(
+                    &runtime,
+                    &target.team_id,
+                    &target.agent_id,
+                    &target.session_id,
+                    &target.run_id,
+                )
+            })
+            .await??
+        }
+        "teams/resultLink" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Link {
+                workspace: String,
+                session_id: String,
+                turn_id: String,
+                result_id: String,
+                current_id: String,
+            }
+            let link: Link =
+                serde_json::from_value(params.clone()).context("请指定读取轮次和交付版本")?;
+            anyhow::ensure!(
+                runtime.workspace_root.to_string_lossy() == link.workspace,
+                "当前项目已切换，请回到原项目核对交付"
+            );
+            tokio::task::spawn_blocking(move || {
+                aris_core::project_results::link(
+                    &runtime,
+                    &link.session_id,
+                    &link.turn_id,
+                    &link.result_id,
+                    &link.current_id,
+                )
+            })
+            .await??
+        }
         "teams/compareResult" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

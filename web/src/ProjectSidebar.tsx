@@ -8,6 +8,7 @@ import type { WriteFocus } from "./memoryWriteFocus";
 import type { PeerMeta } from "./peerSources";
 import type { ProposalReviewTarget } from "./proposalReviews";
 import type { ReviewPointer } from "./settings/reviewCheck";
+import type { ResultAuthorTarget, ResultReadTarget } from "./resultNavigation";
 import { conversationAgents, isAdminOnly, progressAgents } from "./teamConversationModel";
 import { ModelGlyph } from "./ProcessRelay";
 import { ProjectActions } from "./ProjectActions";
@@ -26,6 +27,8 @@ export type Destination = {
       review?: ReviewPointer;
     };
     write?: WriteFocus;
+    resultAuthor?: ResultAuthorTarget;
+    resultRead?: ResultReadTarget;
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
     review?: { turn: string; source: PeerMeta };

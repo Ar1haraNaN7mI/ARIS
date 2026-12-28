@@ -29,6 +29,10 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
         const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name }, signal);
         if (signal?.aborted) return;
         if (target?.origin && boot.workspace !== path) throw new Error("项目目录已变化，请重新打开项目记忆。");
+        const read = target?.origin?.resultRead;
+        if (read && (read.workspace !== path || read.kind !== target?.kind || read.id !== target.id ||
+            (read.kind === "chat" && read.id !== target.origin?.session)))
+          throw new Error("读取记录与目标会话不匹配，请刷新读者列表。");
         if ((target?.origin?.assistant || target?.origin?.write) && (!target.id || !target.origin.session ||
             (target.kind === "chat" && target.id !== target.origin.session)))
           throw new Error(target.origin.write ? "写入记录与来源会话不匹配，请刷新版本。" : "回答与来源会话不匹配，请刷新影响范围。");

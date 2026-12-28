@@ -162,12 +162,93 @@ pub(super) fn render(report: &Value) -> Result<String> {
     Ok(out.join("\n"))
 }
 
+/// Each row is one reader session. Older reads are included in its turn
+/// count, while the diff command always selects the last verified receipt.
+pub(crate) fn render_readers(report: &Value) -> Result<String> {
+    let publisher = &report["publisher"];
+    let rows = report["readers"].as_array().context("缺少成果读取记录")?;
+    let clean = |s: &str| s.replace(char::is_control, " ");
+    let mut out = vec![
+        format!(
+            "{} · {}  当前稿 {}",
+            clean(text(publisher, "team_name")?),
+            clean(text(publisher, "agent_name")?),
+            text(publisher, "saved_at")?
+        ),
+        format!(
+            "{} 个会话有读取回执，其中 {} 个最近读的是历史稿。",
+            rows.len(),
+            rows.iter().filter(|row| row["current"] == false).count()
+        ),
+    ];
+    if report["incomplete"] == true {
+        out.push("部分记录无法核对，仅列出已确认的会话。".into());
+    }
+    for row in rows {
+        let role = match (row["kind"].as_str(), row["agent_name"].as_str()) {
+            (Some("chat"), _) => "普通聊天",
+            (_, Some(name)) if !name.is_empty() => name,
+            _ => "Admin",
+        };
+        let state = if row["current"].as_bool().context("读取版本未知")? {
+            "当前稿"
+        } else {
+            "历史稿"
+        };
+        out.push(format!(
+            "  {state}  {} · {}  {}  读取 {} 轮",
+            clean(text(row, "title")?),
+            clean(role),
+            text(row, "at")?,
+            row["reads"].as_u64().context("缺少读取轮次统计")?
+        ));
+        out.push(format!(
+            "    aris team result-diff {} {} {}",
+            clean(text(row, "session_id")?),
+            clean(text(row, "turn_id")?),
+            clean(text(row, "result_id")?)
+        ));
+    }
+    Ok(out.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Cli, Commands, TeamCmd};
     use clap::Parser;
     use serde_json::json;
+    #[test]
+    fn reader_list_is_local_and_links_to_the_readers_own_turn() {
+        let Some(Commands::Team { action }) = Cli::try_parse_from([
+            "aris",
+            "team",
+            "result-readers",
+            "source",
+            "author",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert!(action.inspection_only());
+        assert!(matches!(action, TeamCmd::ResultReaders { json: true, .. }));
+        let rendered = render_readers(&json!({
+            "publisher":{"team_name":"月报","agent_name":"汇总","saved_at":"today"},
+            "incomplete":true, "readers":[
+                {"kind":"chat","title":"上月\n分析","session_id":"chat","turn_id":"review","result_id":"before","reads":3,"at":"recent","current":false},
+                {"kind":"team","title":"周报","agent_name":"编辑","session_id":"role","turn_id":"last","result_id":"now","reads":1,"at":"today","current":true}
+            ]
+        })).unwrap();
+        assert!(rendered.contains("2 个会话有读取回执，其中 1 个"));
+        assert!(rendered.contains("部分记录无法核对"));
+        assert!(rendered.contains("上月 分析 · 普通聊天"));
+        assert!(rendered.contains("周报 · 编辑"));
+        assert!(rendered.contains("aris team result-diff chat review before"));
+        assert!(rendered.contains("aris team result-diff role last now"));
+    }
     #[test]
     fn inspect_result_requires_the_reader_turn_and_publication() {
         let parse = |args: &[&str]| {

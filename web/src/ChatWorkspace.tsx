@@ -71,7 +71,7 @@ export function ChatWorkspace({
     desktopReady.current = true;
   }, [data]);
   const [origin, setOrigin] = useState(initialOrigin);
-  const jump = (origin?.assistant || origin?.write) && currentId && currentId === initialSession && origin.session === currentId
+  const jump = (origin?.assistant || origin?.write || origin?.resultRead) && currentId && currentId === initialSession && origin.session === currentId
     ? { origin, clear: () => setOrigin(undefined) } : undefined;
   const composer = useRef<HTMLTextAreaElement>(null);
   function selectSession(id?: string) {

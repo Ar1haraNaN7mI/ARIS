@@ -18,7 +18,9 @@ use std::{
 };
 
 mod comparison;
-pub use comparison::compare;
+mod readers;
+pub use comparison::{compare, link};
+pub use readers::readers;
 
 pub const NAME: &str = "project_results";
 const SHORTLIST: usize = 3;

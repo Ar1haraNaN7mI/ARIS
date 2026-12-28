@@ -6,6 +6,7 @@ import { HtmlArtifactPreview } from "./HtmlArtifactPreview";
 import { MemoryReferences } from "./MemoryReferences";
 import { DeliveryDependencies } from "./DeliveryDependencies";
 import { DeliveryFeedback } from "./DeliveryFeedback";
+import { ResultReaders } from "./ResultReaders";
 import type { ImpactControls } from "./useDeliveryImpact";
 import type { Team } from "./teamTypes";
 import type { MemoryReference } from "./types";
@@ -105,8 +106,10 @@ function DeliverySnapshot({ team, token, workspace, impact, onOpenTunnel, onPrep
       <button key={file.path} title={file.path} aria-pressed={file.path === selected?.path} onClick={() => { setPath(file.path); setCopied(""); }}>{file.path.split("/").at(-1)}</button>
     )}</nav>}
     {authored && !!content.trim() && author && author.run_id === delivery.run_id &&
-      author.session_id === delivery.session_id && <DeliveryFeedback team={team} token={token}
-        workspace={workspace} agent={author} disabled={feedbackDisabled} />}
+      author.session_id === delivery.session_id && <div className="rr-delivery-actions">
+        <DeliveryFeedback team={team} token={token} workspace={workspace} agent={author} disabled={feedbackDisabled} />
+        <ResultReaders team={team} token={token} workspace={workspace} agent={author} disabled={feedbackDisabled} />
+      </div>}
     {selected && /\.html?$/i.test(selected.path)
       ? <HtmlArtifactPreview key={selected.path} name={selected.path} content={content} />
       : <article className="message-body">
