@@ -27,6 +27,7 @@ pub mod impact;
 mod live;
 mod origin;
 pub use evidence::CollaborationEvidence;
+pub use history::labels::{VersionLabel, VersionLabels};
 pub use history::inbox::{InboxAuthorReview, InboxNote, InboxProposal};
 pub use history::proposals::{
     JointPreview, JointSelection, MergeChoice, MergeInput, MergePart, Proposal, ProposalInput,

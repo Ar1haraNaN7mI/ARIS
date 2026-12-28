@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(super) mod inbox;
+pub(super) mod labels;
 pub(super) mod proposals;
 use proposals::{DraftHead, ProposalOrigin};
 
@@ -383,6 +384,7 @@ impl ProjectMemory {
                 "记忆索引异常，已停止清除"
             );
             crate::memory_sync::forget_locked(self, &id)?;
+            self.forget_version_labels(&id)?;
             match fs::remove_file(self.log_path(&id)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

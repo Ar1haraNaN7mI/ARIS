@@ -19,6 +19,7 @@ pub(crate) mod balance;
 pub(crate) mod budget;
 mod combine;
 mod inbox;
+mod labels;
 mod proposals;
 mod sync;
 mod updates;
@@ -191,13 +192,17 @@ pub enum MemoryCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show the project timeline or every version of one note, including deleted notes
+    /// 查看项目记忆时间线或某条记忆的所有版本，包含已删除的记忆
     #[command(visible_alias = "timeline")]
     History {
         id: Option<String>,
+        #[command(flatten)]
+        filter: labels::Filter,
         #[arg(long)]
         json: bool,
     },
+    /// 查看或修改指定版本的标签，正文和历史版本号保持不变
+    Label(labels::Edit),
     /// 对比未合并方案、历次提交、当前记忆和合并预览
     Proposals {
         id: String,
@@ -351,6 +356,7 @@ fn actor_line(actor: &Actor) -> String {
 fn show_history(
     store: &ProjectMemory,
     id: Option<&str>,
+    filter: labels::Filter,
     json: bool,
     mut out: impl Write,
     mut warnings: impl Write,
@@ -365,19 +371,40 @@ fn show_history(
             "有 {unavailable} 条项目记忆的历史暂时无法读取，已跳过。"
         )?;
     }
+    let tags = store.version_labels(&versions)?;
+    if !tags.labels_unavailable.is_empty() {
+        writeln!(
+            warnings,
+            "有 {} 条记忆的版本标签暂时无法读取。按标签筛选会跳过这些记忆。",
+            tags.labels_unavailable.len()
+        )?;
+    }
+    let rows = filter.select(&versions, &tags);
     if json {
-        serde_json::to_writer(&mut out, &versions)?;
+        serde_json::to_writer(&mut out, &rows)?;
         writeln!(out)?;
-    } else if unavailable == 0 || !versions.is_empty() {
-        write_history(out, &versions)?;
+    } else if !rows.is_empty() {
+        write_history_rows(out, &versions, &rows)?;
+    } else if unavailable == 0 && versions.is_empty() {
+        writeln!(out, "暂无项目记忆历史。")?;
+    } else if !versions.is_empty() {
+        writeln!(out, "未找到符合标签条件的可读版本。")?;
     }
     Ok(())
 }
 
-fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
-    if versions.is_empty() {
-        writeln!(out, "暂无项目记忆历史。")?;
-    }
+#[cfg(test)]
+fn write_history(out: impl Write, versions: &[Revision]) -> Result<()> {
+    let tags = Default::default();
+    let rows = labels::Filter::default().select(versions, &tags);
+    write_history_rows(out, versions, &rows)
+}
+
+fn write_history_rows(
+    mut out: impl Write,
+    versions: &[Revision],
+    rows: &[labels::Row<'_>],
+) -> Result<()> {
     // Project history is interleaved. Resolve each note in version order
     // once, including chains of restores of already confirmed text.
     let mut ordered = versions.iter().collect::<Vec<_>>();
@@ -417,7 +444,8 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
         };
         sources.insert((id, v.version), trace);
     }
-    for v in versions {
+    for row in rows {
+        let v = row.revision;
         let note = &v.entry;
         let action = match v.action.as_str() {
             "created" => "创建",
@@ -439,6 +467,11 @@ fn write_history(mut out: impl Write, versions: &[Revision]) -> Result<()> {
             note.id,
             v.version
         )?;
+        if row.labels_unavailable {
+            writeln!(out, "标签    暂时无法读取")?;
+        } else if !row.labels.is_empty() {
+            writeln!(out, "标签    {}", row.labels.join(" · "))?;
+        }
         writeln!(out, "{}", actor_line(&v.actor))?;
         let (source, confirmation) = sources
             .get(&(note.id.as_str(), v.version))
@@ -669,13 +702,15 @@ fn run_memory(
                 write_impact(out, &report)?;
             }
         }
-        MemoryCmd::History { id, json } => show_history(
+        MemoryCmd::History { id, filter, json } => show_history(
             &store,
             id.as_deref(),
+            filter,
             json,
             std::io::stdout().lock(),
             std::io::stderr(),
         )?,
+        MemoryCmd::Label(options) => options.run(&store, std::io::stdout().lock())?,
         MemoryCmd::Proposals {
             id,
             proposal_id,
@@ -832,7 +867,7 @@ mod tests {
             assert!(matches!(
                 command,
                 Some(Commands::Memory {
-                    action: MemoryCmd::History { id: Some(id), json: true }
+                    action: MemoryCmd::History { id: Some(id), json: true, .. }
                 }) if id == "item"
             ));
             assert!(matches!(
@@ -840,7 +875,8 @@ mod tests {
                 Some(Commands::Memory {
                     action: MemoryCmd::History {
                         id: None,
-                        json: false
+                        json: false,
+                        ..
                     }
                 })
             ));
@@ -1092,7 +1128,15 @@ mod tests {
         let store = ProjectMemory::open(&root.path().join("outer"), root.path()).unwrap();
         let show = |id: Option<&str>, json| {
             let (mut out, mut warnings) = (Vec::new(), Vec::new());
-            show_history(&store, id, json, &mut out, &mut warnings).unwrap();
+            show_history(
+                &store,
+                id,
+                Default::default(),
+                json,
+                &mut out,
+                &mut warnings,
+            )
+            .unwrap();
             (
                 String::from_utf8(out).unwrap(),
                 String::from_utf8(warnings).unwrap(),
@@ -1120,7 +1164,15 @@ mod tests {
         let (plain, notice) = show(None, false);
         assert_eq!(notice, warning);
         assert!(plain.contains("保留正文") && !plain.contains("损坏项"));
-        assert!(show_history(&store, Some(&bad.id), true, Vec::new(), Vec::new()).is_err());
+        assert!(show_history(
+            &store,
+            Some(&bad.id),
+            Default::default(),
+            true,
+            Vec::new(),
+            Vec::new()
+        )
+        .is_err());
     }
 
     #[test]

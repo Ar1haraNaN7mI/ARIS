@@ -70,6 +70,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/proposals" | "projectMemory/propose" | "projectMemory/mergeProposal" | "projectMemory/discardProposal"
         | "projectMemory/previewProposals" | "projectMemory/mergeProposals" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
+        "projectMemory/setVersionLabels" => set_version_labels(runtime, params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
         "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
             let report = aris_core::synthesis::impact::memory_impact(runtime,id).map_err(internal)?;
@@ -282,8 +283,8 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
     } else {
         None
     };
-    let include_decisions = params.get("references_only").is_none();
-    let (versions, unavailable) = if id.is_none() && include_decisions {
+    let include_metadata = params.get("references_only").is_none();
+    let (versions, unavailable) = if id.is_none() && include_metadata {
         runtime.project_memory.timeline().map_err(internal)?
     } else {
         (runtime.project_memory.history(id).map_err(internal)?, 0)
@@ -294,7 +295,27 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
     if unavailable > 0 {
         result["unavailable_entries"] = json!(unavailable);
     }
-    if include_decisions {
+    if include_metadata {
+        result["labels_supported"] = json!(true);
+        match runtime.project_memory.version_labels(&versions) {
+            Ok(index) => {
+                if !index.labels.is_empty() {
+                    result["version_labels"] = json!(index.labels);
+                }
+                if !index.labels_unavailable.is_empty() {
+                    result["labels_unavailable"] = json!(index.labels_unavailable);
+                }
+            }
+            Err(_) => {
+                // Keep the committed timeline readable. An unavailable index
+                // must not look like an empty label set to a concurrent editor.
+                let ids: std::collections::BTreeSet<_> =
+                    versions.iter().map(|v| &v.entry.id).collect();
+                if !ids.is_empty() {
+                    result["labels_unavailable"] = json!(ids);
+                }
+            }
+        }
         match aris_core::memory_sync::decisions_for_versions(runtime, &versions) {
             Ok(logs) if !logs.is_empty() => result["decisions"] = json!(logs),
             Ok(_) => {}
@@ -302,6 +323,45 @@ fn project_memory_history(runtime: &Runtime, params: &Value) -> RpcResult {
         }
     }
     Ok(result)
+}
+
+// A user annotation on one exact revision. Agent permissions and automatic
+// memory generation do not govern this authenticated panel operation.
+fn set_version_labels(runtime: &Runtime, params: &Value) -> RpcResult {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        workspace: String,
+        id: String,
+        version: u64,
+        updated_at: String,
+        expected: Vec<String>,
+        labels: Vec<String>,
+    }
+    let invalid =
+        || RpcFailure::invalid_params("请提供项目、记忆编号、版本、保存时间、原标签和新标签。");
+    let request: Request = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+    if !params.is_object()
+        || request.id.trim().is_empty()
+        || request.version == 0
+        || request.updated_at.trim().is_empty()
+    {
+        return Err(invalid());
+    }
+    if runtime.workspace_root.to_str() != Some(request.workspace.as_str()) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    let version_label = runtime
+        .project_memory
+        .set_version_labels(
+            &request.id,
+            request.version,
+            &request.updated_at,
+            &request.expected,
+            &request.labels,
+        )
+        .map_err(internal)?;
+    Ok(json!({"workspace":runtime.workspace_root,"version_label":version_label}))
 }
 
 fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -735,6 +795,8 @@ mod tests {
     use aris_llm::DeepSeekClient;
     use aris_tools::ToolRegistry;
     use std::path::PathBuf;
+
+    mod version_labels;
 
     struct Fixture {
         root: PathBuf,
