@@ -15,6 +15,8 @@ import { ProjectActions } from "./ProjectActions";
 import { ConversationMenu } from "./ConversationMenu";
 import { invalidateAttention, useProjectAttention, type AttentionState } from "./projectAttention";
 import { ConversationAttention, ProjectAttentionPanel } from "./ProjectAttentionPanel";
+import { ResultInbox } from "./ResultInbox";
+import { inboxTarget, type InboxItem } from "./resultInboxModel";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
@@ -29,6 +31,7 @@ export type Destination = {
     write?: WriteFocus;
     resultAuthor?: ResultAuthorTarget;
     resultRead?: ResultReadTarget;
+    resultInbox?: { workspace: string; item: InboxItem };
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
     review?: { turn: string; source: PeerMeta };
@@ -59,6 +62,7 @@ type Props = {
   sessions?: SessionSummary[];
   selected?: string;
   agent?: string;
+  currentInboxItem?: InboxItem;
   onNew: () => void;
   onSelect: (id: string, agent?: string) => void;
   onChange?: (kind: Kind, id: string, change: ConversationChange) => void;
@@ -206,6 +210,14 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, atte
     </div>
     {available && open && <div className="pr-rows">
       {attention && !archive && !query && <ProjectAttentionPanel workspace={path} state={attention} locked={locked} />}
+      {active && navigation && available && !archive && !query && attention?.summary?.result_inbox?.workspace === path &&
+        <ResultInbox summary={attention.summary.result_inbox} locked={locked} loading={!!attention.inboxLoading}
+          current={props.currentInboxItem} refresh={attention.refreshInbox ?? attention.refresh}
+          onOpen={item => {
+            const owner = inboxTarget(item);
+            go(path, { kind: "team", id: owner.team_id, origin: { session: owner.session_id, agent: owner.agent_id,
+              resultInbox: { workspace: path, item } } });
+          }} />}
       {archive && <div className="pr-archive-head">
         <button className="pr-retry" onClick={toggleArchive} disabled={locked}><ChevronLeftIcon />返回会话</button>
         <span>已归档</span>
@@ -326,7 +338,7 @@ export function ProjectSidebar(props: Props) {
     showArchive(undefined);
     setError("");
     setSearch("");
-    if (folder === path && target.kind === mode) {
+    if (folder === path && target.kind === mode && !target.origin) {
       navigation?.setExpanded(old => ({ ...old, [folder]: true }));
       if (target.id) onSelect(target.id);
       else onNew();

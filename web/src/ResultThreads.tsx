@@ -3,6 +3,8 @@ import { ChevronRightIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { TurnUsage } from "./TurnUsage";
+import { invalidateAttention } from "./projectAttention";
+import { inboxTarget, type InboxItem } from "./resultInboxModel";
 import {
   actionsFor, actionTools, checkedThreads, sameThread, threadDraft, threadTarget,
   type ResultThread, type ThreadAction, type ThreadReport, type ThreadTarget,
@@ -13,24 +15,44 @@ import "./result-threads.css";
 
 type Props = {
   token: string; workspace: string; team: Team; agent: TeamAgent; disabled?: boolean;
+  focus?: InboxItem;
   onPrepare?: (text: string) => void;
 };
-type PanelProps = Pick<Props, "token" | "disabled" | "onPrepare"> & { target: ThreadTarget };
+type PanelProps = Pick<Props, "token" | "disabled" | "onPrepare" | "focus"> & { target: ThreadTarget };
 type Draft = { thread: ResultThread; action: ThreadAction; note: string };
+type ThreadDetail = "source" | { id: string; mode: "turn" | "pair" };
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 const verbs = { question: "提问", reply: "答复", followup: "追问", accept: "采纳", close: "结束协商" };
 const icons = { ...actionTools, question: "ask_author", followup: "followup_thread" } as const;
 const Source = lazy(() => import("./ResultThreadSource").then(m => ({ default: m.ResultThreadSource })));
 
-export function ResultThreads({ token, workspace, team, agent, disabled, onPrepare }: Props) {
-  const target = threadTarget(workspace, team, agent);
-  if (!token || !target) return null;
-  return <Panel key={JSON.stringify([token, target])} token={token} target={target} disabled={disabled} onPrepare={onPrepare} />;
+function sameRole(left: Omit<ThreadTarget, "workspace">, right: Omit<ThreadTarget, "workspace">) {
+  return left.team_id === right.team_id && left.agent_id === right.agent_id && left.session_id === right.session_id;
 }
 
-function Panel({ token, target, disabled, onPrepare }: PanelProps) {
+function matchesInbox(report: ThreadReport, focus: InboxItem) {
+  if (report.incomplete || report.threads.length !== 1) return false;
+  const { id, binding, side, messages } = report.threads[0];
+  const last = messages.at(-1)!;
+  if (last.kind === "accept" || last.kind === "close") return false;
+  return id === focus.tunnel_id && last.id === focus.message_id && last.kind === focus.kind &&
+    last.at === focus.at && last.from !== side && binding.result_id === focus.result_id &&
+    binding.published_turn === focus.published_turn && binding.reader_turn === focus.reader_turn &&
+    sameRole(binding.reader, focus.reader) && sameRole(binding.publisher, focus.publisher);
+}
+
+export function ResultThreads({ token, workspace, team, agent, disabled, onPrepare, focus }: Props) {
+  const target = threadTarget(workspace, team, agent);
+  if (!token || !target) return null;
+  return <Panel key={JSON.stringify([token, target, focus])} token={token} target={target} disabled={disabled}
+    focus={focus} onPrepare={onPrepare} />;
+}
+
+function Panel({ token, target, disabled, onPrepare, focus: initialFocus }: PanelProps) {
   const section = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!initialFocus);
+  const [focus, setFocus] = useState(initialFocus);
+  const autoOpen = useRef(!!initialFocus);
   const [report, setReport] = useState<ThreadReport>();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -39,7 +61,18 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
   const ready = !disabled && !!onPrepare;
   const busy = !!disabled || pending;
 
-  useLayoutEffect(() => () => request.current?.controller.abort(), []);
+  useLayoutEffect(() => () => {
+    request.current?.controller.abort();
+    request.current = null;
+  }, []);
+  // Wait for the navigation lock to clear and skip the StrictMode preflight.
+  // Manual close and a busy -> idle transition must not repeat a read.
+  useLayoutEffect(() => {
+    if (!autoOpen.current || disabled || !open) return;
+    let active = true;
+    queueMicrotask(() => { if (active && autoOpen.current) void load(); });
+    return () => { active = false; };
+  }, [disabled, open, focus]);
   useLayoutEffect(() => {
     if (!ready && request.current?.drafting) {
       request.current.controller.abort();
@@ -51,6 +84,7 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
 
   async function load(draft?: Draft) {
     if (request.current || disabled || (draft && !onPrepare)) return;
+    autoOpen.current = false;
     const controller = new AbortController();
     request.current = { controller, drafting: !!draft };
     const { signal } = controller;
@@ -58,14 +92,19 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
     setError("");
     setStatus(draft ? "正在核对末条消息…" : "正在读取协商记录…");
     try {
-      const raw = await rpc<unknown>(token, "teams/resultThreads", target, signal);
+      const stale = "这条协商待办已变化或已处理，请刷新协商收件箱。";
+      if (focus && (!sameRole(inboxTarget(focus), target) || !focus.tunnel_id || !focus.message_id))
+        throw new Error(stale);
+      const params = focus ? { ...target, tunnel_id: focus.tunnel_id, message_id: focus.message_id } : target;
+      const raw = await rpc<unknown>(token, "teams/resultThreads", params, signal);
       if (signal.aborted) return;
       const next = checkedThreads(raw, target);
+      const current = draft && next.threads.find(row => sameThread(draft.thread, row));
+      if (focus && (!matchesInbox(next, focus) || (draft && !current))) throw new Error(stale);
       setReport(next);
       setStatus("");
       if (draft && onPrepare) {
-        const current = next.threads.find(row => row.id === draft.thread.id);
-        if (!current || !sameThread(draft.thread, current)) {
+        if (!current) {
           setError("协商已变化，请核对最新记录后再起草。");
           return;
         }
@@ -77,6 +116,7 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
         setReport(undefined);
         setStatus("");
         setError(errorText(reason) || "协商记录暂不可用，请刷新后重试。");
+        if (focus) invalidateAttention(target.workspace, "settings");
       }
     } finally {
       if (request.current?.controller === controller) {
@@ -89,12 +129,22 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
   function toggle() {
     if (!open) void load();
     else {
+      autoOpen.current = false;
       request.current?.controller.abort();
       request.current = null;
       setPending(false);
       setReport(undefined);
     }
     setOpen(!open);
+  }
+
+  function showAll() {
+    if (busy) return;
+    autoOpen.current = true;
+    setReport(undefined);
+    setError("");
+    setStatus("");
+    setFocus(undefined);
   }
 
   return <div className="result-readers result-threads" data-open={open}>
@@ -104,7 +154,9 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
     </button>
     {open && <section className="rr-panel" aria-label="跨团队成果协商" id={section} aria-busy={pending}>
       <div className="rr-line">
-        <strong>{report ? report.threads.length + " 条协商" : "协商记录"}</strong>
+        <strong>{focus ? "收件箱待办" : report ? report.threads.length + " 条协商" : "协商记录"}</strong>
+        {focus && <button type="button" disabled={busy} onClick={showAll}>查看全部协商</button>}
+        {disabled && !status && !report && !error && <span role="status">空闲后自动读取协商…</span>}
         {status && <span role="status">{status}</span>}
         <button type="button" disabled={busy} onClick={() => void load()}><ReloadIcon aria-hidden="true" />刷新协商</button>
       </div>
@@ -113,17 +165,20 @@ function Panel({ token, target, disabled, onPrepare }: PanelProps) {
       {report && !report.incomplete && !report.threads.length && <p>当前角色还没有跨团队的成果协商。</p>}
       {report?.threads.map(thread => <Thread key={JSON.stringify([thread.id, thread.binding, thread.messages.at(-1)!.id])}
         thread={thread} token={token} workspace={target.workspace} single={report.threads.length === 1}
-        busy={busy} prepare={ready ? load : undefined} />)}
+        focused={!!focus} busy={busy} prepare={ready ? load : undefined} />)}
     </section>}
   </div>;
 }
 
-function Thread({ thread, token, workspace, single, busy, prepare }: {
-  thread: ResultThread; token: string; workspace: string; single: boolean; busy: boolean; prepare?: (draft: Draft) => void;
+function Thread({ thread, token, workspace, single, focused, busy, prepare }: {
+  thread: ResultThread; token: string; workspace: string; single: boolean; focused: boolean;
+  busy: boolean; prepare?: (draft: Draft) => void;
 }) {
   const [expanded, setExpanded] = useState(single);
-  const [usage, setUsage] = useState("");
-  const [source, setSource] = useState(false);
+  const [history, setHistory] = useState(false);
+  const [detail, setDetail] = useState<ThreadDetail>();
+  const source = detail === "source";
+  const usage = detail === "source" ? undefined : detail;
   const [note, setNote] = useState("");
   const { messages, side, binding } = thread;
   const other = binding[side === "reader" ? "publisher" : "reader"];
@@ -132,8 +187,21 @@ function Thread({ thread, token, workspace, single, busy, prepare }: {
   const state = last.kind === "accept" ? "已采纳" : last.kind === "close" ? "已结束"
     : last.kind === "reply" ? (side === "reader" ? "待本角色确认" : "等待读者确认")
     : side === "publisher" ? "待本角色答复" : "等待作者答复";
+
+  function speakerLabel(from: "reader" | "publisher") {
+    const speaker = binding[from];
+    return (from === "reader" ? "读者" : "作者") + " · " + (speaker.agent_name || speaker.agent_id);
+  }
+
+  function turnOf({ from, kind, turn_id }: ResultThread["messages"][number]) {
+    return { session_id: binding[from].session_id, turn_id, label: speakerLabel(from) + " · " + verbs[kind] };
+  }
+
   return <div className="rt-thread">
-    <button className="rt-summary" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+    <button className="rt-summary" type="button" aria-expanded={expanded} onClick={() => {
+      if (expanded) setDetail(undefined);
+      setExpanded(!expanded);
+    }}>
       <ChevronRightIcon aria-hidden="true" />
       <strong title={other.session_id}>{side === "reader" ? "作者" : "读者"} · {other.team_name || other.team_id} · {other.agent_name || other.agent_id}</strong>
       <span title={binding.result_id}>稿次 {binding.result_id.slice(-12)} · {messages.length} 条消息</span>
@@ -141,31 +209,46 @@ function Thread({ thread, token, workspace, single, busy, prepare }: {
     </button>
     {expanded && <>
       <div className="rr-line">
-        <button type="button" aria-expanded={source} onClick={() => setSource(!source)}>
+        {focused && messages.length > 1 && <button type="button" aria-expanded={history} onClick={() => {
+          if (history && usage && usage.id !== last.id) setDetail(undefined);
+          setHistory(!history);
+        }}>
+          {history ? "收起前文" : "查看前 " + (messages.length - 1) + " 条消息"}
+        </button>}
+        <button type="button" aria-expanded={source} onClick={() => setDetail(source ? undefined : "source")}>
           <CollaborationIcon action="read_thread" />提问时的稿件与记忆
         </button>
       </div>
       {source && <Suspense fallback={<span role="status">正在打开提问依据…</span>}>
         <Source binding={binding} token={token} workspace={workspace} />
       </Suspense>}
-      <ol className="rt-transcript">{messages.map(message => {
-        const { id, from, at, kind, turn_id, scientific_workflow } = message;
-        const speaker = binding[from];
-        const label = (from === "reader" ? "读者" : "作者") + " · " + (speaker.agent_name || speaker.agent_id);
-        return <li key={id} data-self={from === side}>
+      <ol className="rt-transcript">{messages.map((message, index) => {
+        if (focused && !history && message !== last) return null;
+        const { id, from, at, kind, scientific_workflow } = message;
+        const turn = turnOf(message);
+        // Use the full verified chain, even when the inbox hides earlier messages.
+        const previous = messages[index - 1];
+        const paired = kind === "reply" && from === "publisher" && previous?.from === "reader"
+          && previous.id === message.reply_to && (previous.kind === "question" || previous.kind === "followup");
+        const mode = usage?.id === id ? usage.mode : undefined;
+        const items = mode === "pair" && paired ? [turnOf(previous), turn] : mode === "turn" ? [turn] : [];
+        return <li key={id} data-self={from === side} aria-current={focused && message === last ? "true" : undefined}>
           <div className="rr-line">
-            <strong title={speaker.session_id}><CollaborationIcon action={icons[kind]} />
-              {label} · {verbs[kind]}</strong>
+            <strong title={turn.session_id}><CollaborationIcon action={icons[kind]} />{turn.label}</strong>
             {scientific_workflow && <span className="rr-version">科研工作流</span>}
             <time dateTime={at} title={at}>{date.format(new Date(at))}</time>
-            <button type="button" aria-expanded={usage === id} onClick={() => setUsage(usage === id ? "" : id)}>
+            <button type="button" aria-expanded={mode === "turn"}
+              onClick={() => setDetail(mode === "turn" ? undefined : { id, mode: "turn" })}>
               本轮用量
             </button>
+            {paired && <button type="button" aria-expanded={mode === "pair"}
+              onClick={() => setDetail(mode === "pair" ? undefined : { id, mode: "pair" })}>
+              对照问答用量
+            </button>}
           </div>
           <p>{message.text.trim() ? message.text : kind === "accept" ? "已采纳。" : "协商已结束。"}</p>
-          {usage === id && <TurnUsage key={JSON.stringify([speaker.session_id, turn_id])} token={token}
-            workspace={workspace} label={label + "的本轮用量"}
-            items={[{ label: label + " · " + verbs[kind], session_id: speaker.session_id, turn_id }]} />}
+          {items.length > 0 && <TurnUsage key={JSON.stringify(items)} token={token} workspace={workspace}
+            label={mode === "pair" ? "问答用量对照" : speakerLabel(from) + "的本轮用量"} items={items} />}
         </li>;
       })}</ol>
       {!!actions.length && <div className="rt-actions">

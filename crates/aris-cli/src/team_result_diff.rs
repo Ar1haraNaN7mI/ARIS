@@ -212,6 +212,72 @@ pub(crate) fn render_readers(report: &Value) -> Result<String> {
     Ok(out.join("\n"))
 }
 
+pub(crate) fn render_inbox(report: &Value) -> Result<String> {
+    if report["enabled"] == false {
+        return Ok("协商收件箱已关闭。请在本项目启用成果读取和智能体协作。".into());
+    }
+    let rows = report["items"].as_array().context("缺少协商收件箱记录")?;
+    let reviews = rows.iter().filter(|r| r["kind"] == "reply").count();
+    let mut out = vec![format!(
+        "协商收件箱 · 待答复 {} · 待确认 {reviews}",
+        rows.len() - reviews
+    )];
+    if report["incomplete"] == true {
+        out.push("部分协商无法核对，仅列出已确认的记录。".into());
+    }
+    let label = |who: &Value| -> Result<String> {
+        let field = |name, id| -> Result<String> {
+            let value = text(who, name)?;
+            Ok(if value.trim().is_empty() {
+                text(who, id)?
+            } else {
+                value
+            }
+            .replace(char::is_control, " "))
+        };
+        Ok(format!(
+            "{} · {}",
+            field("team_name", "team_id")?,
+            field("agent_name", "agent_id")?
+        ))
+    };
+    for row in rows {
+        let (kind, from, to) = match text(row, "kind")? {
+            "reply" => ("待确认", &row["publisher"], &row["reader"]),
+            "question" => ("待答复", &row["reader"], &row["publisher"]),
+            "followup" => ("待答复 · 追问", &row["reader"], &row["publisher"]),
+            _ => anyhow::bail!("无法识别协商收件箱状态"),
+        };
+        out.push(format!(
+            "\n{kind}  {} → {}  {}",
+            label(from)?,
+            label(to)?,
+            text(row, "at")?.replace(char::is_control, " ")
+        ));
+        let args = [
+            text(to, "team_id")?,
+            text(to, "agent_id")?,
+            text(row, "tunnel_id")?,
+            text(row, "message_id")?,
+        ];
+        // Print a copyable command only for unambiguous, shell-neutral IDs.
+        if args.iter().all(|s| {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        }) {
+            out.push(format!(
+                "  aris team result-threads {} {} --tunnel-id {} --message-id {}",
+                args[0], args[1], args[2], args[3]
+            ));
+        } else {
+            out.push("  请用 --json 查看待处理的通道与消息编号。".into());
+        }
+    }
+    Ok(out.join("\n"))
+}
+
 pub(crate) fn render_threads(report: &Value) -> Result<String> {
     let rows = report["threads"].as_array().context("缺少成果协商记录")?;
     let mut out = vec![format!("跨团队成果协商 · {} 条", rows.len())];
@@ -264,6 +330,47 @@ mod tests {
     use crate::{Cli, Commands, TeamCmd};
     use clap::Parser;
     use serde_json::json;
+    #[test]
+    fn inbox_targets_the_pending_party_and_never_prints_the_message_in_a_command() {
+        let Some(Commands::Team { action }) =
+            Cli::try_parse_from(["aris", "team", "result-inbox", "--json"])
+                .unwrap()
+                .command
+        else {
+            panic!()
+        };
+        assert!(action.inspection_only() && matches!(action, TeamCmd::ResultInbox { json: true }));
+        let args = [
+            "aris",
+            "team",
+            "result-threads",
+            "source",
+            "author",
+            "--tunnel-id",
+            "t1",
+            "--message-id",
+            "m1",
+        ];
+        assert!(Cli::try_parse_from(&args[..7]).is_err());
+        let Some(Commands::Team { action }) = Cli::try_parse_from(args).unwrap().command else {
+            panic!()
+        };
+        assert!(action.inspection_only());
+        let item = |kind: &str, agent: &str| {
+            json!({"kind":kind,"at":"today","tunnel_id":"t1","message_id":"m1",
+            "reader":{"team_name":"简报","agent_name":"编辑","agent_id":"editor","team_id":"ops"},
+            "publisher":{"team_name":"财务","agent_name":"编辑","agent_id":agent,"team_id":"source"},
+            "text":"不显示消息正文"})
+        };
+        let rendered = render_inbox(&json!({"enabled":true,"incomplete":true,
+            "items":[item("question","author"), item("reply","author"), item("followup","a;$foo")]})).unwrap();
+        assert!(rendered.contains("待答复 2 · 待确认 1"));
+        assert!(rendered.contains("简报 · 编辑 → 财务 · 编辑"));
+        assert!(rendered.contains("result-threads source author --tunnel-id t1 --message-id m1"));
+        assert!(rendered.contains("result-threads ops editor --tunnel-id t1 --message-id m1"));
+        assert!(rendered.contains("部分协商无法核对"));
+        assert!(!rendered.contains("$foo") && !rendered.contains("不显示消息正文"));
+    }
     #[test]
     fn discussion_history_is_read_only_and_preserves_sender_and_message_boundaries() {
         let Some(Commands::Team { action }) = Cli::try_parse_from([

@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { rpc } from "./api";
+import { watchAttentionChanges } from "./projectAttention";
+import type { InboxItem } from "./resultInboxModel";
 import { ResultThreads } from "./ResultThreads";
 import { checkedThreads } from "./resultThreadModel";
 import { TeamWorkspace } from "./TeamWorkspace";
@@ -44,6 +47,129 @@ async function open() {
 beforeAll(async () => { await import("./ProcessChat"); });
 beforeEach(() => { localStorage.clear(); mock.mockReset(); });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+const focus: InboxItem = { ...binding, tunnel_id: thread.id, message_id: reply.id, at, kind: "reply" };
+const role = { workspace, team_id: reader.team_id, agent_id: reader.agent_id, session_id: reader.session_id };
+const selected = { ...role, tunnel_id: thread.id, message_id: reply.id };
+
+it("opens only the selected reply once, rechecking the same IDs on refresh and before drafting", async () => {
+  const panel = props();
+  mock.mockResolvedValue(report());
+  render(<StrictMode><ResultThreads {...panel} focus={focus} /></StrictMode>);
+  expect((await screen.findByText(reply.text)).closest("li")?.getAttribute("aria-current")).toBe("true");
+  expect(screen.queryByText(question.text)).toBeNull();
+  click("查看前 1 条消息");
+  expect(screen.getByText(question.text)).toBeTruthy();
+  expect(mock).toHaveBeenCalledOnce();
+  click("刷新协商");
+  await waitFor(() => expect(screen.queryByText("正在读取协商记录…")).toBeNull());
+  expect(panel.onPrepare).not.toHaveBeenCalled();
+  click("请本角色采纳");
+  await waitFor(() => expect(panel.onPrepare).toHaveBeenCalledOnce());
+  expect(panel.onPrepare).toHaveBeenCalledWith(expect.stringContaining('"tunnel_id":"conversation","reply_to":"answer"'));
+  expect(mock).toHaveBeenCalledTimes(3);
+  for (const call of mock.mock.calls) expect(call).toEqual(["test", "teams/resultThreads", selected, expect.any(AbortSignal)]);
+});
+
+it.each(["question", "followup"] as const)("opens an incoming %s for its original publisher after navigation unlocks", async kind => {
+  const panel = props(publisher);
+  const last = kind === "question" ? question : { ...question, kind, id: "again", reply_to: reply.id, text: "口径是否一致？" };
+  mock.mockResolvedValue(report(publisher, kind === "question" ? [question] : [question, reply, last]));
+  const item = { ...focus, kind, message_id: last.id };
+  const page = render(<ResultThreads {...panel} focus={item} disabled />);
+  expect(await screen.findByText("空闲后自动读取协商…")).toBeTruthy();
+  expect(mock).not.toHaveBeenCalled();
+  page.rerender(<ResultThreads {...panel} focus={item} />);
+  await screen.findByText(last.text);
+  expect(screen.getByRole("button", { name: "请本角色答复" })).toBeTruthy();
+  expect(mock).toHaveBeenCalledOnce();
+  expect(mock).toHaveBeenCalledWith("test", "teams/resultThreads", {
+    workspace, team_id: publisher.team_id, agent_id: publisher.agent_id, session_id: publisher.session_id,
+    tunnel_id: thread.id, message_id: last.id,
+  }, expect.any(AbortSignal));
+  expect(panel.onPrepare).not.toHaveBeenCalled();
+});
+
+it("keeps an expired selection closed to other transcripts until explicitly switching to all", async () => {
+  const dirty = vi.fn();
+  const unwatch = watchAttentionChanges(dirty);
+  try {
+    mock.mockResolvedValueOnce({ ...report(), threads: [] }).mockResolvedValueOnce(report());
+    render(<StrictMode><ResultThreads {...props()} focus={focus} /></StrictMode>);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/已变化或已处理/);
+    expect(mock).toHaveBeenCalledOnce();
+    expect(dirty).toHaveBeenCalledOnce();
+    expect(dirty).toHaveBeenCalledWith(workspace, "settings");
+    click("查看全部协商");
+    await screen.findByText(question.text);
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mock).toHaveBeenLastCalledWith("test", "teams/resultThreads", role, expect.any(AbortSignal));
+  } finally {
+    unwatch();
+  }
+});
+
+it.each([
+  { ...report(), incomplete: true }, { ...report(), threads: [thread, { ...thread, id: "other" }] },
+  { ...report(), threads: [{ ...thread, id: "other" }] },
+  { ...report(), threads: [{ ...thread, binding: { ...binding, publisher: { ...publisher, session_id: "other" } } }] },
+  { ...report(), threads: [{ ...thread, binding: { ...binding, result_id: "t2.other" } }] },
+  { ...report(), threads: [{ ...thread, binding: { ...binding, published_turn: "other" } }] },
+  report(reader, [question, { ...reply, id: "other" }]),
+  report(reader, [question, { ...reply, at: "2026-12-01T10:21:00Z" }]),
+  report(reader, [question, { ...reply, kind: "close" }]),
+])("hides unrelated or stale inbox contents (%#)", async response => {
+  mock.mockResolvedValueOnce(response);
+  render(<ResultThreads {...props()} focus={focus} />);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(reply.text)).toBeNull();
+  expect(screen.queryByText("请本角色采纳")).toBeNull();
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it("rejects a wrong recipient before reading and ignores a late result after switching projects", async () => {
+  const panel = props();
+  const page = render(<ResultThreads {...props(publisher)} focus={focus} />);
+  await screen.findByRole("alert");
+  expect(mock).not.toHaveBeenCalled();
+  let finish!: () => void;
+  mock.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(report()); }));
+  page.rerender(<ResultThreads {...panel} focus={focus} />);
+  await waitFor(() => expect(mock).toHaveBeenCalledOnce());
+  page.rerender(<ResultThreads {...panel} workspace="/other" />);
+  expect(mock.mock.calls[0][3]?.aborted).toBe(true);
+  await act(async () => finish());
+  expect(screen.queryByText(reply.text)).toBeNull();
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it("drops a changed transcript on focused draft verification even if the head matches", async () => {
+  const panel = props();
+  mock.mockResolvedValueOnce(report()).mockResolvedValueOnce(report(reader, [{ ...question, text: "其他内容" }, reply]));
+  render(<ResultThreads {...panel} focus={focus} />);
+  await screen.findByText(reply.text);
+  click("请本角色追问");
+  await screen.findByRole("alert");
+  expect(screen.queryByText(reply.text)).toBeNull();
+  expect(panel.onPrepare).not.toHaveBeenCalled();
+});
+
+it("cancels a focused draft when busy and never repeats it on unlock", async () => {
+  const panel = props();
+  let finish!: () => void;
+  mock.mockResolvedValueOnce(report()).mockImplementationOnce(() =>
+    new Promise(resolve => { finish = () => resolve(report()); }));
+  const page = render(<ResultThreads {...panel} focus={focus} />);
+  await screen.findByText(reply.text);
+  click("请本角色采纳");
+  page.rerender(<ResultThreads {...panel} focus={focus} disabled />);
+  expect(mock.mock.calls[1][3]?.aborted).toBe(true);
+  page.rerender(<ResultThreads {...panel} focus={focus} />);
+  await act(async () => finish());
+  expect(panel.onPrepare).not.toHaveBeenCalled();
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("当前角色状态已变化，请稍后重新起草。")).toBeTruthy();
+});
 
 const edition = { ...publisher, turn_id: binding.published_turn, result_id: binding.result_id, files: [], saved_at: at };
 const before = { action: "read", result: edition, text: "当时稿的统计范围", files: [], references: [] };
@@ -169,6 +295,82 @@ it("loads usage only on demand, matching each message to the sender's original s
       workspace, session_id: i === 0 ? "s1" : "s2", turn_id: message.turn_id,
     }, expect.any(AbortSignal));
   }
+});
+
+function usage(session_id: string, turn_id: string, input_tokens: number, paid?: number) {
+  const totals = { turns: 1, calls: 1, attempts: 1, input_tokens, output_tokens: 20, cache_read_tokens: 5,
+    incomplete: false, priced_attempts: 0, low_usd: null, high_usd: null,
+    billing: paid == null ? "off" : "matched", matched_attempts: paid == null ? 0 : 1, billed_usd: paid ?? null };
+  return { workspace, session_id, turn_id, team_id: null, with_billing: paid != null, totals,
+    lanes: [{ session_id, models: [session_id === reader.session_id ? "gemini" : "gpt"], totals }] };
+}
+
+it("compares question and reply from the publisher side, querying KEI only on a second click", async () => {
+  const accepted = { ...question, id: "end", kind: "accept", reply_to: reply.id, turn_id: "ack", text: "" };
+  mock.mockResolvedValueOnce(report(publisher, [question, reply, accepted]))
+    .mockResolvedValueOnce(usage("s1", "read", 170)).mockResolvedValueOnce(usage("s2", "write", 220));
+  render(<ResultThreads {...props(publisher)} />);
+  await open();
+  expect(mock).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "对照问答用量" }).closest("li")?.textContent).toContain(reply.text);
+  click("对照问答用量");
+  await screen.findByText(/作者 · 作者角色 · 答复相比读者 · 读稿角色 · 提问.*输入 \+50/);
+  const turns = [{ workspace, session_id: "s1", turn_id: "read" }, { workspace, session_id: "s2", turn_id: "write" }];
+  expect(mock.mock.calls.slice(1).map(call => call.slice(0, 3))).toEqual(turns.map(target => ["test", "usage/conversation", target]));
+  mock.mockResolvedValueOnce(usage("s1", "read", 170, .25)).mockResolvedValueOnce(usage("s2", "write", 220, .19));
+  click("用 KEI Key 核对所列轮次");
+  await screen.findByText(/KEI 额度折算 −\$0\.06/);
+  expect(mock.mock.calls.slice(3).map(call => call[2])).toEqual(turns.map(target => ({ ...target, with_billing: true })));
+  click("对照问答用量");
+  expect(screen.queryByText(/额度折算/)).toBeNull();
+});
+
+it("pairs a focused answer with the hidden followup, keeping its usage mounted across history changes", async () => {
+  const again = { ...question, kind: "followup", id: "again", turn_id: "shared", reply_to: reply.id, text: "追问内容" };
+  const last = { ...reply, id: "last", turn_id: "shared", reply_to: again.id, text: "追问的答复" };
+  mock.mockResolvedValueOnce(report(reader, [question, reply, again, last]))
+    .mockResolvedValueOnce(usage("s1", "shared", 100)).mockResolvedValueOnce(usage("s2", "shared", 310));
+  render(<StrictMode><ResultThreads {...props()} focus={{ ...focus, message_id: last.id }} /></StrictMode>);
+  await screen.findByText(last.text);
+  expect(screen.queryByText(again.text)).toBeNull();
+  expect(mock).toHaveBeenCalledOnce();
+  click("对照问答用量");
+  await screen.findByText(/答复相比读者 · 读稿角色 · 追问.*输入 \+210/);
+  expect(mock.mock.calls.slice(1).map(call => call[2])).toEqual(["s1", "s2"].map(session_id =>
+    ({ workspace, session_id, turn_id: "shared" })));
+  click("查看前 3 条消息");
+  expect(screen.getAllByRole("button", { name: "对照问答用量" })).toHaveLength(2);
+  click("收起前文");
+  expect(screen.getByText(/输入 \+210/)).toBeTruthy();
+  expect(mock).toHaveBeenCalledTimes(3);
+  click("查看前 3 条消息");
+  mock.mockResolvedValueOnce(usage("s1", "read", 100)).mockResolvedValueOnce(usage("s2", "write", 180));
+  fireEvent.click(screen.getAllByRole("button", { name: "对照问答用量" })[0]);
+  await screen.findByText(/提问.*输入 \+80/);
+  expect(screen.queryByText(/输入 \+210/)).toBeNull();
+  click("收起前文");
+  click("查看前 3 条消息");
+  expect(screen.queryByRole("region", { name: "问答用量对照" })).toBeNull();
+  expect(mock).toHaveBeenCalledTimes(5);
+});
+
+it("aborts a pending pair on switching to single-turn usage or the original source", async () => {
+  mock.mockResolvedValueOnce(report()).mockImplementationOnce(() => new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(usage("s2", "write", 200)).mockRejectedValueOnce(new Error("原稿离线"));
+  render(<ResultThreads {...props()} focus={focus} />);
+  await screen.findByText(reply.text);
+  click("对照问答用量");
+  await waitFor(() => expect(mock).toHaveBeenCalledTimes(3));
+  click("本轮用量");
+  await screen.findByText("请求模型 · gpt");
+  expect(mock.mock.calls[1][3]?.aborted).toBe(true);
+  expect(mock.mock.calls[2][3]?.aborted).toBe(true);
+  expect(screen.getByRole("button", { name: "对照问答用量" }).getAttribute("aria-expanded")).toBe("false");
+  click("提问时的稿件与记忆");
+  await screen.findByText("原稿离线");
+  expect(screen.queryByText("请求模型 · gpt")).toBeNull();
+  expect(screen.getByRole("button", { name: "本轮用量" }).getAttribute("aria-expanded")).toBe("false");
 });
 
 it("shows the actual final notice on both sides and prevents drafting against an old head", async () => {

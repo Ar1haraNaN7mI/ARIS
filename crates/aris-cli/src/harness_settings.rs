@@ -168,7 +168,18 @@ fn memory_attention(runtime: &Runtime, params: &Value) -> RpcResult {
     }
     let view = aris_core::memory_sync::attention(runtime, request.include_updates)
         .map_err(|_| RpcFailure::internal("项目记忆索引暂时无法读取，请稍后刷新。".to_string()))?;
-    serde_json::to_value(view).map_err(internal)
+    let mut result = serde_json::to_value(view).map_err(internal)?;
+    // The sidebar always probes before expanding memory changes. Include
+    // only pending coordinates on that first request, even without notes.
+    // A damaged thread store must not obscure the memory counters.
+    if !request.include_updates {
+        result["result_inbox"] =
+            aris_core::tunnel::result_threads::inbox(runtime).unwrap_or_else(|_| {
+                json!({"workspace":request.workspace, "enabled":true,
+                "incomplete":true, "items":[]})
+            });
+    }
+    Ok(result)
 }
 
 fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
@@ -765,6 +776,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inbox_rpc_rejects_cross_project_and_partial_thread_lookups() {
+        let f = Fixture::new();
+        let rt = f.runtime();
+        let scope = json!({"workspace":rt.workspace_root});
+        let inbox = crate::team_service::dispatch(rt.clone(), "teams/resultInbox", &scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            inbox,
+            f.call("projectMemory/attention", scope).unwrap()["result_inbox"]
+        );
+        for invalid in [
+            json!({}),
+            json!({"workspace":rt.outer_home}),
+            json!({"workspace":rt.workspace_root, "dispatch":true}),
+        ] {
+            assert!(
+                crate::team_service::dispatch(rt.clone(), "teams/resultInbox", &invalid)
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        let base =
+            json!({"workspace":rt.workspace_root, "team_id":"t", "agent_id":"a", "session_id":"s"});
+        for patch in [
+            json!({"tunnel_id":"one"}),
+            json!({"message_id":"two"}),
+            json!({"message_id":null,"tunnel_id":null}),
+            json!({"message_id":" ","tunnel_id":"one"}),
+        ] {
+            let mut params = base.clone();
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let err = crate::team_service::dispatch(rt.clone(), "teams/resultThreads", &params)
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(err.to_string().contains("同时指定协商通道"));
+        }
+    }
+
+    #[tokio::test]
     async fn attention_requires_the_exact_workspace_and_exposes_only_local_counts() {
         let f = Fixture::new();
         let method = "projectMemory/attention";
@@ -784,6 +841,9 @@ mod tests {
             .save("私有标题", "私有正文", None)
             .unwrap();
         let before = f.call(method, scope.clone()).unwrap();
+        assert_eq!(before["result_inbox"]["workspace"], scope["workspace"]);
+        assert_eq!(before["result_inbox"]["items"], json!([]));
+        assert_eq!(before["result_inbox"]["incomplete"], false);
         f.call(
             "projectMemory/propose",
             json!({
@@ -801,6 +861,7 @@ mod tests {
         assert_eq!(full["workspace"], scope["workspace"]);
         assert_eq!(full["proposals"], 1);
         assert_eq!(full["conversations"], json!([]));
+        assert!(full.get("result_inbox").is_none());
         assert_ne!(before["revision"], full["revision"]);
         assert!(!full.to_string().contains("私有"));
         let path = rt.project_memory.home().join("memory-rechecks.json");

@@ -1,6 +1,7 @@
 //! A conversation about one verified publication, across two team ledgers.
 //! These messages never mutate Team.tunnels, schedule work, or invalidate
 //! the delivery whose contents the two workers are discussing.
+mod inbox;
 pub(crate) mod pages;
 mod store;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod tests;
 use super::{optional_text, selected_for_run, sources, text, Actor, Team, TeamAgent};
 use crate::{project_results, Runtime};
 use anyhow::{ensure, Context, Result};
+pub use inbox::{inbox, inspect_pending};
 use serde_json::{json, Value};
 use store::{Binding, Endpoint, Thread};
 
@@ -61,7 +63,16 @@ fn endpoint(team: &str, role: &str, session: &str) -> Endpoint {
     }
 }
 
-fn role<'a>(rt: &Runtime, team: &'a Team, who: &Endpoint) -> Result<&'a TeamAgent> {
+// Archiving is an ordinary way to hide a project item. Keep it distinct from
+// a broken identity so the inbox can omit it without a corruption warning.
+fn available_role<'a>(
+    rt: &Runtime,
+    team: &'a Team,
+    who: &Endpoint,
+) -> Result<Option<&'a TeamAgent>> {
+    if team.archived {
+        return Ok(None);
+    }
     let mut members = team
         .agents
         .iter()
@@ -69,7 +80,6 @@ fn role<'a>(rt: &Runtime, team: &'a Team, who: &Endpoint) -> Result<&'a TeamAgen
     let agent = members.next().context(STALE)?;
     ensure!(
         team.id == who.team_id
-            && !team.archived
             && members.next().is_none()
             && !who.agent_id.trim().is_empty()
             && !who.session_id.trim().is_empty()
@@ -83,14 +93,18 @@ fn role<'a>(rt: &Runtime, team: &'a Team, who: &Endpoint) -> Result<&'a TeamAgen
                 .admin
                 .as_ref()
                 .is_none_or(|a| a.session_id != who.session_id)
-            && rt.session_id_in_project(&who.session_id)
-            && !rt
-                .sessions
-                .session_archived(&who.session_id)
-                .unwrap_or(true),
+            && rt.session_id_in_project(&who.session_id),
         STALE
     );
-    Ok(agent)
+    let archived = rt
+        .sessions
+        .session_archived(&who.session_id)
+        .map_err(|_| anyhow::anyhow!(STALE))?;
+    Ok((!archived).then_some(agent))
+}
+
+fn role<'a>(rt: &Runtime, team: &'a Team, who: &Endpoint) -> Result<&'a TeamAgent> {
+    available_role(rt, team, who)?.context(STALE)
 }
 
 fn own_team(rt: &Runtime, who: &Endpoint) -> Result<Team> {
@@ -147,9 +161,7 @@ fn checked_peer(rt: &Runtime, who: &Endpoint, thread: &Thread) -> Result<Team> {
     own_team(rt, peer)
 }
 
-fn named(rt: &Runtime, team: &Team, who: &Endpoint) -> Result<Value> {
-    let agent = role(rt, team, who)?;
-    let mut row = serde_json::to_value(who)?;
+fn named(team: &Team, agent: &TeamAgent, who: &Endpoint) -> Value {
     let label = |s: &str| {
         if project_results::shareable(s) {
             json!(s)
@@ -157,9 +169,8 @@ fn named(rt: &Runtime, team: &Team, who: &Endpoint) -> Result<Value> {
             json!("")
         }
     };
-    row["team_name"] = label(&team.name);
-    row["agent_name"] = label(&agent.name);
-    Ok(row)
+    json!({"team_id":who.team_id, "agent_id":who.agent_id, "session_id":who.session_id,
+        "team_name":label(&team.name), "agent_name":label(&agent.name)})
 }
 
 fn transcript(rt: &Runtime, who: &Endpoint, team: &Team, thread: &Thread) -> Result<Value> {
@@ -170,8 +181,12 @@ fn transcript(rt: &Runtime, who: &Endpoint, team: &Team, thread: &Thread) -> Res
         (&peer, team)
     };
     let mut result = serde_json::to_value(thread)?;
-    result["binding"]["reader"] = named(rt, reader, &thread.binding.reader)?;
-    result["binding"]["publisher"] = named(rt, publisher, &thread.binding.publisher)?;
+    for (key, team, who) in [
+        ("reader", reader, &thread.binding.reader),
+        ("publisher", publisher, &thread.binding.publisher),
+    ] {
+        result["binding"][key] = named(team, role(rt, team, who)?, who);
+    }
     Ok(result)
 }
 

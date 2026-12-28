@@ -5,6 +5,8 @@ import type { ProjectNavigation, Destination } from "./ProjectSidebar";
 import { MemoryNavigation } from "./settings/MemoryNavigation";
 import { AttentionContext } from "./projectAttention";
 import { useAttentionFeed } from "./attentionFeed";
+import { inboxTarget } from "./resultInboxModel";
+import { ResultInboxScope } from "./ResultInbox";
 import { lastChat } from "./workspaceConversations";
 import type { Bootstrap, Profile } from "./types";
 
@@ -26,7 +28,18 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
       setBusy(true);
       setError("");
       try {
-        const boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name }, signal);
+        const pending = target?.origin?.resultInbox;
+        let boot: Bootstrap;
+        if (pending) {
+          const owner = inboxTarget(pending.item);
+          if (name !== undefined || view.boot?.token !== token || view.boot.workspace !== path || pending.workspace !== path ||
+              target?.kind !== "team" || target.id !== owner.team_id || target.origin?.agent !== owner.agent_id ||
+              target.origin.session !== owner.session_id)
+            throw new Error("协商收件箱已变化，请刷新后重新打开。");
+          boot = view.boot;
+        } else {
+          boot = await rpc<Bootstrap>(token, name === undefined ? "projects/open" : "projects/create", { path, name }, signal);
+        }
         if (signal?.aborted) return;
         if (target?.origin && boot.workspace !== path) throw new Error("项目目录已变化，请重新打开项目记忆。");
         const read = target?.origin?.resultRead;
@@ -63,7 +76,9 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     </Suspense>
     : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
   return <><AttentionContext.Provider value={attention}>
-    <MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>
+    <ResultInboxScope key={JSON.stringify([boot?.workspace, boot?.token])}>
+      <MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>
+    </ResultInboxScope>
   </AttentionContext.Provider>{error && <div role="alert" className="pr-switch-error">{error}
     <button onClick={() => setError("")}>关闭</button></div>}</>;
 }

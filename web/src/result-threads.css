@@ -29,6 +29,13 @@
 }
 .rt-transcript li { padding-inline-start: 9px; border-left: 2px solid var(--rr-accent); min-width: 0; }
 .rt-transcript li[data-self="true"] { border-color: var(--rr-muted); }
+.rt-transcript li[aria-current="true"] {
+  background: color-mix(in srgb, var(--rr-accent) 7%, transparent);
+  border-start-end-radius: 5px;
+  border-end-end-radius: 5px;
+  padding-block: 4px;
+  padding-inline-end: 8px;
+}
 .rt-transcript strong { display: inline-flex; align-items: center; gap: 5px; }
 .rt-transcript li > p { white-space: pre-wrap; margin: 0; font-size: 12px; }
 .rt-transcript .cu-panel { max-height: none; overflow: visible; }

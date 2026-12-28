@@ -47,15 +47,17 @@ export function TurnUsage({ items, token, workspace, label = "成果关联用量
     setRows(results); setBusy(false); request.current = null;
   }
   useEffect(() => {
-    void load("local");
-    return () => { request.current?.abort(); request.current = null; };
+    let active = true;
+    queueMicrotask(() => { if (active) void load("local"); });
+    return () => { active = false; request.current?.abort(); request.current = null; };
   }, []); // The parent remounts this panel whenever the set of verified turns changes.
   const change = difference(rows[0]?.report?.totals, rows[1]?.report?.totals);
   return <section className="cu-panel" aria-label={label}>
     <p>按所列轮次的全部模型请求统计。点核对后才查询对应 Key 的 KEI 用量日志，折算额可能包含订阅额度。</p>
     {busy && <div role="status">{pending === "local" ? "正在读取本轮用量…" : "正在核对 KEI 日志…"}</div>}
     {change && <strong>{items[1].label}相比{items[0].label} · {change}</strong>}
-    {rows.map(({ report, error }, index) => <div className="prc-turn" key={items[index].turn_id}>
+    {rows.map(({ report, error }, index) => <div className="prc-turn"
+      key={JSON.stringify([items[index].session_id, items[index].turn_id])}>
       <strong title={items[index].turn_id}>{items[index].label}</strong>
       {error && <div role="alert">{error}</div>}
       {report && <>

@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import type { ResultInboxSummary } from "./resultInboxModel";
 
 export type AttentionConversation = { kind: "team" | "chat"; id: string };
 export type AttentionDestination = {
@@ -11,9 +12,11 @@ export type AttentionSummary = {
   proposals: number; issues: number; suggestions: number; accepted: number;
   reviewing: number; blocked: number; incomplete: boolean; warnings: string[];
   conversations?: (AttentionConversation & { pending: number; delivery: number })[];
+  result_inbox?: ResultInboxSummary;
 };
 export type AttentionState = {
   summary?: AttentionSummary; loading: boolean; error: string; refresh: () => void;
+  inboxLoading?: boolean; refreshInbox?: () => void;
 };
 export type AttentionFeed = {
   workspace: string; subscribe: (listener: () => void) => () => void;

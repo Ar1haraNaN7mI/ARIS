@@ -120,6 +120,21 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/resultInbox" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Scope {
+                workspace: String,
+            }
+            let scope: Scope =
+                serde_json::from_value(params.clone()).context("请指定收件箱所在项目")?;
+            anyhow::ensure!(
+                runtime.workspace_root.to_str() == Some(&scope.workspace),
+                "当前项目已切换，请刷新协商收件箱"
+            );
+            tokio::task::spawn_blocking(move || aris_core::tunnel::result_threads::inbox(&runtime))
+                .await??
+        }
         "teams/resultThreads" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -128,6 +143,8 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 team_id: String,
                 agent_id: String,
                 session_id: String,
+                tunnel_id: Option<String>,
+                message_id: Option<String>,
             }
             let role: Participant =
                 serde_json::from_value(params.clone()).context("请指定项目、团队和协商角色会话")?;
@@ -135,7 +152,31 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
                 runtime.workspace_root.to_string_lossy() == role.workspace,
                 "当前项目已切换，请回到原项目查看成果协商"
             );
+            // A malformed inbox selection must never become the unrestricted
+            // participant view, including when either identifier is null.
+            if params.get("tunnel_id").is_some() || params.get("message_id").is_some() {
+                anyhow::ensure!(
+                    role.tunnel_id
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                        && role
+                            .message_id
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty()),
+                    "请同时指定协商通道和末条消息"
+                );
+            }
             tokio::task::spawn_blocking(move || {
+                if let (Some(thread), Some(message)) = (role.tunnel_id, role.message_id) {
+                    return aris_core::tunnel::result_threads::inspect_pending(
+                        &runtime,
+                        &role.team_id,
+                        &role.agent_id,
+                        &role.session_id,
+                        &thread,
+                        &message,
+                    );
+                }
                 aris_core::tunnel::result_threads::inspect(
                     &runtime,
                     &role.team_id,

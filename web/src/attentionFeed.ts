@@ -4,6 +4,7 @@ import {
   invalidateAttention, watchAttentionChanges, type AttentionFeed, type AttentionState, type AttentionSummary,
 } from "./projectAttention";
 import type { Team } from "./teamTypes";
+import { checkedInbox } from "./resultInboxModel";
 
 const probeDelay = 90_000;
 const reviewDelay = 10_000;
@@ -22,6 +23,10 @@ function checked(value: AttentionSummary, workspace: string, scan: boolean): Att
   const { revision, has_history, proposals, issues, suggestions, accepted, reviewing, blocked, incomplete, warnings } = value;
   const result: AttentionSummary = { workspace, revision, has_history, proposals, issues, suggestions, accepted,
     reviewing, blocked, incomplete, warnings };
+  if (!scan && value.result_inbox !== undefined) {
+    try { result.result_inbox = checkedInbox(value.result_inbox, workspace); }
+    catch { result.result_inbox = { workspace, enabled: true, incomplete: true, items: [] }; }
+  }
   if (scan && value.conversations != null) {
     if (!Array.isArray(value.conversations)) throw invalid;
     const seen = new Set<string>();
@@ -42,9 +47,10 @@ function checked(value: AttentionSummary, workspace: string, scan: boolean): Att
 // of conversation within the same project. The feed never survives logout.
 export function createAttentionFeed(token: string, workspace: string): AttentionFeed & { start: () => () => void } {
   const listeners = new Set<() => void>();
-  let manual: (() => void) | undefined;
-  const refresh = () => manual?.();
-  let state: AttentionState = { loading: true, error: "", refresh };
+  let manual: ((scan: boolean) => void) | undefined;
+  const refresh = () => manual?.(true);
+  const refreshInbox = () => manual?.(false);
+  let state: AttentionState = { loading: true, error: "", refresh, refreshInbox };
   function publish(update: Partial<AttentionState>) {
     state = { ...state, ...update };
     for (const notify of listeners) notify();
@@ -101,19 +107,23 @@ export function createAttentionFeed(token: string, workspace: string): Attention
             schedule(0, true);
             return;
           }
-          if (changed) publish({ loading: true, summary: light, error: "" });
+          // Make the inbox usable while the independent memory scan runs.
+          if (changed || light.result_inbox || previous?.result_inbox)
+            publish({ loading: true, inboxLoading: false, error: "",
+              summary: changed ? light : { ...light, conversations: previous?.conversations } });
           next = await query(true);
+          if (light.result_inbox) next.result_inbox = light.result_inbox;
           lastScan = Date.now();
         } else if (light.has_history && previous) {
           next = { ...light, conversations: previous.conversations,
             incomplete: light.incomplete || previous.incomplete,
             warnings: [...new Set([...light.warnings, ...previous.warnings])] };
         }
-        if (alive && !force) publish({ summary: next, loading: false, error: "" });
+        if (alive && !force) publish({ summary: next, loading: false, inboxLoading: false, error: "" });
       } catch {
         if (!alive || force) return;
         // Do not present stale badges as a clean scan after a failed read.
-        publish({ loading: false, summary: light, error: light
+        publish({ loading: false, inboxLoading: false, summary: light, error: light
           ? "会话影响暂时无法核对，请刷新项目提醒。"
           : "项目提醒暂时不可用，请刷新重试。" });
       } finally {
@@ -136,7 +146,10 @@ export function createAttentionFeed(token: string, workspace: string): Attention
     });
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("focus", visibility);
-    manual = () => schedule(0, true);
+    manual = scan => {
+      if (!scan) publish({ inboxLoading: true });
+      schedule(0, scan);
+    };
     schedule(350);
     return () => {
       alive = false;
@@ -160,19 +173,31 @@ export function useAttentionFeed(token?: string, workspace?: string) {
   return feed;
 }
 
-// Team lists also tick for streamed text, price changes and renames. Only
-// new terminal runs or a membership change can alter the project badges.
+// A consultation can restore the prior delivery run. If polling missed its
+// running state, the tunnel receipt is the only evidence of a new message.
+function tunnelReceipt(team: Team) {
+  for (let i = (team.events?.length ?? 0) - 1; i >= 0; i--) {
+    const event = team.events[i];
+    if (event.kind === "tool_finished" && event.message === "agent_tunnel: completed")
+      return JSON.stringify([i, event.at, event.agent_id]);
+  }
+  return "";
+}
+
 export function useTeamAttention(workspace: string | undefined, teams: Team[], ready: boolean) {
-  const before = useRef<{ workspace: string; runs: Map<string, string> } | undefined>(undefined);
+  const before = useRef<{ workspace: string; runs: Map<string, string>; receipts: Map<string, string> } | undefined>(undefined);
   useEffect(() => {
     if (!workspace || !ready) return;
     const runs = new Map(teams.map(team => [team.id,
       ["completed", "failed", "cancelled", "waiting_input"].includes(team.status)
         ? JSON.stringify([team.status, team.admin?.request_id, ...team.agents.map(role => role.run_id)]) : ""]));
     const prior = before.current;
-    before.current = { workspace, runs };
+    const receipts = new Map(teams.map(team => [team.id, tunnelReceipt(team)]));
+    before.current = { workspace, runs, receipts };
     if (prior?.workspace !== workspace) return;
     if ([...prior.runs.keys()].some(key => !runs.has(key)) ||
       [...runs].some(([key, value]) => value && value !== prior.runs.get(key))) invalidateAttention(workspace);
+    else if ([...receipts].some(([key, value]) => value && value !== prior.receipts.get(key)))
+      invalidateAttention(workspace, "settings");
   }, [workspace, teams, ready]);
 }

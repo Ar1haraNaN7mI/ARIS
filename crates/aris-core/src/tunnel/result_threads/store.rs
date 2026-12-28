@@ -19,7 +19,7 @@ const INVALID: &str = "成果协商记录与当前项目或原始会话不一致
 const STALE: &str = "对方已更新协商记录，请读取最新消息后再操作。";
 const LIMIT: usize = 16;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Endpoint {
     pub(super) team_id: String,
@@ -231,6 +231,16 @@ fn filename(thread: &Thread) -> String {
 // identifiers so that renaming or copying a record cannot redirect a thread.
 fn matching(root: &Path, include: impl Fn(&str, &str, &str) -> bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
+    visit_files(root, |a, b, id, path| {
+        if include(a, b, id) {
+            paths.push(path);
+        }
+    })?;
+    Ok(paths)
+}
+
+fn visit_files(root: &Path, mut visit: impl FnMut(&str, &str, &str, PathBuf)) -> Result<bool> {
+    let mut incomplete = false;
     for entry in disk(fs::read_dir(root))? {
         let entry = disk(entry)?;
         let name = entry.file_name();
@@ -241,12 +251,12 @@ fn matching(root: &Path, include: impl Fn(&str, &str, &str) -> bool) -> Result<V
         if let (Some(a), Some(b), Some(id), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         {
-            if include(a, b, id) {
-                paths.push(entry.path());
-            }
+            visit(a, b, id, entry.path());
+        } else {
+            incomplete = true;
         }
     }
-    Ok(paths)
+    Ok(incomplete)
 }
 
 fn read(rt: &Runtime, path: &Path) -> Result<Thread> {
@@ -283,6 +293,33 @@ pub(super) fn get(rt: &Runtime, id: &str) -> Result<Thread> {
     let paths = matching(&root, |_, _, key| key == id)?;
     ensure!(paths.len() == 1, INVALID);
     read(rt, &paths[0])
+}
+
+// A project poll walks the directory once, not once per team or participant.
+// Check duplicate routing keys before projecting anything, including cases
+// where a copied file has a mismatched or damaged binding.
+pub(super) fn visit_pending(rt: &Runtime, mut visit: impl FnMut(Thread)) -> Result<bool> {
+    use std::collections::HashMap;
+    let Some(root) = directory(rt, false)? else {
+        return Ok(false);
+    };
+    let mut files = HashMap::new();
+    let mut incomplete = visit_files(&root, |_, _, id, path| {
+        files
+            .entry(id.to_owned())
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(path));
+    })?;
+    for path in files.into_values() {
+        let Some(thread) = path.and_then(|p| read(rt, &p).ok()) else {
+            incomplete = true;
+            continue;
+        };
+        if !terminal(&thread.messages.last().unwrap().kind) {
+            visit(thread);
+        }
+    }
+    Ok(incomplete)
 }
 
 pub(super) fn list(rt: &Runtime, team_id: &str) -> Result<(Vec<Thread>, bool)> {

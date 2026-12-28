@@ -10,6 +10,9 @@ import { rpc } from "./api";
 import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
 import { useTeamAttention } from "./attentionFeed";
+import { invalidateAttention } from "./projectAttention";
+import { inboxTarget } from "./resultInboxModel";
+import { threadTarget } from "./resultThreadModel";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
@@ -73,6 +76,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   useEffect(() => { if (reviewDraft) setReviewDraft(undefined); }, [reviewDraft]);
   const [view, setView] = useState<"chat" | "timeline" | "browser" | "tunnel" | "delivery">("chat");
   const [answerOrigin, setAnswerOrigin] = useState<AnswerJump["origin"]>();
+  const [inboxFocus, setInboxFocus] = useState<NonNullable<Destination["origin"]>["resultInbox"]>();
   const originTeam = answerOrigin?.receipt?.team ?? initialTeam;
   const originProject = answerOrigin?.receipt?.workspace ?? (answerOrigin?.memoryCheck ? initialData?.workspace ?? project : project);
   const [channel, setChannel] = useState<{
@@ -117,6 +121,13 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const agent = workers.find((item) => item.id === selection);
   const selectedAdmin = !!admin && (selection === ADMIN_VIEW || selection === admin.id);
   const conversation = selectedAdmin ? admin : agent;
+  const recipient = inboxFocus && inboxTarget(inboxFocus.item);
+  const focusedItem = inboxFocus && recipient && view === "chat" && inboxFocus.workspace === project &&
+    activeTeam?.id === recipient.team_id && !selectedAdmin && agent?.id === recipient.agent_id &&
+    agent.session_id === recipient.session_id ? inboxFocus.item : undefined;
+  useEffect(() => {
+    if (inboxFocus && !focusedItem) setInboxFocus(undefined);
+  }, [inboxFocus, focusedItem]);
   const pending = agent && pendingMcpInput(activity.sessions[agent.id]);
   const channels = activeTeam?.tunnels || [];
   const focusedTunnel = channel && channel.project === project && channel.team === activeTeam?.id
@@ -152,6 +163,20 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     if (initialTeam === null) { rememberConversation(project); return; }
     const last = initialTeam ? { team: initialTeam, agent: "overview" } : lastConversation(project);
     const saved = last && state.teams.find((item) => item.id === last.team);
+    const inbox = initialOrigin?.resultInbox;
+    if (inbox) {
+      const owner = inboxTarget(inbox.item);
+      const target = saved && threadTarget(project, saved, workerAgents(saved).find(a => a.id === owner.agent_id));
+      if (!saved || !target || inbox.workspace !== project || owner.team_id !== initialTeam ||
+          state.teams.filter(item => item.id === initialTeam).length !== 1 ||
+          owner.session_id !== target.session_id || owner.agent_id !== initialOrigin.agent ||
+          owner.session_id !== initialOrigin.session || owner.agent_id === adminAgent(saved)?.id) {
+        setLocalError("协商角色会话已变化，请刷新收件箱后重新打开。");
+        invalidateAttention(project, "settings");
+        return;
+      }
+      setInboxFocus(inbox);
+    }
     if (saved?.archived) { setLocalError("来源会话已归档，请先在项目侧栏恢复会话。"); return; }
     if (last && saved) {
       const dependencies = initialOrigin?.dependencies;
@@ -211,8 +236,8 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
     }
     if (initialTeam && !saved) setLocalError("此会话已移除或不属于当前项目。");
   }, [project, state.loading, state.pollError, state.teams, state.select, initialTeam, initialOrigin]);
-  function selectTeam(id: string, agentId = "overview") { setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
-  function selectAgent(id: string) { setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
+  function selectTeam(id: string, agentId = "overview") { setInboxFocus(undefined); setAnswerOrigin(undefined); restored.current = project; rememberConversation(project, id, agentId); state.select(id); setMode("team"); setSelection(agentId); setView("chat"); setMobileNav(false); }
+  function selectAgent(id: string) { setInboxFocus(undefined); setAnswerOrigin(undefined); rememberConversation(project, activeTeam?.id, id); setSelection(id); setView("chat"); setMobileNav(false); }
   function openTunnel(id: string, tunnelId: string, focusMessageId?: string, fromDispatch = false) {
     if (activeTeam?.id !== id) selectTeam(id);
     setChannel({ id: tunnelId, team: id, project, focusMessageId, fromDispatch }); setView("tunnel"); setMobileNav(false);
@@ -299,7 +324,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           if (kind === "chat") harness.applyConversationChange(id, change);
           else state.applyConversationChange(id, change);
         }}
-        agent={selection} onNew={newChat} onSelect={selectTeam} />
+        agent={selection} currentInboxItem={focusedItem} onNew={newChat} onSelect={selectTeam} />
       <footer className="lp-sidebar-footer">
         <button disabled={state.busy || navigation?.busy} onClick={() => onChat(data)}><ChatBubbleIcon />独立聊天</button>
         <button onClick={() => startDraft(selectedTemplate)}><GearIcon />模板与智能体</button>
@@ -340,6 +365,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
             {view === "chat" && agent && <ResultReaders token={data.token} workspace={data.workspace}
               team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy} />}
             {view === "chat" && agent && <ResultThreads token={data.token} workspace={data.workspace}
+              focus={focusedItem}
               team={activeTeam} agent={agent} disabled={state.busy || navigation?.busy}
               onPrepare={project && !pending && !running && !adminBusy && !state.pollError && activeTeam.status !== "waiting_input"
                 ? text => setReviewDraft({ project, team: activeTeam.id, session: agent.session_id!, text }) : undefined} />}
