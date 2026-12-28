@@ -22,6 +22,15 @@ pub(super) struct DraftHead {
     bytes: u64,
 }
 
+impl DraftHead {
+    pub(super) fn valid_for(&self, version: u64) -> bool {
+        !self.name.trim().is_empty()
+            && (1..=version).contains(&self.base_version)
+            && self.version > 0
+            && self.bytes > 0
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProposalInput {

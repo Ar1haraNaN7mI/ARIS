@@ -4,7 +4,7 @@ import { errorText, rpc } from "../api";
 import { InboxBatch, useBatchChoice } from "./InboxBatch";
 import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import { ProjectQueue } from "./RefreshQueue";
-import { MemorySync } from "./MemorySync";
+import { MemorySync, type SyncView } from "./MemorySync";
 import { UpdateEvidence } from "./UpdateEvidence";
 import { selectUpdates, updateFilters, updateIndex, type UpdateGroup, type Updates, type UpdateSearch } from "./updateIndex";
 import type { Delivery, HistoryTarget, ReviewedVersion } from "./inboxItems";
@@ -14,6 +14,7 @@ import "./memory-updates.css";
 type Props = {
   token: string; workspace: string; search: UpdateSearch; reopen?: QueueReturn;
   reviewReturn?: ReviewedVersion;
+  initialSync?: SyncView;
   onReviewEditing?: (editing: boolean) => void;
   onSearch: (search: UpdateSearch) => void; onBack: () => void;
   onHistory: (id: string, target?: HistoryTarget) => void;
@@ -49,7 +50,7 @@ export function MemoryUpdates(props: Props) {
   return <Center key={JSON.stringify([props.workspace, props.token])} {...props} />;
 }
 
-function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn, onReviewEditing }: Props) {
+function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn, initialSync, onReviewEditing }: Props) {
   const [report, setReport] = useState<Updates>();
   const [pending, setPending] = useState("");
   const [editing, setEditing] = useState(false);
@@ -64,6 +65,8 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
   const request = useRef<AbortController | null>(null);
   const data = useMemo(() => report && updateIndex(report), [report]);
   const visible = useMemo(() => data && selectUpdates(data, search), [data, search]);
+  const { conversation } = search;
+  const scopedPending = conversation && search.filter === "pending" && !search.note && !search.query.trim();
   const stamp = report && new Date(report.generated_at);
   const change = (values: Partial<UpdateSearch>) => onSearch({ ...search, ...values });
 
@@ -105,12 +108,17 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
       <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆"
         disabled={editing} onClick={onBack}><ArrowLeftIcon /></button>
       <div><h3>更新中心</h3>
-        {data && <span>{data.groups.length} 个会话 · 涉及 {data.notes.size} 条记忆
+        {data && <span>{conversation && "全项目 "}{data.groups.length} 个会话 · 涉及 {data.notes.size} 条记忆
           {stamp && Number.isFinite(stamp.getTime()) && " · " + time.format(stamp) + " 核对"}</span>}
       </div>
       <button type="button" className="sc-icon-button" disabled={busy} aria-label="刷新更新中心" title="刷新更新中心"
         onClick={load}><ReloadIcon /></button>
     </div>
+    {conversation && <div className="mi-line">
+      <strong title={conversation.id}>仅看{conversation.kind === "team" ? "团队" : "聊天"} · {visible?.scoped?.name || conversation.id}</strong>
+      <button type="button" className="mu-link" disabled={busy}
+        onClick={() => change({ conversation: undefined })}>查看全部会话</button>
+    </div>}
     <div className="pm-toolbar">
       <label><MagnifyingGlassIcon aria-hidden="true" />
         <input type="search" className="sc-input" aria-label="搜索查阅与交付记录" value={search.query}
@@ -126,11 +134,12 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
         </option>)}
       </select>
     </div>
-    <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags}
+    <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags} conversation={conversation}
       onHistory={onHistory} onFinished={load} reopen={reopen}>
-      <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note} reviewReturn={reviewReturn}
+      {!conversation && <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note}
+        reviewReturn={reviewReturn} initialSync={initialSync}
         onEditing={editingChanged}
-        onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />
+        onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />}
       {pending && <p role="status">{pending}</p>}
       {error && <div className="pm-error" role="alert">{error}</div>}
       {data && report && visible && <>
@@ -146,14 +155,16 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
           {data.warnings.map(warning => <div key={warning}>{warning}</div>)}
         </div>}
         {!visible.groups.length && <div className="pm-empty">
-          {data.groups.length || search.note || search.query || search.filter !== "all" ? <>
+          {scopedPending ? <span role="status">{report.incomplete || data.warnings.length
+            ? "记录不完整，暂未查到此会话的待处理事项。" : "此会话已无待处理事项。"}</span>
+          : data.groups.length || search.note || search.query || search.filter !== "all" ? <>
             暂无匹配的记录。
             <button className="mu-link" type="button" disabled={editing && !!search.note}
               onClick={() => change({ filter: "all", note: "", query: "" })}>清除筛选</button>
           </> : "本项目暂未查到记忆接收记录或受影响的交付。"}
         </div>}
         <InboxBatch token={token} workspace={workspace} teams={visible.teams}
-          search={{ query: search.query, filter: JSON.stringify([search.filter, search.note]) }}>
+          search={{ query: search.query, filter: JSON.stringify([search.filter, search.note, conversation]) }}>
           {visible.groups.map(group => <Conversation key={JSON.stringify([group.key, search])} group={group}
             token={token} workspace={workspace} busy={busy} onHistory={onHistory}
             inspect={navigation && (team => void run("正在核对交付依赖…", signal =>

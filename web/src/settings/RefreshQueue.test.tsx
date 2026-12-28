@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
+import { watchAttentionChanges } from "../projectAttention";
 import { RefreshEstimate } from "../RefreshEstimate";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { ProjectMemory } from "./ProjectMemory";
@@ -44,6 +45,26 @@ const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("b
 const select = (name: string) => fireEvent.click(screen.getByRole("checkbox", { name: "选择团队 · " + name }));
 const budget = (value: string) => fireEvent.change(screen.getByLabelText("预估费用上限 USD"), { target: { value } });
 const recent = "最近更新队列";
+
+it("hides unrelated resume actions while scoped and refreshes attention only when the batch settles", async () => {
+  vi.useFakeTimers();
+  const changed = vi.fn();
+  const stop = watchAttentionChanges(changed);
+  try {
+    vi.mocked(rpc).mockResolvedValueOnce({ queue }).mockResolvedValueOnce({ queue })
+      .mockResolvedValueOnce({ queue: { ...queue, status: "stopped" } });
+    const view = render(<ProjectQueue {...project} conversation={{ kind: "team", id: "a" }}>{null}</ProjectQueue>);
+    await act(async () => fireEvent.click(button(recent)));
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(changed).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.getByText(/最近队列包含其他会话/)).toBeTruthy();
+    expect(screen.queryByText("检查未完成任务")).toBeNull();
+    view.rerender(<ProjectQueue {...project}>{null}</ProjectQueue>);
+    expect(button("检查未完成任务")).toBeTruthy();
+    expect(changed.mock.calls).toEqual([[project.workspace, "activity"]]);
+  } finally { stop(); }
+});
 
 it("previews source order using the complete quoted roster, including duplicate names, without changing dispatch selection", async () => {
   const ordered = [teams[1], { ...teams[0], name: "调研" }, { ...teams[2], name: "调研" }];

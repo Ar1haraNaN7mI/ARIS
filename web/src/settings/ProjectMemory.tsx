@@ -4,6 +4,7 @@ import {
   MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import type { AttentionDestination } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
@@ -11,6 +12,7 @@ import { MemoryReading } from "./MemoryNavigation";
 import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
 import { MemoryUpdates } from "./MemoryUpdates";
+import type { SyncView } from "./MemorySync";
 import type { UpdateSearch } from "./updateIndex";
 import type { HistoryTarget, InboxSearch, ReviewedVersion } from "./inboxItems";
 import { decisionKey } from "./reviewDecision";
@@ -40,6 +42,7 @@ export type Snapshot = {
 type Draft = Pick<Entry, "title" | "content"> & Partial<Pick<Entry, "id" | "updated_at">>;
 type Props = {
   token: string; workspace: string; inject?: boolean; generate?: boolean;
+  attention?: AttentionDestination;
   onReviewEditing?: (editing: boolean) => void;
 };
 type Operation = "read" | "save" | "delete" | "dismiss";
@@ -116,7 +119,7 @@ export function ProjectMemory(props: Props) {
   return <MemoryEditor key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: Props) {
+function MemoryEditor({ token, workspace, inject, generate, attention, onReviewEditing }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -129,9 +132,17 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
   const [expanded, setExpanded] = useState("");
   const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget }>();
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
-  const [inbox, setInbox] = useState<InboxSearch>();
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [updates, setUpdates] = useState<UpdateSearch>();
+  // A reminder seeds normal navigation once. Returning to the main list or
+  // changing projects must not recreate its filters.
+  const page = attention?.workspace === workspace ? attention.page : undefined;
+  const [inbox, setInbox] = useState<InboxSearch | undefined>(() =>
+    page === "proposals" || page === "issues" ? { filter: page, query: "" } : undefined);
+  const [inboxOpen, setInboxOpen] = useState(!!inbox);
+  const [initialSync, setInitialSync] = useState<SyncView | undefined>(() =>
+    page === "reviews" || page === "accepted" || page === "sync" ? page : undefined);
+  const [updates, setUpdates] = useState<UpdateSearch | undefined>(() => page === "updates"
+    ? { filter: "pending", query: "", note: "", conversation: attention?.conversation }
+    : initialSync ? { filter: "all", query: "", note: "" } : undefined);
   const [reviewReturn, setReviewReturn] = useState<ReviewedVersion>();
   const [queueReturn, setQueueReturn] = useState<QueueReturn>();
   // Reopen once, only when returning directly from a dispatch link.
@@ -184,8 +195,9 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
       if (issue) setNotice(issue.kind === "merged" ? "已撤销合并，两条记忆可独立使用" : "已忽略这条提醒，原文保留");
     });
   }
+  const needsList = !snapshot && !inboxOpen && !updates && !timeline && !proposals;
+  useEffect(() => { if (needsList) refresh(); }, [needsList]);
   useEffect(() => {
-    refresh();
     return () => {
       request.current?.abort();
       request.current = null;
@@ -232,6 +244,7 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
   function openTimeline(id?: string, graph = false, delivery?: HistoryTarget) {
     clearStatus();
     setRemove(undefined);
+    setInitialSync(undefined);
     setTimeline({ id, graph, delivery });
   }
 
@@ -267,7 +280,7 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
     delivery={timeline.delivery}
     onDecision={inboxOpen ? undefined : log => {
       const { id, version, updated_at } = log;
-      if (!updates) openUpdates(id);
+      if (!updates || updates.conversation) openUpdates(id);
       setReviewReturn({ review: { id, version, updated_at },
         list: { state: "all", query: "", focus: decisionKey(log, log.reviewed_at, log.check.id) } });
       setTimeline(undefined);
@@ -296,8 +309,9 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
     }} />;
 
   if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}
-    onReviewEditing={onReviewEditing}
-    reopen={queueReturn} reviewReturn={reviewReturn} onBack={() => { setReviewReturn(undefined); setUpdates(undefined); }}
+    onReviewEditing={onReviewEditing} initialSync={initialSync}
+    reopen={queueReturn} reviewReturn={reviewReturn}
+    onBack={() => { setInitialSync(undefined); setReviewReturn(undefined); setUpdates(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} />;
 
   if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}

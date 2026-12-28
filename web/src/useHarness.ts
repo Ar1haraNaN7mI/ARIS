@@ -4,6 +4,7 @@ import { pendingMcpInput } from "./types";
 import { deliverNotice, noticeForEvent, type HarnessNotice } from "./notifications";
 import { acceptVisualProfile } from "./visualStyle";
 import { watchKei } from "./keiSync";
+import { invalidateAttention } from "./projectAttention";
 import { chatReceipt } from "./liveUsage";
 import {
   acceptTurn,
@@ -185,6 +186,7 @@ export function useHarness(initialData?: Bootstrap, latestProfile?: Profile, obs
             if (snapshot.task_id === event.task_id || !event.task_id)
               showNotice(noticeForEvent(event, snapshot.state));
             pendingFinished.delete(id);
+            invalidateAttention(value.workspace);
           }
         }
         while (alive) {

@@ -4,6 +4,7 @@ import { useState, type ComponentProps } from "react";
 import { ProjectMemory } from "./ProjectMemory";
 import { SettingsCenter } from "../SettingsCenter";
 import { rpc } from "../api";
+import { openAttention, watchAttentionChanges } from "../projectAttention";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -17,7 +18,7 @@ const conflict = { id: "dispute", kind: "conflict", entry_id: row.id, related_id
 const merged = { id: "fold", kind: "merged", entry_id: copy.id, related_id: manual.id, reason: "报表时区相同" };
 const reviewed = { ...initial, entries: [row, manual, copy], review: { reviewed_at: row.updated_at, issues: [conflict, merged] } };
 
-it("opens from the project action and saves memory controls separately from personalization", async () => {
+function mountSettings() {
   const harness = {
     data: { token: "project-a", workspace: initial.workspace, profile: { username: "用户", badge_id: "test" },
       model: { backend: "local", name: "stub", ready: false, local: true } },
@@ -29,6 +30,9 @@ it("opens from the project action and saves memory controls separately from pers
   }
   vi.mocked(rpc).mockImplementation(async (_token, method) => {
     if (method === "projectMemory/list") return initial;
+    if (method === "projectMemory/inbox") return {
+      workspace: initial.workspace, generated_at: row.updated_at, notes: [], issues: [], proposals: [], teams: [], warnings: [],
+    };
     if (method === "sessions/list") return { sessions: [] };
     if (method === "memory/list") return { memories: [], total: 0, feedback: [], feedback_total: 0 };
     if (method === "settings/get" || method === "settings/update") return {
@@ -38,6 +42,10 @@ it("opens from the project action and saves memory controls separately from pers
     throw new Error(method);
   });
   render(<Settings />);
+}
+
+it("opens from the project action and saves memory controls separately from personalization", async () => {
+  mountSettings();
   act(() => { window.dispatchEvent(new Event("aris-open-project-memory")); });
   expect(await screen.findByText(row.title)).toBeTruthy();
   fireEvent.click(screen.getByRole("switch", { name: "在任务中使用项目记忆" }));
@@ -46,6 +54,40 @@ it("opens from the project action and saves memory controls separately from pers
   expect(rpc).toHaveBeenCalledWith("project-a", "settings/update", {
     patch: { memory_inject: true, memory_generate: false },
   });
+});
+
+it("only opens reminders for a closed, matching workspace and forgets them on navigation and close", async () => {
+  const changed = vi.fn();
+  const stop = watchAttentionChanges(changed);
+  try {
+    const workspace = initial.workspace;
+    mountSettings();
+    act(() => openAttention({ workspace: "/other", page: "proposals" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(rpc).not.toHaveBeenCalled();
+    act(() => openAttention({ workspace, page: "proposals" }));
+    expect((await screen.findByRole("button", { name: "备选方案 0" })).getAttribute("aria-pressed")).toBe("true");
+    expect(vi.mocked(rpc).mock.calls.filter(([, method]) => method.startsWith("projectMemory/")).map(c => c[1]))
+      .toEqual(["projectMemory/inbox"]);
+    fireEvent.click(screen.getByRole("button", { name: "通用" }));
+    expect(changed.mock.calls).toEqual([[workspace, "settings"]]);
+    act(() => openAttention({ workspace, page: "issues" }));
+    expect(screen.getByLabelText("默认模型")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "项目记忆" }));
+    await screen.findByText(row.title);
+    fireEvent.click(screen.getByRole("button", { name: "添加记忆" }));
+    const content = screen.getByLabelText<HTMLTextAreaElement>("内容");
+    fireEvent.change(content, { target: { value: "尚未保存的时区" } });
+    act(() => openAttention({ workspace, page: "issues" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("内容").value).toBe("尚未保存的时区");
+    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(changed.mock.calls).toEqual([[workspace, "settings"], [workspace, "settings"]]);
+    act(() => openAttention({ workspace, page: "issues" }));
+    expect((await screen.findByRole("button", { name: "整理提醒 0" })).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
+    act(() => { window.dispatchEvent(new Event("aris-open-project-memory")); });
+    expect(await screen.findByText(row.title)).toBeTruthy();
+  } finally { stop(); }
 });
 
 it("searches full content and allows adding a manual memory with both automation options off", async () => {

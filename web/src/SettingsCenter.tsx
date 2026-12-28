@@ -23,6 +23,7 @@ import { bootstrap, errorText, isAbort, post, rpc } from "./api";
 import { KeiSettingsPanel } from "./KeiSettingsPanel";
 import { AccessPasswordSettings } from "./AccessPasswordSettings";
 import { ComputerSettings } from "./ComputerSettings";
+import { invalidateAttention, watchAttentionOpen, type AttentionDestination } from "./projectAttention";
 import { acceptVisualProfile } from "./visualStyle";
 import {
   resetUiPreferences,
@@ -158,8 +159,17 @@ export function SettingsCenter({
   const [selected, setSelected] = useState("general");
   const [search, setSearch] = useState("");
   const [reviewEditing, setReviewEditing] = useState(false);
+  const [attention, setAttention] = useState<AttentionDestination>();
+  useEffect(() => watchAttentionOpen(destination => {
+    if (open || reviewEditing || !data?.workspace || destination.workspace !== data.workspace) return;
+    setAttention(destination);
+    setSelected("project-memory");
+    setSearch("");
+    onOpenChange(true);
+  }), [data?.workspace, open, reviewEditing, onOpenChange]);
   useEffect(() => {
     function openProjectMemory() {
+      setAttention(undefined);
       setSelected("project-memory");
       setSearch("");
       onOpenChange(true);
@@ -226,6 +236,13 @@ export function SettingsCenter({
   );
   const current =
     matches.find((category) => category.id === selected) || matches[0];
+  const memoryWorkspace = open && current?.id === "project-memory" ? data?.workspace : undefined;
+  useEffect(() => {
+    if (!memoryWorkspace || attention?.workspace !== memoryWorkspace) setAttention(undefined);
+  }, [memoryWorkspace, attention]);
+  useEffect(() => {
+    if (memoryWorkspace) return () => invalidateAttention(memoryWorkspace, "settings");
+  }, [memoryWorkspace]);
   const blocked = !!busy || loading || !data;
   const experiments = memories?.experiments ?? [];
   const graded = new Set(experiments.map((entry) => entry.id));
@@ -257,7 +274,7 @@ export function SettingsCenter({
   }
 
   useEffect(() => {
-    if (open && requestedSection) navigate(requestedSection, true);
+    if (open && requestedSection && !attention) navigate(requestedSection, true);
   }, [open, requestedSection]);
 
   useEffect(() => {
@@ -1048,7 +1065,7 @@ export function SettingsCenter({
       case "project-memory":
         return (
           <>
-            {data && <ProjectMemory token={data.token} workspace={data.workspace}
+            {data && open && <ProjectMemory token={data.token} workspace={data.workspace} attention={attention}
               onReviewEditing={reviewEditingChanged}
               inject={remote?.effective.memory_inject} generate={remote?.effective.memory_generate} />}
             <Section title="记忆偏好" description="以下开关适用于本机所有项目。每个项目分别保存自己的记忆，你可以随时手动编辑。">

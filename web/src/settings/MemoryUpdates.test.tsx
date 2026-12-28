@@ -38,6 +38,7 @@ const pending: Reader = { note_id: other.id, status: "pending", previous: shared
 const report: Updates = { workspace, generated_at: at, incomplete: false, warnings: [],
   notes: [note, other], teams: [team], readers: [direct, pending] };
 const snapshot = { workspace, entries: [], inject: true, generate: true };
+const sameNames = { ...report, teams: [team, { ...team, team_id: chat.id, revision: "shared" }] };
 const open = vi.fn();
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
@@ -53,6 +54,49 @@ async function show(value = report) {
   await screen.findByRole("group", { name: "筛选更新记录" });
   return view;
 }
+
+it("limits counts, all-results selection and the estimate to the exact reminded team until cleared", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(sameNames);
+  render(<ProjectMemory token="t" workspace={workspace}
+    attention={{ workspace, page: "updates", conversation: { kind: "team", id: chat.id } }} />);
+  await screen.findByRole("group", { name: "筛选更新记录" });
+  expect(button("待核对 2").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("article", { name: "财务 · chat" })).toBeTruthy();
+  expect(screen.queryByText("一对一")).toBeNull();
+  expect(screen.queryByText("财务 · monthly")).toBeNull();
+  expect(screen.queryByText("自动复核项目记忆")).toBeNull();
+  click("全选当前结果 · 1");
+  vi.mocked(rpc).mockRejectedValueOnce(new Error("测试估算"));
+  await act(async () => { click("预估所选团队用量与费用"); });
+  expect(rpc).toHaveBeenLastCalledWith("t", "teams/estimateInbox", {
+    revisions: [{ team_id: chat.id, revision: "shared" }], with_billing: false,
+  }, expect.any(AbortSignal));
+  click("查看全部会话");
+  expect(button("待核对 5").getAttribute("aria-pressed")).toBe("true");
+  expect(button("全选当前结果 · 2")).toBeTruthy();
+  expect(screen.queryByText(/估算清单/)).toBeNull();
+  expect(screen.getByText("一对一")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("keeps chat scope after refresh, including when the pending receipt disappears and the team ID still matches", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce(sameNames).mockResolvedValueOnce({ ...sameNames, readers: [direct] })
+    .mockResolvedValueOnce({ ...snapshot, workspace: "/other" });
+  const attention = { workspace, page: "updates", conversation: { kind: "chat", id: chat.id } } as const;
+  const view = render(<ProjectMemory token="t" workspace={workspace} attention={attention} />);
+  await screen.findByText("一对一");
+  expect(button("待核对 1").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  click("刷新更新中心");
+  await screen.findByText("此会话已无待处理事项。");
+  expect(button("待核对 0")).toBeTruthy();
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  view.rerender(<ProjectMemory token="b" workspace="/other" attention={attention} />);
+  expect(await screen.findByText("/other")).toBeTruthy();
+  expect(screen.queryByText("查看全部会话")).toBeNull();
+  expect(rpc).toHaveBeenLastCalledWith("b", "projectMemory/list", {}, expect.any(AbortSignal));
+});
 
 it("keeps a new search separate from a stale delivery and shows a dependent role without inventing a receipt", async () => {
   await show();
@@ -139,6 +183,27 @@ const sync = {
       files: ["brief.md"], versions: [1, 2], agent_id: "copy", reason: "摘要口径过期", action: "核对出库日期" }],
   } }],
 };
+
+it.each(["reviews", "accepted", "sync"] as const)("opens %s once; returning to updates restores the normal view", async page => {
+  vi.mocked(rpc).mockResolvedValueOnce(report).mockResolvedValueOnce(sync)
+    .mockResolvedValueOnce(snapshot).mockResolvedValueOnce(report);
+  render(<ProjectMemory token="t" workspace={workspace} attention={{ workspace, page }} />);
+  if (page !== "sync") {
+    const select = await screen.findByLabelText<HTMLSelectElement>("按处理状态筛选");
+    expect(select.value).toBe(page === "accepted" ? "accepted" : "open");
+    click("返回复核设置");
+  }
+  await screen.findByRole("group", { name: "逐条设置自动复核" });
+  expect(button("自动复核项目记忆").getAttribute("aria-expanded")).toBe("true");
+  click("自动复核项目记忆");
+  click("返回项目记忆");
+  fireEvent.click(await screen.findByText("更新中心", { selector: "button:enabled" }));
+  await screen.findByRole("group", { name: "筛选更新记录" });
+  expect(button("自动复核项目记忆").getAttribute("aria-expanded")).toBe("false");
+  expect(vi.mocked(rpc).mock.calls.map(c => c[1])).toEqual([
+    "projectMemory/updates", "projectMemory/sync", "projectMemory/list", "projectMemory/updates",
+  ]);
+});
 async function selectComparison(versions = history.versions) {
   await show();
   change("report.md");

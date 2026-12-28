@@ -1,6 +1,7 @@
 import { ArrowTopRightIcon, ChevronRightIcon, ReloadIcon, StackIcon } from "@radix-ui/react-icons";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { errorText, rpc } from "../api";
+import { invalidateAttention, type AttentionConversation } from "../projectAttention";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { QueueSelection } from "./QueueSelection";
 import { QueueUsage } from "./QueueUsage";
@@ -69,6 +70,7 @@ type Props = {
   titles?: { id: string; title: string; updated_at?: string; deleted?: boolean }[];
   onHistory?: (id: string, target: { dispatch: MemoryStamp; wasActive: boolean }) => void;
   reopen?: QueueReturn;
+  conversation?: AttentionConversation;
   tags?: Map<string, string>;
   onFinished?: () => void;
 };
@@ -77,7 +79,7 @@ export function ProjectQueue(props: Props) {
 }
 
 // Every estimate in this project shares one queue and a single, opt-in poll.
-function QueueScope({ token, workspace, children, blocked, titles, tags, onHistory, onFinished, reopen }: Props) {
+function QueueScope({ token, workspace, children, blocked, titles, tags, onHistory, onFinished, reopen, conversation }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [expanded, setExpanded] = useState(false);
   const [epoch, setEpoch] = useState(0);
@@ -91,6 +93,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
   const jump = useRef<AbortController | null>(null);
   const heading = useRef<HTMLButtonElement>(null);
   const active = running(queue);
+  const outsideScope = conversation && queue &&
+    (conversation.kind !== "team" || queue.items.some(item => item.team_id !== conversation.id));
   const refreshDue = useRef(false);
   const returningActive = useRef(reopen === "active");
   const writing = pending === "start" || pending === "stop";
@@ -106,6 +110,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
   }, [blocked, pending]);
 
   async function update(action: "read" | "poll" | "start" | "stop" | "preview", plan?: Start) {
+    if (conversation && plan && (conversation.kind !== "team" || plan.revisions.length !== 1 ||
+        plan.revisions[0].team_id !== conversation.id)) return false;
     if (writing || (action === "poll" && call.current) || (action === "start" && (active || locked || call.current))) return false;
     if (action === "preview" && (!queue || active || locked)) return false;
     if (plan?.inbox && !validInboxTargets(plan.revisions)) return false;
@@ -180,8 +186,9 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
     // observations until any other local request has released the panel.
     if (!refreshDue.current || locked || active) return;
     refreshDue.current = false;
+    invalidateAttention(workspace);
     onFinished?.();
-  }, [queue, locked, active, onFinished]);
+  }, [queue, locked, active, onFinished, workspace]);
 
   useEffect(() => {
     if (!expanded || !active || pending || error) return;
@@ -266,7 +273,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
         {error && <div role="alert" className="rq-warning">{error}</div>}
         {jumpError && <div role="alert" className="rq-warning">{jumpError}</div>}
         {!queue && !error && !pending && <div>本项目暂无更新队列。</div>}
-        {queue && <div className="rq-body">
+        {outsideScope && <div>最近队列包含其他会话，切换到「查看全部会话」后可查看完整队列。</div>}
+        {queue && !outsideScope && <div className="rq-body">
           <div className="rq-line" role="status">
             <strong>{queue.resumed_from && "本次续办 · "}{phases[queue.status]} · 已处理 {finished}/{current.length} 个团队</strong>
             <span>并发 {queue.concurrency} 个团队</span>

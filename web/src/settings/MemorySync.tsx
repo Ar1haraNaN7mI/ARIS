@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRightIcon, PauseIcon, ReaderIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
+import { invalidateAttention } from "../projectAttention";
 import { upperPrice } from "../publicPrice";
 import { Toggle } from "./Controls";
 import type { HistoryTarget, ReviewedVersion } from "./inboxItems";
@@ -24,15 +25,18 @@ export type SyncState = {
   budget_usd: number | null; day: string; spent_usd: number; can_review: boolean; scheduler_enabled: boolean;
   profiles: Profile[]; notes: Note[];
 };
+export type SyncView = "reviews" | "accepted" | "sync";
 type Props = {
   token: string; workspace: string; busy: boolean; selectedNote: string;
   reviewReturn?: ReviewedVersion;
+  initialSync?: SyncView;
   onEditing?: (editing: boolean) => void;
   onHistory: (id: string, target?: HistoryTarget) => void; onReceipts: (id: string) => void;
 };
 type Draft = { revision: string; binding: string; limit: string; ids: Set<string> };
 const binding = (id: string | null, model: string | null) => id && model ? JSON.stringify([id, model]) : "";
 const savedIds = (value: SyncState) => value.notes.filter(n => n.enabled).map(n => n.id);
+const inProgress = (note: Note) => note.status === "pending" || note.status === "reviewing";
 function draftFor(value: SyncState): Draft {
   return { revision: value.revision, binding: binding(value.profile_id, value.model),
     limit: String(value.budget_usd ?? ""), ids: new Set(savedIds(value)) };
@@ -159,11 +163,14 @@ export function MemorySync(props: Props) {
   return <Panel key={JSON.stringify([props.token, props.workspace])} {...props} />;
 }
 
-function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, reviewReturn, onEditing }: Props) {
+function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, reviewReturn, initialSync, onEditing }: Props) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [returning, setReturning] = useState(reviewReturn);
-  const [filter, setFilter] = useState<DecisionFilter | undefined>(reviewReturn?.list);
+  const [filter, setFilter] = useState<DecisionFilter | undefined>(() => reviewReturn ? reviewReturn.list
+    : initialSync === "reviews" || initialSync === "accepted"
+      ? { state: initialSync === "reviews" ? "open" : "accepted", query: "" } : undefined);
+  const openOnLoad = useRef(!!reviewReturn || !!initialSync);
   const [value, setValue] = useState<SyncState>();
   const list = useMemo(() => open && value ? reviewList(value.notes) : undefined, [open, value]);
   const [draft, setDraft] = useState<Draft>();
@@ -193,19 +200,33 @@ function Panel({ token, workspace, busy, selectedNote, onHistory, onReceipts, re
     }) }));
   }
 
-  // A return from the timeline reopens only the original local receipt.
-  // Let the update index finish its own initial load before fetching it.
+  // Follow a reminder or return from history once the update index is ready.
+  // Never reopen the panel after the user has closed it.
   useLayoutEffect(() => {
-    if (!returning || open || disabled) return;
+    if (open) openOnLoad.current = false;
+    if (!openOnLoad.current || disabled) return;
     const timer = setTimeout(() => { setOpen(true); void run("load"); }, 0);
     return () => clearTimeout(timer);
-  }, [returning, open, disabled]);
+  }, [open, disabled]);
+
+  const reviewing = useRef(new Map<string, Note>());
+  useLayoutEffect(() => {
+    if (!value) return;
+    const active = value.notes.filter(inProgress);
+    // Pausing, withdrawing a watch or editing the note is not a completed batch.
+    if (!active.length && reviewing.current.size && value.notes.some(note => {
+      const prior = reviewing.current.get(note.id);
+      return prior && prior.version === note.version && prior.updated_at === note.updated_at &&
+        ["complete", "failed", "skipped", "blocked"].includes(note.status);
+    })) invalidateAttention(workspace);
+    reviewing.current = new Map(active.map(note => [note.id, note]));
+  }, [value, workspace]);
 
   // Only follow work already in the local queue. Edits, manual actions and
   // navigation retire any pending read before it can replace the selection.
   useLayoutEffect(() => {
     if (!open || disabled || draft || error || !value?.scheduler_enabled ||
-      !value.notes.some(n => n.status === "pending" || n.status === "reviewing")) return;
+      !value.notes.some(inProgress)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(async () => {

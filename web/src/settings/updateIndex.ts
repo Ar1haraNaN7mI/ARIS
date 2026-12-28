@@ -2,6 +2,7 @@ import { canUpdate, changes, groupTeams, relations, statuses, type Delivery, typ
 import { duplicateTags } from "./teamLabels";
 import { matchesImpact, type ImpactRow } from "./MemoryImpact";
 import { matchesResultSource } from "../MemoryResultSources";
+import type { AttentionConversation } from "../projectAttention";
 
 export const readerLabels = {
   current: "已检索或引用当前版", indirect: "经成果收到当前版", mixed: "新旧版并存",
@@ -11,7 +12,9 @@ export const updateFilters = {
   all: "全部", pending: "待核对", delivery: "交付受影响", current: "已查当前版",
   indirect: "经成果收到", provided: "仅提供", archived: "已归档",
 };
-export type UpdateSearch = { filter: keyof typeof updateFilters; query: string; note: string };
+export type UpdateSearch = {
+  filter: keyof typeof updateFilters; query: string; note: string; conversation?: AttentionConversation;
+};
 export type Reader = {
   note_id: string; status: keyof typeof readerLabels;
   latest: ImpactRow; current: ImpactRow | null; previous: ImpactRow | null;
@@ -148,7 +151,13 @@ export function selectUpdates(data: ReturnType<typeof updateIndex>, search: Upda
   const counts = Object.fromEntries(filters.map(key => [key, 0])) as Record<UpdateSearch["filter"], number>;
   const teams: Delivery[] = [];
   const groups: UpdateGroup[] = [];
+  const { conversation } = search;
+  let scoped: UpdateGroup | undefined;
   for (const group of data.groups) {
+    if (conversation) {
+      if (group.kind !== conversation.kind || group.id !== conversation.id) continue;
+      scoped = group;
+    }
     const match = !term || [group.id, group.name, group.team?.blocked].some(s => s?.toLocaleLowerCase().includes(term));
     const items = group.items.filter(item => {
       if ((search.note && search.note !== item.note.id) || (!match && !matchesItem(item, term))) return false;
@@ -163,5 +172,5 @@ export function selectUpdates(data: ReturnType<typeof updateIndex>, search: Upda
       items.some(item => item.lane?.status === "affected" && item.links.some(m => m.relation !== "provided")))
       teams.push(group.team);
   }
-  return { groups, counts, teams };
+  return { groups, counts, teams, scoped };
 }

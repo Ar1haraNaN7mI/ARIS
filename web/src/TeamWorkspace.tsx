@@ -8,6 +8,7 @@ import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, 
 import { rpc } from "./api";
 import { useHarness } from "./useHarness";
 import { useTeams } from "./useTeams";
+import { useTeamAttention } from "./attentionFeed";
 import { useDeliveryImpact } from "./useDeliveryImpact";
 import { useTeamActivity } from "./useTeamActivity";
 import { ConversationUsage } from "./ConversationUsage";
@@ -56,6 +57,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const { data } = harness;
   const state = useTeams(data?.token);
   const project = data?.workspace;
+  useTeamAttention(project, state.teams, !state.loading && !state.pollError);
   const restored = useRef<string | undefined>(undefined);
   const newDraftKey = composerDraftKey(project);
   const { team, config } = state;

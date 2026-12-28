@@ -1,0 +1,69 @@
+.project-sidebar .pr-attention {
+  margin: 2px 0 5px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pr-selected) 65%, transparent);
+}
+.pr-attention button, .project-sidebar .pr-attention-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.pr-attention button { width: 100%; justify-content: space-between; text-align: left; }
+.pr-attention button:enabled:hover { background: var(--pr-hover); }
+.pr-attention button:disabled, .pr-attention-badge:disabled { opacity: .65; cursor: default; }
+.pr-attention button:focus-visible, .pr-attention-badge:focus-visible {
+  outline: 2px solid var(--pr-accent);
+  outline-offset: -2px;
+}
+.pr-attention svg, .pr-attention-badge svg { width: 13px; height: 13px; flex: none; }
+.pr-attention strong { font-weight: 600; flex: none; }
+.pr-attention .pr-attention-toggle { color: var(--pr-accent); min-height: 29px; }
+.pr-attention-toggle span {
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pr-attention-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.pr-attention-list { padding: 3px; border-top: 1px solid var(--line); }
+.pr-attention-list p { margin: 4px 7px; overflow-wrap: anywhere; font-size: 11px; }
+.pr-attention-list strong { color: var(--pr-accent); }
+.pr-attention-list .pr-attention-refresh { justify-content: center; font-size: 11px; color: var(--pr-accent); }
+
+/* The hover menu still replaces the timestamp, leaving the adjacent update
+   button visible and reachable on touch screens and by keyboard. */
+.pr-entry-wrap:has(.pr-attention-badge) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px;
+}
+.pr-entry-wrap:has(.pr-attention-badge) .pr-entry { grid-area: 1 / 1; }
+.pr-entry-wrap:has(.pr-attention-badge) .pr-more {
+  grid-area: 1 / 1;
+  position: relative;
+  justify-self: end;
+  top: auto;
+  transform: none;
+}
+.project-sidebar .pr-attention-badge {
+  grid-area: 1 / 2;
+  padding: 3px 5px;
+  gap: 3px;
+  background: var(--pr-selected);
+  color: var(--pr-accent);
+  font-weight: 600;
+}
+.project-sidebar .pr-attention-badge:enabled:hover { box-shadow: inset 0 0 0 1px var(--pr-accent); }

@@ -1,6 +1,7 @@
 //! Optional, project-scoped second look at answers affected by new memory.
 //! The standing permission lives in the user's project store, never in the
 //! workspace or a model tool. Readers, estimates and settings cannot dispatch.
+mod attention;
 mod checks;
 mod decisions;
 mod evidence;
@@ -16,6 +17,7 @@ use crate::{
     Runtime,
 };
 use anyhow::{ensure, Context, Result};
+pub use attention::{attention, Attention, ConversationAttention};
 pub use checks::{resolve_check, CheckRequest, ResolvedCheck, ReviewCheck};
 use chrono::{DateTime, NaiveDate, Utc};
 pub use decisions::{

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
+import { watchAttentionChanges } from "../projectAttention";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { MemorySync, type SyncState } from "./MemorySync";
 import type { ReviewCheck } from "./reviewCheck";
@@ -167,8 +168,22 @@ it("retires in-flight reads on a project change and rejects a response from the 
   expect(screen.queryByRole("switch")).toBeNull();
 });
 
+it("does not report finished work when a pending review is paused", async () => {
+  const changed = vi.fn();
+  const stop = watchAttentionChanges(changed);
+  try {
+    await show({ ...watched, notes: [{ ...watched.notes[0], status: "pending" }] });
+    vi.mocked(rpc).mockResolvedValueOnce({ ...watched, paused: true, notes: [{ ...watched.notes[0], status: "paused" }] });
+    click("暂停自动复核");
+    await screen.findByText("已暂停后续复核。");
+    expect(changed).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
 it("follows pending local work only until completion and never interrupts a draft", async () => {
   vi.useFakeTimers();
+  const changed = vi.fn();
+  const stop = watchAttentionChanges(changed);
   try {
     const state = (status: "pending" | "reviewing" | "complete") => ({
       ...watched, notes: [{ ...watched.notes[0], status, version: 4 }],
@@ -183,12 +198,15 @@ it("follows pending local work only until completion and never interrupts a draf
     budget("1.5");
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(rpc).toHaveBeenCalledTimes(2);
+    expect(changed).not.toHaveBeenCalled();
     click("放弃更改");
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(screen.getByText("已复核")).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(methods()).toEqual(Array(3).fill("projectMemory/sync"));
+    expect(changed.mock.calls).toEqual([["/a", "activity"]]);
   } finally {
+    stop();
     vi.useRealTimers();
   }
 });

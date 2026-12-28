@@ -17,6 +17,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/attention" => memory_attention(runtime, params),
         "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
@@ -150,6 +151,24 @@ fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
         json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
         "inject":inject,"generate":generate,"proposal_counts":counts}),
     )
+}
+
+fn memory_attention(runtime: &Runtime, params: &Value) -> RpcResult {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        workspace: String,
+        #[serde(default)]
+        include_updates: bool,
+    }
+    let request: Request = serde_json::from_value(params.clone())
+        .map_err(|_| RpcFailure::invalid_params("请指定当前工作区和是否核对会话更新"))?;
+    if runtime.workspace_root.to_str() != Some(request.workspace.as_str()) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    let view = aris_core::memory_sync::attention(runtime, request.include_updates)
+        .map_err(|_| RpcFailure::internal("项目记忆索引暂时无法读取，请稍后刷新。".to_string()))?;
+    serde_json::to_value(view).map_err(internal)
 }
 
 fn memory_proposals(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
@@ -743,6 +762,64 @@ mod tests {
                 .starts_with("aris-harness-settings-"));
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn attention_requires_the_exact_workspace_and_exposes_only_local_counts() {
+        let f = Fixture::new();
+        let method = "projectMemory/attention";
+        let rt = f.runtime();
+        let scope = json!({"workspace":rt.workspace_root});
+        for invalid in [
+            json!({}),
+            json!({"workspace":rt.outer_home}),
+            json!({"workspace":rt.workspace_root,"include_updates":null}),
+            json!({"workspace":rt.workspace_root,"include_updates":"false"}),
+            json!({"workspace":rt.workspace_root,"allow_dispatch":true}),
+        ] {
+            assert!(f.call(method, invalid).is_err());
+        }
+        let note = rt
+            .project_memory
+            .save("私有标题", "私有正文", None)
+            .unwrap();
+        let before = f.call(method, scope.clone()).unwrap();
+        f.call(
+            "projectMemory/propose",
+            json!({
+                "id":note.id, "updated_at":note.updated_at, "title":note.title,
+                "name":"私有名称", "content":"私有建议"
+            }),
+        )
+        .unwrap();
+        let full = f
+            .call(
+                method,
+                json!({"workspace":rt.workspace_root,"include_updates":true}),
+            )
+            .unwrap();
+        assert_eq!(full["workspace"], scope["workspace"]);
+        assert_eq!(full["proposals"], 1);
+        assert_eq!(full["conversations"], json!([]));
+        assert_ne!(before["revision"], full["revision"]);
+        assert!(!full.to_string().contains("私有"));
+        let path = rt.project_memory.home().join("memory-rechecks.json");
+        std::fs::write(&path, "私有损坏记录").unwrap();
+        let summary = f.call(method, scope.clone()).unwrap();
+        assert_eq!(summary["incomplete"], true);
+        assert_eq!(summary["proposals"], 1);
+        assert_eq!(summary["revision"], full["revision"]);
+        assert!(summary.get("conversations").is_none());
+        assert!(!summary["warnings"].as_array().unwrap().is_empty());
+        assert!(!summary.to_string().contains("私有"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "私有损坏记录");
+        std::fs::remove_file(path).unwrap();
+        rt.project_memory
+            .delete(&note.id, &note.updated_at.to_rfc3339())
+            .unwrap();
+        let removed = f.call(method, scope).unwrap();
+        assert_eq!(removed["proposals"], 0);
+        assert_eq!(removed["has_history"], true);
     }
 
     #[tokio::test]

@@ -3,6 +3,8 @@ import { TeamWorkspace } from "./TeamWorkspace";
 import { errorText, rpc } from "./api";
 import type { ProjectNavigation, Destination } from "./ProjectSidebar";
 import { MemoryNavigation } from "./settings/MemoryNavigation";
+import { AttentionContext } from "./projectAttention";
+import { useAttentionFeed } from "./attentionFeed";
 import { lastChat } from "./workspaceConversations";
 import type { Bootstrap, Profile } from "./types";
 
@@ -49,12 +51,15 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     else setView(old => ({ ...old, target: { kind } }));
   }
   const { boot, target, revision } = view;
+  const attention = useAttentionFeed(boot?.token, boot?.workspace);
   const shared = { initialData: boot, latestProfile, navigation };
   const content = target.kind === "chat"
     ? <Suspense fallback={<p role="status">正在打开对话…</p>}>
       <ChatWorkspace key={revision} {...shared} onTeams={data => changeMode("team", data)} initialSession={target.id} initialOrigin={target.origin} />
     </Suspense>
     : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
-  return <><MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>{error && <div role="alert" className="pr-switch-error">{error}
+  return <><AttentionContext.Provider value={attention}>
+    <MemoryNavigation.Provider value={navigation}>{content}</MemoryNavigation.Provider>
+  </AttentionContext.Provider>{error && <div role="alert" className="pr-switch-error">{error}
     <button onClick={() => setError("")}>关闭</button></div>}</>;
 }

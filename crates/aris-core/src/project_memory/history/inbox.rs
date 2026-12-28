@@ -12,6 +12,8 @@ use std::{cmp::Reverse, collections::HashSet};
 #[derive(Debug, Serialize)]
 pub(crate) struct InboxSnapshot {
     pub revision: String,
+    #[serde(skip)]
+    pub has_history: bool,
     pub notes: Vec<InboxNote>,
     pub proposals: Vec<InboxProposal>,
     pub issues: Vec<Issue>,
@@ -51,9 +53,13 @@ impl ProjectMemory {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
         let mut warnings = Vec::new();
+        let mut has_history = state.heads.values().any(|h| h.deleted || h.version > 1);
         let issues = match self.checked_review(&state.entries) {
             Ok(review) => {
                 hash.update(serde_json::to_vec(&review)?);
+                // Even v1 publications can need attention after an automatic
+                // merge or a conflict/expiry finding.
+                has_history |= review.issues.iter().any(|i| i.kind != Kind::Duplicate);
                 let mut seen = HashSet::new();
                 review
                     .issues
@@ -69,12 +75,50 @@ impl ProjectMemory {
         };
         let snapshot = InboxSnapshot {
             revision: format!("{:x}", hash.finalize()),
+            has_history,
             notes: Vec::new(),
             proposals: Vec::new(),
             issues,
             warnings,
         };
         Ok((state, snapshot))
+    }
+
+    /// Caller holds notes.lock. The workbench only needs committed heads.
+    /// Opening the full inbox still validates the proposal bodies and history.
+    pub(crate) fn attention_index_locked(&self) -> Result<(InboxSnapshot, usize)> {
+        let (state, mut snapshot) = self.inbox_index()?;
+        let mut count = 0;
+        let mut incomplete = false;
+        for entry in state.entries {
+            let head = state.heads.get(&entry.id);
+            let version = head.map_or(1, |h| h.version);
+            if head.is_some_and(|h| h.deleted || h.updated_at != entry.updated_at || h.version == 0)
+            {
+                incomplete = true;
+                continue;
+            }
+            for (id, draft) in state.drafts.get(&entry.id).into_iter().flatten() {
+                if !id.is_empty() && draft.valid_for(version) {
+                    count += 1;
+                } else {
+                    incomplete = true;
+                }
+            }
+            snapshot.notes.push(InboxNote {
+                id: entry.id,
+                title: entry.title,
+                version,
+                updated_at: entry.updated_at,
+                deleted: false,
+            });
+        }
+        if incomplete {
+            snapshot
+                .warnings
+                .push("部分记忆或方案的版本索引不完整，请打开待审中心核对。".into());
+        }
+        Ok((snapshot, count))
     }
 
     pub(crate) fn inbox_revision(&self) -> Result<String> {

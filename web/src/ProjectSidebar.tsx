@@ -12,6 +12,8 @@ import { conversationAgents, isAdminOnly, progressAgents } from "./teamConversat
 import { ModelGlyph } from "./ProcessRelay";
 import { ProjectActions } from "./ProjectActions";
 import { ConversationMenu } from "./ConversationMenu";
+import { invalidateAttention, useProjectAttention, type AttentionState } from "./projectAttention";
+import { ConversationAttention, ProjectAttentionPanel } from "./ProjectAttentionPanel";
 import "./ProjectSidebar.css";
 
 type Kind = "team" | "chat";
@@ -90,9 +92,10 @@ function currentEntries({ teams, sessions, mode }: Pick<Props, "teams" | "sessio
   return rows.sort(sortEntries);
 }
 
-function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...props }: Props & {
+function FolderGroup({ project, query, duplicate, go, archive, showArchive, attention, ...props }: Props & {
   project: Project; query: string; duplicate: boolean; go: (path: string, target: Destination) => void;
   archive: boolean; showArchive: (path?: string) => void;
+  attention?: AttentionState;
 }) {
   const { data, mode, navigation, selected, agent, onSelect, profiles = [], teams, sessions } = props;
   const { path, name, available, parent } = project;
@@ -128,6 +131,8 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
     ? currentEntries({ teams, sessions, mode }, history ?? [])
     : (history ?? []).filter(item => !!item.archived === archive).sort(sortEntries),
     [active, mode, teams, sessions, history, archive]);
+  const affected = attention?.summary?.conversations;
+  const markers = useMemo(() => affected && new Map(affected.map(row => [row.kind + ":" + row.id, row])), [affected]);
   const matchProject = name.toLowerCase().includes(query);
   const visible = matchProject ? rows : rows.filter(row =>
     [row.name, row.team?.goal, ...row.team?.agents.map(member => member.name) ?? []]
@@ -154,6 +159,7 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
     if (!result.ok) throw new Error("会话状态未保存，请重试。");
     setHistory(previous => previous?.map(item => item.kind === kind && item.id === id ? { ...item, ...change } : item));
     if (active) {
+      if ("archived" in change) invalidateAttention(path);
       props.onChange?.(kind, id, change);
       if (kind === mode && selected === id && "archived" in change && change.archived) props.onNew();
     }
@@ -196,6 +202,7 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
         : <small>未找到</small>}
     </div>
     {available && open && <div className="pr-rows">
+      {attention && !archive && !query && <ProjectAttentionPanel workspace={path} state={attention} locked={locked} />}
       {archive && <div className="pr-archive-head">
         <button className="pr-retry" onClick={toggleArchive} disabled={locked}><ChevronLeftIcon />返回会话</button>
         <span>已归档</span>
@@ -210,6 +217,7 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
           </button>
         </div>;
         const item = row.team;
+        const marker = markers?.get(row.kind + ":" + row.id);
         const current = active && row.kind === mode && selected === row.id;
         const members = item && !isAdminOnly(item) ? (item.admin ? conversationAgents(item) : item.agents) : [];
         const progress = members.length && item ? progressAgents(item) : [];
@@ -236,6 +244,7 @@ function FolderGroup({ project, query, duplicate, go, archive, showArchive, ...p
             {navigation && <button className="pr-more" title="会话操作" disabled={locked}
               aria-label={'管理会话 ' + row.name} aria-haspopup="dialog"
               onClick={event => setMenu({ entry: row, anchor: event.currentTarget })}><DotsHorizontalIcon /></button>}
+            {marker && <ConversationAttention workspace={path} name={row.name} item={marker} locked={locked} />}
           </div>
           {showAgents && item && members.map(member => {
             const model = profiles.find(candidate => candidate.id === member.profile_id);
@@ -275,6 +284,7 @@ export function ProjectSidebar(props: Props) {
   const [revision, refresh] = useState(0);
   const token = data?.token;
   const path = data?.workspace;
+  const attention = useProjectAttention(path);
   const duplicateNames = useMemo(() => {
     const seen = new Set<string>();
     const duplicate = new Set<string>();
@@ -337,6 +347,7 @@ export function ProjectSidebar(props: Props) {
     {navigation?.busy && <div className="pr-hint" role="status">正在打开项目…</div>}
     <nav className="aw-sidebar-scroll pr-tree" aria-label="项目和会话">
       {folders.map(project => <FolderGroup key={project.path} {...props} project={project} go={go}
+        attention={project.path === path && (!attention?.summary || attention.summary.workspace === path) ? attention : undefined}
         archive={archivePath === project.path} showArchive={showArchive}
         duplicate={duplicateNames.has(project.name)}
         query={query} />)}

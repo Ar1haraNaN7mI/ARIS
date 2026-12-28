@@ -166,7 +166,14 @@ it.each(["chat", "research", "admin"] as const)("appends a checked draft to only
   expect(input.value).not.toMatch(/历史正文|新版正文|research-session|original/);
   expect(screen.queryByText("起草复核消息")).toBeNull();
   expect(document.activeElement).toBe(input);
-  expect(vi.mocked(rpc).mock.calls.map(call => call[1])).toEqual(["projectMemory/updates", "projectMemory/resolveReferences"]);
+  // The App's delayed sidebar read can overlap the click. It may probe
+  // metadata once, but must not start a second history scan or write.
+  const calls = vi.mocked(rpc).mock.calls;
+  const probes = calls.filter(call => call[1] === "projectMemory/attention");
+  expect(probes.length).toBeLessThanOrEqual(1);
+  for (const probe of probes) expect(probe[2]).toEqual({ workspace: boot.workspace, include_updates: false });
+  expect(calls.map(call => call[1]).filter(method => method !== "projectMemory/attention"))
+    .toEqual(["projectMemory/updates", "projectMemory/resolveReferences"]);
 });
 
 it.each(["changed", "deleted", "archived", "reread", "role", "oldStamp", "otherProject"] as const)(
