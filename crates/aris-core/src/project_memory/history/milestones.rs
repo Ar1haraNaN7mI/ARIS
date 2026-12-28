@@ -11,6 +11,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(in crate::project_memory) mod suggestions;
+
 #[cfg(test)]
 mod tests;
 
@@ -92,7 +94,7 @@ struct Record {
     pins: Vec<Pin>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pin {
     // Use the history log key. After purge, no id, title or body is available
@@ -125,6 +127,33 @@ fn key(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }
 
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_pins(pins: &[Pin]) -> bool {
+    let mut keys = HashSet::new();
+    !pins.is_empty()
+        && pins.iter().all(|p| {
+            p.version > 0 && keys.insert(&p.key) && valid_hash(&p.key) && valid_hash(&p.digest)
+        })
+}
+
+impl Index {
+    fn check_name(&self, name: &str) -> Result<()> {
+        ensure!(name_ok(name), "请填写单行快照名称，并移除密钥或密码。");
+        let lower = name.to_lowercase();
+        ensure!(
+            !self
+                .records
+                .iter()
+                .any(|r| r.milestone.name.to_lowercase() == lower),
+            "已有同名快照，请换一个名称。"
+        );
+        Ok(())
+    }
+}
+
 impl ProjectMemory {
     fn milestone_index(&self) -> Result<Index> {
         let project = format!(
@@ -152,20 +181,9 @@ impl ProjectMemory {
                     && ids.insert(&meta.id)
                     && name_ok(&meta.name)
                     && meta.count == record.pins.len()
-                    && meta.count > 0,
+                    && valid_pins(&record.pins),
                 BROKEN
             );
-            let mut keys = HashSet::new();
-            for pin in &record.pins {
-                ensure!(
-                    pin.version > 0
-                        && keys.insert(&pin.key)
-                        && [&pin.key, &pin.digest]
-                            .iter()
-                            .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-                    BROKEN
-                );
-            }
         }
         Ok(index)
     }
@@ -193,18 +211,10 @@ impl ProjectMemory {
         entries: &[MilestonePick],
     ) -> Result<MemoryMilestone> {
         let name = name.trim();
-        ensure!(name_ok(name), "请填写单行快照名称，并移除密钥或密码。");
         ensure!(!entries.is_empty(), "请选择要保存的项目记忆。");
         let (_lock, state) = self.locked_catalog()?;
         let mut index = self.milestone_index()?;
-        let lower = name.to_lowercase();
-        ensure!(
-            !index
-                .records
-                .iter()
-                .any(|r| r.milestone.name.to_lowercase() == lower),
-            "已有同名快照，请换一个名称。"
-        );
+        index.check_name(name)?;
         let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
         let mut selected = HashSet::new();
         let mut pins = Vec::with_capacity(entries.len());
@@ -272,6 +282,15 @@ impl ProjectMemory {
             .into_iter()
             .find(|r| r.milestone.id == id)
             .context(MISSING)?;
+        self.preview_record(state, &index.project, record)
+    }
+
+    fn preview_record(
+        &self,
+        state: &Catalog,
+        project: &str,
+        record: Record,
+    ) -> Result<MilestonePreview> {
         let live: HashMap<_, _> = state.entries.iter().map(|e| (e.id.as_str(), e)).collect();
         let by_key: HashMap<_, _> = state
             .heads
@@ -352,7 +371,7 @@ impl ProjectMemory {
         }
         let guard = digest((
             "aris-memory-milestone-v1",
-            index.project,
+            project,
             &record.milestone,
             &items,
         ))?;

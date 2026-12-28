@@ -25,6 +25,12 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn publication_turn(&self, agent_id: &str) -> Option<&ReviewTurn> {
+        let mut matches = self.authors.iter().filter(|a| a.id == agent_id);
+        let turn = matches.next()?.turn.as_ref()?;
+        matches.next().is_none().then_some(turn)
+    }
+
     pub(super) fn figure_prefix(&self, name: &str) -> String {
         if self.authors.len() > 1 && project_results::shareable(name) {
             format!("{name} · ")

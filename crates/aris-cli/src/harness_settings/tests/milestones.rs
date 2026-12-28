@@ -5,6 +5,9 @@ const CREATE: &str = "projectMemory/createMilestone";
 const PREVIEW: &str = "projectMemory/previewMilestone";
 const RESTORE: &str = "projectMemory/restoreMilestone";
 const REMOVE: &str = "projectMemory/removeMilestone";
+const INSPECT: &str = "projectMemory/previewSuggestion";
+const ACCEPT: &str = "projectMemory/acceptSuggestion";
+const DISMISS: &str = "projectMemory/dismissSuggestion";
 const HISTORY: &str = "projectMemory/history";
 const NAME: &str = "交付前快照";
 
@@ -186,5 +189,51 @@ async fn stale_selection_or_preview_cannot_restore_even_one_note() {
     edit(&f, &second);
     let history = f.call(HISTORY, json!({})).unwrap();
     assert!(f.call(RESTORE, pick).is_err());
+    assert_eq!(f.call(HISTORY, json!({})).unwrap(), history);
+}
+
+#[tokio::test]
+async fn suggestion_methods_never_accept_saved_snapshots_or_client_selected_versions() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let workspace = &f.runtime().workspace_root;
+    let scope = json!({"workspace":workspace});
+    let first = save(&f, "所选版本");
+    let snapshot = f.call(CREATE, selection(&f, &[&first])).unwrap();
+    let id = &snapshot["milestone"]["id"];
+    edit(&f, &first);
+    let history = f.call(HISTORY, json!({})).unwrap();
+    let saved = f.call(LIST, scope.clone()).unwrap();
+    assert_eq!(
+        saved,
+        json!({"workspace":workspace, "milestones":[snapshot["milestone"]]})
+    );
+    let pick = json!({"workspace":workspace,"id":id});
+    let view = f.call(PREVIEW, pick.clone()).unwrap();
+    let accept = json!({"workspace":workspace,"id":id,
+        "guard":view["preview"]["guard"],"name":"误用已保存的快照"});
+    for (method, request) in [(INSPECT, pick.clone()), (ACCEPT, accept), (DISMISS, pick)] {
+        assert!(f.call(method, request.clone()).is_err());
+        assert_eq!(
+            other.call(method, request.clone()).unwrap_err().code,
+            -32602
+        );
+        for key in request.as_object().unwrap().keys() {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(f.call(method, missing).unwrap_err().code, -32602);
+            for invalid in [Value::Null, json!(true), json!("   "), json!([])] {
+                let mut bad = request.clone();
+                bad[key.as_str()] = invalid;
+                assert_eq!(f.call(method, bad).unwrap_err().code, -32602);
+            }
+        }
+        for key in ["entries", "actor", "workspace_override"] {
+            let mut forged = request.clone();
+            forged[key] = json!([first]);
+            assert_eq!(f.call(method, forged).unwrap_err().code, -32602);
+        }
+    }
+    assert_eq!(f.call(LIST, scope).unwrap(), saved);
     assert_eq!(f.call(HISTORY, json!({})).unwrap(), history);
 }

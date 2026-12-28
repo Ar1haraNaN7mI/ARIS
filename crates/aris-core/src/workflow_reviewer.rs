@@ -5,6 +5,7 @@ mod author;
 #[cfg(test)]
 mod author_tests;
 mod delivery_audit;
+mod milestone_evidence;
 mod repairs;
 use self::author::{enqueue_author, RETAINED};
 use crate::harness::Team;
@@ -153,6 +154,7 @@ pub fn clear_memory(runtime: &Runtime) -> Result<crate::learn::LearnState> {
     reviewer_policy::clear(runtime)?;
     crate::reviewer_rules::clear(runtime)?;
     assists::clear(runtime)?;
+    runtime.project_memory.clear_milestone_suggestions()?;
     Ok(before)
 }
 
@@ -1270,6 +1272,12 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
     }
     let mut passed = None;
     let mut evaluation = None;
+    // Resolve session evidence without holding the project learning or notes lock.
+    let turns = if runtime.can_organize_memory() {
+        milestone_evidence::candidates(runtime, sub, &input)
+    } else {
+        Vec::new()
+    };
     let lease = learning_lease(runtime)?;
     let cleared_at = last_clear(runtime)?;
     let retain_learning = cleared_at.is_none_or(|cutoff| {
@@ -1413,6 +1421,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
     // Organize once per terminal review, including the local fallback. Keep
     // the counts separate from the scheduler and operating-rule experiments.
     let mut memory_review = None;
+    let mut milestone_suggestion = None;
     if retain_learning && runtime.can_organize_memory() {
         match runtime
             .project_memory
@@ -1456,6 +1465,27 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
                 });
             }
         }
+        match runtime.project_memory.suggest_milestone(&sub.id, &turns) {
+            Ok(Some(suggestion)) => {
+                changes.push(Change {
+                    target: "project_memory_snapshot".into(),
+                    description: suggestion.reason.clone(),
+                    status: "proposed".into(),
+                    baseline: None,
+                    candidate: None,
+                    version: None,
+                });
+                milestone_suggestion = Some(suggestion);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, review=%sub.id, "project milestone suggestion failed");
+                findings.push(Finding {
+                    evidence: "workflow".into(),
+                    lesson: "本次快照建议未能生成，可在项目记忆中手动保存快照。".into(),
+                });
+            }
+        }
     }
     drop(lease);
     let mut output = json!(sub);
@@ -1468,6 +1498,7 @@ async fn run_review(runtime: &Runtime, path: &Path, sub: &Subject) -> Result<()>
         "delivery_audit":delivery_audit,
         "fix_rechecks":input.audit.as_ref().map(|s|s.fix_rechecks.as_slice()).unwrap_or_default(),
         "memory_review":memory_review,
+        "milestone_suggestion":milestone_suggestion,
         "excluded_by_memory_clear":if retain_learning {None}else{cleared_at},
         "finished_at":Utc::now(),"evidence":compact_trace(&json!(input.facts))
     });

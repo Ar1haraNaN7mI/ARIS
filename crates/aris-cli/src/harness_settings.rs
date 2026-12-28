@@ -72,7 +72,9 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/setVersionLabels" => set_version_labels(runtime, params),
         "projectMemory/milestones" | "projectMemory/createMilestone" | "projectMemory/previewMilestone"
-        | "projectMemory/restoreMilestone" | "projectMemory/removeMilestone" => memory_milestones(runtime, method, params),
+        | "projectMemory/restoreMilestone" | "projectMemory/removeMilestone"
+        | "projectMemory/previewSuggestion" | "projectMemory/acceptSuggestion"
+        | "projectMemory/dismissSuggestion" => memory_milestones(runtime, method, params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
         "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
             let report = aris_core::synthesis::impact::memory_impact(runtime,id).map_err(internal)?;
@@ -381,7 +383,31 @@ fn memory_milestones(runtime: &Runtime, method: &str, params: &Value) -> RpcResu
     match method {
         "projectMemory/milestones" if fields.len() == 1 => {
             let milestones = store.milestones().map_err(internal)?;
-            Ok(json!({"workspace":workspace,"milestones":milestones}))
+            let mut result = json!({"workspace":workspace,"milestones":milestones});
+            // Keep saved snapshots accessible if the reviewer's list is damaged.
+            match store.milestone_suggestions() {
+                Ok(rows) if !rows.is_empty() => result["suggestions"] = json!(rows),
+                Ok(_) => {}
+                Err(_) => result["suggestions_unavailable"] = json!(true),
+            }
+            Ok(result)
+        }
+        "projectMemory/previewSuggestion" if fields.len() == 2 => {
+            let id = required_string(params, "id")?;
+            let preview = store.preview_suggestion(id).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"preview":preview}))
+        }
+        "projectMemory/acceptSuggestion" if fields.len() == 4 => {
+            let id = required_string(params, "id")?;
+            let guard = required_string(params, "guard")?;
+            let name = required_string(params, "name")?;
+            let milestone = store.accept_suggestion(id, guard, name).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"milestone":milestone}))
+        }
+        "projectMemory/dismissSuggestion" if fields.len() == 2 => {
+            let id = required_string(params, "id")?;
+            store.dismiss_suggestion(id).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"id":id}))
         }
         "projectMemory/createMilestone" if fields.len() == 3 => {
             let name = required_string(params, "name")?;
@@ -415,9 +441,8 @@ fn memory_milestones(runtime: &Runtime, method: &str, params: &Value) -> RpcResu
             let restored = store
                 .restore_milestone(id, guard, Actor::user("panel"))
                 .map_err(internal)?;
-            let mut snapshot = project_memory_snapshot(runtime).map_err(|_| {
-                RpcFailure::internal("快照已恢复，请刷新项目记忆查看最新内容。")
-            })?;
+            let mut snapshot = project_memory_snapshot(runtime)
+                .map_err(|_| RpcFailure::internal("快照已恢复，请刷新项目记忆查看最新内容。"))?;
             snapshot["restored"] = json!(restored);
             Ok(snapshot)
         }

@@ -171,3 +171,79 @@ fn blocked_preview_offers_no_restore_command_and_removal_keeps_history() {
     assert_eq!(data(&store, &["list"]), json!([]));
     assert_eq!(store.history(None).unwrap(), before);
 }
+
+#[test]
+fn suggestions_stay_separate_from_snapshots_and_require_explicit_decisions() {
+    let (_root, store) = fixture();
+    let entry = store.save("说明", "第一版", None).unwrap();
+    let snapshot = data(&store, &["create", "已保存"]);
+    let id = snapshot["id"].as_str().unwrap();
+    store
+        .save(
+            "说明",
+            "第二版",
+            Some((&entry.id, &entry.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    let before = store.history(None).unwrap();
+    let preview = data(&store, &["preview", id]);
+    let guard = preview["guard"].as_str().unwrap();
+    assert_eq!(data(&store, &["suggestions"]), json!([]));
+    assert!(run(&store, &["suggestions"]).unwrap().contains("暂无"));
+    assert!(run(&store, &["inspect", id]).is_err());
+    assert!(run(&store, &["accept", id, "--name", "副本"]).is_err());
+    assert!(run(&store, &["accept", id, "--guard", guard]).is_err());
+    assert!(run(&store, &["accept", id, "--guard", guard, "--name", "副本"]).is_err());
+    assert!(run(&store, &["dismiss", id])
+        .unwrap_err()
+        .to_string()
+        .contains("--yes"));
+    assert!(run(&store, &["dismiss", id, "--yes"]).is_err());
+    assert_eq!(data(&store, &["list"]), json!([snapshot]));
+    assert_eq!(store.history(None).unwrap(), before);
+}
+
+#[test]
+fn suggestion_previews_offer_capture_even_when_unchanged_or_conflicting_but_never_restore() {
+    let (_root, store) = fixture();
+    let note = store.save("主题色", "复盘时的天青色", None).unwrap();
+    let snapshot = data(&store, &["create", "留档"]);
+    let id = snapshot["id"].as_str().unwrap();
+    // Exercise the shared renderer with a real version preview in each state.
+    // No reviewer files are created or modified.
+    let inspect = |expected: &str, available: bool| {
+        let preview = store.preview_milestone(id).unwrap();
+        assert_eq!(preview.items[0].status, expected);
+        let mut out = Vec::new();
+        write_preview(&mut out, &preview, PreviewKind::Suggestion).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            !text.contains("milestone restore") && !text.contains("恢复预览"),
+            "{text}"
+        );
+        assert_eq!(text.contains("复盘时的天青色"), available, "{text}");
+        assert_eq!(text.contains("milestone accept"), available, "{text}");
+        assert_eq!(text.contains(&preview.guard), available, "{text}");
+        assert!(text.contains("milestone dismiss"), "{text}");
+    };
+    inspect("unchanged", true);
+    let edited = store
+        .save(
+            "主题色",
+            "新的品牌色",
+            Some((&note.id, &note.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    inspect("changed", true);
+    store
+        .delete(&note.id, &edited.updated_at.to_rfc3339())
+        .unwrap();
+    inspect("deleted", true);
+    store.save("主题色", "另一条记忆", None).unwrap();
+    inspect("conflict", true);
+    let deleted = store.history(Some(&note.id)).unwrap();
+    store
+        .purge(&note.id, &deleted[0].entry.updated_at.to_rfc3339())
+        .unwrap();
+    inspect("unavailable", false);
+}

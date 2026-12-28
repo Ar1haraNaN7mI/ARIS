@@ -27,6 +27,8 @@ pub mod impact;
 mod live;
 mod origin;
 pub use evidence::CollaborationEvidence;
+pub(crate) use history::milestones::suggestions::MilestoneEvidence;
+pub use history::milestones::suggestions::MilestoneSuggestion;
 pub use history::labels::{VersionLabel, VersionLabels};
 pub use history::milestones::{MemoryMilestone, MilestoneItem, MilestonePick, MilestonePreview, MilestoneRestore};
 pub use history::inbox::{InboxAuthorReview, InboxNote, InboxProposal};
