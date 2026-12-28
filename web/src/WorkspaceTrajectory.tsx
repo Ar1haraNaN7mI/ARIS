@@ -56,6 +56,7 @@ function TraceGlyph({ kind, action, failed = false, receiptState, late }: {
     <path d="M4 2.5h12v15l-3-2-3 2-3-2-3 2z" />
     <path d={receiptState === "failed" ? "M8 7l4 4m0-4-4 4" : receiptState === "mismatch" ? "M10 5.5V9m0 2.5v.2" : "M7.5 6h5m-5 3h5m-5 3h2.5"} />
   </svg>;
+  if (action === "author_stopped") return <CollaborationIcon action={action} />;
   if (failed || kind === "error") return <span className="wt-glyph wt-error">×</span>;
   if (action) return <CollaborationIcon action={action} />;
   if (kind === "complete") return <span className="wt-glyph wt-complete">✓</span>;

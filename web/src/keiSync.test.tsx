@@ -4,6 +4,7 @@ import { KeiSettings } from "./KeiSettings";
 import { useTeams } from "./useTeams";
 import { useHarness } from "./useHarness";
 import { watchKei } from "./keiSync";
+import { teamChanged } from "./teamChange";
 import type { Bootstrap } from "./types";
 import { rpc } from "./api";
 
@@ -51,6 +52,28 @@ afterEach(async () => {
 });
 
 describe("KEI configuration synchronization", () => {
+  it("refreshes the right team's lanes immediately after a dispatch, without reloading model settings", async () => {
+    vi.mocked(rpc).mockImplementation(async (_, method) => method === "teams/list" ? { teams: [] } : first);
+    const view = renderHook(({ token }) => useTeams(token), { initialProps: { token: "sales" } });
+    await tick();
+    const sales = calls("teams/list")[0];
+    expect(calls("teams/list")).toHaveLength(1);
+    act(() => teamChanged("other"));
+    await tick();
+    expect(calls("teams/list")).toHaveLength(1);
+    act(() => teamChanged("sales"));
+    await tick();
+    expect(sales[3]?.aborted).toBe(true);
+    expect(calls("teams/list")).toHaveLength(2);
+    expect(calls("kei/config")).toHaveLength(1);
+    view.rerender({ token: "other" });
+    await tick();
+    act(() => teamChanged("sales"));
+    await tick();
+    expect(calls("teams/list").map(c => c[0])).toEqual(["sales", "sales", "other"]);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it("continues a pending import outside settings, refreshing the current project exactly once", async () => {
     let finished = false;
     vi.mocked(rpc).mockImplementation(async (_token, method) => {

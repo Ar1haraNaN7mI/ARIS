@@ -118,6 +118,23 @@ function inspectTurn(turn: string, events: SessionEvent[], ended: boolean) {
   return { turn, ended, steps, answer };
 }
 
+// Cancellation may leave the last step or even the whole turn open. Use
+// this weaker evidence only to withhold a retry, never to attribute a reply.
+export function hasSavedWorkerReply(dispatch: Instruction, agent: string, events: SessionEvent[]) {
+  const index = events.findIndex(e => record(e) && brief(e, dispatch, agent, true));
+  if (index < 0) return false;
+  if (brief(events[index], dispatch, agent, true) !== "inline" || events[index - 1]?.type !== "turn_start") return true;
+  let answer = false, tool = false;
+  for (let i = index + 1; i < events.length; i++) {
+    const e = events[i];
+    if (e.type === "turn_start" || e.type === "turn_end") break;
+    if (e.type === "step_start") { answer = false; tool = false; }
+    else if (e.type === "tool_call" || e.type === "tool_result") tool = true;
+    else if (e.type === "assistant_message" && nonempty(e.text)) answer = true;
+  }
+  return answer && !tool;
+}
+
 // An ordinary targeted request remains in later briefs. For a single dispatch,
 // consume its first occurrence even if unfinished, superseded or unverifiable.
 // Edition revision callers can separately verify repeated and indexed rounds.

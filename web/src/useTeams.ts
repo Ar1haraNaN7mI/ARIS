@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isAbort, rpc } from "./api";
 import { readKei, watchKei } from "./keiSync";
+import { watchTeamChange } from "./teamChange";
 import type { BudgetLimits, KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
 import { sameLimits } from "./budgetLimits";
@@ -30,6 +31,9 @@ export function useTeams(token?: string) {
     setTeams((items) => stableTeams(items, items.some((item) => item.id === team.id) ? items.map((item) => item.id === team.id ? team : item) : [team, ...items]));
   }, []);
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, [token]);
+  useEffect(() => {
+    if (token) return watchTeamChange(token, () => setRevision(value => value + 1));
+  }, [token]);
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();

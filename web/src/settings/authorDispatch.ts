@@ -1,8 +1,11 @@
 import { rpc } from "../api";
+import { teamChanged } from "../teamChange";
 import { usableProfiles } from "../modelChoices";
 import { hasText } from "../peerSources";
 import { exactWorker } from "../proposalReviews";
 import type { KeiConfig, Team } from "../teamTypes";
+import { authorAttempts } from "./authorAttempts";
+import { checkAuthorRetry } from "./authorProgress";
 import {
   authorDispatches, authorMessage, checkAuthorTeam, matchesAuthorOpinion, type AuthorInput, type TeamMessage,
 } from "./authorRequest";
@@ -12,6 +15,7 @@ import type { Proposals } from "./ProposalDraft";
 
 export type AuthorPreview = {
   author: string; model: string; profileId: string; teamName: string; final: boolean;
+  retryOf?: string;
 };
 
 export class AuthorAlreadySent extends Error {
@@ -25,7 +29,7 @@ export class AuthorSendUncertain extends Error {
 class AuthorRejected extends Error {}
 
 type Settings = { effective: { memory_inject: boolean; memory_generate: boolean; permissions: string } };
-type Inspection = { workspace?: string; team: Team; proposal_followup?: boolean };
+type Inspection = { workspace?: string; team: Team; proposal_followup?: boolean; proposal_followup_retry?: boolean };
 const changed = "原作者、模型或审阅记录已变化，请刷新后重新核对。";
 const archived = "来源会话已归档，请先在项目侧栏恢复会话。";
 
@@ -46,8 +50,9 @@ function checkDraft(input: AuthorInput, view: Proposals) {
     throw new Error("方案已更新、关闭或有其他人编辑，请重新打开最新稿。");
 }
 
-async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
+async function inspect(token: string, input: AuthorInput, signal: AbortSignal, retryOf?: string) {
   signal.throwIfAborted();
+  if (retryOf !== undefined && !hasText(retryOf)) throw new Error("请先核对上次转交记录。");
   const { workspace, stamp, teamId, target, read } = input;
   const { id, proposal_id, author_id, author_session_id } = target;
   if (![token, workspace, teamId, id, proposal_id, author_id, author_session_id, stamp].every(hasText) ||
@@ -72,9 +77,13 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
       !Array.isArray(team.agents) || !Array.isArray(team.events) || !Array.isArray(team.messages))
     throw new Error("无法核对原团队和派工记录。");
   if (team.archived) throw new Error(archived);
-  if (authorDispatches(input, team).length) throw new AuthorAlreadySent();
+  const latest = authorDispatches(input, team).at(-1);
+  if (latest && latest.id !== retryOf) throw new AuthorAlreadySent();
+  if (retryOf && !latest) throw new Error("未找到上次转交，请重新查看处理进度。");
   if (inspected.proposal_followup !== true)
     throw new Error("请更新 ARIS 内核后再转交审阅意见，以便保留原交付。");
+  if (retryOf && inspected.proposal_followup_retry !== true)
+    throw new Error("请更新 ARIS 内核后再续办。");
   if (team.status !== "completed" || team.admin?.phase === "planning" || team.messages.some(m => m.queued))
     throw new Error("请等原团队完成当前任务后再转交。");
   if (team.usage_budget?.blocked) throw new Error("原团队的任务预算已用尽，请先检查预算。");
@@ -101,11 +110,13 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
     throw new Error("原作者的模型不可用，请在 KEI API 中检查模型和密钥。");
   if (!hasText(config.revision)) throw new Error("无法核对 KEI 配置版本，请刷新模型配置。");
   const message = authorMessage(input);
+  const prior = retryOf ? await checkAuthorRetry(token, input, team, retryOf, signal) : [];
+  signal.throwIfAborted();
   const sharedName = author.name && team.agents.some(a => a !== author && a.name === author.name);
   const preview: AuthorPreview = {
     author: sharedName ? author.name + "（" + author.id + "）" : author.name || author.id,
     model: models[0].model, profileId,
-    teamName: team.name || team.id, final: author.delivery === "final",
+    teamName: team.name || team.id, final: author.delivery === "final", ...(retryOf && { retryOf }),
   };
   // The service compares the review verbatim before accepting this task. The
   // model's user instruction contains only the stable references in message.
@@ -113,10 +124,12 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
     workspace, team_id: teamId, agent_id: author.id, session_id: author_session_id, profile_id: profileId,
     subagent_id: author.subagent_id, task_id: author.task_id, run_id: author.run_id, message,
     review_text: read.review.text, review_read_at: read.at, model: preview.model, revision: config.revision,
+    ...(retryOf && { retry_of: retryOf }),
   };
   const fingerprint = JSON.stringify([params, preview, status.protocol, author.delivery, team.created_at,
-    team.messages.length, team.messages.at(-1)?.id]);
-  return { preview, fingerprint, params, team, author, messages: team.messages };
+    team.messages.length, team.messages.at(-1)?.id,
+    prior.map(({ message, receipt, usageTurn }) => [message.id, message.at, receipt, usageTurn])]);
+  return { preview, fingerprint, params, team, author, messages: team.messages, prior };
 }
 
 // A confirmation belongs to this particular preview. Do not retain the text of
@@ -124,18 +137,19 @@ async function inspect(token: string, input: AuthorInput, signal: AbortSignal) {
 const previews = new WeakMap<AuthorPreview, string>();
 const pending = new Set<string>();
 
-export async function prepareAuthorRequest(token: string, input: AuthorInput, signal: AbortSignal): Promise<AuthorPreview> {
-  const { preview, fingerprint } = await inspect(token, input, signal);
+export async function prepareAuthorRequest(token: string, input: AuthorInput, signal: AbortSignal,
+    retryOf?: string): Promise<AuthorPreview> {
+  const { preview, fingerprint } = await inspect(token, input, signal, retryOf);
   previews.set(preview, fingerprint);
   return Object.freeze(preview);
 }
 
 async function confirmRequest(token: string, input: AuthorInput, preview: AuthorPreview, signal: AbortSignal) {
-  const checked = await inspect(token, input, signal);
+  const checked = await inspect(token, input, signal, preview.retryOf);
   signal.throwIfAborted();
   if (previews.get(preview) !== checked.fingerprint) throw new Error(changed);
   previews.delete(preview);
-  const { team: before, author, params, messages } = checked;
+  const { team: before, author, params, messages, prior } = checked;
   try {
     const reply = await rpc<Inspection & { accepted: boolean; rejected?: boolean; reason?: string }>(
       token, "teams/answerProposal", params, signal);
@@ -147,22 +161,34 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
         team.dispatch_agent_ids?.length !== 1 || team.dispatch_agent_ids[0] !== author.id ||
         !Array.isArray(team.messages) || team.messages.length !== messages.length + 1)
       throw new AuthorSendUncertain();
+    // The service appends a new dispatch under the team lock. An otherwise
+    // valid retry must not replace a previous instruction or its receipt.
+    const after = team.messages;
+    if (messages.some((m, i) => m.id !== after[i].id || m.at !== after[i].at || m.text !== after[i].text ||
+          m.agent_id !== after[i].agent_id || m.source !== after[i].source ||
+          m.queued !== after[i].queued || m.cascade !== after[i].cascade) ||
+        before.events.some((e, i) => e.kind !== team.events[i]?.kind || e.message !== team.events[i].message ||
+          e.at !== team.events[i].at || e.agent_id !== team.events[i].agent_id)) throw new AuthorSendUncertain();
     const worker = exactWorker(team, author.id, input.target.author_session_id);
-    const sent = authorDispatches(input, team);
+    const attempts = authorAttempts(input, team);
+    const last = attempts.at(-1), sent = last?.message;
     if (!worker || worker.profile_id !== author.profile_id || worker.subagent_id !== author.subagent_id ||
-        sent.length !== 1 || sent[0] !== team.messages.at(-1) || sent[0].text !== params.message ||
-        sent[0].queued !== false || sent[0].cascade !== false || messages.some(m => m.id === sent[0].id))
+        attempts.length !== prior.length + 1 || last?.outcome !== "pending" ||
+        !sent || sent !== after.at(-1) || sent.text !== params.message ||
+        sent.queued !== false || sent.cascade !== false || messages.some(m => m.id === sent.id))
       throw new AuthorSendUncertain();
-    const started = team.events.filter(e => e.kind === "proposal_followup" && e.message === sent[0].id);
+    const started = team.events.filter(e => e.kind === "proposal_followup" && e.message === sent.id);
     if (started.length !== 1 || started[0].agent_id !== author.id ||
-        before.events.some(e => e.kind === "proposal_followup" && e.message === sent[0].id))
+        before.events.some(e => e.kind === "proposal_followup" && e.message === sent.id))
       throw new AuthorSendUncertain();
     if (!matchesAuthorOpinion(input, team)) throw new AuthorSendUncertain();
-    return sent[0];
+    teamChanged(token);
+    return sent;
   } catch (error) {
     if (error instanceof AuthorRejected) throw error;
     // The service may have saved a dispatch before an interruption. On an
     // ambiguous result only a read can establish whether it already ran.
+    teamChanged(token);
     throw new AuthorSendUncertain();
   }
 }

@@ -124,18 +124,18 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
   const entries = [
     ...teamEventRows(team, drafts).filter(({ event, index }) => !fixes.mirrors.has(index) &&
       (event.kind !== "review_followup" || fixes.plans.has(event.message)))
-    .map(({ event, index: i, reuse, recovery, offer, reservation, draft }) => {
+    .map(({ event, index: i, reuse, recovery, offer, reservation, draft, followup }) => {
       const fix = event.kind === "review_followup" ? fixes.plans.get(event.message) : undefined;
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
       const activity = sources.get(event);
       const key = recovery ? JSON.stringify(["recovery", workspace, team.id, recovery.run.id, recovery.lane.agent_id, recovery.lane.session_id]) : `team-${i}`;
       return { key, recovery, at: event.at, agentId: wave || reuse || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
         references: undefined, update: undefined, receipts: undefined, project: undefined,
-        activity, reuse, offer, draft, fix, action: fix ? "review_followup" as const : draft?.action ?? activity?.action,
+        activity, reuse, offer, draft, fix, followup, action: fix ? "review_followup" as const : followup?.action ?? draft?.action ?? activity?.action,
         title: fix ? fixLabel(fix) : event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
           : isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
         body: activity ? sourceDetail(activity) : draft?.action === "review_draft" ? draft.row.review?.text :
-          offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
+          followup?.detail ?? offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: followup?.failed ?? event.kind.includes("error"), kind: event.kind };
     }),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
@@ -158,6 +158,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
         }
       }
       return session.events.map((event, i) => ({ event, update: updates?.get(i), tool: tools.get(event) }))
+        .filter(({ event }) => !drafts.authorBrief(event, agent))
         .filter(({ event, tool }) => !tool || (!tool.covered && tool.event === event))
         .filter(({ event, update }) => event.type === "assistant_message"
         ? event.text?.trim() || event.reasoning?.trim()
@@ -165,7 +166,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: tool?.result?.at ?? event.at,
           agentId: agent.id, references: references?.get(event), update,
           receipts: receipts.get(event),
-          project: project.get(event), activity: undefined, reuse: undefined, recovery: undefined, offer: undefined, draft: undefined, fix: undefined, action: tool?.action,
+          project: project.get(event), activity: undefined, reuse: undefined, recovery: undefined, offer: undefined, draft: undefined, fix: undefined, followup: undefined, action: tool?.action,
           type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
           title: tool ? peerToolLabel(tool, true)
             : update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
@@ -201,6 +202,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
         {entry.draft?.action === "review_draft" && entry.draft.row.review && onOpenTunnel &&
           <button type="button" className="aw-text-link" onClick={() =>
             onOpenTunnel(entry.draft!.row.review!.tunnelId, entry.draft!.row.review!.messageId)}>查看审阅意见<ArrowRightIcon /></button>}
+        {entry.followup && onOpenTunnel && <button type="button" className="aw-text-link" onClick={() =>
+          onOpenTunnel(entry.followup!.review.tunnelId, entry.followup!.review.messageId)}>定位原意见<ArrowRightIcon /></button>}
         {entry.activity?.review && onOpenTunnel
           ? <button type="button" className="aw-text-link" onClick={() => onOpenTunnel(entry.activity!.review!.tunnel.id, entry.activity!.review!.message.id)}>查看审阅问答<ArrowRightIcon /></button>
           : entry.activity && <button type="button" className="aw-text-link" onClick={() => onSelectAgent(entry.activity!.source.owner_id)}>来源作者<ArrowRightIcon /></button>}
@@ -209,7 +212,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           : entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>
-          <summary>查看{entry.draft ? "意见原文" : entry.action === "review_draft" || entry.action === "read_draft" ? "方案回执"
+          <summary>查看{entry.followup ? "处理详情" : entry.draft ? "意见原文" : entry.action === "review_draft" || entry.action === "read_draft" ? "方案回执"
             : entry.offer ? "当时的分工" : entry.kind === "capacity_reserved" ? "预留原因"
             : isResultThreadAction(entry.action) ? "协商回执" : entry.action ? "来源详情"
             : entry.kind === "dispatch_wave" ? "派工详情" : entry.type === "tool" ? "参数与结果" : "消息内容"}</summary>
@@ -225,6 +228,11 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
+  if (event.kind === "proposal_followup") return actionLabels.author_request;
+  if (event.kind === "proposal_followup_retry") return actionLabels.author_retry;
+  if (event.kind === "proposal_followup_turn") return "原作者开始处理";
+  if (event.kind === "proposal_retention_started") return "保留原交付";
+  if (event.kind === "proposal_retention_finished") return "原作者处理记录";
   if (event.kind === "proposal_read") return actionLabels.read_draft;
   if (event.kind === "proposal_review") return actionLabels.review_draft;
   if (event.kind === "recovery_started") return "泳道续办";

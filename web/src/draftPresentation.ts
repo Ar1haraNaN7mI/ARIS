@@ -1,4 +1,5 @@
 import { objectValue, parseObject } from "./peerSources";
+import { authorFlow } from "./authorFlow";
 import { proposalActivities, verdictLabels, type ProposalRead, type ProposalReviewTarget } from "./proposalReviews";
 import type { Team, TunnelMessage } from "./teamTypes";
 
@@ -29,7 +30,7 @@ export function draftPresentation(team: Team) {
     events.set(event, view);
     if (review) notices.set(JSON.stringify([review.tunnelId, review.messageId]), view);
   }
-  return { events, opinion: (tunnel: string, message: TunnelMessage) =>
+  return { events, ...authorFlow(team, events), opinion: (tunnel: string, message: TunnelMessage) =>
     notices.get(JSON.stringify([tunnel, message.id])) };
 }
 export type DraftPresentation = ReturnType<typeof draftPresentation>;

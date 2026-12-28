@@ -116,6 +116,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const isAdmin = !!team.admin && team.admin.session_id === agent.session_id;
   const closeTurn = () => { for (const node of pending.values()) node.running = false; pending.clear(); };
   for (const [index, raw] of events.entries()) {
+    if (drafts.authorBrief(raw, agent)) continue;
     const sourceTool = sourceTools.get(raw);
     if (sourceTool && (sourceTool.covered || raw !== sourceTool.event)) continue;
     if (raw.type === "memory_update") {
@@ -399,8 +400,21 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     const starts = new Map<string, TraceNode>();
     const revisions = revisionDispatches(team);
     const fixes = reviewFixDispatches(team);
-    for (const { index, event, reuse, recovery, offer, reservation, draft } of teamEventRows(team, drafts)) {
+    for (const { index, event, reuse, recovery, offer, reservation, draft, followup } of teamEventRows(team, drafts)) {
       if (revisions.mirrors.has(index) || fixes.mirrors.has(index)) continue;
+      if (followup) {
+        const lane = roles.get(followup.author.id);
+        if (!lane) continue;
+        const ended = followup.action === "author_done" || followup.action === "author_stopped";
+        const id = nodeId(team.id, event.kind, followup.messageId);
+        lane.nodes.push({ id, revision: id, teamId: team.id, at: event.at, source: "team",
+          agentId: lane.agent.id, laneId: lane.id, teamEventKind: event.kind, action: followup.action,
+          kind: ended ? "note" : "message", label: followup.title, detail: followup.detail,
+          anchorEventId: followup.messageId + (ended ? "/result" : ""), ok: ended ? !followup.failed : undefined,
+          tunnelId: followup.review.tunnelId, tunnelMessageId: followup.review.messageId,
+          parentIds: [], parentKinds: {}, y: 0 });
+        continue;
+      }
       if (event.kind === "edition_revision" || event.kind === "review_followup") {
         const plan = (event.kind === "review_followup" ? fixes : revisions).plans.get(event.message);
         const lane = plan && roles.get(plan.author.id);

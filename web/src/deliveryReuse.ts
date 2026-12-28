@@ -5,6 +5,7 @@ import { capacityOffer, capacityReservation, missingOffer, missingReservation, t
 import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
 import { draftPresentation, missingDraft, type DraftView } from "./draftPresentation";
 import { isDraftEvent } from "./proposalReviews";
+import type { AuthorFlow } from "./authorFlow";
 import { discussionOnly } from "./resultThreadModel";
 
 type TeamEvent = Team["events"][number];
@@ -12,7 +13,7 @@ type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
 type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer;
-  reservation?: CapacityReservation; draft?: DraftView };
+  reservation?: CapacityReservation; draft?: DraftView; followup?: AuthorFlow };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -65,6 +66,18 @@ export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row
   const resolveRecovery = recoveryResolver(team);
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
+    if (drafts.mirrors.has(index)) continue;
+    const followup = drafts.rows.get(index);
+    if (followup) {
+      rows.push({ index, followup, event: { ...event, message: followup.title } });
+      continue;
+    }
+    if (event.kind === "proposal_retention_started" || event.kind === "proposal_followup_turn" ||
+        event.kind === "proposal_followup_retry" || event.kind === "proposal_followup") continue;
+    if (event.kind === "proposal_retention_finished") {
+      rows.push({ index, event: { ...event, kind: "proposal_unverified", agent_id: null, message: "原作者处理记录不完整，无法核对本次结果。" } });
+      continue;
+    }
     // The user message and lane start already appear. Do not repeat their
     // opaque scheduling identifiers as timeline text.
     if (event.kind === "consultation_requested" || event.kind === "consultation_started") continue;

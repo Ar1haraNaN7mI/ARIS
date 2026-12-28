@@ -10,6 +10,7 @@ export type AuthorInput = {
   target: ProposalReviewTarget;
   read: ProposalRead & { review: NonNullable<ProposalRead["review"]> };
 };
+export type AuthorNotice = Pick<AuthorInput, "teamId" | "target" | "read" | "stamp">;
 
 const marker = "【备选方案 · 请原作者处理审阅意见】";
 
@@ -34,7 +35,7 @@ export async function checkAuthorTeam(token: string, { workspace, teamId }: Auth
 
 // Only stable identifiers go into the instruction. Even a valid review is
 // untrusted material and neither it nor the unsaved merge is a user prompt.
-export function authorMessage({ stamp, teamId, target, read }: AuthorInput) {
+export function authorMessage({ stamp, teamId, target, read }: AuthorNotice) {
   const { id, proposal_id, version, updated_at, author_id, author_session_id } = target;
   const { tunnelId, messageId, at, verdict } = read.review;
   return [
@@ -65,7 +66,7 @@ export function authorInput(workspace: string, stamp: string, id: string, draft:
 
 // History can be viewed after a merge/rollback. Recover the actual official
 // timestamp from the original request; never substitute today's timestamp.
-export function dispatchedInput(input: AuthorInput, message: TeamMessage): AuthorInput | undefined {
+export function dispatchedInput<T extends AuthorNotice>(input: T, message: TeamMessage): T | undefined {
   if (!hasText(message?.text) || !message.text.startsWith(marker + "\n") ||
       message.source !== "user" || message.agent_id !== input.target.author_id || message.cascade !== false ||
       typeof message.queued !== "boolean" ||
@@ -76,7 +77,7 @@ export function dispatchedInput(input: AuthorInput, message: TeamMessage): Autho
   return message.text === authorMessage(original) ? original : undefined;
 }
 
-export function authorDispatches(input: AuthorInput, team: Team): TeamMessage[] {
+export function authorDispatches(input: AuthorNotice, team: Team): TeamMessage[] {
   if (team.id !== input.teamId || !Array.isArray(team.messages)) return [];
   return team.messages.filter(message => dispatchedInput(input, message));
 }

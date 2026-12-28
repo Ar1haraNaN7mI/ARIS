@@ -5,6 +5,7 @@ export type ResultThreadTool = "ask_author" | "result_threads" | "read_thread" |
 export type CollaborationAction = ResultThreadTool | "followup_thread" | "consultation_preserved" | TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
   "delivery_reused" | "admin_replanned" | "capacity_offer" | "capacity_reserved" | "idle_invite" |
   "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft" |
+  "author_request" | "author_retry" | "author_done" | "author_stopped" |
   "end_followup" | "handoff" | "dispatch" | "create" | "cowork_turn_started" | "cowork_turn_finished" | "final_review" | "dependency_refresh" | "review_followup";
 
 export const actionLabels: Record<CollaborationAction, string> = {
@@ -19,6 +20,7 @@ export const actionLabels: Record<CollaborationAction, string> = {
   final_review: "终稿复核", dependency_refresh: "按依赖更新", review_followup: "复盘修订",
   sources: "查看来源目录", read_source: "查阅来源", review_source: "交叉审阅", source_answer: "审阅答复",
   read_draft: "查阅记忆方案", review_draft: "审阅记忆方案",
+  author_request: "请原作者处理", author_retry: "原作者续办", author_done: "原作者已处理", author_stopped: "原作者处理未完成",
   ask_author: "向原作者提问", result_threads: "查看成果协商", read_thread: "读取协商原文",
   reply_thread: "跨团队答复", followup_thread: "继续追问", accept_thread: "采纳答复", close_thread: "结束成果协商",
   consultation_preserved: "已保留原交付",

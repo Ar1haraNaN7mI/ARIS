@@ -10,6 +10,7 @@ import { threadTarget } from "./resultThreadModel";
 import { RevisionDispatch } from "./RevisionDispatch";
 import { revisionDispatches, type RevisionDispatchData } from "./revisionDispatchModel";
 import { ReviewFixCard } from "./ReviewFixCard";
+import { AuthorCardProgress } from "./settings/AuthorRequestPanel";
 import { reviewFixDispatches, type FixDispatch } from "./reviewFixDispatch";
 import { presentTool } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
@@ -23,6 +24,7 @@ import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from ".
 import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
 import { peerActivities, peerTools, toolOutcome, type PeerTool } from "./peerTools";
 import { draftPresentation, type DraftView } from "./draftPresentation";
+import type { AuthorFlow } from "./authorFlow";
 import { isDraftEvent } from "./proposalReviews";
 import type { PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
@@ -36,12 +38,24 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  revision?: RevisionDispatchData; fix?: FixDispatch; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  revision?: RevisionDispatchData; fix?: FixDispatch; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; followup?: AuthorFlow; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
   const drafts = draftPresentation(team);
-  for (const { index, event, reuse, offer, reservation, draft } of teamEventRows(team, drafts)) {
+  const requests = new Map<string, AuthorFlow>();
+  const finished = new Set<string>();
+  for (const { index, event, reuse, offer, reservation, draft, followup } of teamEventRows(team, drafts)) {
+    if (followup) {
+      const { messageId, author, action } = followup;
+      const result = action === "author_stopped" || action === "author_done";
+      if (result) finished.add(messageId);
+      else requests.set(messageId, followup);
+      if (!agentId || agentId === author.id) entries.push({
+        id: result ? messageId + "/result" : messageId, at: event.at, agent: author, action, followup,
+      });
+      continue;
+    }
     if (isDraftEvent(event)) {
       // The validated notice already displays the written opinion to both roles.
       if (draft?.action === "read_draft" && (!agentId || draft.row.actorId === agentId || draft.target.author_id === agentId)) {
@@ -84,6 +98,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
   const fixes = reviewFixDispatches(team);
   for (const message of team.messages || []) {
     if (agentId && message.agent_id && message.agent_id !== agentId) continue;
+    if (requests.has(message.id)) continue;
     const revision = plans.get(message.id);
     const fix = fixes.plans.get(message.id);
     entries.push({ id: message.id, at: message.at, user: message.text, source: messageSource(team, message),
@@ -121,7 +136,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
             (!message.agent_id || message.agent_id === agent.id) && message.text === item.event.text && Math.abs(Date.parse(message.at) - Date.parse(item.event.at)) < 1000);
           if (mirrored) mirroredMessages.add(mirrored.id);
           if (!originalGoal && !mirrored) entries.push({ id: `${agent.id}:user:${item.event.id}`, at: item.event.at, user: item.event.text, source: "user", agent, event: item.event });
-        } else if (agentId) {
+        } else if (agentId && !drafts.authorBrief(item.event, agent)) {
           entries.push({ id: `${agent.id}:context:${item.event.id}`, at: item.event.at, agent, event: item.event, note: item.event.text, noteLabel: "执行上下文" });
         }
       }
@@ -137,7 +152,11 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     const latestFinish = team.events.filter((event) => event.agent_id === agent.id && event.kind === "agent_finished").at(-1)?.at;
     const hasAssistant = events.some((event) => event.type === "assistant_message" && event.text?.trim());
     const lastAssistant = events.filter((event) => event.type === "assistant_message").at(-1);
-    let partial = agent.output || "";
+    // The lane keeps the delivered report while its author answers in chat.
+    // During this side task it is never a stream of the author's new answer.
+    const last = team.messages?.at(-1);
+    const consulting = last && requests.get(last.id)?.author.id === agent.id && !finished.has(last.id);
+    let partial = agent.status === "running" && consulting ? "" : agent.output || "";
     if (agent.status === "running" && latestStart) {
       for (const saved of events.filter((event) => event.type === "assistant_message" && event.at >= latestStart && event.text?.trim())) {
         if (partial.trimStart().startsWith(saved.text!.trim())) partial = partial.trimStart().slice(saved.text!.trim().length).trimStart();
@@ -203,6 +222,26 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
     if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} draft={entry.draft} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.followup) {
+      const { title, detail, author, action, review, failed } = entry.followup;
+      const request = action === "author_request" || action === "author_retry";
+      return <article key={entry.id} {...attrs} className="lp-source-card" aria-label={title}
+        data-author-action={action} data-stopped={failed || undefined}>
+        <div className="lp-tunnel-byline">
+          <strong><CollaborationIcon action={action} />{author.name || author.id} · {title}</strong>
+          {agentId !== author.id && <button type="button" aria-label={`打开${author.name || author.id}的会话`}
+            onClick={() => onSelectAgent(author.id)}>打开会话 ↗</button>}
+          <time dateTime={entry.at}>{formatTime(entry.at)}</time>
+        </div>
+        {request ? <details className="lp-source-ref"><summary>查看转交内容</summary>
+          <div dir="auto" style={{ whiteSpace: "pre-wrap" }}>{detail}</div>
+        </details> : <div className="lp-source-ref" dir="auto" style={{ whiteSpace: "pre-wrap" }}>{detail}</div>}
+        {onOpenTunnel && <button type="button" className="lp-peer-topic"
+          onClick={() => onOpenTunnel(review.tunnelId, review.messageId)}>查看原始审阅意见 ↗</button>}
+        {entry.followup.latest && token && workspace && !team.archived &&
+          <AuthorCardProgress token={token} workspace={workspace} latest={entry.followup.latest} />}
+      </article>;
+    }
     if (entry.draft) {
       const { row, target, action, label } = entry.draft;
       return <article key={entry.id} className="lp-source-card" data-draft-action={action}>

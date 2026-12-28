@@ -25,5 +25,53 @@
 }
 .ar-summary strong, .ar-request .ar-summary p { color: var(--sc-text); }
 .ar-request .ar-summary p { margin: 3px 0; user-select: text; white-space: pre-wrap; }
-.ar-previous > summary, .ar-summary summary { cursor: pointer; color: var(--pm-accent); }
+.ar-previous > summary, .ar-summary summary, .ar-history > summary { cursor: pointer; color: var(--pm-accent); }
+.ar-history { margin-top: 5px; }
+.ar-history .ar-summary { margin-inline-start: 6px; border-inline-start: 2px solid var(--pm-accent); }
+.ar-request time { font-variant-numeric: tabular-nums; }
 .ar-summary .ar-cost { color: var(--pm-alert); }
+
+.lp-source-card[data-author-action] {
+  --sc-line: var(--line);
+  --sc-text: var(--ink);
+  --sc-muted: var(--muted);
+  --sc-bg: var(--surface);
+  --sc-field: var(--paper);
+  --sc-hover: var(--soft);
+  --pm-accent: #116980;
+  --pm-alert: #99512f;
+  background: var(--soft);
+}
+:root[data-theme="dark"] .lp-source-card[data-author-action] {
+  --pm-accent: #76d1e4;
+  --pm-alert: #ffbc92;
+}
+.lp-source-card[data-stopped] {
+  background: color-mix(in srgb, var(--pm-alert) 7%, var(--surface));
+  border-left-color: var(--pm-alert);
+}
+.lp-source-card[data-author-action] :is(.lp-source-ref, .lp-tunnel-byline) { color: var(--ink); }
+.lp-source-card[data-author-action] :is(.lp-peer-topic, summary, .lp-tunnel-byline button) { color: var(--pm-accent); }
+.ar-request[data-inline] .mi-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  color: var(--pm-accent);
+  font: inherit;
+}
+.ar-request[data-inline] .mi-toggle:hover { text-decoration: underline; }
+.ar-request[data-inline] .mi-warning { color: var(--pm-alert); }
+.ar-request[data-inline] .sc-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.ar-request[data-inline] .sc-primary { background: var(--pm-accent); color: var(--surface); }

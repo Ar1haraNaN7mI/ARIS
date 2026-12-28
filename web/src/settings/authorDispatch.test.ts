@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
+import { watchTeamChange } from "../teamChange";
 import type { KeiConfig, Team, TeamAgent } from "../teamTypes";
 import { AuthorAlreadySent, AuthorSendUncertain, prepareAuthorRequest, sendAuthorRequest } from "./authorDispatch";
 import { authorInput, authorMessage, type TeamMessage } from "./authorRequest";
@@ -46,26 +47,29 @@ function fixture(verdict: "question" | "revise" = "revise") {
   const effective = { permissions: "auto", memory_inject: true, memory_generate: true };
   const sent: TeamMessage = { id: "dispatch", agent_id: "a", source: "user", queued: false, cascade: false,
     at, text: authorMessage(input) };
-  const capabilities: { proposal_followup?: boolean } = { proposal_followup: true };
+  const capabilities: { proposal_followup?: boolean; proposal_followup_retry?: boolean } = { proposal_followup: true };
   const receipt = { accepted: true, team: { ...structuredClone(team), status: "running", dispatch_agent_ids: ["a"], messages: [sent] } };
   const started = { kind: "proposal_followup", agent_id: "a", at, message: sent.id };
   receipt.team.events.push(started);
   const write = vi.fn(async (): Promise<unknown> => receipt);
+  const session = vi.fn(() => ({ session: { id: "sa", cwd: workspace, archived: false, events: [] },
+    sync: { reset: true, event_count: 0 } }));
   vi.mocked(rpc).mockImplementation(async (_, method) => {
     switch (method) {
       case "projects/history": return directory;
       case "settings/get": return { effective };
       case "projectMemory/proposals": return view;
       case "teams/inspect": return { team: structuredClone(team), ...capabilities };
+      case "sessions/get": return session();
       case "kei/config": return config;
       case "teams/answerProposal": return write();
       default: throw new Error("Unexpected RPC " + method);
     }
   });
   const controller = new AbortController();
-  const prepare = () => prepareAuthorRequest("local", input, controller.signal);
+  const prepare = (retryOf?: string) => prepareAuthorRequest("local", input, controller.signal, retryOf);
   const send = (preview: Awaited<ReturnType<typeof prepare>>) => sendAuthorRequest("local", input, preview, controller.signal);
-  return { input, team, author, directory, view, effective, config, controller, prepare, send, receipt, sent, write, started, capabilities };
+  return { input, team, author, directory, view, effective, config, controller, prepare, send, receipt, sent, write, started, capabilities, session };
 }
 
 it.each(["question", "revise"] as const)("rechecks and explicitly dispatches one %s only to its author", async verdict => {
@@ -206,6 +210,117 @@ const badReplies: [string, (f: Fixture) => void][] = [
 it.each(badReplies)("requires read-only verification after %s and consumes the preview", async (_, change) => {
   const f = fixture();
   const preview = await f.prepare();
+  change(f);
+  await expect(f.send(preview)).rejects.toBeInstanceOf(AuthorSendUncertain);
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(1);
+});
+
+function retryFixture() {
+  const f = fixture();
+  f.capabilities.proposal_followup_retry = true;
+  const previous = { ...f.sent, id: "prior" };
+  const open = (message_count: number) => ({ at, agent_id: "a", kind: "proposal_retention_started", message: JSON.stringify({
+    team_id: "team", session_id: "sa", subagent_id: "worker-a", task_id: "task-a", run_id: "run-a", message_count,
+    dispatch_agent_ids: null, execution_budget: null,
+  }) });
+  const closed = { at, agent_id: "a", kind: "proposal_retention_finished", message: JSON.stringify({
+    message_id: previous.id, team_id: "team", session_id: "sa", subagent_id: "worker-a",
+    status: "interrupted", retained_task_id: "task-a", retained_run_id: "run-a",
+    task_id: null, task_state: null, run_id: null, run_state: null, turn_id: null,
+  }) };
+  f.team.messages!.push(previous);
+  f.team.events.push(open(0), { ...f.started, message: previous.id }, closed);
+  const link = { at, agent_id: "a", kind: "proposal_followup_retry",
+    message: JSON.stringify({ retry_of: previous.id, message_id: f.sent.id }) };
+  f.receipt.team.messages.unshift({ ...previous });
+  f.receipt.team.events = [...structuredClone(f.team.events), open(1), link, f.started];
+  return { ...f, previous, closed, link, retry: () => f.prepare(previous.id) };
+}
+
+it("binds a retry to the latest dispatch and checks the author's transcript before preview and confirmation", async () => {
+  const f = retryFixture();
+  await expect(f.prepare()).rejects.toBeInstanceOf(AuthorAlreadySent);
+  await expect(f.prepare(" ")).rejects.toThrow();
+  await expect(f.prepare(f.input.read.review.messageId)).rejects.toBeInstanceOf(AuthorAlreadySent);
+  expect(f.session).not.toHaveBeenCalled();
+  const preview = await f.retry();
+  expect(preview.retryOf).toBe(f.previous.id);
+  expect(f.session).toHaveBeenCalledTimes(1);
+  expect(writes()).toHaveLength(0);
+  expect(await f.send(preview)).toEqual(f.sent);
+  expect(f.session).toHaveBeenCalledTimes(2);
+  expect(writes()[0][2]).toMatchObject({ retry_of: f.previous.id, message: f.previous.text,
+    model: "resolved", revision: "one", task_id: "task-a", run_id: "run-a" });
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(1);
+});
+
+it("refuses a retry if another window has already dispatched the next attempt", async () => {
+  const f = retryFixture();
+  const preview = await f.retry();
+  f.team.messages = f.receipt.team.messages;
+  f.team.events = f.receipt.team.events;
+  f.team.status = "running";
+  await expect(f.send(preview)).rejects.toBeInstanceOf(AuthorAlreadySent);
+  expect(f.session).toHaveBeenCalledTimes(1);
+  expect(writes()).toHaveLength(0);
+});
+
+type RetryFixture = ReturnType<typeof retryFixture>;
+const retryChanges: [string, (f: RetryFixture) => void][] = [
+  ["missing support", f => { delete f.capabilities.proposal_followup_retry; }],
+  ["replaced official baseline", f => { f.input.stamp = at; f.view.current.updated_at = at; }],
+  ["different KEI route", f => { f.config.revision = "two"; }],
+  ["different effective model", f => { f.config.profile_status!.a.model = "changed"; }],
+  ["earlier dispatch timestamp changed", f => { f.previous.at = stamp; }],
+  ["earlier receipt changed", f => { f.closed.message = JSON.stringify({ ...JSON.parse(f.closed.message), status: "cancelled" }); }],
+  ["foreign writer session", f => { f.author.session_id = "other"; }],
+  ["a draft already saved", f => { f.view.proposals[0].versions[0].version++; }],
+  ["ambiguous prior dispatch", f => { f.team.messages!.push({ ...f.previous }); }],
+  ["missing prior receipt", f => { f.team.events.pop(); }],
+  ["interrupted transcript read", f => { f.session.mockImplementationOnce(() => { throw new Error("offline"); }); }],
+];
+it("only nudges the current team's observer after a submitted or uncertain retry", async () => {
+  const refresh = vi.fn(), other = vi.fn();
+  const stop = watchTeamChange("local", refresh), detach = watchTeamChange("other", other);
+  try {
+    const f = retryFixture();
+    const preview = await f.retry();
+    expect(refresh).not.toHaveBeenCalled();
+    await f.send(preview);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const lost = retryFixture();
+    lost.write.mockRejectedValueOnce(new Error("offline"));
+    await expect(lost.send(await lost.retry())).rejects.toBeInstanceOf(AuthorSendUncertain);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    const rejected = retryFixture();
+    rejected.write.mockResolvedValueOnce({ rejected: true, accepted: false, reason: "已派发" });
+    await expect(rejected.send(await rejected.retry())).rejects.toThrow("已派发");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(other).not.toHaveBeenCalled();
+  } finally { stop(); detach(); }
+});
+it.each(retryChanges)("checks the retry again before dispatch on %s", async (_, change) => {
+  const f = retryFixture();
+  const preview = await f.retry();
+  change(f);
+  await expect(f.send(preview)).rejects.toThrow();
+  expect(writes()).toHaveLength(0);
+});
+
+const invalidRetryReplies: [string, (f: RetryFixture) => void][] = [
+  ["lost reply", f => { f.write.mockRejectedValueOnce(new Error("offline")); }],
+  ["missing link", f => { f.receipt.team.events.splice(-2, 1); }],
+  ["other predecessor", f => { f.link.message = JSON.stringify({ retry_of: "another", message_id: f.sent.id }); }],
+  ["other recipient", f => { f.link.agent_id = "r"; }],
+  ["duplicate link", f => { f.receipt.team.events.splice(-1, 0, { ...f.link }); }],
+  ["rewritten previous message", f => { f.receipt.team.messages[0].at = stamp; }],
+  ["rewritten previous receipt", f => { f.receipt.team.events.find(e => e.kind === f.closed.kind)!.at = stamp; }],
+];
+it.each(invalidRetryReplies)("requires progress reconciliation after a retry with %s", async (_, change) => {
+  const f = retryFixture();
+  const preview = await f.retry();
   change(f);
   await expect(f.send(preview)).rejects.toBeInstanceOf(AuthorSendUncertain);
   await expect(f.send(preview)).rejects.toThrow();

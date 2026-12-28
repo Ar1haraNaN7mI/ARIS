@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ModelReceipt, SessionEvent } from "../types";
 import { authorMessage, type AuthorInput, type TeamMessage } from "./authorRequest";
 import { authorRounds } from "./authorRounds";
+import { hasSavedWorkerReply } from "../workerRounds";
 import type { ProposalVersion } from "./memoryOrigins";
 
 // Deliberately use identical event timestamps throughout. Only IDs, the
@@ -57,6 +58,16 @@ const unread = { turn: "work", ended: true, read: false };
 const fetched = { ...unread, read: true };
 const replied = { ...fetched, answer: answer.text };
 const confirmed = { ...replied, version: 2 };
+
+it("protects a saved final message even before the last step or turn closes, without claiming a verified reply", () => {
+  const token = { id: dispatch.id, sentAt: dispatch.at, message: dispatch.text };
+  const check = (events: SessionEvent[]) => hasSavedWorkerReply(token, actor.agent_id, events);
+  expect(check(turn().slice(0, -2))).toBe(true);
+  expect(run(turn().slice(0, -2))[0].answer).toBeUndefined();
+  expect(check(turn(step("tool", [answer, ...read])))).toBe(false);
+  expect(check(turn(step("no-answer", read)))).toBe(false);
+  expect(check(turn(body, prompt({ ...packet, instructions: [{ ...instruction, id: "different" }] })))).toBe(false);
+});
 
 it("links a closed notice and the original author's exact next draft even after further edits", () => {
   expect(run()).toEqual([confirmed]);
