@@ -314,7 +314,8 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     onBack={() => { setInitialSync(undefined); setReviewReturn(undefined); setUpdates(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} />;
 
-  if (inbox && inboxOpen) return <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}
+  if (inbox && inboxOpen) return <MemoryReading.Provider value={inject ?? snapshot?.inject}>
+    <MemoryInbox token={token} workspace={workspace} search={inbox} onSearch={setInbox}
     reopen={queueReturn}
     onBack={() => { setInboxOpen(false); setInbox(undefined); }}
     onHistory={(id, target) => openTimeline(id, false, target)} onProposal={(id, target) => setProposals({ id, target })}
@@ -324,7 +325,8 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       setFilter("all");
       setQuery(result.entries.find(item => item.id === id)?.title ?? "");
       setInboxOpen(false);
-    }} />;
+    }} />
+  </MemoryReading.Provider>;
 
   return (
     <section className="sc-section pm-section" aria-label="长期记忆" aria-busy={!!pending}>

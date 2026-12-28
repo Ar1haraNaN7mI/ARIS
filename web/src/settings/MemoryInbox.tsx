@@ -4,6 +4,8 @@ import { errorText, rpc } from "../api";
 import { RefreshEstimate } from "../RefreshEstimate";
 import { MemoryResultSources } from "../MemoryResultSources";
 import { InboxBatch, useBatchChoice } from "./InboxBatch";
+import { InboxAuthorReview, ReviewFilters } from "./InboxAuthorReviews";
+import { readInbox, useInboxReviewUpdates } from "./inboxReviewUpdates";
 import { ProjectQueue } from "./RefreshQueue";
 import type { QueueReturn } from "./queuePlan";
 import { byline } from "./memoryOrigins";
@@ -11,7 +13,7 @@ import { inspectMemoryDelivery, MemoryNavigation } from "./MemoryNavigation";
 import type { ProposalTarget } from "./MemoryProposals";
 import type { Issue, Snapshot } from "./ProjectMemory";
 import {
-  changes, deliveryVersion, filters, inboxItems, issueNames, relations, statuses,
+  changes, deliveryVersion, filters, inboxItems, issueNames, relations, selectInbox, statuses,
   type Delivery, type HistoryTarget, type Inbox, type InboxSearch, type Note,
 } from "./inboxItems";
 import "./memory-inbox.css";
@@ -105,9 +107,11 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
   const navigation = useContext(MemoryNavigation);
   const busy = !!pending || !!navigation?.busy;
   const data = useMemo(() => report && inboxItems(report), [report]);
+  const tracked = useMemo(() => data?.items.flatMap(item =>
+    item.kind === "proposals" ? item.reviews.map(r => r.row) : []) ?? [], [data]);
+  const update = useInboxReviewUpdates(token, workspace, !!navigation?.standaloneChat, report, tracked, busy, setReport);
   const term = search.query.trim().toLocaleLowerCase();
-  const matches = data?.items.filter(item => !term || item.search.toLocaleLowerCase().includes(term)) ?? [];
-  const visible = matches.filter(item => search.filter === "all" || search.filter === item.kind);
+  const { matches, reviews, visible, hasReviews } = useMemo(() => selectInbox(data?.items ?? [], search), [data, search]);
 
   async function run(label: string, read: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
@@ -126,12 +130,8 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
     if (request.current) return;
     setReport(undefined);
     void run("正在核对本项目的方案、提醒和交付…", async signal => {
-      const value = await rpc<Inbox>(token, "projectMemory/inbox", {}, signal);
-      if (signal.aborted) return;
-      if (value?.workspace !== workspace) throw new Error("项目已切换，请重新打开待审中心。");
-      if (![value.notes, value.issues, value.proposals, value.teams, value.warnings].every(Array.isArray))
-        throw new Error("待审记录缺失，请刷新后重试。");
-      setReport(value);
+      const value = await readInbox(token, workspace, signal);
+      if (!signal.aborted) setReport(value);
     });
   }
   useEffect(() => {
@@ -176,11 +176,19 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
     {error && <div className="pm-error" role="alert">{error}</div>}
     {data && <>
       <div className="pm-filters" role="group" aria-label="筛选待审事项">
-        {(Object.keys(filters) as (keyof typeof filters)[]).map(key => <button key={key} type="button"
-          aria-pressed={key === search.filter} onClick={() => onSearch({ ...search, filter: key })}>
-          {filters[key]} <span>{key === "all" ? matches.length : matches.filter(item => item.kind === key).length}</span>
+        {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
+          (key !== "followups" || hasReviews || search.filter === key) && <button key={key} type="button"
+          aria-pressed={key === search.filter} onClick={() => onSearch({ query: search.query, filter: key })}>
+          {filters[key]} <span>{key === "all" ? matches.length : key === "followups" ? reviews.length :
+            matches.filter(item => item.kind === key).length}</span>
         </button>)}
       </div>
+      {search.filter === "followups" && <ReviewFilters rows={reviews} selected={search.review}
+        onSelect={review => onSearch({ ...search, review })} />}
+      {!busy && !error && update && <div className="ir-update" role="status">{update}
+        {search.filter === "followups" && search.review && <button type="button"
+          onClick={() => onSearch({ ...search, review: undefined })}>查看全部意见</button>}
+      </div>}
       {incomplete && <div className="mi-warning" role="status">
         部分记录不完整，数量仅含已读取的事项。
         {data.warnings.map(line => <div key={line}>{line}</div>)}
@@ -207,6 +215,10 @@ function InboxPanel({ token, workspace, search, onSearch, onBack, onHistory, onE
             <div>第 {proposal.version} 稿 · 基于 v{proposal.base_version} · {timestamp(proposal.updated_at)}</div>
             <div>起草人 · {byline(proposal.creator)}</div>
             {proposal.version > 1 && <div>最后提交者 · {byline(proposal.author)}</div>}
+            {note && item.reviews.map(link => <InboxAuthorReview
+              key={JSON.stringify([link.key, link.row, proposal.version, proposal.updated_at, note.updated_at])}
+              link={link} token={token} workspace={workspace} proposal={proposal} note={note}
+              disabled={busy} refresh={load} />)}
             <NoteLinks id={proposal.entry_id} links={links} />
           </article>;
         }

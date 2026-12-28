@@ -78,7 +78,7 @@ export function App({ initialData, latestProfile }: { initialData?: Bootstrap; l
     : <TeamWorkspace key={revision} {...shared} onChat={data => changeMode("chat", data)} initialTeam={target.id} initialOrigin={target.origin} />;
   return <><AttentionContext.Provider value={attention}>
     <ResultInboxScope key={JSON.stringify([boot?.workspace, boot?.token])}>
-      <MemoryNavigation.Provider value={navigation}>
+      <MemoryNavigation.Provider value={{ ...navigation, standaloneChat: target.kind === "chat" }}>
         <EditionScope key={revision} token={boot?.token} workspace={boot?.workspace}>{content}</EditionScope>
       </MemoryNavigation.Provider>
     </ResultInboxScope>

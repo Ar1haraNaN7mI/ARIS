@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "../api";
 import { MemoryNavigation } from "./MemoryNavigation";
 import { ProjectMemory } from "./ProjectMemory";
-import type { Delivery, Inbox } from "./inboxItems";
+import type { Delivery, Inbox, InboxAuthorReview } from "./inboxItems";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -53,6 +53,66 @@ const previous = { action: "created", actor: author, version: 1, entry: { ...ent
 const head = { action: "edited", actor: { kind: "user", via: "panel" }, version: 3, entry };
 const history = { workspace, versions: [head, previous] };
 const deliveries = { ...inbox, issues: [], proposals: [], teams: [team] };
+
+const owner = { kind: "agent", via: "team", team_id: "t", session_id: "writer", agent_id: "w", agent_name: "主笔" } as const;
+const submission: InboxAuthorReview = {
+  team_id: "t", team_name: "渠道复盘", author_name: "主笔", author_id: "w", author_session_id: "writer",
+  reviewer_name: "预算复核", reviewer_id: "r", tunnel_id: "first", message_id: "review", dispatch_id: "dispatch",
+  archived: false, attempts: 2, at, updated_at: at, official_updated_at: at, verdict: "question", status: "failed", version: 2,
+};
+const transferred = (author_reviews: InboxAuthorReview[]) => ({ ...deliveries, proposals: [
+  { ...candidate, creator: owner, author: owner, author_reviews },
+] });
+
+it("counts one proposal and one affected team while filtering each notice separately", async () => {
+  await show(transferred([
+    submission,
+    { ...submission, tunnel_id: "next", dispatch_id: "new", version: 1, reviewer_name: "质量复核",
+      updated_at: "2026-11-01T00:00:00Z", verdict: "revise", status: "cancelled" },
+    { ...submission, message_id: "third", dispatch_id: "older", official_updated_at: "2026-11-01T00:00:00Z" },
+  ]));
+  expect(screen.getByText(/共 2 项 · 涉及 1 个团队/)).toBeTruthy();
+  click("审阅跟进 3");
+  expect(button("备选方案 1")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "批量更新交付" })).toBeNull();
+  click("未完成 1");
+  expect(screen.getAllByText("处理失败")).toHaveLength(1);
+  expect(screen.queryByText("已取消")).toBeNull();
+  click("已有新稿 1");
+  expect(screen.getByText("已有第 2 稿")).toBeTruthy();
+  expect(screen.getByText("已取消")).toBeTruthy();
+  click("正式版已更新 1");
+  expect(screen.getByText("正式版已更新")).toBeTruthy();
+  click("全部意见 3");
+  find("质量复核");
+  expect(button("审阅跟进 1")).toBeTruthy();
+  expect(screen.getByText("质量复核 → 主笔")).toBeTruthy();
+  expect(screen.queryByText("预算复核 → 主笔")).toBeNull();
+  find("dispatch");
+  expect(screen.getByText("预算复核 → 主笔")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an archived team's review visible without offering a dispatch or a transcript lookup", async () => {
+  await show(transferred([{ ...submission, archived: true }]));
+  click("审阅跟进 1");
+  click("团队已归档 1");
+  expect(screen.getByText(/请先在项目栏恢复会话/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "查看意见与进度" })).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("isolates a forked chain and a malformed receipt without suppressing another review", async () => {
+  await show(transferred([submission, { ...submission, dispatch_id: "fork" },
+    { ...submission, at: "broken", message_id: "bad" },
+    { ...submission, reviewer_name: "校对", message_id: "ok", dispatch_id: "valid", status: "completed" }]));
+  expect(screen.getByText(/部分作者转交记录不完整/)).toBeTruthy();
+  click("审阅跟进 1");
+  expect(screen.getByText("校对 → 主笔")).toBeTruthy();
+  expect(screen.queryByText("预算复核 → 主笔")).toBeNull();
+  expect(button("对照方案 · 普通建议")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
 
 it("keeps two publication receipts under one selectable project memory change", async () => {
   const lane = team.lanes[0];

@@ -35,3 +35,45 @@
 .inbox-roster { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--pm-accent); }
 .inbox-item .inbox-check { width: 15px; height: 15px; margin: 0; accent-color: var(--pm-accent); cursor: pointer; }
 .inbox-item .inbox-check:disabled { cursor: not-allowed; }
+
+.ir-filters, .ir-head, .ir-update {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.ir-filters { margin: 0 0 9px; gap: 3px 12px; border-bottom: 1px solid var(--sc-line); }
+.ir-filters button, .ir-head button, .ir-update button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: none;
+  color: var(--pm-accent);
+  padding: 4px 0;
+  font: inherit;
+}
+.ir-filters button { border-bottom: 2px solid transparent; color: var(--sc-muted); }
+.ir-filters button:hover, .ir-filters button[aria-pressed="true"] {
+  border-color: var(--pm-accent);
+  color: var(--pm-accent);
+}
+.ir-item {
+  margin: 8px 0;
+  border-inline-start: 2px solid var(--pm-accent);
+  background: var(--sc-nav);
+  padding: 8px 11px;
+  border-radius: 2px 6px 6px 2px;
+}
+.ir-item[data-state="stopped"] { border-color: var(--pm-alert); }
+.ir-item[data-state="archived"] { border-color: var(--sc-line); }
+.ir-head > span:first-child:has(svg) { display: inline-flex; align-items: center; gap: 5px; color: var(--pm-accent); }
+.ir-item[data-state="stopped"] .ir-head > span:first-child:has(svg) { color: var(--pm-alert); }
+.ir-head time { font-variant-numeric: tabular-nums; font-size: 11px; margin-inline-start: auto; }
+.ir-head button { margin-inline-start: auto; }
+.ir-head button:hover, .ir-update button:hover { text-decoration: underline; }
+.ir-head button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.ir-head b { color: var(--pm-accent); font-weight: 500; }
+.ir-opinion { border-block-start: 1px solid var(--sc-line); padding-top: 5px; margin-top: 4px; }
+.ir-opinion p { color: var(--sc-text); white-space: pre-wrap; user-select: text; margin: 4px 0 8px; }
+.ir-update { color: var(--sc-text); margin-block: 6px; }

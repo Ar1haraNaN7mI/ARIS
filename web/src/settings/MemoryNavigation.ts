@@ -9,7 +9,9 @@ import type { DeliveryImpact } from "../useDeliveryImpact";
 
 // Settings render through a portal. Keep the originating workspace's
 // navigation in React, without putting tokens or IDs on window events.
-export const MemoryNavigation = createContext<Pick<ProjectNavigation, "open" | "busy"> | undefined>(undefined);
+export const MemoryNavigation = createContext<(Pick<ProjectNavigation, "open" | "busy"> & {
+  standaloneChat?: boolean;
+}) | undefined>(undefined);
 export const MemoryReading = createContext<boolean | undefined>(undefined);
 
 type Role = { agent_id: string; session_id: string };

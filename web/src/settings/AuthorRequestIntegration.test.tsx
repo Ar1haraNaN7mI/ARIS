@@ -4,6 +4,10 @@ import { rpc } from "../api";
 import type { Team } from "../teamTypes";
 import { MemoryProposals } from "./MemoryProposals";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { ProjectMemory } from "./ProjectMemory";
+import { MemoryNavigation } from "./MemoryNavigation";
+import { notifyAuthorResults } from "../teamChange";
+import type { Inbox, InboxAuthorReview } from "./inboxItems";
 import type { Proposal } from "./ProposalDraft";
 
 vi.mock("../api", async original => ({ ...(await original<typeof import("../api")>()), rpc: vi.fn() }));
@@ -108,8 +112,11 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
     team.events.push({ kind: "proposal_retention_finished", at: at(3 + 4 * team.messages!.length),
       agent_id: writer.id, message: JSON.stringify(data) });
   }
+  const inbox = vi.fn<() => Inbox>();
   vi.mocked(rpc).mockImplementation(async (_, method, params) => {
     switch (method) {
+      case "projectMemory/inbox": return inbox();
+      case "projectMemory/list": return { workspace, entries: [current], review: { issues: [] }, inject: true, generate: true };
       case "projectMemory/history": return { workspace, versions };
       case "projectMemory/proposals": return verdict === "revise" && team.messages?.length && team.status === "completed"
         ? { ...view, proposals: [{ ...draft, versions: [second, first], preview: { ...draft.preview, content: second.content } }, other] }
@@ -145,7 +152,7 @@ function setup(verdict: "question" | "revise" | "approve", lostResponse: boolean
       default: throw new Error("Unexpected RPC: " + method);
     }
   });
-  return { notice, review, team, loadSession, reply, finish, beginTurn, capabilities };
+  return { notice, review, team, loadSession, reply, finish, beginTurn, capabilities, inbox };
 }
 
 async function preview(joint = false) {
@@ -271,6 +278,163 @@ it.each([
 
 const interrupted = { task_id: "failed-task", run_id: "failed-run", task_state: "failed", run_state: "failed",
   error: "模型请求中断，保留已读取的意见。" };
+
+async function followupInbox(options: { lost?: boolean; revised?: boolean; inject?: boolean; otherTeam?: boolean } = {}) {
+  const f = setup(options.revised ? "revise" : "question", options.lost ? "retry" : false);
+  fireEvent.click(await preview());
+  await screen.findByRole("button", { name: "查看处理进度" });
+  const firstTurn = options.revised ? second.actor.turn_id : "first-turn";
+  f.beginTurn(firstTurn, interrupted.task_id, interrupted.run_id);
+  f.finish("interrupted", interrupted);
+  f.loadSession.mockImplementation(() => {
+    const snapshot = f.reply(0, firstTurn, true);
+    if (f.team.messages!.length > 1) snapshot.session.events.push(...f.reply(1).session.events);
+    snapshot.sync.event_count = snapshot.session.events.length;
+    return snapshot;
+  });
+  cleanup();
+  vi.mocked(rpc).mockClear();
+  f.inbox.mockImplementation(() => {
+    const attempts = f.team.messages!.length, dispatch = f.team.messages!.at(-1)!;
+    const status = attempts === 1 ? "interrupted" : f.team.status === "running" ? "pending" : "completed";
+    const row: InboxAuthorReview = { team_id: f.team.id, team_name: f.team.name, archived: false,
+      author_id: author.agent_id, author_name: author.agent_name, author_session_id: author.session_id,
+      reviewer_id: f.notice.from, reviewer_name: f.team.agents[1].name,
+      tunnel_id: f.review.tunnel_id, message_id: f.review.message_id, status, attempts,
+      verdict: options.revised ? "revise" : "question", version: 1, updated_at: first.updated_at,
+      official_updated_at: current.updated_at, dispatch_id: dispatch.id, at: dispatch.at };
+    const head = options.revised ? second : first;
+    const proposals: Inbox["proposals"] = [{ id: draft.id, name: draft.name, entry_id: current.id,
+      version: head.version, updated_at: head.updated_at, base_version: 1, conflicts: [],
+      creator: author, author: head.actor, author_reviews: [row] }];
+    if (options.otherTeam) {
+      const other = { ...author, team_id: "analysis" };
+      proposals.push({ ...proposals[0], id: "audit", name: "核算", creator: other, author: other,
+        author_reviews: [{ ...row, team_id: other.team_id, dispatch_id: "parallel", status: "pending" }] });
+    }
+    return { workspace, generated_at: at(9), warnings: [], incomplete: false, issues: [], teams: [],
+      notes: [{ id: current.id, version: 1, title: current.title, updated_at: current.updated_at, deleted: false }],
+      proposals };
+  });
+  const open = vi.fn();
+  const view = render(<MemoryNavigation.Provider value={{ open, busy: false }}>
+    <ProjectMemory token={props.token} workspace={workspace} inject={options.inject} />
+  </MemoryNavigation.Provider>);
+  fireEvent.click(await screen.findByText("待审中心", { selector: "button:enabled" }));
+  const count = options.otherTeam ? 2 : 1;
+  fireEvent.click(await screen.findByRole("button", { name: "审阅跟进 " + count }));
+  expect(screen.getByText(new RegExp("共 " + count + " 项 · 涉及 " + count + " 个团队"))).toBeTruthy();
+  expect(screen.queryByText(opinion)).toBeNull();
+  expect(vi.mocked(rpc).mock.calls.map(c => c[1])).toEqual(["projectMemory/list", "projectMemory/inbox"]);
+  fireEvent.click(button(options.revised ? "已有新稿 1" : "未完成 1"));
+  return { ...f, open, view };
+}
+
+it("preserves the other team's open confirmation during and after a background refresh", async () => {
+  const f = await followupInbox({ otherTeam: true });
+  fireEvent.click(button("查看意见与进度"));
+  fireEvent.click(await screen.findByRole("button", { name: "预览续办" }));
+  const confirm = await screen.findByRole("button", { name: "确认续办" });
+  const next = f.inbox.mock.results[0].value as Inbox;
+  const refreshed = structuredClone(next);
+  refreshed.proposals[1].author_reviews![0].status = "completed";
+  let release!: (inbox: Inbox) => void;
+  const waiting = new Promise<Inbox>(resolve => { release = resolve; });
+  vi.mocked(rpc).mockReturnValueOnce(waiting);
+  act(() => notifyAuthorResults(props.token, [{ ...f.team, id: "analysis", events: [{
+    agent_id: author.agent_id, at: at(10), kind: "proposal_retention_finished",
+    message: JSON.stringify({ team_id: "analysis", session_id: author.session_id, message_id: "parallel", status: "completed" }),
+  }] }]));
+  await waitFor(() => expect(vi.mocked(rpc).mock.calls.at(-1)?.[1]).toBe("projectMemory/inbox"));
+  expect(button("确认续办")).toBe(confirm);
+  expect(confirm.hasAttribute("disabled")).toBe(false);
+  await act(async () => release(refreshed));
+  await screen.findByRole("button", { name: "处理完成 1" });
+  expect(button("确认续办")).toBe(confirm);
+  expect(writes()).toHaveLength(0);
+});
+
+it.each([false, true])("tracks one review through retry and completion in the inbox, lost response %s", async lost => {
+  const f = await followupInbox({ lost });
+  fireEvent.click(button("查看意见与进度"));
+  const again = await screen.findByRole("button", { name: "预览续办" });
+  expect(screen.getByText(opinion)).toBeTruthy();
+  expect(screen.getByText(interrupted.error)).toBeTruthy();
+  expect(vi.mocked(rpc).mock.calls.slice(2).map(c => c[1])).toEqual([
+    "projects/history", "teams/inspect", "sessions/get", "projectMemory/proposals",
+  ]);
+  fireEvent.click(again);
+  const confirm = await screen.findByRole("button", { name: "确认续办" });
+  expect(screen.getByText(new RegExp(model))).toBeTruthy();
+  expect(writes()).toHaveLength(0);
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await screen.findByRole("button", { name: "处理中 1" });
+  expect(screen.getByText(lost ? /尚未收到明确的转交回执/ : /已交给原作者续办/)).toBeTruthy();
+  expect(writes().map(c => c[2]?.retry_of)).toEqual(["dispatch"]);
+  expect(f.inbox).toHaveBeenCalledTimes(2);
+  fireEvent.click(button("查看全部意见"));
+  expect(screen.getByText(/第 2 次转交/)).toBeTruthy();
+  f.beginTurn("clarify", "answer-task", "answer-run");
+  f.finish("completed");
+  act(() => {
+    notifyAuthorResults("other", [f.team]);
+    notifyAuthorResults(props.token, [{ ...f.team, id: "other" }]);
+  });
+  expect(f.inbox).toHaveBeenCalledTimes(2);
+  act(() => {
+    notifyAuthorResults(props.token, [f.team]);
+    notifyAuthorResults(props.token, [f.team]);
+  });
+  await screen.findByRole("button", { name: "处理完成 1" });
+  expect(f.inbox).toHaveBeenCalledTimes(3);
+  fireEvent.click(button("查看意见与进度"));
+  await screen.findByText(answer);
+  expect(button("历次处理用量")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "预览续办" })).toBeNull();
+  fireEvent.click(button("打开审阅通道"));
+  await waitFor(() => expect(f.open).toHaveBeenCalledWith(props.token, workspace, expect.objectContaining({
+    kind: "team", id: f.team.id, origin: expect.objectContaining({ session: f.notice.session_id,
+      agent: f.notice.from, message: f.notice.id, tunnel: f.review.tunnel_id }),
+  }), undefined, expect.any(AbortSignal)));
+  expect(writes()).toHaveLength(1);
+});
+
+it("routes a saved revision to comparison after interruption with no new dispatch", async () => {
+  await followupInbox({ revised: true });
+  expect(screen.queryByRole("button", { name: /未完成/ })).toBeNull();
+  fireEvent.click(button("查看意见与进度"));
+  await screen.findByText("对照修订前后");
+  expect(screen.getByText(/同轮提交第 2 稿/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "预览续办" })).toBeNull();
+  expect(writes()).toHaveLength(0);
+});
+
+it("keeps the original notice readable with memory injection disabled but offers no retry", async () => {
+  await followupInbox({ inject: false });
+  fireEvent.click(button("查看意见与进度"));
+  await screen.findByText(opinion);
+  expect(screen.queryByRole("button", { name: "预览续办" })).toBeNull();
+  expect(writes()).toHaveLength(0);
+});
+
+it("discards the prior project's inbox data during a late session read", async () => {
+  const f = await followupInbox();
+  let release!: (snapshot: ReturnType<typeof f.reply>) => void;
+  const deferred = new Promise<ReturnType<typeof f.reply>>(resolve => { release = resolve; });
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, conversations: [{ kind: "team", id: f.team.id }] })
+    .mockResolvedValueOnce({ team: f.team }).mockReturnValueOnce(deferred);
+  fireEvent.click(button("查看意见与进度"));
+  await waitFor(() => expect(vi.mocked(rpc).mock.calls.at(-1)?.[1]).toBe("sessions/get"));
+  const read = vi.mocked(rpc).mock.calls.at(-1)!;
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace: "/other", entries: [], inject: true, generate: true });
+  f.view.rerender(<ProjectMemory token="other" workspace="/other" />);
+  await act(async () => release(f.reply()));
+  expect(read[3]?.aborted).toBe(true);
+  expect(screen.queryByText(opinion)).toBeNull();
+  expect(screen.queryByText(answer)).toBeNull();
+  expect(writes()).toHaveLength(0);
+});
 
 function expectLocalUsage(turn_id: string) {
   const totals = { turns: 1, calls: 1, attempts: 1, priced_attempts: 0, matched_attempts: 0,

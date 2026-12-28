@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isAbort, rpc } from "./api";
 import { readKei, watchKei } from "./keiSync";
-import { watchTeamChange } from "./teamChange";
+import { notifyAuthorResults, watchTeamChange } from "./teamChange";
 import type { BudgetLimits, KeiConfig, Team, TeamDraft } from "./teamTypes";
 import { teamIsActive } from "./teamConversationModel";
 import { sameLimits } from "./budgetLimits";
@@ -48,6 +48,7 @@ export function useTeams(token?: string) {
         const result = await rpc<{ teams: Team[] }>(token!, "teams/list", {}, abort.signal);
         if (!abort.signal.aborted && version === generation.current) {
           setTeams((previous) => stableTeams(previous, result.teams));
+          notifyAuthorResults(token!, result.teams);
           active = result.teams.some(teamIsActive);
           setPollError("");
         }

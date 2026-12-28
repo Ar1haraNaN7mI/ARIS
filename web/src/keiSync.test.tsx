@@ -4,7 +4,7 @@ import { KeiSettings } from "./KeiSettings";
 import { useTeams } from "./useTeams";
 import { useHarness } from "./useHarness";
 import { watchKei } from "./keiSync";
-import { teamChanged } from "./teamChange";
+import { teamChanged, watchAuthorResults } from "./teamChange";
 import type { Bootstrap } from "./types";
 import { rpc } from "./api";
 
@@ -52,6 +52,31 @@ afterEach(async () => {
 });
 
 describe("KEI configuration synchronization", () => {
+  it("reuses existing lane polling for an exact review completion and sends a single invalidation", async () => {
+    const pending = { team_id: "team", author_session_id: "sa", author_id: "a", dispatch_id: "d" };
+    const changed = vi.fn();
+    const stop = watchAuthorResults("sales", [pending], changed);
+    const receipt = (session_id: string) => ({
+      kind: "proposal_retention_finished", agent_id: "a",
+      message: JSON.stringify({ message_id: "d", team_id: "team", session_id, status: "interrupted" }),
+    });
+    const team = { id: "team", agents: [], status: "completed", events: [receipt("other")] };
+    vi.mocked(rpc).mockImplementation(async (_, method) => method === "teams/list" ? { teams: [structuredClone(team)] } : first);
+    try {
+      renderHook(() => useTeams("sales"));
+      await tick();
+      expect(changed).not.toHaveBeenCalled();
+      team.events.push(receipt("sa"));
+      await tick(5000);
+      expect(changed).toHaveBeenCalledTimes(1);
+      await tick(5000);
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(calls("teams/list")).toHaveLength(3);
+      expect(calls("kei/config")).toHaveLength(1);
+      expect(sent).not.toHaveBeenCalled();
+    } finally { stop(); }
+  });
+
   it("refreshes the right team's lanes immediately after a dispatch, without reloading model settings", async () => {
     vi.mocked(rpc).mockImplementation(async (_, method) => method === "teams/list" ? { teams: [] } : first);
     const view = renderHook(({ token }) => useTeams(token), { initialProps: { token: "sales" } });

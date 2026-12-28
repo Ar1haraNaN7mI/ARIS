@@ -22,7 +22,7 @@ export function matchesAuthorOpinion({ target, read }: AuthorInput, team: Team) 
     row.review.at === selected.at && row.review.verdict === selected.verdict && row.review.text === selected.text);
 }
 
-export async function checkAuthorTeam(token: string, { workspace, teamId }: AuthorInput, signal: AbortSignal) {
+export async function checkAuthorTeam(token: string, { workspace, teamId }: Pick<AuthorInput, "workspace" | "teamId">, signal: AbortSignal) {
   signal.throwIfAborted();
   const directory = await rpc<{ workspace?: string; conversations: { id: string; kind: string; archived?: boolean }[] }>(
     token, "projects/history", { path: workspace, all: true }, signal);

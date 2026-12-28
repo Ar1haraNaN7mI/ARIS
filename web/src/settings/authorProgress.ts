@@ -101,16 +101,26 @@ export async function checkAuthorRetry(token: string, input: AuthorInput, team: 
   return records;
 }
 
+export type AuthorInspection = { workspace?: string; team: Team; proposal_followup_retry?: boolean };
+
 // Resolving a lost acknowledgment is read-only. An older expected id may
 // locate a newer dispatch only through a verified chain, never by recency.
 export async function readAuthorProgress(token: string, input: AuthorInput, published: boolean,
     expected: TeamMessage | undefined, signal: AbortSignal, fromChat = false): Promise<AuthorProgress> {
-  const { workspace, teamId, target } = input;
+  const { workspace, teamId } = input;
   await checkAuthorTeam(token, input, signal);
   signal.throwIfAborted();
-  const response = await rpc<{ workspace?: string; team: Team; proposal_followup_retry?: boolean }>(
+  const response = await rpc<AuthorInspection>(
     token, "teams/inspect", { id: teamId, workspace }, signal);
+  return inspectedAuthorProgress(token, input, published, expected, signal, fromChat, response);
+}
+
+// The inbox resolves the notice from the same checked ledger. Do not load
+// the roster and team twice or mix two snapshots while opening a single row.
+export async function inspectedAuthorProgress(token: string, input: AuthorInput, published: boolean,
+    expected: TeamMessage | undefined, signal: AbortSignal, fromChat: boolean, response: AuthorInspection): Promise<AuthorProgress> {
   signal.throwIfAborted();
+  const { workspace, teamId, target } = input;
   const team = response?.team;
   if ((response?.workspace !== undefined && response.workspace !== workspace) || team?.id !== teamId ||
       team.archived || !Array.isArray(team.agents) || !Array.isArray(team.events))

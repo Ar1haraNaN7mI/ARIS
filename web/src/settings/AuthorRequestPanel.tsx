@@ -44,22 +44,24 @@ export function AuthorRequest(props: Props) {
 
 // The card never carries the draft body. Only clicking the progress button
 // may resolve it. The dispatch remains read-only until the snapshot matches.
-export function AuthorCardProgress({ token, workspace, latest }: {
+export function AuthorCardProgress({ token, workspace, latest, initial, disabled, allowRetry = true }: {
   token: string; workspace: string; latest: NonNullable<AuthorFlow["latest"]>;
+  initial?: AuthorProgress; disabled?: boolean; allowRetry?: boolean;
 }) {
   const { message, notice } = latest;
   const reading = useContext(MemoryReading);
   const input: AuthorInput = { ...notice, workspace, draft: { id: notice.target.proposal_id, name: "" } };
   return <Request key={JSON.stringify([token, workspace, message.id, message.at, message.text, notice.read.review, reading])}
-    token={token} input={input} fromChat published={false} messages={[message]} disabled={false} canSend={reading !== false} />;
+    token={token} input={input} fromChat published={false} messages={[message]} initial={initial}
+    disabled={!!disabled} canSend={allowRetry && reading !== false} />;
 }
 
-function Request({ token, input: source, published, disabled, messages, canSend: permitted, fromChat = false }:
-    Props & { canSend: boolean; fromChat?: boolean }) {
+function Request({ token, input: source, published, disabled, messages, canSend: permitted, fromChat = false, initial }:
+    Props & { canSend: boolean; fromChat?: boolean; initial?: AuthorProgress }) {
   const [preview, setPreview] = useState<AuthorPreview>();
   const [message, setMessage] = useState(messages?.at(-1));
   const [uncertain, setUncertain] = useState(false);
-  const [progress, setProgress] = useState<AuthorProgress>();
+  const [progress, setProgress] = useState<AuthorProgress | undefined>(initial);
   const [error, setError] = useState("");
   const [action, setAction] = useState<Action>();
   const request = useRef<AbortController | null>(null);
@@ -125,7 +127,7 @@ function Request({ token, input: source, published, disabled, messages, canSend:
         {message && !uncertain && (!fromChat || progress) && <span>{previous.length ? "第 " + (previous.length + 1) + " 次转交" : "已转交"} · <Time message={message} /></span>}
         <button type="button" className="mi-toggle" disabled={busy} onClick={() => void perform("read")}>
           <ReloadIcon aria-hidden="true" />{progress ? "刷新处理进度" : "查看处理进度"}</button>
-        {fromChat && progress && <button type="button" className="mi-toggle" disabled={busy}
+        {fromChat && !initial && progress && <button type="button" className="mi-toggle" disabled={busy}
           onClick={() => { setPreview(undefined); setProgress(undefined); setError(""); }}>收起进度</button>}
       </> : !preview && <button type="button" className="mi-toggle" disabled={busy} onClick={() => void perform("prepare")}>
         <EnvelopeClosedIcon aria-hidden="true" />请原作者处理</button>}

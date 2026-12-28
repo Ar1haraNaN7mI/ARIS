@@ -4,11 +4,19 @@ import { duplicateTags } from "./teamLabels";
 import type { MemoryStamp } from "./queuePlan";
 import type { DecisionFilter } from "./reviewDecision";
 import type { ResultSource } from "../types";
+import { reviewLinks, type ReviewLink, type ReviewState } from "./inboxReviewIndex";
 
 export type Note = { id: string; title: string; version: number; updated_at: string; deleted: boolean };
+export type InboxAuthorReview = {
+  team_id: string; team_name: string; author_id: string; author_name: string; author_session_id: string;
+  reviewer_id: string; reviewer_name: string; tunnel_id: string; message_id: string; dispatch_id: string;
+  verdict: "question" | "revise"; status: "interrupted" | "failed" | "cancelled" | "completed" | "pending";
+  at: string; updated_at: string; official_updated_at: string; version: number; attempts: number; archived: boolean;
+};
 export type Candidate = {
   id: string; entry_id: string; name: string; base_version: number; version: number;
   creator: Actor; author: Actor; updated_at: string; conflicts: ("title" | "content")[];
+  author_reviews?: InboxAuthorReview[];
 };
 export const relations = { cited: "明确引用", searched: "主动检索", result: "经项目成果", provided: "仅系统提供", downstream: "连带影响" };
 export const changes = {
@@ -48,13 +56,42 @@ export type Inbox = {
   notes: Note[]; proposals: Candidate[]; issues: Issue[]; teams: Delivery[];
 };
 export const issueNames = { conflict: "内容冲突", expired: "可能过期", duplicate: "疑似重复", merged: "已合并" };
-export const filters = { all: "全部", proposals: "备选方案", issues: "整理提醒", update: "可更新", review: "只核对", archived: "已归档" };
-export type InboxSearch = { filter: keyof typeof filters; query: string };
+export const filters = { all: "全部", proposals: "备选方案", followups: "审阅跟进", issues: "整理提醒", update: "可更新", review: "只核对", archived: "已归档" };
+export type InboxSearch = { filter: keyof typeof filters; query: string; review?: ReviewState };
 type Card = { key: string; search: string } & (
-  { kind: "proposals"; proposal: Candidate } |
+  { kind: "proposals"; proposal: Candidate; reviews: ReviewLink[] } |
   { kind: "issues"; issue: Issue } |
   { kind: "review" | "archived" | "update"; team: Delivery }
 );
+
+// Follow-ups are a view into the existing proposals. They never add a
+// duplicate inbox item or become candidates for a delivery refresh.
+export function selectInbox(items: Card[], { query, filter, review }: InboxSearch) {
+  const term = query.trim().toLocaleLowerCase();
+  const matches: Card[] = [];
+  const reviews: ReviewLink[] = [];
+  let hasReviews = false;
+  for (const item of items) {
+    const hit = !term || item.search.toLocaleLowerCase().includes(term);
+    if (item.kind !== "proposals") {
+      if (hit) matches.push(item);
+      continue;
+    }
+    hasReviews ||= item.reviews.length > 0;
+    const rows = hit ? item.reviews : item.reviews.filter(r => r.search.includes(term));
+    if (hit || rows.length) matches.push({ ...item, reviews: rows });
+    reviews.push(...rows);
+  }
+  const visible: Card[] = [];
+  for (const item of matches) {
+    if (filter === "all" || item.kind === filter) visible.push(item);
+    if (filter === "followups" && item.kind === "proposals") {
+      const rows = review ? item.reviews.filter(r => r.state === review) : item.reviews;
+      if (rows.length) visible.push({ ...item, reviews: rows });
+    }
+  }
+  return { matches, reviews, visible, hasReviews };
+}
 
 const roleKey = ({ agent_id, session_id }: Role) => JSON.stringify([agent_id, session_id]);
 function distinct<T>(rows: T[], key: (item: T) => string) {
@@ -125,6 +162,7 @@ export function inboxItems(value: Inbox) {
     .sort((a, b) => Number(!!b.conflicts.length) - Number(!!a.conflicts.length));
   for (const proposal of proposals) {
     items.push({ key: "proposal:" + JSON.stringify([proposal.entry_id, proposal.id]), kind: "proposals", proposal,
+      reviews: reviewLinks(proposal, notes.get(proposal.entry_id), warnings),
       search: [proposal.name, byline(proposal.creator), byline(proposal.author), noteTitle(proposal.entry_id),
         proposal.conflicts.length ? "冲突" : ""].join(" ") });
   }
@@ -147,5 +185,8 @@ export function inboxItems(value: Inbox) {
             [relations.result, s.team_name, s.agent_name, s.result_id, ...s.files])])])].join(" ");
     items.push({ key: "team:" + team.team_id, kind, team, search });
   }
-  return { notes, items, tags, warnings: [...warnings], teamCount: teams.length };
+  const teamIds = new Set(teams.map(t => t.team_id));
+  for (const item of items) if (item.kind === "proposals")
+    for (const link of item.reviews) teamIds.add(link.row.team_id);
+  return { notes, items, tags, warnings: [...warnings], teamCount: teamIds.size };
 }

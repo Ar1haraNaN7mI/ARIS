@@ -182,13 +182,13 @@ async function confirmRequest(token: string, input: AuthorInput, preview: Author
         before.events.some(e => e.kind === "proposal_followup" && e.message === sent.id))
       throw new AuthorSendUncertain();
     if (!matchesAuthorOpinion(input, team)) throw new AuthorSendUncertain();
-    teamChanged(token);
+    teamChanged(token, { workspace: input.workspace, teamId: input.teamId, retryOf: preview.retryOf, accepted: true });
     return sent;
   } catch (error) {
     if (error instanceof AuthorRejected) throw error;
     // The service may have saved a dispatch before an interruption. On an
     // ambiguous result only a read can establish whether it already ran.
-    teamChanged(token);
+    teamChanged(token, { workspace: input.workspace, teamId: input.teamId, retryOf: preview.retryOf, accepted: false });
     throw new AuthorSendUncertain();
   }
 }
