@@ -29,6 +29,11 @@
   line-height: 1.65;
 }
 .mt-model-caption { flex-basis: 100%; color: var(--sc-muted); }
+.mt-release-batch { margin-inline-start: 8px; }
+.mt-batch { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-block: 6px; }
+.mt-batch details { min-width: 0; color: var(--sc-muted); overflow-wrap: anywhere; }
+.mt-batch summary { cursor: pointer; }
+.mt-batch .sc-button, .mt-batch summary { color: var(--pm-accent); font-size: 12px; }
 .mt-model-origin, .mt-model-details summary { color: var(--pm-accent); }
 .mt-model-details { margin: 6px 0; padding-inline: 10px; border-left: 2px solid var(--sc-line); }
 .mt-model-details summary { cursor: pointer; }

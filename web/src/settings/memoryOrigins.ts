@@ -44,6 +44,7 @@ export type Revision = {
   action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
   actor: Actor;
   restored_from?: number;
+  milestone?: { id: string; batch: string };
   proposal?: MergedProposal;
   proposals?: MergedProposal[];
 };
@@ -238,7 +239,10 @@ export function filterRevisions(rows: Revision[], term: string) {
         [proposal.name, proposal.id, ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||
         proposal.versions?.some(version => actorKeywords(version.actor).some(matches))));
     }
-    return found.get(source) || (source !== row && actorKeywords(row.actor).some(matches)) ||
+    return found.get(source) ||
+      (row.action === "rollback" && row.milestone &&
+        ["快照恢复", row.milestone.id, row.milestone.batch].some(value => typeof value === "string" && matches(value))) ||
+      (source !== row && actorKeywords(row.actor).some(matches)) ||
       (trace?.confirmation && trace.confirmation !== row && actorKeywords(trace.confirmation.actor).some(matches));
   });
 }

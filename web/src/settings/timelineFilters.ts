@@ -1,16 +1,18 @@
+import { restoreOrigin, type RestoreBatch } from "./milestoneHistory";
 import { proposalSources, type Actor, type Revision } from "./memoryOrigins";
 
-export type HistoryFilters = { writer: string; action: string; model: string; label: string; accepted: boolean };
+export type HistoryFilters = { writer: string; action: string; model: string; label: string; accepted: boolean; batch?: RestoreBatch };
 export const allChanges: HistoryFilters = { writer: "", action: "", model: "", label: "", accepted: false };
 
 export const actionLabels = {
   created: "创建", edited: "修改", confirmed: "用户确认", rollback: "回滚",
-  deleted: "删除", legacy: "旧版记录", merged: "合并方案",
+  deleted: "删除", legacy: "旧版记录", merged: "合并方案", milestone: "快照恢复",
 };
 
 export function changes(row: Revision, before?: Revision) {
   const proposals = proposalSources(row);
   if (proposals.length) return actionLabels.merged + proposals.map(p => "「" + p.name + "」").join("、");
+  if (restoreOrigin(row)) return "快照恢复至 v" + row.restored_from;
   if (row.action === "rollback") return "回滚至 v" + row.restored_from;
   if (row.action !== "edited" || !before) return actionLabels[row.action];
   const fields = [];
@@ -35,7 +37,7 @@ function writerName(actor: Actor) {
   return [who, where, actor.kind === "user" && actor.agent_name].filter(Boolean).join(" · ");
 }
 
-const change = (row: Revision) => proposalSources(row).length ? "merged" : row.action;
+const change = (row: Revision) => proposalSources(row).length ? "merged" : restoreOrigin(row) ? "milestone" : row.action;
 
 export function matchesChange(row: Revision, selected: HistoryFilters) {
   return (!selected.writer || writerKey(row.actor) === selected.writer)

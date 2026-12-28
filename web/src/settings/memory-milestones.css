@@ -1,0 +1,36 @@
+.ms-panel { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.ms-panel .pm-heading { margin-bottom: 12px; }
+.ms-panel .pm-list { margin-bottom: 14px; }
+.ms-panel .sc-field { margin-top: 0; }
+.ms-panel :is(button, input):focus-visible { outline: 2px solid var(--pm-accent); outline-offset: -2px; }
+.ms-row, .ms-pick label, .ms-count, .ms-count label { display: flex; gap: 8px; align-items: center; }
+.ms-row .pm-summary { flex: 1; min-width: 0; }
+.ms-row .sc-icon-button { flex: none; }
+.ms-pick {
+  padding: 9px 8px;
+  border-radius: 6px;
+}
+.ms-pick label, .ms-pick summary, .ms-count label { cursor: pointer; }
+.ms-pick input, .ms-count input { flex: none; margin: 0 2px; accent-color: var(--pm-accent); }
+.ms-pick details { margin: 3px 0 0 25px; font-size: 12px; }
+.ms-pick summary { color: var(--pm-accent); width: fit-content; }
+.ms-pick p { margin: 6px 0; white-space: pre-wrap; user-select: text; }
+.ms-pick:hover { background: var(--sc-hover); }
+.ms-pick:has(:checked) { background: var(--sc-selected); }
+.ms-pick + .ms-pick { margin-top: 3px; }
+.ms-pick small, .ms-created { display: block; font-size: 11px; color: var(--sc-muted); }
+.ms-created { margin-top: 3px; margin-bottom: 12px; }
+.ms-count { border-block: 1px solid var(--sc-line); margin-bottom: 10px; padding-block: 8px; color: var(--pm-accent); font-size: 12px; flex-wrap: wrap; justify-content: space-between; }
+.ms-count label { gap: 4px; color: var(--sc-text); }
+.ms-status { color: var(--pm-accent); font-size: 12px; margin-left: auto; white-space: nowrap; }
+.ms-status[data-blocked="true"], .ms-reason { color: var(--pm-alert); }
+.ms-reason { margin: 0 7px 8px 30px; font-size: 12px; }
+.ms-panel .mt-detail { font-size: 12px; user-select: text; }
+.ms-panel .mt-detail small { color: var(--sc-muted); }
+.ms-confirm { padding: 9px 11px; border-radius: 7px; background: var(--sc-nav); }
+.ms-confirm p { margin: 0 0 8px; font-size: 12px; }
+@media (max-width: 480px) {
+  .ms-panel .pm-heading { gap: 5px; }
+  .ms-panel .pm-heading .sc-button { padding-inline: 7px; }
+  .ms-panel .pm-actions span { flex-basis: 100%; }
+}

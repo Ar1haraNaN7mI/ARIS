@@ -6,6 +6,8 @@
 }
 .pm-heading > div { min-width: 0; flex: 1; }
 .pm-heading > button { flex: none; }
+.pm-main-heading { flex-wrap: wrap; }
+.pm-heading.pm-main-heading > div { flex: 1 1 144px; }
 .pm-heading h3 {
   font-size: 15px;
   line-height: 1.4;

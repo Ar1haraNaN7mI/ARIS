@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ActivityLogIcon, BellIcon, ChevronRightIcon, ClockIcon, CopyIcon, CounterClockwiseClockIcon, ExclamationTriangleIcon, MagnifyingGlassIcon, MixerHorizontalIcon,
-  MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
+  LayersIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ResetIcon, TrashIcon, UpdateIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import type { AttentionDestination } from "../projectAttention";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { MemoryMilestones } from "./MemoryMilestones";
+import type { RestoreLink } from "./milestoneHistory";
 import { MemoryReading } from "./MemoryNavigation";
 import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
@@ -130,7 +132,8 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
   const [notice, setNotice] = useState("");
   const [revised, setRevised] = useState<Entry>();
   const [expanded, setExpanded] = useState("");
-  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget }>();
+  const [milestones, setMilestones] = useState(false);
+  const [timeline, setTimeline] = useState<{ id?: string; graph?: boolean; delivery?: HistoryTarget; restore?: RestoreLink }>();
   const [proposals, setProposals] = useState<{ id: string; target?: ProposalTarget }>();
   // A reminder seeds normal navigation once. Returning to the main list or
   // changing projects must not recreate its filters.
@@ -275,10 +278,36 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     }} />
   </MemoryReading.Provider>;
 
+  if (milestones && !timeline && snapshot) return <MemoryMilestones token={token} workspace={workspace}
+    entries={snapshot.entries} onBack={() => {
+      setMilestones(false);
+      // Other sessions can keep editing while an older batch is open. This
+      // also reconciles a restore whose response was lost after publication.
+      refresh();
+    }}
+    onRefresh={async signal => {
+      const refreshed = await rpc<Snapshot>(token, "projectMemory/list", {}, signal);
+      signal.throwIfAborted();
+      if (refreshed.workspace !== workspace || !Array.isArray(refreshed.entries))
+        throw new Error("项目目录已变化，请重新打开项目记忆。");
+      setSnapshot(refreshed);
+    }}
+    onUpdate={result => {
+      setSnapshot(result);
+      setExpanded("");
+      setQuery("");
+      setFilter("all");
+    }}
+    onHistory={(id, restored) => setTimeline({ restore: {
+      id, stamps: restored.map(({ id, updated_at }) => ({ id, updated_at })),
+    } })} />;
+
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
+    restoreLink={timeline.restore}
     fromInbox={inboxOpen} fromUpdates={!!updates}
     delivery={timeline.delivery}
     onDecision={inboxOpen ? undefined : log => {
+      setMilestones(false);
       const { id, version, updated_at } = log;
       if (!updates || updates.conversation) openUpdates(id);
       setReviewReturn({ review: { id, version, updated_at },
@@ -330,7 +359,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
 
   return (
     <section className="sc-section pm-section" aria-label="长期记忆" aria-busy={!!pending}>
-      <div className="pm-heading">
+      <div className="pm-heading pm-main-heading">
         <div>
           <h3>{scope}</h3>
           <span className="pm-path" title={workspace}>{workspace}</span>
@@ -346,6 +375,12 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
         {!draft && <button type="button" className="sc-button" disabled={!!pending} onClick={() => openTimeline()}>
           <ActivityLogIcon />时间线
         </button>}
+        {!draft && <button type="button" className="sc-button" title="保存多条记忆的版本，查看差异并一起恢复"
+          disabled={!!pending || !snapshot} onClick={() => {
+            clearStatus();
+            setRemove(undefined);
+            setMilestones(true);
+          }}><LayersIcon />项目快照</button>}
         <button type="button" className="sc-icon-button" aria-label="刷新项目记忆" title="刷新项目记忆"
           disabled={!!pending} onClick={() => refresh()}><ReloadIcon /></button>
       </div>
