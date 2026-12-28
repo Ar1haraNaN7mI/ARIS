@@ -17,6 +17,8 @@ use std::{
 
 pub(super) mod inbox;
 pub(super) mod labels;
+pub(super) mod milestones;
+use milestones::MilestoneRestore;
 pub(super) mod proposals;
 use proposals::{DraftHead, ProposalOrigin};
 
@@ -28,6 +30,8 @@ pub struct Revision {
     pub actor: Actor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MilestoneRestore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<ProposalOrigin>,
     /// A joint merge has no privileged first author. Single merges keep
@@ -44,6 +48,7 @@ impl Revision {
             entry: entry.clone(),
             actor: Actor::legacy(),
             restored_from: None,
+            milestone: None,
             proposal: None,
             proposals: Vec::new(),
         }
@@ -547,12 +552,34 @@ impl ProjectMemory {
     fn commit_revision(
         &self,
         state: &mut Catalog,
+        entry: Entry,
+        actor: Actor,
+        action: &str,
+        restored_from: Option<u64>,
+        proposals: Vec<ProposalOrigin>,
+    ) -> Result<Entry> {
+        let (entry, file, offset) =
+            self.stage_revision(state, entry, actor, action, restored_from, proposals, None)?;
+        if let Err(err) = self.publish(state) {
+            // Even if truncation fails, readers consume only the committed prefix.
+            let _ = file.set_len(offset);
+            return Err(err);
+        }
+        Ok(entry)
+    }
+
+    // Only the in-memory catalog advances here. Keep notes.lock until the
+    // caller publishes one or more heads together, or discards the catalog.
+    fn stage_revision(
+        &self,
+        state: &mut Catalog,
         mut entry: Entry,
         actor: Actor,
         action: &str,
         restored_from: Option<u64>,
         mut proposals: Vec<ProposalOrigin>,
-    ) -> Result<Entry> {
+        milestone: Option<MilestoneRestore>,
+    ) -> Result<(Entry, File, u64)> {
         let head = state.heads.get(&entry.id);
         let previous = state.entries.iter().find(|old| old.id == entry.id);
         let legacy = previous.filter(|_| head.is_none()).map(Revision::legacy);
@@ -571,6 +598,7 @@ impl ProjectMemory {
             entry: entry.clone(),
             actor,
             restored_from,
+            milestone,
             proposal: if proposals.len() == 1 {
                 proposals.pop()
             } else {
@@ -612,12 +640,7 @@ impl ProjectMemory {
         if !deleted {
             state.entries.insert(0, entry.clone());
         }
-        if let Err(err) = self.publish(state) {
-            // Even if truncation fails, readers consume only the committed prefix.
-            let _ = file.set_len(offset);
-            return Err(err);
-        }
-        Ok(entry)
+        Ok((entry, file, offset))
     }
 
     pub fn save_as(

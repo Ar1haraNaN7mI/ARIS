@@ -20,6 +20,7 @@ pub(crate) mod budget;
 mod combine;
 mod inbox;
 mod labels;
+mod milestones;
 mod proposals;
 mod sync;
 mod updates;
@@ -203,6 +204,8 @@ pub enum MemoryCmd {
     },
     /// 查看或修改指定版本的标签，正文和历史版本号保持不变
     Label(labels::Edit),
+    /// 给多条项目记忆保存里程碑快照，预览改动或一起恢复
+    Milestone(milestones::Options),
     /// 对比未合并方案、历次提交、当前记忆和合并预览
     Proposals {
         id: String,
@@ -472,6 +475,9 @@ fn write_history_rows(
         } else if !row.labels.is_empty() {
             writeln!(out, "标签    {}", row.labels.join(" · "))?;
         }
+        if let Some(mark) = &v.milestone {
+            writeln!(out, "快照 ID  {} · 恢复批次 ID  {}", mark.id, mark.batch)?;
+        }
         writeln!(out, "{}", actor_line(&v.actor))?;
         let (source, confirmation) = sources
             .get(&(note.id.as_str(), v.version))
@@ -711,6 +717,7 @@ fn run_memory(
             std::io::stderr(),
         )?,
         MemoryCmd::Label(options) => options.run(&store, std::io::stdout().lock())?,
+        MemoryCmd::Milestone(options) => options.run(&store, std::io::stdout().lock())?,
         MemoryCmd::Proposals {
             id,
             proposal_id,

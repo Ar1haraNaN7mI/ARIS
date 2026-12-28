@@ -71,6 +71,8 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         | "projectMemory/previewProposals" | "projectMemory/mergeProposals" => memory_proposals(runtime,method,params),
         "projectMemory/history" => project_memory_history(runtime,params),
         "projectMemory/setVersionLabels" => set_version_labels(runtime, params),
+        "projectMemory/milestones" | "projectMemory/createMilestone" | "projectMemory/previewMilestone"
+        | "projectMemory/restoreMilestone" | "projectMemory/removeMilestone" => memory_milestones(runtime, method, params),
         "projectMemory/delivery" => memory_delivery(runtime, params),
         "projectMemory/deliveries" => required_string(params,"id").and_then(|id|{
             let report = aris_core::synthesis::impact::memory_impact(runtime,id).map_err(internal)?;
@@ -362,6 +364,70 @@ fn set_version_labels(runtime: &Runtime, params: &Value) -> RpcResult {
         )
         .map_err(internal)?;
     Ok(json!({"workspace":runtime.workspace_root,"version_label":version_label}))
+}
+
+// Milestones are private panel metadata. Only a preview resolves the selected
+// versions. In particular, a restore accepts no client-supplied text or actor.
+fn memory_milestones(runtime: &Runtime, method: &str, params: &Value) -> RpcResult {
+    use aris_core::project_memory::{Actor, MilestonePick};
+
+    let invalid = || RpcFailure::invalid_params("请核对当前项目、记忆快照和所选版本。");
+    let fields = params.as_object().ok_or_else(invalid)?;
+    let workspace = required_string(params, "workspace")?;
+    if runtime.workspace_root.to_str() != Some(workspace) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    let store = &runtime.project_memory;
+    match method {
+        "projectMemory/milestones" if fields.len() == 1 => {
+            let milestones = store.milestones().map_err(internal)?;
+            Ok(json!({"workspace":workspace,"milestones":milestones}))
+        }
+        "projectMemory/createMilestone" if fields.len() == 3 => {
+            let name = required_string(params, "name")?;
+            let selected = params["entries"]
+                .as_array()
+                .filter(|items| !items.is_empty())
+                .ok_or_else(invalid)?;
+            let mut entries = Vec::with_capacity(selected.len());
+            for item in selected {
+                if !item.as_object().is_some_and(|pick| pick.len() == 2) {
+                    return Err(invalid());
+                }
+                entries.push(MilestonePick {
+                    id: required_string(item, "id")?.to_owned(),
+                    updated_at: required_string(item, "updated_at")?
+                        .parse()
+                        .map_err(|_| invalid())?,
+                });
+            }
+            let milestone = store.create_milestone(name, &entries).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"milestone":milestone}))
+        }
+        "projectMemory/previewMilestone" if fields.len() == 2 => {
+            let id = required_string(params, "id")?;
+            let preview = store.preview_milestone(id).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"preview":preview}))
+        }
+        "projectMemory/restoreMilestone" if fields.len() == 3 => {
+            let id = required_string(params, "id")?;
+            let guard = required_string(params, "guard")?;
+            let restored = store
+                .restore_milestone(id, guard, Actor::user("panel"))
+                .map_err(internal)?;
+            let mut snapshot = project_memory_snapshot(runtime).map_err(|_| {
+                RpcFailure::internal("快照已恢复，请刷新项目记忆查看最新内容。")
+            })?;
+            snapshot["restored"] = json!(restored);
+            Ok(snapshot)
+        }
+        "projectMemory/removeMilestone" if fields.len() == 2 => {
+            let id = required_string(params, "id")?;
+            store.remove_milestone(id).map_err(internal)?;
+            Ok(json!({"workspace":workspace,"id":id}))
+        }
+        _ => Err(invalid()),
+    }
 }
 
 fn restore_project_memory(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -796,6 +862,7 @@ mod tests {
     use aris_tools::ToolRegistry;
     use std::path::PathBuf;
 
+    mod milestones;
     mod version_labels;
 
     struct Fixture {
