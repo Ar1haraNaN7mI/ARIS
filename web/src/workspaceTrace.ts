@@ -2,6 +2,7 @@ import type { ModelProfile, Team, TeamAgent } from "./teamTypes";
 import { adminAgent, conversationAgents } from "./teamConversationModel";
 import { dispatchWave } from "./dispatchWave";
 import { revisionDispatches, revisionDetail, revisionLabel } from "./revisionDispatchModel";
+import { fixDetail, fixLabel, reviewFixDispatches } from "./reviewFixDispatch";
 import type { CapacityOffer, CapacityReservation } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import type { RecoveryBinding } from "./recoveryTrace";
@@ -397,16 +398,20 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     let waiting: Map<string, string> | undefined;
     const starts = new Map<string, TraceNode>();
     const revisions = revisionDispatches(team);
+    const fixes = reviewFixDispatches(team);
     for (const { index, event, reuse, recovery, offer, reservation, draft } of teamEventRows(team, drafts)) {
-      if (revisions.mirrors.has(index)) continue;
-      if (event.kind === "edition_revision") {
-        const plan = revisions.plans.get(event.message);
+      if (revisions.mirrors.has(index) || fixes.mirrors.has(index)) continue;
+      if (event.kind === "edition_revision" || event.kind === "review_followup") {
+        const plan = (event.kind === "review_followup" ? fixes : revisions).plans.get(event.message);
         const lane = plan && roles.get(plan.author.id);
         if (plan && lane) {
-          const id = nodeId(team.id, "edition_revision", event.message);
+          const id = nodeId(team.id, event.kind, event.message);
           lane.nodes.push({ id, revision: id, teamId: team.id, at: event.at, kind: "message", source: "team",
-            agentId: lane.agent.id, laneId: lane.id, teamEventKind: event.kind, action: "dispatch",
-            label: revisionLabel(plan), detail: revisionDetail(plan), parentIds: [], parentKinds: {}, y: 0 });
+            agentId: lane.agent.id, laneId: lane.id, teamEventKind: event.kind,
+            ...("review_id" in plan
+              ? { action: "review_followup" as const, label: fixLabel(plan), detail: fixDetail(plan), anchorEventId: event.message }
+              : { action: "dispatch" as const, label: revisionLabel(plan), detail: revisionDetail(plan) }),
+            parentIds: [], parentKinds: {}, y: 0 });
         }
         // The opaque request ID is never a second message. Unverified
         // instructions keep their original user_message representation.

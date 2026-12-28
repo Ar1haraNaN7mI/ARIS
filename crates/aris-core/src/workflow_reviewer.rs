@@ -2,6 +2,7 @@
 //! policy edits cross the boundary from the review into the harness.
 pub(crate) mod assists;
 mod delivery_audit;
+mod repairs;
 use crate::harness::Team;
 use crate::project_memory::{semantic, Issue, Kind};
 use crate::reviewer_policy::{self, SchedulingPolicy};
@@ -9,6 +10,7 @@ use crate::{Runtime, SessionEvent};
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
+pub use repairs::review_fixes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

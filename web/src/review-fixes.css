@@ -1,0 +1,55 @@
+.wr-fixes {
+  min-width: 0;
+  margin-block: 7px;
+  border-top: 1px solid var(--wr-border);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.wr-fixes > summary,
+.wr-fixes-bar,
+.wr-fixes-send,
+.wr-fix label {
+  display: flex;
+  align-items: center;
+  gap: 3px 8px;
+  min-width: 0;
+}
+.wr-fixes > summary { cursor: pointer; list-style: none; padding-block: 8px; }
+.wr-fixes > summary::-webkit-details-marker { display: none; }
+.wr-fixes[open] > summary .wr-chevron { transform: rotate(90deg); }
+.wr-fixes :is(summary, button, input):focus-visible { outline: 2px solid var(--wr-accent); outline-offset: 1px; }
+.wr-fixes .wr-fixes-bar { flex-wrap: wrap; }
+.wr-fixes .wr-fixes-bar > * { min-width: 0; max-width: 100%; }
+.wr-fixes-author { margin-block: 6px 10px; }
+.wr-fixes-author > .wr-fixes-bar {
+  background: color-mix(in srgb, var(--wr-accent) 8%, transparent);
+  padding: 5px 8px;
+  border-radius: 5px;
+}
+.wr-fix { padding: 6px 8px; }
+.wr-fix + .wr-fix { border-top: 1px solid var(--wr-border); }
+.wr-fix label { font-weight: 500; }
+.wr-fix label:has(input:enabled) { cursor: pointer; }
+.wr-fix input { accent-color: var(--wr-accent); flex: none; margin: 0; width: 15px; height: 15px; }
+.wr-fixes .wr-fix p { margin: 2px 0; white-space: pre-wrap; }
+.wr-fixes .wr-fix-detail { max-height: 12em; overflow: auto; }
+.wr-fixes-confirm { padding-block: 8px; border-top: 1px solid var(--wr-border); }
+.wr-fixes-confirm > div { flex: 1 1 240px; }
+.wr-fixes-confirm .wr-hint { font-size: 11px; margin: 2px 0; }
+.wr-fixes-send {
+  background: var(--wr-accent);
+  color: var(--aw-surface, var(--surface, #fff));
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wr-fixes-send:enabled:hover { filter: brightness(1.1); }
+.wr-fixes button:disabled { opacity: .55; cursor: default; }
+.wr-fixes [role="alert"] { color: var(--danger, #a23d26); }
+:root[data-theme="dark"] .wr-fixes [role="alert"] { color: #ffbf9c; }
+@media (pointer: coarse) {
+  .wr-fixes > summary, .wr-fixes-send, .wr-fix label:has(input) { min-height: 40px; }
+}

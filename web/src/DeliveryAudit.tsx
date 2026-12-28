@@ -1,4 +1,5 @@
 import { ArrowRightIcon, ChevronRightIcon } from "@radix-ui/react-icons";
+import type { ReactNode } from "react";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { nonempty, record } from "./resultDocument";
 import type { Annotation } from "./revisionComparison";
@@ -30,6 +31,7 @@ export type Audit = {
   figures: Figure[]; discussions: Discussion[]; revisions: AuditRevision[];
 };
 type Props = {
+  children?: ReactNode;
   audit: Audit; names: Record<string, string>;
   onOpenTunnel?: (tunnelId: string, messageId: string) => void;
   onRevision?: (ref: AuditRevision) => void;
@@ -95,7 +97,7 @@ function location(item: Entry) {
   return [side, item.path ?? "正文", item.line && `第 ${item.line} 行`].filter(Boolean).join(" · ");
 }
 
-export function DeliveryAudit({ audit, names, onOpenTunnel, onRevision, onReceipt }: Props) {
+export function DeliveryAudit({ audit, names, onOpenTunnel, onRevision, onReceipt, children }: Props) {
   const { documents, skipped_files, figures, discussions, revisions, count } = audit;
   function actor(id: string) {
     const name = Object.hasOwn(names, id) && nonempty(names[id]) ? names[id] : id;
@@ -110,6 +112,7 @@ export function DeliveryAudit({ audit, names, onOpenTunnel, onRevision, onReceip
       <ChevronRightIcon className="wr-chevron" aria-hidden="true" />
     </summary>
     <p className="wr-hint">复盘时检查了 {documents} 份文本。{skipped_files > 0 && "未检查的文件另计。"}</p>
+    {children}
     {figures.length > 0 && <section aria-label="数字差异">
       <h3>数字差异 · {figures.length} 项</h3>
       <ul>{figures.map(({ label, occurrences }, i) => <li key={i}>

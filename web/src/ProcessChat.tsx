@@ -9,6 +9,8 @@ import { ResultQuestion } from "./ResultQuestion";
 import { threadTarget } from "./resultThreadModel";
 import { RevisionDispatch } from "./RevisionDispatch";
 import { revisionDispatches, type RevisionDispatchData } from "./revisionDispatchModel";
+import { ReviewFixCard } from "./ReviewFixCard";
+import { reviewFixDispatches, type FixDispatch } from "./reviewFixDispatch";
 import { presentTool } from "./toolPresentation";
 import { modelColors } from "./ProcessRelay";
 import { AgentGlyph } from "./AgentGlyph";
@@ -34,7 +36,7 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  revision?: RevisionDispatchData; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  revision?: RevisionDispatchData; fix?: FixDispatch; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
@@ -79,12 +81,14 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     if (agent) entries.push({ id: `team:${agent.id}:${event.kind}:${event.at}`, at: event.at, agent, action: event.kind, noteLabel: actionLabels[event.kind], note });
   }
   const { plans } = revisionDispatches(team);
+  const fixes = reviewFixDispatches(team);
   for (const message of team.messages || []) {
     if (agentId && message.agent_id && message.agent_id !== agentId) continue;
     const revision = plans.get(message.id);
+    const fix = fixes.plans.get(message.id);
     entries.push({ id: message.id, at: message.at, user: message.text, source: messageSource(team, message),
       recipient: team.agents.find((agent) => agent.id === message.agent_id)?.name, queued: message.queued,
-      revision, agent: revision?.author });
+      revision, fix, agent: revision?.author ?? fix?.author });
   }
   for (const tunnel of team.tunnels || []) {
     if (agentId && !tunnel.participants.includes(agentId)) continue;
@@ -188,7 +192,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     ? (text: string) => onPrepareReview(recipient, text) : undefined;
   const question = target && snapshot?.session.id === target.session_id && !snapshot.session.archived
     ? { target, prepare } : undefined;
-  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}:${entry.revision?.items.length}`).join("|");
+  const version = entries.map((entry) => `${entry.id}:${entry.event?.text?.length}:${entry.references?.length}:${entry.receipts?.length}:${entry.tool?.result?.id}:${entry.queued}:${entry.revision?.items.length ?? entry.fix?.items.length}`).join("|");
   const { scrollProps, selected, marker, notice } = useTranscriptScroll(
     JSON.stringify([team.id, agentId]), session, snapshot, jump, version, undefined, {
       token, workspace, teamId: team.id, actorId: recipient?.id, archived: team.archived,
@@ -236,6 +240,7 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}>
       <div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div>
       {entry.revision ? <RevisionDispatch plan={entry.revision} raw={entry.user} team={team} workspace={workspace} />
+        : entry.fix ? <ReviewFixCard plan={entry.fix} />
         : <div className="lp-user-bubble">{entry.user}</div>}
     </article>;
     if (entry.tool) {

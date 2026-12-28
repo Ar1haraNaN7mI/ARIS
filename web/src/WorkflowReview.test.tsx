@@ -16,6 +16,25 @@ const current = {
 };
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
+it("shows the preceding dispatch beside a clean new review and scopes receipt navigation to the selected project", async () => {
+  const row = { id: "f", agent_id: "worker", agent_name: "作者", session_id: "s", turn_id: "real-turn",
+    request_id: "request", batch_id: "batch", model: "fixed", profile_id: "native",
+    kind: "figure", title: "核对订单数", detail: "复核数字", status: "delivered", reason: null };
+  const scope = { workspace: "A", team_id: "team", review_id: "r1" };
+  read.mockResolvedValueOnce({ review: current, history: [current, { ...current, id: "r1" }] })
+    .mockResolvedValueOnce({ ...scope, items: [row], blocked: null, preview_id: null });
+  const onFixReceipt = vi.fn();
+  render(<WorkflowReview token="token" workspace="A" subject="team_id" id="team"
+    fixReview="r1" onFixReceipt={onFixReceipt} />);
+  fireEvent.click(await screen.findByText("工作流复盘"));
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("最近一批修订进度"));
+  fireEvent.click(await screen.findByText("查看回执"));
+  expect(read).toHaveBeenLastCalledWith("token", "teams/reviewFixes", scope, expect.any(AbortSignal));
+  expect(onFixReceipt).toHaveBeenCalledWith("worker", "s", "real-turn");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("keeps each delivery check with its selected review and navigates by the original author turn", async () => {
   const revision = { agent_id: "a", session_id: "session", request_id: "r", result_id: "source",
     delivered_turn: "delivered", published_turn: "original", state: "checked", entries: [{ number: 1, state: "missing" }] };

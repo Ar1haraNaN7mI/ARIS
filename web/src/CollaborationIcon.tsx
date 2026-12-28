@@ -36,6 +36,7 @@ const outlines: Record<CollaborationAction, string> = {
   cowork_turn_started: "M2.5 7h15v10h-15z M7 7V4h6v3 M8.5 9.4l4 2.6-4 2.6z",
   cowork_turn_finished: "M3 16V4h5l2 2h6v2 M17 10v1a3.5 3.5 0 0 1-3.5 3.5H8 M10.5 11.5l-3 3 3 3.1",
   final_review: "M8.5 17H3V2.5h8l3 3v2 M6 6h3 M6 9h2 M15.5 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z M14.7 15.2l3.6 3.2",
+  review_followup: "M8.5 17H3V3h11v4 M6 6h5 M6 9h3 M6 12h1 M10 14.5l5.8-5.8 2.5 2.5-5.8 5.8-3 .5z M14 10.5l2.5 2.5",
   dependency_refresh: "M2 2.5h4v4H2z M4 6.5v6a3 3 0 0 0 3 3h1 M17.5 10a5 5 0 1 0 .1 4 M17.5 6.5V10H14",
   open: "M8 4H3v12h5 M10 10h8 M15 7l3 3-3 3",
   close: "M3 10h8 M6 7l-3 3 3 3 M12 4h5v12h-5",

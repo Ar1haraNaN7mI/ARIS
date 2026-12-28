@@ -95,13 +95,19 @@ fn parse_plan(team: &Team, message: &TeamMessage, session: &str) -> Result<Plan>
 }
 
 struct Dispatch<'a> {
+    worker: WorkerDispatch<'a>,
+    team_name: &'a str,
+    agent_name: &'a str,
+    plan: Plan,
+}
+
+/// A single instruction issued to one native worker. Publication revisions
+/// and reviewer follow-ups have different ledgers but the same wire format.
+pub(crate) struct WorkerDispatch<'a> {
     team_id: &'a str,
     author: &'a TeamAgent,
     message: &'a TeamMessage,
-    team_name: &'a str,
-    agent_name: &'a str,
     at: DateTime<Utc>,
-    plan: Plan,
     indexed: OnceCell<Value>,
 }
 
@@ -163,18 +169,29 @@ fn dispatch<'a>(team: &'a Team, agent: &str, session: &str, request: &str) -> Re
         PRIVATE
     );
     Ok(Dispatch {
-        team_id: &team.id,
-        author,
-        message,
+        worker: WorkerDispatch::new(team, author, message, at),
         team_name,
         agent_name,
-        at,
         plan: parse_plan(team, message, session)?,
-        indexed: OnceCell::new(),
     })
 }
 
-impl Dispatch<'_> {
+impl<'a> WorkerDispatch<'a> {
+    pub(crate) fn new(
+        team: &'a Team,
+        author: &'a TeamAgent,
+        message: &'a TeamMessage,
+        at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            team_id: &team.id,
+            author,
+            message,
+            at,
+            indexed: OnceCell::new(),
+        }
+    }
+
     // Recompute the exact index from the original instruction. Reading an
     // evidence path from the transcript would trust mutable, untrusted data.
     fn index(&self) -> Option<Value> {
@@ -193,7 +210,7 @@ impl Dispatch<'_> {
         Some(index)
     }
 
-    fn received(&self, text: &str) -> bool {
+    pub(crate) fn received(&self, text: &str) -> bool {
         let Some(brief) = text
             .lines()
             .last()
@@ -231,11 +248,11 @@ impl Dispatch<'_> {
             && body == &self.message.text
     }
 
-    fn publication(
+    pub(crate) fn source(
         &self,
         runtime: &Runtime,
         turn: &str,
-    ) -> Result<(DeliverySource, Value, DateTime<Utc>)> {
+    ) -> Result<(DeliverySource, String, DateTime<Utc>, crate::TaskRecord)> {
         let (src, saved) =
             synthesis::historical_result(runtime, self.team_id, &self.author.id, turn)
                 .map_err(|_| anyhow::anyhow!(SNAPSHOT))?
@@ -269,6 +286,27 @@ impl Dispatch<'_> {
                         && Some(&o.subagent_id) == self.author.subagent_id.as_ref()),
             SNAPSHOT
         );
+        Ok((src, saved, at, task))
+    }
+}
+
+impl Dispatch<'_> {
+    #[cfg(test)]
+    fn index(&self) -> Option<Value> {
+        self.worker.index()
+    }
+
+    #[cfg(test)]
+    fn received(&self, text: &str) -> bool {
+        self.worker.received(text)
+    }
+
+    fn publication(
+        &self,
+        runtime: &Runtime,
+        turn: &str,
+    ) -> Result<(DeliverySource, Value, DateTime<Utc>)> {
+        let (src, saved, at, _) = self.worker.source(runtime, turn)?;
         let mut paths = HashSet::new();
         ensure!(
             shareable(&src.text)
@@ -295,7 +333,7 @@ impl Dispatch<'_> {
         }
         let meta = publication_meta(
             runtime,
-            self.team_id,
+            self.worker.team_id,
             self.team_name,
             self.agent_name,
             &src,
@@ -311,6 +349,14 @@ impl Dispatch<'_> {
 fn turns<'a>(
     events: &'a [SessionEvent],
     dispatch: &Dispatch<'_>,
+) -> Vec<(&'a str, &'a [SessionEvent], DateTime<Utc>)> {
+    worker_turns(events, &dispatch.worker, Some(&dispatch.plan.current_turn))
+}
+
+pub(crate) fn worker_turns<'a>(
+    events: &'a [SessionEvent],
+    dispatch: &WorkerDispatch<'_>,
+    exclude: Option<&str>,
 ) -> Vec<(&'a str, &'a [SessionEvent], DateTime<Utc>)> {
     let mut seen = HashSet::new();
     let mut duplicate = HashSet::new();
@@ -332,7 +378,7 @@ fn turns<'a>(
         if *at < dispatch.at
             || !identifier(id)
             || duplicate.contains(id)
-            || id == &dispatch.plan.current_turn
+            || Some(id.as_str()) == exclude
         {
             continue;
         }
@@ -423,7 +469,7 @@ pub fn revision_pair(
     );
     let (before, original, baseline) = binding.publication(runtime, &binding.plan.current_turn)?;
     ensure!(
-        original["result_id"] == binding.plan.current_id && baseline <= binding.at,
+        original["result_id"] == binding.plan.current_id && baseline <= binding.worker.at,
         SNAPSHOT
     );
     let (after, revised, published) = binding.publication(runtime, delivered_turn)?;

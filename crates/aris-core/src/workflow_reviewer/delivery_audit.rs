@@ -177,13 +177,47 @@ impl Report {
         self.documents += docs.len();
         // Independently published reports need not describe the same market,
         // time period or product. Only compare files from one publication.
-        self.figures.extend(figures::inspect(
+        let mut findings = figures::inspect(
             &docs
                 .iter()
                 .map(|(p, t)| (p.as_str(), *t))
                 .collect::<Vec<_>>(),
-        ));
+        );
+        for finding in &mut findings {
+            finding["agent_id"] = json!(source.agent_id);
+            finding["turn_id"] = json!(source.turn_id);
+        }
+        self.figures.extend(findings);
     }
+}
+
+// Older reports predate explicit author IDs. Recover those IDs only when
+// the complete sequence is reproducible from the frozen publications.
+pub(super) fn attributed_figures(
+    runtime: &Runtime,
+    sub: &Subject,
+    input: &Evidence,
+    audit: &Value,
+) -> Option<Vec<Value>> {
+    let rows = audit["figures"].as_array()?;
+    if rows
+        .iter()
+        .all(|r| r["agent_id"].is_string() && r["turn_id"].is_string())
+    {
+        return Some(rows.clone());
+    }
+    let mut fresh = inspect(runtime, sub, input, input.audit.as_ref()?)?;
+    let restored = fresh["figures"].take();
+    let mut legacy = restored.clone();
+    for row in legacy.as_array_mut()? {
+        row.as_object_mut()?.remove("agent_id");
+        row.as_object_mut()?.remove("turn_id");
+    }
+    (legacy == audit["figures"]).then(|| restored.as_array().unwrap().clone())
+}
+
+pub(super) fn still_unanswered(team: &Team) -> Vec<Value> {
+    discussions::inspect(team, |_| true)
 }
 
 pub(super) fn inspect(

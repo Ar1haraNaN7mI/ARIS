@@ -36,7 +36,7 @@ pub(super) fn retired<'a>(team: &'a Team, author: &str) -> std::collections::Has
             continue;
         }
         match event.kind.as_str() {
-            "edition_revision" if target.is_some() => {
+            "edition_revision" | "review_followup" if target.is_some() => {
                 ids.insert(event.message.as_str());
                 active = Some(event.message.as_str());
                 waiting = false;

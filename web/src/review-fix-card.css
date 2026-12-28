@@ -1,0 +1,22 @@
+.lp-revision.lp-fix-card {
+  color: var(--aw-ink, var(--ink, #274857));
+  background: color-mix(in srgb, var(--aw-primary, #0891b2) 7%, var(--aw-surface, var(--surface, #fff)));
+  border-color: var(--aw-line, var(--line, #d1eaf0));
+}
+.lp-fix-card header,
+.lp-fix-issues details summary,
+.lp-fix-issues > button,
+.lp-fix-issues li::marker { color: var(--aw-primary, var(--blue, #067a96)); }
+.lp-fix-card header span,
+.lp-fix-issues > p,
+.lp-fix-issues summary span { color: var(--aw-muted, var(--muted, #546e7a)); }
+.lp-fix-issues { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.lp-fix-issues > p { margin: 4px 0; font-size: 11px; }
+.lp-fix-issues ol { padding-inline-start: 1.8em; max-height: min(36vh, 24em); overflow: auto; }
+.lp-fix-issues ol > li { display: list-item; list-style: decimal; padding: 0; margin-block: 4px; }
+.lp-fix-issues li details { margin: 3px 0; }
+.lp-fix-issues li summary { cursor: pointer; }
+.lp-fix-issues li p, .lp-fix-issues pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lp-fix-issues > button { background: transparent; border: 0; font: inherit; padding: 4px 0; cursor: pointer; }
+.lp-fix-issues > button:hover, .lp-fix-issues summary:hover { text-decoration: underline; }
+.lp-fix-issues :is(summary, button):focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }

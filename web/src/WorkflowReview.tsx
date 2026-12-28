@@ -4,6 +4,7 @@ import { errorText, rpc } from "./api";
 import { AssistReview, assistSnapshot } from "./AssistReview";
 import { DeliveryAudit, deliveryAudit, type AuditRevision } from "./DeliveryAudit";
 import { nonempty, record } from "./resultDocument";
+import { ReviewFixes } from "./ReviewFixes";
 import "./workflow-review.css";
 
 type ReviewChange = {
@@ -33,6 +34,9 @@ type Reviews = { review: Review | null; history?: Review[] };
 type ReviewProps = {
   token: string; subject: "team_id" | "session_id" | "task_id"; id: string; startedAt?: string;
   workspace?: string;
+  fixReview?: string;
+  disableFixes?: boolean;
+  onFixReceipt?: (agent: string, session: string, turn: string) => void;
   onOpenTunnel?: (tunnelId: string, messageId: string) => void;
   onRevision?: (ref: AuditRevision) => void;
   onReceipt?: (ref: AuditRevision) => void;
@@ -62,7 +66,7 @@ export function WorkflowReview(props: ReviewProps) {
   return <ReviewForSubject key={JSON.stringify([props.workspace, props.subject, props.id, props.startedAt, props.token])} {...props} />;
 }
 
-function ReviewForSubject({ token, subject, id, startedAt, onOpenTunnel, onRevision, onReceipt }: ReviewProps) {
+function ReviewForSubject({ token, subject, id, startedAt, workspace, fixReview, disableFixes, onFixReceipt, onOpenTunnel, onRevision, onReceipt }: ReviewProps) {
   const [result, setResult] = useState<Reviews>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
@@ -148,8 +152,14 @@ function ReviewForSubject({ token, subject, id, startedAt, onOpenTunnel, onRevis
       {review.status === "queued" && <p className="wr-hint">等待审阅本次执行记录。</p>}
       {review.status === "running" && <p className="wr-hint">正在核对执行记录和改进方案。</p>}
       {review.error && <p className="wr-read-error">{review.error}</p>}
+      {subject === "team_id" && workspace && fixReview && review.id === latest.id && fixReview !== review.id &&
+        <ReviewFixes label="最近一批修订进度" token={token} workspace={workspace} teamId={id} reviewId={fixReview}
+          disabled={!!disableFixes} onReceipt={onFixReceipt} />}
       {audit && <DeliveryAudit key={review.id} audit={audit} names={names}
-        onOpenTunnel={onOpenTunnel} onRevision={onRevision} onReceipt={onReceipt} />}
+        onOpenTunnel={onOpenTunnel} onRevision={onRevision} onReceipt={onReceipt}>
+        {workspace && audit.count > 0 && <ReviewFixes token={token} workspace={workspace} teamId={id} reviewId={review.id}
+          disabled={!!disableFixes} onReceipt={onFixReceipt} />}
+      </DeliveryAudit>}
       {assists && <AssistReview key={review.id} data={assists} advice={review.assist_advice} panel={assistPanel} />}
       {!!review.findings?.length && <section aria-label="复盘发现">
         <h3>复盘发现</h3>

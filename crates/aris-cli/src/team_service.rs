@@ -120,6 +120,17 @@ async fn handle(runtime: Arc<Runtime>, method: &str, params: &Value) -> Result<V
             let team = runtime.teams.get(string(params, "id")?)?;
             json!({"delivery":aris_core::synthesis::deliverable(&runtime, &team)?})
         }
+        "teams/reviewFixes" | "teams/applyReviewFixes" => {
+            let params = params.clone();
+            let send = method == "teams/applyReviewFixes";
+            tokio::task::spawn_blocking(move || {
+                let _guard = send.then(|| lock_kei_write(&runtime)).transpose()?;
+                let config = load_kei_config(&runtime.outer_home, &runtime.config.kei)?;
+                let routes = local_snapshot(&runtime.outer_home, &config)?;
+                aris_core::workflow_reviewer::review_fixes(runtime, params, send, &routes)
+            })
+            .await??
+        }
         "teams/previewRevision" | "teams/reviseEdition" => {
             let params = params.clone();
             let send = method == "teams/reviseEdition";

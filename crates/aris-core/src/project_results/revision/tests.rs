@@ -201,7 +201,6 @@ async fn native_publications_survive_rename_paged_dispatch_and_later_file_change
         }
     });
     result.unwrap();
-    rt.learn.set_enabled(true, false);
     let reports = crate::workflow_reviewer::get(rt, Some("team"), Some(&id)).unwrap();
     for (index, state) in ["unknown", "located"].iter().enumerate() {
         let check = &reports["history"][1 - index]["delivery_audit"];
@@ -212,7 +211,22 @@ async fn native_publications_survive_rename_paged_dispatch_and_later_file_change
         assert_eq!(row["published_turn"], turns[index]);
         assert_eq!(row["entries"][0]["state"], *state);
         assert!(!check.to_string().contains("Latest report"));
+        let preview=crate::workflow_reviewer::review_fixes(rt.clone(),
+            json!({"team_id":id,"workspace":rt.workspace_root,"review_id":reports["history"][1-index]["id"]}),
+            false,&json!({"revision":"local","profile_status":{"native":{"state":"ready","model":"fixture"}}})).unwrap();
+        assert!(preview["preview_id"].is_null());
+        if index == 0 {
+            assert_eq!(preview["items"][0]["kind"], "revision");
+            assert_eq!(preview["items"][0]["status"], "blocked");
+            assert!(preview["items"][0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("再核对一遍数量。"));
+        } else {
+            assert_eq!(preview["items"], json!([]));
+        }
     }
+    rt.learn.set_enabled(true, false);
     assert!(rx.try_recv().is_err());
     let pair =
         |request: &str, turn: &str| revision_pair(rt, &id, "author", &session, request, turn);

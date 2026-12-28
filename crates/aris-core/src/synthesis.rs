@@ -300,6 +300,20 @@ pub(crate) fn review_turn(
     )
 }
 
+/// Review corrections target the worker's own publication, including supporting
+/// roles. An unrelated later peer exchange must not invalidate the author's
+/// draft. Recheck both immutable provenance and the actual files to be edited.
+pub(crate) fn review_fix_turn(runtime: &Runtime, team: &Team, agent: &TeamAgent) -> Result<String> {
+    let (snapshot, _) = reuse::verified_receipt(runtime, team, agent)?
+        .with_context(|| format!("{} 的原始交付或任务归属无法核对，请刷新复盘。", agent.name))?;
+    ensure!(
+        !source_changed(runtime, team, &snapshot.owner, true),
+        "{} 的交付文件已经变化，请先核对当前内容。",
+        agent.name
+    );
+    Ok(snapshot.owner.turn_id)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ReviewTurn {
     pub id: String,

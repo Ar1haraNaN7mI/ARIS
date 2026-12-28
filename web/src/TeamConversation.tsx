@@ -9,6 +9,8 @@ import { dispatchWave } from "./dispatchWave";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
 import { actionLabels } from "./collaborationActions";
+import { ReviewFixIssues } from "./ReviewFixCard";
+import { fixLabel, reviewFixDispatches } from "./reviewFixDispatch";
 import { peerActivities, peerToolLabel, peerTools } from "./peerTools";
 import { isResultThreadAction } from "./resultThreadTools";
 import { draftPresentation } from "./draftPresentation";
@@ -117,15 +119,20 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
   const agents = conversationAgents(team);
   const sources = peerActivities(team);
   const drafts = draftPresentation(team);
+  const fixes = reviewFixDispatches(team);
   let batch = 0;
   const entries = [
-    ...teamEventRows(team, drafts).map(({ event, index: i, reuse, recovery, offer, reservation, draft }) => {
+    ...teamEventRows(team, drafts).filter(({ event, index }) => !fixes.mirrors.has(index) &&
+      (event.kind !== "review_followup" || fixes.plans.has(event.message)))
+    .map(({ event, index: i, reuse, recovery, offer, reservation, draft }) => {
+      const fix = event.kind === "review_followup" ? fixes.plans.get(event.message) : undefined;
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
       const activity = sources.get(event);
       const key = recovery ? JSON.stringify(["recovery", workspace, team.id, recovery.run.id, recovery.lane.agent_id, recovery.lane.session_id]) : `team-${i}`;
       return { key, recovery, at: event.at, agentId: wave || reuse || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
         references: undefined, update: undefined, receipts: undefined, project: undefined,
-        activity, reuse, offer, draft, action: draft?.action ?? activity?.action, title: event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
+        activity, reuse, offer, draft, fix, action: fix ? "review_followup" as const : draft?.action ?? activity?.action,
+        title: fix ? fixLabel(fix) : event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
           : isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
         body: activity ? sourceDetail(activity) : draft?.action === "review_draft" ? draft.row.review?.text :
           offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: event.kind.includes("error"), kind: event.kind };
@@ -158,7 +165,7 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
           key: JSON.stringify([agent.id, session.id, receipts.get(event)?.[0].id ?? event.id]), at: tool?.result?.at ?? event.at,
           agentId: agent.id, references: references?.get(event), update,
           receipts: receipts.get(event),
-          project: project.get(event), activity: undefined, reuse: undefined, recovery: undefined, offer: undefined, draft: undefined, action: tool?.action,
+          project: project.get(event), activity: undefined, reuse: undefined, recovery: undefined, offer: undefined, draft: undefined, fix: undefined, action: tool?.action,
           type: update ? "flow" : event.type === "model_receipt" ? "receipt" : event.type.startsWith("tool_") ? "tool" : "message",
           title: tool ? peerToolLabel(tool, true)
             : update ? "项目记忆" : event.type === "model_receipt" ? "本轮模型请求" : event.type === "tool_call" ? `调用 ${event.name}` : event.type === "tool_result" ? `工具返回${event.ok === false ? " · 失败" : ""}` : event.type === "user_message" ? "接收指令与上下文" : event.type === "reasoning" ? "推理记录" : "智能体回复",
@@ -197,7 +204,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
         {entry.activity?.review && onOpenTunnel
           ? <button type="button" className="aw-text-link" onClick={() => onOpenTunnel(entry.activity!.review!.tunnel.id, entry.activity!.review!.message.id)}>查看审阅问答<ArrowRightIcon /></button>
           : entry.activity && <button type="button" className="aw-text-link" onClick={() => onSelectAgent(entry.activity!.source.owner_id)}>来源作者<ArrowRightIcon /></button>}
-        {entry.recovery ? <RecoveryEntry {...entry.recovery} team={team} token={token} workspace={workspace} />
+        {entry.fix ? <ReviewFixIssues plan={entry.fix} />
+          : entry.recovery ? <RecoveryEntry {...entry.recovery} team={team} token={token} workspace={workspace} />
           : entry.update ? <MemoryUpdate event={entry.update} token={token} workspace={workspace} /> : entry.receipts ?
           <ModelReceipts events={entry.receipts} token={token} workspace={workspace}
             sessionId={entry.agentId ? sessions[entry.agentId]?.session.id : undefined} /> : entry.body && <details>

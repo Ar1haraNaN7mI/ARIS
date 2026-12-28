@@ -3,7 +3,7 @@ import { ProjectSidebar, type ProjectNavigation, type Destination } from "./Proj
 import { matchesDeliveryRoles, resolveMemoryTunnel } from "./settings/MemoryNavigation";
 import { resolveDraftInvitation } from "./draftInvitation";
 import { authorRequest, resolveResultRole } from "./resultNavigation";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
 import { rpc } from "./api";
@@ -37,6 +37,8 @@ import { ModelGlyph, ModelReel, ProcessRelay } from "./ProcessRelay";
 import { AgentModelChoice } from "./ModelChoiceEvidence";
 import { WorkspaceTrajectory } from "./WorkspaceTrajectory";
 import { WorkflowReview } from "./WorkflowReview";
+import { latestFixReview } from "./reviewFixDispatch";
+import { ReviewFixes } from "./ReviewFixes";
 import { useEditions } from "./EditionScope";
 import { Emblem } from "./Emblem";
 import { type TeamTemplate, type TeamDraft } from "./teamTypes";
@@ -138,6 +140,16 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
   const finalAuthor = workers.find((item) => item.delivery === "final");
   const simple = isAdminOnly(activeTeam);
   const running = teamIsActive(activeTeam);
+  const fixReview = useMemo(() => activeTeam && latestFixReview(activeTeam), [activeTeam]);
+  function openFixReceipt(author: string, session: string, turn: string) {
+    const matches = workers.filter(a => a.id === author || a.session_id === session);
+    if (!activeTeam || !data || matches.length !== 1 || matches[0].id !== author || matches[0].session_id !== session) {
+      setLocalError("原作者会话已变化，请在复盘中核对派工记录。");
+      return;
+    }
+    selectAgent(author);
+    setAnswerOrigin({ agent: author, session, receipt: { kind: "revision", turn, team: activeTeam.id, workspace: data.workspace } });
+  }
   const adminBusy = activeTeam?.admin?.phase === "planning";
   const profiles = usableProfiles(config);
   const profile = config?.profiles.find((item) => item.id === conversation?.profile_id);
@@ -422,9 +434,16 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           </section>}
           {view === "chat" && !agent && finalAuthor?.status === "completed" && activeTeam.status === "completed" &&
             <button className="lp-open-final" onClick={() => setView("delivery")}><FileTextIcon />{finalAuthor.name} 已完成汇总 · 查看最终交付 →</button>}
+          {data && fixReview && (running || activeTeam.status === "waiting_input") &&
+            <div className="wr-panel"><div className="wr-body">
+              <ReviewFixes label="最近一批修订进度" token={data.token} workspace={data.workspace} teamId={activeTeam.id}
+                reviewId={fixReview} disabled onReceipt={openFixReceipt} />
+            </div></div>}
           {data && ["completed", "failed", "cancelled"].includes(activeTeam.status) &&
             <WorkflowReview key={activeTeam.events.at(-1)?.at || activeTeam.admin?.request_id} token={data.token} subject="team_id" id={activeTeam.id}
               workspace={data.workspace}
+              fixReview={fixReview} disableFixes={state.busy || !!state.pollError || !!navigation?.busy}
+              onFixReceipt={openFixReceipt}
               onOpenTunnel={(id, message) => {
                 const matches = channels.filter(channel => channel.id === id);
                 if (matches.length !== 1 || matches[0].messages.filter(m => m.id === message).length !== 1) {
@@ -437,16 +456,7 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
                 if (published_turn && result_id) editions({ mode: "view", workspace: data.workspace,
                   team_id: activeTeam.id, agent_id, session_id, published_turn, result_id });
               })}
-              onReceipt={({ agent_id, session_id, delivered_turn }) => {
-                const authors = workers.filter(a => a.id === agent_id || a.session_id === session_id);
-                if (!delivered_turn || authors.length !== 1 || authors[0].id !== agent_id || authors[0].session_id !== session_id) {
-                  setLocalError("原作者会话已变化，请在本稿协商中查看派工记录。");
-                  return;
-                }
-                selectAgent(agent_id);
-                setAnswerOrigin({ agent: agent_id, session: session_id,
-                  receipt: { kind: "revision", turn: delivered_turn, team: activeTeam.id, workspace: data.workspace } });
-              }}
+              onReceipt={row => { if (row.delivered_turn) openFixReceipt(row.agent_id, row.session_id, row.delivered_turn); }}
               startedAt={activeTeam.events.filter((event) => event.kind === "started" || event.kind === "admin_started").at(-1)?.at} />}
           {view !== "tunnel" && view !== "delivery" && <div className="lp-composer-wrap">
             {pending && <p className="model-warning" role="status">{pending.question}</p>}

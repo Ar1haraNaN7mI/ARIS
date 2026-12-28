@@ -594,6 +594,17 @@ enum TeamCmd {
     ReviseEdition(team_revision::Args),
     /// 核对一次修订的派工底稿、交付版本和每条意见对应的原文位置
     RevisionChanges(team_revision_changes::Args),
+    /// 按原作者预览一轮交付核对清单，查看派工进度或确认发送
+    ReviewFixes {
+        team_id: String,
+        review_id: String,
+        /// 确认预览编号。省略时只读取本地复盘
+        #[arg(long, value_name = "PREVIEW_ID", requires = "item")]
+        send: Option<String>,
+        /// 选择原清单中的待核对编号，多选可重复传入
+        #[arg(long, value_name = "ITEM_ID", requires = "send")]
+        item: Vec<String>,
+    },
     /// 查看当前项目有哪些跨团队问题待答复或待确认
     ResultInbox(team_inbox::List),
     /// 给当前这条待办加优先标记或设定提醒，不启动任何角色
@@ -749,6 +760,7 @@ impl TeamCmd {
             | Self::QueueStop { .. } => true,
             Self::QueueResume(args) => args.preview_only(),
             Self::ReviseEdition(args) => args.preview_only(),
+            Self::ReviewFixes { send, .. } => send.is_none(),
             Self::Recover(args) => args.apply.is_none(),
             _ => false,
         }
@@ -3261,6 +3273,22 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         TeamCmd::MemoryImpact { id, .. } => ("teams/memoryImpact", json!({"id":id}), false),
         TeamCmd::ResultEditions(args) => return team_editions::run(runtime, args).await,
         TeamCmd::RevisionChanges(args) => return team_revision_changes::run(runtime, args).await,
+        TeamCmd::ReviewFixes {
+            team_id,
+            review_id,
+            send,
+            item,
+        } => {
+            let mut params =
+                json!({"workspace":runtime.workspace_root,"team_id":team_id,"review_id":review_id});
+            if let Some(preview) = send {
+                params["preview_id"] = json!(preview);
+                params["items"] = json!(item);
+                ("teams/applyReviewFixes", params, true)
+            } else {
+                ("teams/reviewFixes", params, false)
+            }
+        }
         TeamCmd::ReviseEdition(args) => {
             let (params, send) = args.params(&runtime)?;
             if !send {
@@ -3374,7 +3402,9 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
         ),
     };
     let round_start = if wait && text {
-        params["id"]
+        params
+            .get("id")
+            .unwrap_or(&params["team_id"])
             .as_str()
             .map(|id| runtime.teams.get(id).map(|team| team.events.len()))
             .transpose()?
@@ -3411,6 +3441,12 @@ async fn run_team_command(runtime: Arc<Runtime>, command: TeamCmd) -> Result<()>
     if !wait {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
+    }
+    if method == "teams/applyReviewFixes" {
+        // Reuse the controller wait, cancellation and output paths. Keep the
+        // web receipt small and avoid returning the full team via the RPC.
+        let id = result["team_id"].as_str().context("修订回执缺少团队编号")?;
+        result = json!({"team":runtime.teams.get(id)?});
     }
     let id = result["team"]["id"]
         .as_str()
