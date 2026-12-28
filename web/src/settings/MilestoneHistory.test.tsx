@@ -75,6 +75,74 @@ it("opens the exact restored batch from the project receipt even if the snapshot
   expect(rpc).toHaveBeenLastCalledWith(token, "projectMemory/list", {}, expect.any(AbortSignal));
 });
 
+function delivery(id: string, name: string) {
+  const role = { agent_id: id + "-review", session_id: id + "-session" };
+  return { team_id: id, name, revision: id + "-revision", archived: false, plan: [role],
+    lanes: [{ ...role, name: "复核人", files: [id + ".md"], status: "affected",
+      memories: [{ id, version: 1, relation: "cited", change: "memory_updated" }] }] };
+}
+const currentNotes = [a[0].entry, b[0].entry];
+const source = { ...head, entries: currentNotes };
+const report = { workspace, generated_at: time(6), incomplete: false, warnings: [], readers: [],
+  notes: [{ ...a[0].entry, version: 5, deleted: false },
+    { ...b[0].entry, id: "external", title: "无关记忆", version: 5, deleted: false }],
+  teams: [delivery("a", "统计组"), delivery("external", "无关团队")] };
+
+async function openUpdates() {
+  render(<ProjectMemory token={token} workspace={workspace} />);
+  await screen.findByText("分组规则");
+  click("时间线");
+  await waitFor(() => expect(summaries()).toHaveLength(10));
+  fireEvent.click(summaries()[0]);
+  click("查看同批恢复");
+  // A narrower display must not remove the second note from the batch check.
+  fireEvent.change(screen.getByLabelText("搜索记忆历史"), { target: { value: "分组规则" } });
+  expect(summaries()).toHaveLength(1);
+  click("核对整批影响 · 2 条");
+  await screen.findByText("统计组");
+}
+
+it("estimates only teams using the restored versions and returns to this batch after checking unused notes once", async () => {
+  mock.mockResolvedValueOnce(source).mockResolvedValueOnce(feed).mockResolvedValueOnce(report)
+    .mockResolvedValueOnce(source).mockRejectedValueOnce(new Error("测试估算")).mockResolvedValueOnce(feed);
+  await openUpdates();
+  expect(screen.getByText(/已核对 2 条记忆的恢复版本/)).toBeTruthy();
+  expect(screen.queryByText("无关团队")).toBeNull();
+  expect(screen.queryByText("自动复核项目记忆")).toBeNull();
+  const choices = within(screen.getByLabelText("按项目记忆筛选")).getAllByRole("option");
+  expect(choices).toHaveLength(3);
+  expect(choices.map(o => o.textContent).join(" ")).not.toContain("无关记忆");
+  expect(mock.mock.calls.map(c => c[1])).toEqual(["projectMemory/list", "projectMemory/history",
+    "projectMemory/updates", "projectMemory/list"]);
+  click("全选当前结果 · 1");
+  click("预估所选团队用量与费用");
+  await screen.findByText("测试估算");
+  expect(mock).toHaveBeenLastCalledWith(token, "teams/estimateInbox", {
+    revisions: [{ team_id: "a", revision: "a-revision" }], with_billing: false,
+  }, expect.any(AbortSignal));
+  click("返回恢复批次");
+  await screen.findByText(/同批快照恢复 · 匹配 2 条记忆/);
+  for (const row of summaries()) expect(within(row).getByText("v5")).toBeTruthy();
+  click("返回项目记忆");
+  expect(screen.getByLabelText("长期记忆")).toBeTruthy();
+  expect(mock).toHaveBeenCalledTimes(6);
+});
+
+it("withholds the entire batch quote if another note has moved on and restores global controls only by choice", async () => {
+  mock.mockResolvedValueOnce(source).mockResolvedValueOnce(feed).mockResolvedValueOnce({
+    ...report, notes: [...report.notes, { ...b[0].entry, version: 6, updated_at: time(6), deleted: false }],
+  }).mockResolvedValueOnce(report);
+  await openUpdates();
+  expect(screen.getByText(/1 条记忆已变化/)).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(mock).toHaveBeenCalledTimes(3);
+  click("查看整个项目");
+  await screen.findByText("无关团队");
+  expect(screen.getByText("全选当前结果 · 2")).toBeTruthy();
+  expect(screen.queryByText(/本次快照恢复 ·/)).toBeNull();
+  expect(screen.getByLabelText("返回项目记忆")).toBeTruthy();
+});
+
 it("keeps a batch separate from individual rollbacks, including after a search for its ID", async () => {
   const single = { ...a[0], milestone: undefined };
   mock.mockResolvedValueOnce({ workspace, versions: [single, ...feed.versions.slice(1)] });

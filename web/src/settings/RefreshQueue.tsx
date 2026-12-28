@@ -71,6 +71,7 @@ type Props = {
   onHistory?: (id: string, target: { dispatch: MemoryStamp; wasActive: boolean }) => void;
   reopen?: QueueReturn;
   conversation?: AttentionConversation;
+  restore?: { notes: MemoryStamp[]; teams: { team_id: string; revision: string }[] };
   tags?: Map<string, string>;
   onFinished?: () => void;
 };
@@ -79,7 +80,7 @@ export function ProjectQueue(props: Props) {
 }
 
 // Every estimate in this project shares one queue and a single, opt-in poll.
-function QueueScope({ token, workspace, children, blocked, titles, tags, onHistory, onFinished, reopen, conversation }: Props) {
+function QueueScope({ token, workspace, children, blocked, titles, tags, onHistory, onFinished, reopen, conversation, restore }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [expanded, setExpanded] = useState(false);
   const [epoch, setEpoch] = useState(0);
@@ -93,8 +94,13 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
   const jump = useRef<AbortController | null>(null);
   const heading = useRef<HTMLButtonElement>(null);
   const active = running(queue);
-  const outsideScope = conversation && queue &&
-    (conversation.kind !== "team" || queue.items.some(item => item.team_id !== conversation.id));
+  const scope = restore && new Map(restore.notes.map(row => [row.id, row.updated_at]));
+  const touchesRestore = (item: { memories?: MemoryStamp[] }) => !!scope &&
+    !!item.memories?.some(note => scope.has(note.id)) &&
+    item.memories.every(note => !scope.has(note.id) || scope.get(note.id) === note.updated_at);
+  const outsideScope = queue && ((conversation &&
+    (conversation.kind !== "team" || queue.items.some(item => item.team_id !== conversation.id))) ||
+    (restore && (!queue.inbox || !queue.items.every(touchesRestore))));
   const refreshDue = useRef(false);
   const returningActive = useRef(reopen === "active");
   const writing = pending === "start" || pending === "stop";
@@ -110,6 +116,15 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
   }, [blocked, pending]);
 
   async function update(action: "read" | "poll" | "start" | "stop" | "preview", plan?: Start) {
+    // The estimate describes a whole team. Each selected revision must
+    // still belong to a visible team and include a restored note stamp.
+    if (restore && plan && (!plan.inbox || plan.resume_id || !plan.revisions.every(row =>
+        touchesRestore(row) && restore.teams.some(t => t.team_id === row.team_id && t.revision === row.revision)))) {
+      setExpanded(true);
+      setError("估算依据与本次恢复的版本不符，请刷新更新中心后重新估算。");
+      return false;
+    }
+    if (restore && (action === "preview" || (outsideScope && action === "stop"))) return false;
     if (conversation && plan && (conversation.kind !== "team" || plan.revisions.length !== 1 ||
         plan.revisions[0].team_id !== conversation.id)) return false;
     if (writing || (action === "poll" && call.current) || (action === "start" && (active || locked || call.current))) return false;
@@ -273,7 +288,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
         {error && <div role="alert" className="rq-warning">{error}</div>}
         {jumpError && <div role="alert" className="rq-warning">{jumpError}</div>}
         {!queue && !error && !pending && <div>本项目暂无更新队列。</div>}
-        {outsideScope && <div>最近队列包含其他会话，切换到「查看全部会话」后可查看完整队列。</div>}
+        {outsideScope && <div>{restore ? "最近队列涉及其他更新，点「查看整个项目」可查看完整队列。" :
+          "最近队列包含其他会话，切换到「查看全部会话」后可查看完整队列。"}</div>}
         {queue && !outsideScope && <div className="rq-body">
           <div className="rq-line" role="status">
             <strong>{queue.resumed_from && "本次续办 · "}{phases[queue.status]} · 已处理 {finished}/{current.length} 个团队</strong>
@@ -315,7 +331,8 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
               {item.message && <div>{item.message}</div>}
             </div>)}
           </div>}
-          {resumable && <div className="rq-line">
+          {resumable && restore && <div>需要续办时，点「查看整个项目」核对完整的剩余计划。</div>}
+          {resumable && !restore && <div className="rq-line">
             <button type="button" className="sc-button" disabled={locked}
               onClick={() => void update("preview")}>{resume ? "重新检查未完成任务" : "检查未完成任务"}</button>
             {resume ? <button type="button" className="sc-button" disabled={locked}
@@ -331,7 +348,7 @@ function QueueScope({ token, workspace, children, blocked, titles, tags, onHisto
               <span>已启动的团队会继续执行。</span>
             </div>}
         </div>}
-        {!resume && !pending && !error && <QueueUsage token={token} workspace={workspace}
+        {!outsideScope && !resume && !pending && !error && <QueueUsage token={token} workspace={workspace}
           latest={queue} tags={tags} disabled={locked} />}
       </>}
     </div>

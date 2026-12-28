@@ -9,6 +9,7 @@ import { UpdateEvidence } from "./UpdateEvidence";
 import { selectUpdates, updateFilters, updateIndex, type UpdateGroup, type Updates, type UpdateSearch } from "./updateIndex";
 import type { Delivery, HistoryTarget, ReviewedVersion } from "./inboxItems";
 import type { QueueReturn } from "./queuePlan";
+import type { Snapshot } from "./ProjectMemory";
 import "./memory-updates.css";
 
 type Props = {
@@ -46,8 +47,31 @@ function Conversation({ group, token, workspace, busy, onHistory, inspect }: Pic
   </article>;
 }
 
+// The updates report intentionally omits unused notes. For those alone,
+// verify the live stamp in one local read. Never manufacture a missing link.
+async function includeUnused(report: Updates, restore: NonNullable<UpdateSearch["restore"]>,
+    token: string, signal: AbortSignal): Promise<Updates> {
+  const seen = new Set(report.notes.map(n => n.id));
+  for (const reader of report.readers) seen.add(reader.note_id);
+  for (const team of report.teams) for (const lane of team.lanes)
+    for (const source of lane.memories) seen.add(source.id);
+  const missing = restore.notes.filter(n => !seen.has(n.id));
+  if (!missing.length || report.incomplete) return report;
+  const current = await rpc<Snapshot>(token, "projectMemory/list", {}, signal);
+  signal.throwIfAborted();
+  if (current?.workspace !== report.workspace || !Array.isArray(current.entries))
+    throw new Error("无法核对本次恢复的记忆，请刷新更新中心。");
+  const wanted = new Map(missing.map(n => [n.id, n]));
+  const extras = current.entries.flatMap(entry => {
+    const stamp = wanted.get(entry.id);
+    if (!stamp || stamp.updated_at !== entry.updated_at || !entry.title) return [];
+    return [{ id: entry.id, title: entry.title, version: stamp.version, updated_at: entry.updated_at, deleted: false }];
+  });
+  return { ...report, notes: [...report.notes, ...extras] };
+}
+
 export function MemoryUpdates(props: Props) {
-  return <Center key={JSON.stringify([props.workspace, props.token])} {...props} />;
+  return <Center key={JSON.stringify([props.workspace, props.token, props.search.restore])} {...props} />;
 }
 
 function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen, reviewReturn, initialSync, onReviewEditing }: Props) {
@@ -65,7 +89,9 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
   const request = useRef<AbortController | null>(null);
   const data = useMemo(() => report && updateIndex(report), [report]);
   const visible = useMemo(() => data && selectUpdates(data, search), [data, search]);
-  const { conversation } = search;
+  const { conversation, restore } = search;
+  const scoped = visible?.restoreScope;
+  const back = restore ? "返回恢复批次" : "返回项目记忆";
   const scopedPending = conversation && search.filter === "pending" && !search.note && !search.query.trim();
   const stamp = report && new Date(report.generated_at);
   const change = (values: Partial<UpdateSearch>) => onSearch({ ...search, ...values });
@@ -94,7 +120,8 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
       if (value?.workspace !== workspace) throw new Error("项目已切换，请重新打开更新中心。");
       if (![value.notes, value.readers, value.teams, value.warnings].every(Array.isArray))
         throw new Error("记忆与交付记录缺失，请刷新后重试。");
-      setReport(value);
+      const result = restore ? await includeUnused(value, restore, token, signal) : value;
+      if (!signal.aborted) setReport(result);
     });
   }
 
@@ -105,15 +132,26 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
 
   return <section className="sc-section pm-section inbox-panel mu-panel" aria-label="项目记忆更新中心" aria-busy={loading}>
     <div className="pm-heading">
-      <button type="button" className="sc-icon-button" aria-label="返回项目记忆" title="返回项目记忆"
+      <button type="button" className="sc-icon-button" aria-label={back} title={back}
         disabled={editing} onClick={onBack}><ArrowLeftIcon /></button>
       <div><h3>更新中心</h3>
-        {data && <span>{conversation && "全项目 "}{data.groups.length} 个会话 · 涉及 {data.notes.size} 条记忆
+        {data && <span>{(conversation || restore) && "全项目 "}{data.groups.length} 个会话 · 涉及 {data.notes.size} 条记忆
           {stamp && Number.isFinite(stamp.getTime()) && " · " + time.format(stamp) + " 核对"}</span>}
       </div>
       <button type="button" className="sc-icon-button" disabled={busy} aria-label="刷新更新中心" title="刷新更新中心"
         onClick={load}><ReloadIcon /></button>
     </div>
+    {restore && <div className="mu-restore">
+      <div className="mi-line">
+        <strong>本次快照恢复 · {restore.notes.length} 条记忆</strong>
+        <button type="button" className="mu-link" disabled={busy}
+          onClick={() => change({ restore: undefined, query: "", note: "", filter: "all" })}>查看整个项目</button>
+      </div>
+      {scoped && (scoped.blocked ? <p className="mi-warning" role="status">
+        {scoped.stale ? scoped.stale + " 条记忆已变化、移除或无法核对。" : "部分交付依据无法核对。"}
+        已暂停本批估算和派工，可查看仍匹配的记录。
+      </p> : <p className="mi-note">已核对 {scoped.current.size} 条记忆的恢复版本。按关联记忆筛选团队，估算和派工包含所选团队的全部待更新角色。</p>)}
+    </div>}
     {conversation && <div className="mi-line">
       <strong title={conversation.id}>仅看{conversation.kind === "team" ? "团队" : "聊天"} · {visible?.scoped?.name || conversation.id}</strong>
       <button type="button" className="mu-link" disabled={busy}
@@ -126,17 +164,19 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
       </label>
       <select className="sc-input" aria-label="按项目记忆筛选" value={search.note} disabled={editing}
         onChange={event => change({ note: event.currentTarget.value })}>
-        <option value="">全部记忆</option>
-        {search.note && !data?.notes.has(search.note) && <option value={search.note}>所选记忆暂无记录</option>}
-        {report?.notes.map(note => <option key={note.id} value={note.id}>
+        <option value="">{restore ? "本批全部记忆" : "全部记忆"}</option>
+        {search.note && (!data?.notes.has(search.note) || (scoped && !scoped.current.has(search.note))) &&
+          <option value={search.note}>所选记忆暂无记录</option>}
+        {report?.notes.filter(note => !scoped || scoped.current.has(note.id)).map(note => <option key={note.id} value={note.id}>
           {note.title} · v{note.version}{note.deleted ? " · 已删除" : ""}
           {data?.noteTags.has(note.id) && " · " + data.noteTags.get(note.id)}
         </option>)}
       </select>
     </div>
     <ProjectQueue token={token} workspace={workspace} blocked={busy} titles={report?.notes} tags={data?.tags} conversation={conversation}
+      restore={restore && { notes: restore.notes, teams: visible?.teams ?? [] }}
       onHistory={onHistory} onFinished={load} reopen={reopen}>
-      {!conversation && <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note}
+      {!conversation && !restore && <MemorySync token={token} workspace={workspace} busy={loading} selectedNote={search.note}
         reviewReturn={reviewReturn} initialSync={initialSync}
         onEditing={editingChanged}
         onHistory={onHistory} onReceipts={note => { change({ filter: "all", query: "", note }); load(); }} />}
@@ -155,7 +195,9 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
           {data.warnings.map(warning => <div key={warning}>{warning}</div>)}
         </div>}
         {!visible.groups.length && <div className="pm-empty">
-          {scopedPending ? <span role="status">{report.incomplete || data.warnings.length
+          {restore && !search.note && !search.query && search.filter === "all"
+            ? <span role="status">{scoped?.blocked ? "暂未查到可核对的关联记录。" : "本批记忆暂无关联的会话或交付。"}</span>
+            : scopedPending ? <span role="status">{report.incomplete || data.warnings.length
             ? "记录不完整，暂未查到此会话的待处理事项。" : "此会话已无待处理事项。"}</span>
           : data.groups.length || search.note || search.query || search.filter !== "all" ? <>
             暂无匹配的记录。
@@ -164,7 +206,7 @@ function Center({ token, workspace, search, onSearch, onHistory, onBack, reopen,
           </> : "本项目暂未查到记忆接收记录或受影响的交付。"}
         </div>}
         <InboxBatch token={token} workspace={workspace} teams={visible.teams}
-          search={{ query: search.query, filter: JSON.stringify([search.filter, search.note, conversation]) }}>
+          search={{ query: search.query, filter: JSON.stringify([search.filter, search.note, conversation, restore, scoped?.blocked]) }}>
           {visible.groups.map(group => <Conversation key={JSON.stringify([group.key, search])} group={group}
             token={token} workspace={workspace} busy={busy} onHistory={onHistory}
             inspect={navigation && (team => void run("正在核对交付依赖…", signal =>

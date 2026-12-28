@@ -278,7 +278,7 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
     }} />
   </MemoryReading.Provider>;
 
-  if (milestones && !timeline && snapshot) return <MemoryMilestones token={token} workspace={workspace}
+  if (milestones && !timeline && !updates && snapshot) return <MemoryMilestones token={token} workspace={workspace}
     entries={snapshot.entries} onBack={() => {
       setMilestones(false);
       // Other sessions can keep editing while an older batch is open. This
@@ -304,12 +304,16 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     restoreLink={timeline.restore}
+    onBatchUpdates={inboxOpen || updates ? undefined : restore => {
+      setUpdates({ filter: "all", query: "", note: "", restore });
+      setTimeline(undefined);
+    }}
     fromInbox={inboxOpen} fromUpdates={!!updates}
     delivery={timeline.delivery}
     onDecision={inboxOpen ? undefined : log => {
       setMilestones(false);
       const { id, version, updated_at } = log;
-      if (!updates || updates.conversation) openUpdates(id);
+      if (!updates || updates.conversation || updates.restore) openUpdates(id);
       setReviewReturn({ review: { id, version, updated_at },
         list: { state: "all", query: "", focus: decisionKey(log, log.reviewed_at, log.check.id) } });
       setTimeline(undefined);
@@ -337,10 +341,18 @@ function MemoryEditor({ token, workspace, inject, generate, attention, onReviewE
       if (!current) setExpanded("");
     }} />;
 
-  if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates} onSearch={setUpdates}
+  if (updates) return <MemoryUpdates token={token} workspace={workspace} search={updates}
+    onSearch={next => { if (!next.restore) setMilestones(false); setUpdates(next); }}
     onReviewEditing={onReviewEditing} initialSync={initialSync}
     reopen={queueReturn} reviewReturn={reviewReturn}
-    onBack={() => { setInitialSync(undefined); setReviewReturn(undefined); setUpdates(undefined); }}
+    onBack={() => {
+      if (updates.restore) setTimeline({ restore: {
+        id: updates.restore.id, stamps: updates.restore.notes, fromTimeline: !milestones,
+      } });
+      setInitialSync(undefined);
+      setReviewReturn(undefined);
+      setUpdates(undefined);
+    }}
     onHistory={(id, target) => openTimeline(id, false, target)} />;
 
   if (inbox && inboxOpen) return <MemoryReading.Provider value={inject ?? snapshot?.inject}>

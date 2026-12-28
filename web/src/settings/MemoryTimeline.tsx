@@ -7,6 +7,7 @@ import { timelineModels } from "./timelineModels";
 import { labelIndex, labelOptions, relabel, saveVersionLabels, type LabelHistory } from "./labelHistory";
 import { VersionLabels } from "./VersionLabels";
 import { belongsTo, resolveRestore, restoreOrigin, type RestoreLink } from "./milestoneHistory";
+import type { UpdateSearch } from "./updateIndex";
 import { actionLabels, allChanges, changes, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
@@ -38,6 +39,7 @@ type Props = {
   onBack: () => void;
   onDecision?: (log: DecisionLog) => void;
   onLabelsChanged?: (row: Revision, labels: string[]) => void;
+  onBatchUpdates?: (restore: NonNullable<UpdateSearch["restore"]>) => void;
   onRestoredHead?: (id: string, current?: Entry) => void;
 } & ({
   id?: string;
@@ -128,7 +130,7 @@ export function MemoryTimeline(props: Props) {
   return <Timeline key={JSON.stringify([token, workspace, id, reference?.version, reference?.updated_at, props.delivery, props.restoreLink])} {...props} />;
 }
 
-function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink }: Props) {
+function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDecision, onLabelsChanged, onBatchUpdates, reference, initialGraph, fromInbox, fromUpdates, delivery, restoreLink }: Props) {
   const navigation = useContext(MemoryNavigation);
   const [history, setHistory] = useState<History>();
   const versions = history?.versions;
@@ -199,6 +201,17 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     return { byVersion, count };
   }, [activeId, decisions, latest]);
   const shownDecisions = filters.accepted ? accepted.byVersion : decisions;
+  // An impact check always covers the whole restore. A search or writer
+  // filter changes the rows on screen, never the scope of the handoff.
+  const batchUpdates = useMemo(() => {
+    const mark = filters.batch;
+    if (!mark || !versions || reference || id) return;
+    const notes = versions.filter(row => belongsTo(row, mark)).map(({ entry, version }) => ({
+      id: entry.id, updated_at: entry.updated_at, version,
+    }));
+    if (!notes.length || new Set(notes.map(n => n.id)).size !== notes.length) return;
+    return { ...mark, notes };
+  }, [filters.batch, versions, reference, id]);
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     // Search the full chain before filtering so an omitted author or
@@ -497,7 +510,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
 
   if (related && id && !reference) return <MemoryTimeline token={token} workspace={workspace} restoreLink={related}
     onUpdate={(next, entry) => { relatedChanged.current = true; onUpdate(next, entry); }}
-    onRestoredHead={onRestoredHead} onDecision={onDecision}
+    onRestoredHead={onRestoredHead} onDecision={onDecision} onBatchUpdates={onBatchUpdates}
     onLabelsChanged={(row, values) => {
       const local = versions?.find(item => item.entry.id === row.entry.id && item.version === row.version &&
         item.entry.updated_at === row.entry.updated_at);
@@ -536,7 +549,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     </section>;
   }
   const backLabel = reference ? reference.update ? "返回变更记录" : reference.fromThread ? "返回稿件协商" : "返回回答" : scope ? "返回项目时间线"
-    : restoreLink ? restoreLink.batch ? "返回版本历史" : "返回项目快照"
+    : restoreLink ? restoreLink.batch ? "返回版本历史" : restoreLink.fromTimeline ? "返回项目记忆" : "返回项目快照"
     : fromUpdates ? "返回更新中心" : fromInbox ? "返回待审中心" : "返回项目记忆";
   const heading = activeId ? "版本历史" : "项目记忆时间线";
   return <section className="sc-section pm-section mt" aria-label={heading} aria-busy={busy}>
@@ -590,6 +603,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         onClick={clearFilters} disabled={busy}>清除筛选</button>}
       {filters.batch && <div className="mt-model-caption" role="status">
         同批快照恢复 · 匹配 {visible?.length ?? 0} 条记忆
+        {onBatchUpdates && batchUpdates && !missing && <button type="button" className="sc-button mt-release-batch"
+          disabled={busy || !!error} onClick={() => onBatchUpdates(batchUpdates)}>
+          核对整批影响 · {batchUpdates.notes.length} 条
+        </button>}
         <button type="button" className="sc-button mt-release-batch" disabled={busy}
           onClick={() => setFilters({ ...filters, batch: undefined })}>退出批次</button>
       </div>}

@@ -4,6 +4,7 @@ export type RestoreBatch = { id: string; batch: string };
 export type RestoreLink = {
   id: string;
   batch?: string;
+  fromTimeline?: boolean;
   stamps: { id: string; updated_at: string }[];
 };
 

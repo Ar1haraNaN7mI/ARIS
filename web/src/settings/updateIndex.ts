@@ -1,4 +1,5 @@
-import { canUpdate, changes, groupTeams, relations, statuses, type Delivery, type Inbox, type Note } from "./inboxItems";
+import { canUpdate, changes, deliveryVersion, groupTeams, relations, statuses, type Delivery, type Inbox, type Note } from "./inboxItems";
+import type { RestoreBatch } from "./milestoneHistory";
 import { duplicateTags } from "./teamLabels";
 import { matchesImpact, type ImpactRow } from "./MemoryImpact";
 import { matchesResultSource } from "../MemoryResultSources";
@@ -14,6 +15,7 @@ export const updateFilters = {
 };
 export type UpdateSearch = {
   filter: keyof typeof updateFilters; query: string; note: string; conversation?: AttentionConversation;
+  restore?: RestoreBatch & { notes: Pick<Note, "id" | "version" | "updated_at">[] };
 };
 export type Reader = {
   note_id: string; status: keyof typeof readerLabels;
@@ -61,7 +63,12 @@ function matchesFilter(group: UpdateGroup, item: UpdateItem, filter: UpdateSearc
 // Read evidence and delivery reasons can come from different turns. Join only
 // the exact role session and note, even if display names match across teams.
 export function updateIndex(value: Updates) {
-  const notes = new Map(value.notes.map(note => [note.id, note]));
+  const notes = new Map<string, Note>();
+  const ambiguous = new Set<string>(), uncertain = new Set<string>();
+  for (const note of value.notes) {
+    if (notes.has(note.id)) ambiguous.add(note.id);
+    notes.set(note.id, note);
+  }
   const warnings = new Set(value.warnings);
   const groups = new Map<string, UpdateGroup>();
   const items = new Map<string, UpdateItem>();
@@ -102,11 +109,14 @@ export function updateIndex(value: Updates) {
     }
     const group = groupFor(row.kind, row.id, row.name, row.archived);
     const role = row.kind === "chat" ? "独立聊天" : row.agent_name || row.agent_id || "团队角色";
-    record(group, role, row.agent_id, row.session_id, note).reader = reader;
+    const item = record(group, role, row.agent_id, row.session_id, note);
+    if (item.reader || (reader.status === "deleted") !== note.deleted) uncertain.add(note.id);
+    item.reader = reader;
   }
   for (const team of groupTeams(value.teams)) {
     const group = groupFor("team", team.team_id, team.name, team.archived);
     group.team = team;
+    const sources = new Set<string>(), inherited = new Set<string>();
     for (const lane of team.lanes) for (const link of lane.memories) {
       const note = notes.get(link.id);
       if (!note || !lane.agent_id || !lane.session_id) {
@@ -116,7 +126,17 @@ export function updateIndex(value: Updates) {
       const item = record(group, lane.name || lane.agent_id, lane.agent_id, lane.session_id, note);
       item.lane = lane;
       item.links.push(link);
+      // Delivery versions refer to the original input, not to today's head.
+      // An inherited dependency must have a source in this same team and note.
+      if (link.relation === "downstream") {
+        inherited.add(note.id);
+        if (link.change !== "downstream" || link.version != null) uncertain.add(note.id);
+      } else if (!deliveryVersion(note, link) || (link.relation === "provided" ? link.change !== "memory_provided" :
+        link.change !== "memory_updated" && link.change !== "memory_merged")) {
+        uncertain.add(note.id);
+      } else if (link.relation !== "provided") sources.add(note.id);
     }
+    for (const id of inherited) if (!sources.has(id)) uncertain.add(id);
     if (!team.revision) warnings.add("部分交付缺少完整的角色或版本记录，请刷新后核对。");
   }
   const rows = [...groups.values()].filter(group => group.items.length);
@@ -133,7 +153,36 @@ export function updateIndex(value: Updates) {
   const priority = (group: UpdateGroup) => group.archived ? 3 : group.team && canUpdate(group.team) ? 0 :
     group.items.some(needsReview) ? 1 : 2;
   rows.sort((a, b) => priority(a) - priority(b));
-  return { groups: rows, notes, noteTags, tags, warnings: [...warnings] };
+  return { groups: rows, notes, noteTags, tags, warnings: [...warnings], incomplete: value.incomplete, ambiguous, uncertain };
+}
+
+const identifier = (s: string) => typeof s === "string" && !!s && !/\s/.test(s);
+const timestamp = (s: string) => typeof s === "string" &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(s) && Number.isFinite(Date.parse(s));
+
+function resolveRestoreScope(data: ReturnType<typeof updateIndex>, restore: UpdateSearch["restore"]) {
+  if (restore === undefined) return;
+  const current = new Set<string>();
+  const picks = Array.isArray(restore?.notes) ? restore.notes : [];
+  if (!picks.length || !identifier(restore.id) || !identifier(restore.batch))
+    return { current, stale: picks.length, blocked: true };
+  const seen = new Set<string>();
+  let blocked = data.incomplete !== false || data.warnings.length > 0;
+  for (const pick of picks) {
+    if (!identifier(pick?.id)) continue;
+    const { id, version, updated_at } = pick;
+    const note = data.notes.get(id);
+    // Repeated IDs are ambiguous even when one copy matches. Preserve the
+    // full wire timestamp: distinct sub-millisecond heads have equal Date values.
+    if (seen.has(id)) { current.delete(id); continue; }
+    seen.add(id);
+    if (data.ambiguous.has(id) || note?.deleted !== false || !Number.isSafeInteger(version) || version < 2 ||
+        note.version !== version || !timestamp(updated_at) || note.updated_at !== updated_at) continue;
+    current.add(id);
+    if (data.uncertain.has(id)) blocked = true;
+  }
+  const stale = picks.length - current.size;
+  return { current, stale, blocked: blocked || stale > 0 };
 }
 
 function matchesItem(item: UpdateItem, term: string) {
@@ -152,14 +201,17 @@ export function selectUpdates(data: ReturnType<typeof updateIndex>, search: Upda
   const teams: Delivery[] = [];
   const groups: UpdateGroup[] = [];
   const { conversation } = search;
+  const restoreScope = resolveRestoreScope(data, search.restore);
   let scoped: UpdateGroup | undefined;
   for (const group of data.groups) {
+    const permitted = restoreScope ? group.items.filter(item => restoreScope.current.has(item.note.id)) : group.items;
+    if (!permitted.length) continue;
     if (conversation) {
       if (group.kind !== conversation.kind || group.id !== conversation.id) continue;
-      scoped = group;
+      scoped = restoreScope ? { ...group, items: permitted } : group;
     }
     const match = !term || [group.id, group.name, group.team?.blocked].some(s => s?.toLocaleLowerCase().includes(term));
-    const items = group.items.filter(item => {
+    const items = permitted.filter(item => {
       if ((search.note && search.note !== item.note.id) || (!match && !matchesItem(item, term))) return false;
       for (const key of filters) if (matchesFilter(group, item, key)) counts[key]++;
       return matchesFilter(group, item, search.filter);
@@ -168,9 +220,9 @@ export function selectUpdates(data: ReturnType<typeof updateIndex>, search: Upda
     groups.push({ ...group, items });
     // The displayed note must actually be linked to actionable delivery work.
     // The existing batch service then rechecks the complete team plan.
-    if (!group.archived && group.team && canUpdate(group.team) &&
+    if (!restoreScope?.blocked && !group.archived && group.team && canUpdate(group.team) &&
       items.some(item => item.lane?.status === "affected" && item.links.some(m => m.relation !== "provided")))
       teams.push(group.team);
   }
-  return { groups, counts, teams, scoped };
+  return { groups, counts, teams, scoped, restoreScope };
 }

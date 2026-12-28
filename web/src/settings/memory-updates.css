@@ -1,3 +1,6 @@
+.mu-restore { margin-bottom: 12px; padding: 9px 12px; border-inline-start: 2px solid var(--pm-accent); background: var(--sc-nav); }
+.mu-restore .mi-line { justify-content: space-between; flex-wrap: wrap; }
+.mu-restore p { margin: 6px 0 0; }
 .mu-panel .pm-toolbar { flex-wrap: wrap; margin-bottom: 12px; gap: 8px; }
 .mu-panel .pm-toolbar label { flex: 2 1 188px; }
 .mu-panel .pm-toolbar select {
