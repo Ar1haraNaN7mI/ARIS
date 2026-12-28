@@ -3,13 +3,15 @@ import type { Team } from "./teamTypes";
 import { workerAgents } from "./teamConversationModel";
 import { capacityOffer, capacityReservation, missingOffer, missingReservation, type CapacityOffer, type CapacityReservation } from "./capacityOffer";
 import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type RecoveryBinding } from "./recoveryTrace";
+import { draftPresentation, missingDraft, type DraftView } from "./draftPresentation";
+import { isDraftEvent } from "./proposalReviews";
 
 type TeamEvent = Team["events"][number];
 type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
 type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer;
-  reservation?: CapacityReservation };
+  reservation?: CapacityReservation; draft?: DraftView };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -43,7 +45,7 @@ function reuseRecord(team: Team, event: TeamEvent): ReusedDelivery | undefined {
 
 // Project the same durable events for chat, the timeline and the lane graph.
 // A new admin request can independently replan for the same reason.
-export function teamEventRows(team: Team): Row[] {
+export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row[] {
   const rows: Row[] = [];
   const seen = new Set<string>();
   const seenRecoveries = new Set<string>();
@@ -52,7 +54,10 @@ export function teamEventRows(team: Team): Row[] {
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
     if (event.kind === "admin_started") replanned = false;
-    if (event.kind === "admin_replanned") {
+    if (isDraftEvent(event)) {
+      const draft = drafts.events.get(event);
+      rows.push({ index, draft, event: { ...event, agent_id: draft?.row.actorId, message: draft?.title ?? missingDraft } });
+    } else if (event.kind === "admin_replanned") {
       if (replanned) continue;
       replanned = true;
       const message = hasText(event.message) && !/^\s*[[{]/.test(event.message) ? event.message : "前序交付发生变化，已重新规划。";

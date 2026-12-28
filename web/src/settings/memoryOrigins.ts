@@ -22,6 +22,18 @@ export type Actor = {
   };
 };
 export type ProposalVersion = Pick<Entry, "title" | "content" | "updated_at"> & { version: number; actor: Actor };
+
+// Only pending, single-author team drafts can be shared through the agent tool.
+// Missing older submissions cannot prove that all edits belonged to the author.
+export function canInviteReviewer(versions: ProposalVersion[] | undefined, latest: ProposalVersion | undefined) {
+  if (!versions || !latest?.actor || versions[0] !== latest || versions.length !== latest.version) return false;
+  const owner = latest.actor;
+  return [owner.team_id, owner.agent_id, owner.session_id].every(id => typeof id === "string" && id.trim()) &&
+    versions.every((row, i) => row?.version === latest.version - i &&
+      row.actor?.kind === "agent" && row.actor.via === "team" && row.actor.team_id === owner.team_id &&
+      row.actor.agent_id === owner.agent_id && row.actor.session_id === owner.session_id);
+}
+
 export type MergedProposal = {
   id: string; name: string; base_version: number; version: number; creator: Actor; author: Actor;
   adjusted: boolean; versions?: ProposalVersion[];

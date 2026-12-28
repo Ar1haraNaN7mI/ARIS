@@ -25,7 +25,8 @@ function Review({ view, proposal, busy, edit, token, workspace }: {
 }) {
   const [against, setAgainst] = useState("current");
   const latest = proposal.versions[0];
-  const scope = { token, workspace, memoryId: view.current.id, proposalId: proposal.id, disabled: busy };
+  const scope = { token, workspace, memoryId: view.current.id, proposalId: proposal.id, disabled: busy,
+    pendingVersions: proposal.versions };
   const options = [
     { key: "current", label: "当前正式版 v" + view.current_version, text: view.current },
     { key: "base", label: "起草时原版 v" + proposal.base_version, text: proposal.base },

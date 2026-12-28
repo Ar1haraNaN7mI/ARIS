@@ -7,6 +7,7 @@ import { errorText, rpc } from "../api";
 import { MemoryImpact } from "./MemoryImpact";
 import { MemoryDeliveries } from "./MemoryDeliveries";
 import { MemoryTimeline } from "./MemoryTimeline";
+import { MemoryReading } from "./MemoryNavigation";
 import { MemoryProposals, type ProposalTarget } from "./MemoryProposals";
 import { MemoryInbox } from "./MemoryInbox";
 import { MemoryUpdates } from "./MemoryUpdates";
@@ -240,7 +241,8 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
     setUpdates({ filter: "all", query: "", note });
   }
 
-  if (proposals) return <MemoryProposals token={token} workspace={workspace} {...proposals}
+  if (proposals) return <MemoryReading.Provider value={inject ?? snapshot?.inject}>
+    <MemoryProposals token={token} workspace={workspace} {...proposals}
     onBack={() => setProposals(undefined)}
     onChange={(current, count) => setSnapshot(previous => {
       if (!previous) return;
@@ -257,7 +259,8 @@ function MemoryEditor({ token, workspace, inject, generate, onReviewEditing }: P
       setNotice("已将「" + name + "」合并到正式记忆。");
       setInboxOpen(false);
       setProposals(undefined);
-    }} />;
+    }} />
+  </MemoryReading.Provider>;
 
   if (timeline) return <MemoryTimeline token={token} workspace={workspace} id={timeline.id} initialGraph={timeline.graph}
     fromInbox={inboxOpen} fromUpdates={!!updates}

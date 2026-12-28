@@ -152,7 +152,17 @@ impl ProjectMemory {
     /// The full view stays strict so a caller listing every proposal still
     /// learns about any damaged records.
     pub fn proposal_by_id(&self, id: &str, proposal_id: &str) -> Result<ProposalView> {
-        let _lock = self.lock_notes()?;
+        self.locked_proposal(id, proposal_id).map(|(_, view)| view)
+    }
+
+    /// A peer verdict must still refer to the pending head when the team
+    /// transaction commits. Keep this guard until that local write finishes.
+    pub(crate) fn locked_proposal(
+        &self,
+        id: &str,
+        proposal_id: &str,
+    ) -> Result<(std::fs::File, ProposalView)> {
+        let lock = self.lock_notes()?;
         let state = self
             .catalog()
             .map_err(|_| anyhow::anyhow!("项目记忆索引暂时无法读取，请检查记忆文件"))?;
@@ -174,11 +184,14 @@ impl ProjectMemory {
         let proposal = self
             .read_proposal(current, current_version, &history, proposal_id, draft)
             .map_err(|_| anyhow::anyhow!("此方案或其起草版本无法读取，请检查本地记录"))?;
-        Ok(ProposalView {
-            current: current.clone(),
-            current_version,
-            proposals: vec![proposal],
-        })
+        Ok((
+            lock,
+            ProposalView {
+                current: current.clone(),
+                current_version,
+                proposals: vec![proposal],
+            },
+        ))
     }
 
     // Both the inbox and the single-item view can use the official catalog

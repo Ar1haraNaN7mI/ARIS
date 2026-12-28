@@ -10,6 +10,7 @@ const paths: Record<ToolKind, string> = {
   memoryDraft: "M5 3v11m0 0a2 2 0 1 0 .01 0M5 11q9 0 9-5M12 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0M12 14h6m-3-3v6",
   memoryRevise: "M3 17V3h10v3M6 6h4M6 9h2M8 17l1-4 7-7 3 3-7 7-4 1M14 8l3 3",
   memoryCompare: "M2 3h6v14H2z M12 3h6v14h-6z M4 6h2M4 9h2M14 6h2M14 12h2",
+  memoryReview: "M3 3h14v11h-5l-4 4v-4H3z M6.5 8l2.5 2.5 4.5-5",
   memorySearch: "M8 16H3V3h12v4M6 6h6M6 9h3 M16 13a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Zm-1 2.5 3 3",
   mcpInput: "M3 3h14v10H9l-5 4v-4H3z M8 6a2 2 0 1 1 3 1.7Q10 8 10 9 M10 11h.1",
   mcpRun: "M3 7h5v6H3z M13 2h5v5h-5z M13 13h5v5h-5z M8 10h2.5V4.5H13m-2.5 5.5v5.5H13",

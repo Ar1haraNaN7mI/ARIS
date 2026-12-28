@@ -117,7 +117,7 @@ export function JointProposalMerge({ token, view, busy, retryRequired, onPending
             <span className="mp-credit">起草于 v{item.base_version}</span>
           </label>
           <Submission version={latest} scope={{ token, workspace: view.workspace, memoryId: view.current.id,
-            proposalId: item.id, disabled: busy }} />
+            proposalId: item.id, disabled: busy, pendingVersions: item.versions }} />
           <details><summary>对照正式版</summary>
             <ProposalComparison before={view.current} after={latest} labels={["当前正式版", item.name]} />
           </details>

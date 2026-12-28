@@ -1,9 +1,10 @@
 import { hasText, objectValue, parseObject, peerActivity, reviewSource, sameSource, sourceMeta, sourceText, type PeerActivity } from "./peerSources";
 import type { Team } from "./teamTypes";
 import type { SessionEvent } from "./types";
+import type { DraftPresentation } from "./draftPresentation";
 
 export type PeerTool = {
-  action: "sources" | "read_source" | "review_source" | "source_answer";
+  action: "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft";
   event: SessionEvent; result?: SessionEvent;
   detail: string; covered?: boolean; turnEnded?: boolean;
 };
@@ -19,10 +20,12 @@ export function peerActivities(team: Team) {
 
 // Pair only within a turn. Collapse a successful receipt into a durable actor
 // event once; never hide pending tools, errors, or a distinct repeated read.
-export function peerTools(events: SessionEvent[], actor: string, activities: ReturnType<typeof peerActivities>) {
+export function peerTools(events: SessionEvent[], actor: string, activities: ReturnType<typeof peerActivities>, drafts: DraftPresentation) {
   const views = new Map<SessionEvent, PeerTool>();
   const pending = new Map<string, SessionEvent>();
   const records = [...activities.values()].filter(record => record.reader === actor);
+  const draftRecords = [...drafts.events.values()].filter(item => item.row.actorId === actor);
+  const coveredDrafts = new Set<number>();
   let turn: string | undefined;
   for (const row of events) {
     if (row.type === "turn_start" || row.type === "turn_end") {
@@ -38,12 +41,44 @@ export function peerTools(events: SessionEvent[], actor: string, activities: Ret
     if (!result && row.type !== "tool_call") continue;
     const call = result && row.call_id ? pending.get(row.call_id) : undefined;
     if (row.call_id) pending.delete(row.call_id);
-    if ((row.name || call?.name) !== "agent_tunnel") continue;
+    const name = row.name || call?.name;
+    if (name !== "agent_tunnel" && name !== "project_memory_search") continue;
     if (!result && row.call_id) pending.set(row.call_id, row);
     const event = call ?? row;
     const args = parseObject(event.arguments);
     const data = parseObject(result?.content);
     const turnId = event.turn_id || result?.turn_id || turn;
+    const read = name === "project_memory_search";
+    const draft = read ? objectValue(data?.proposal) : data;
+    if (read ? args?.proposal_id !== undefined || !!draft :
+      args?.action === "review_draft" || data?.type === "aris.proposal_review") {
+      const action = read ? "read_draft" : "review_draft";
+      const view: PeerTool = { action, event, result, detail: result?.ok === false ? "操作失败，未确认方案。"
+        : result ? "回执不完整，无法核对方案。" : "等待方案回执。" };
+      views.set(event, view);
+      if (!result) continue;
+      views.set(result, view);
+      const input = read ? args : objectValue(args?.data);
+      if (!call || !result.ok || !draft || !input || !turnId || (turn && turn !== turnId) ||
+          (result.turn_id && result.turn_id !== turnId) || (call.name && call.name !== name)) continue;
+      const i = draftRecords.findIndex(({ action: expected, target, row }) =>
+        expected === action && row.turnId === turnId &&
+        target.id === input.id && target.proposal_id === input.proposal_id &&
+        target.id === draft.id && target.proposal_id === draft.proposal_id &&
+        target.version === draft.version && target.updated_at === draft.updated_at &&
+        (read ? input.version === undefined || input.version === target.version :
+          args?.action === "review_draft" && draft.type === "aris.proposal_review" && target.version === input.version &&
+          !!row.review && row.review.verdict === input.verdict && row.review.verdict === draft.verdict &&
+          row.review.messageId === draft.message_id && row.review.tunnelId === draft.tunnel_id));
+      if (i < 0) continue;
+      if (!read && draft.duplicate === true) view.detail = "本轮已提交过意见，未重复通知作者。";
+      else if (!coveredDrafts.has(i) && (read || draft.duplicate === false)) {
+        coveredDrafts.add(i);
+        view.covered = true;
+      }
+      continue;
+    }
+    if (read) continue;
     if (args?.action === "send" && hasText(args.reply_to) && result?.ok && data?.blocking === false) {
       const channel = objectValue(data.tunnel);
       const receipt = Array.isArray(channel?.messages) && channel.messages.length === 1 ? objectValue(channel.messages[0]) : undefined;

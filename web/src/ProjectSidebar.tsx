@@ -6,6 +6,7 @@ import type { Bootstrap, SessionSummary, ConversationChange } from "./types";
 import type { Team, ModelProfile } from "./teamTypes";
 import type { WriteFocus } from "./memoryWriteFocus";
 import type { PeerMeta } from "./peerSources";
+import type { ProposalReviewTarget } from "./proposalReviews";
 import type { ReviewPointer } from "./settings/reviewCheck";
 import { conversationAgents, isAdminOnly, progressAgents } from "./teamConversationModel";
 import { ModelGlyph } from "./ProcessRelay";
@@ -26,6 +27,8 @@ export type Destination = {
     dependencies?: { workspace: string; revision?: string; roles: { agent_id: string; session_id: string }[] };
     tunnel?: string; message?: string; related?: string; evidence?: "decision" | "cowork_result";
     review?: { turn: string; source: PeerMeta };
+    proposalReview?: { turn: string; target: ProposalReviewTarget };
+    draftInvitation?: { target: ProposalReviewTarget; profile: string; workspace: string; focus: string };
     dispatch?: { id: string; turn: string };
   };
 };

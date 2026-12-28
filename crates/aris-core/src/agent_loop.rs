@@ -937,6 +937,7 @@ async fn run_turn_inner(
                 }));
     let mut scientific_loaded = false;
     let mut indexed_messages = HashMap::new();
+    let mut draft_reads = crate::tunnel::proposal_review::Reads::default();
     let mut rule_observations = HashMap::<String, String>::new();
     let mut tool_calls_used = 0usize;
     let mut recovery_failures = std::collections::BTreeSet::new();
@@ -1358,6 +1359,8 @@ async fn run_turn_inner(
             parallel_tool_calls: model_policy.parallel_tool_calls,
             extra_body: None,
         });
+        let draft_receipts =
+            draft_reads.prepare(&runtime, &session_id, &messages[current_user + 1..]);
         let sent_tools = tools_for_llm.clone();
         memory_trace.track_turn(&runtime.project_memory, &session_id, &turn_id);
         let receipt_runtime = runtime.clone();
@@ -1456,6 +1459,11 @@ async fn run_turn_inner(
                 return Err(e.into());
             }
         };
+        // A cancelled or failed inference does not prove a peer received the
+        // draft. Commit before executing the newly returned review tools.
+        for proof in draft_receipts {
+            crate::tunnel::proposal_review::record_read(&runtime, &session_id, &turn_id, proof);
+        }
         if let Some(update) = memory_update {
             update.record(&mut session.write(), &turn_id);
             runtime.sessions.mark_dirty(&session);
@@ -1951,11 +1959,6 @@ async fn run_turn_inner(
                 }
             };
 
-            if let Some(receipt) = tool_result.data.take() {
-                if tool_result.ok && crate::project_results::action(&name, &args) == Some("read") {
-                    crate::project_results::record_read(&mut memory_trace, &args, receipt);
-                }
-            }
             let content = tool_result.content.clone();
             if name == crate::project_memory::SEARCH && tool_result.ok {
                 memory_trace.record_search(&content);
@@ -2020,6 +2023,16 @@ async fn run_turn_inner(
                 content: content.clone(),
                 at: receipt_at,
             });
+            if let Some(receipt) = tool_result.data.take().filter(|_| tool_result.ok) {
+                if crate::project_results::action(&name, &args) == Some("read") {
+                    crate::project_results::record_read(&mut memory_trace, &args, receipt);
+                } else if name == crate::project_memory::SEARCH && owner.is_some() {
+                    draft_reads.search(&receipt_id, receipt);
+                }
+            }
+            if name == "read_file" && tool_result.ok {
+                draft_reads.page(&runtime, &receipt_id, &args);
+            }
             if let Some(owner) = owner.as_ref().filter(|_| tool_result.ok) {
                 // Publish only after the original receipt is readable. Do not
                 // acquire team locks while holding a session write guard.

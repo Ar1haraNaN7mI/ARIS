@@ -34,6 +34,7 @@ const browserActions = {
 } as const;
 const resultActions = { search: ["resultSearch", "查找项目成果"], read: ["resultRead", "读取项目成果"] } as const;
 const draftActions = {
+  review: ["memoryReview", "审阅记忆方案"],
   create: ["memoryDraft", "起草记忆方案"], edit: ["memoryRevise", "修改记忆方案"],
   read: ["memoryCompare", "查阅记忆方案"],
 } as const;
@@ -59,7 +60,8 @@ export function presentTool(raw?: string, args?: unknown): ToolView {
   const resultAction = name === "project_results" && (fields.action === "search" || fields.action === "read")
     ? resultActions[fields.action] : undefined;
   const draftAction = name === "project_memory_propose" ? (fields.proposal_id ? draftActions.edit : draftActions.create)
-    : name === "project_memory_search" && fields.proposal_id ? draftActions.read : undefined;
+    : name === "project_memory_search" && fields.proposal_id ? draftActions.read
+    : name === "agent_tunnel" && fields.action === "review_draft" ? draftActions.review : undefined;
   const builtIn = draftAction ?? browserAction ?? resultAction ?? (Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined);
   // Native plugin names use dots. Some OpenAI-compatible clients encode
   // namespace separators as underscores. Catalog commands take precedence.

@@ -10,6 +10,8 @@ const outlines: Record<CollaborationAction, string> = {
   delivery_reused: "M10 17H3V3h8l3 3v3 M10 3v4h4 M6 8h1 M6 11h3 M9 14h9 M15 11l3 3-3 3",
   admin_replanned: "M3 17v-4q0-3 3-3h8 M11 7l3 3-3 3 M3 12V6a2 2 0 0 1 2-2h5 M14 2l4 4m0-4-4 4",
   sources: "M3 4h2v2H3z M8 5h9 M3 9h2v2H3z M8 10h9 M3 14h2v2H3z M8 15h9",
+  read_draft: "M8 17H3V2h9l3 3v2 M11 2v4h4 M6 7h2 M6 10h2 M16 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M15 15l3 3",
+  review_draft: "M3 3h14v11h-5l-4 4v-4H3z M6.5 8l2.5 2.5 4.5-5",
   read_source: "M9 2.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13 M6 7.5h6M6 10.5h4 M13.7 13.7l4 4",
   review_source: "M8 3H3v14h7 M6 7h2 M6 10h2 M6 13h4 M12 6a2.7 2.7 0 1 1 4.1 2.3c-1.2.7-1.4 1-1.4 2.1 M14.7 13v.2",
   source_answer: "M8 3H3v14h7 M6 7h3 M6 10h2 M6 13h3 M13.5 7l-3 3 3 3 M11 10h4a2.5 2.5 0 0 1 2.5 2.5V15",

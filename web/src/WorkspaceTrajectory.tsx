@@ -140,7 +140,10 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
     const pair = columns.filter(({ lane }) => lane.team.id === team.id && tunnel.participants.includes(lane.agent.id));
     if (pair.length !== 2) return [];
     const [first, last] = pair.map((col) => col.left + col.width / 2);
-    return [{ team, tunnel, left: first, width: last - first, names: pair.map(({ lane }) => lane.agent.name).join(" ↔ ") }];
+    const latest = tunnel.messages.at(-1);
+    const opinion = latest?.kind === "notice" && pair[0].lane.nodes.some(node => node.action === "review_draft"
+      && node.tunnelId === tunnel.id && node.tunnelMessageId === latest.id) ? latest.id : undefined;
+    return [{ team, tunnel, opinion, left: first, width: last - first, names: pair.map(({ lane }) => lane.agent.name).join(" ↔ ") }];
   }));
   const recordCount = visibleTeams.reduce((count, team) => count + (teamEvents.get(team.id)?.length || 0), 0);
   const budgetRecords = visibleTeams.flatMap((team) => teamEvents.get(team.id)?.filter(isBudgetRecord) ?? []);
@@ -287,10 +290,11 @@ export function WorkspaceTrajectory({ teams, activeTeamId, selectedAgentId, prof
       })}
     </div>
       {activeTunnels.length > 0 && <div className="wt-tunnels" style={{ width: canvasWidth }} aria-label="正在协商的角色">
-        {activeTunnels.map(({ team, tunnel, left, width: span, names }) => <div key={tunnel.id}>
+        {activeTunnels.map(({ team, tunnel, opinion, left, width: span, names }) => <div key={tunnel.id}>
           <button type="button" className="wt-tunnel-rail" style={{ marginLeft: left, width: span }}
             title={`${names} · ${tunnel.topic}`} aria-label={`打开协商 · ${names} · ${tunnel.topic}`}
-            onClick={() => onOpenTunnel?.(team.id, tunnel.id)}><span><CollaborationIcon size={12} action={tunnel.messages.length ? messageAction(tunnel.messages[tunnel.messages.length - 1], tunnel) : "open"} />{tunnel.topic}</span></button>
+            onClick={() => opinion ? onOpenTunnel?.(team.id, tunnel.id, opinion) : onOpenTunnel?.(team.id, tunnel.id)}>
+            <span><CollaborationIcon size={12} action={opinion ? "review_draft" : tunnel.messages.length ? messageAction(tunnel.messages[tunnel.messages.length - 1], tunnel) : "open"} />{tunnel.topic}</span></button>
         </div>)}
       </div>}
     </div>

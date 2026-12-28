@@ -1,6 +1,7 @@
 import { composerDraftKey, lastConversation, readDraft, rememberConversation } from "./workspaceConversations";
 import { ProjectSidebar, type ProjectNavigation, type Destination } from "./ProjectSidebar";
 import { matchesDeliveryRoles, resolveMemoryTunnel } from "./settings/MemoryNavigation";
+import { resolveDraftInvitation } from "./draftInvitation";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChatBubbleIcon, Cross1Icon, FileTextIcon, GearIcon, HamburgerMenuIcon, ReloadIcon, StopIcon } from "@radix-ui/react-icons";
@@ -163,6 +164,14 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           : member.id === initialOrigin.agent)
         : members.find(member => member.id === last.agent);
       const lane = match?.id ?? "overview";
+      if (initialTeam && initialOrigin?.draftInvitation) {
+        const invitation = resolveDraftInvitation(saved, initialOrigin, project);
+        if (!invitation || !match || match.session_id !== invitation.session) {
+          setLocalError("审阅角色、模型或会话已变化，请从项目记忆重新邀请。");
+          return;
+        }
+        setReviewDraft(invitation);
+      }
       if (initialTeam) rememberConversation(project, saved.id, lane);
       state.select(saved.id);
       setMode("team");

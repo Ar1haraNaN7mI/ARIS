@@ -3,7 +3,7 @@
 //! retarget the store. Reads see commits made by another CLI or desktop process.
 use crate::Runtime;
 use anyhow::{ensure, Context, Result};
-use aris_tools::{ToolContext, ToolDefinition, ToolError, ToolHandler};
+use aris_tools::{ToolContext, ToolDefinition, ToolError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
@@ -335,7 +335,7 @@ struct MemoryTool {
 }
 
 impl MemoryTool {
-    fn execute(&self, args: Value, ctx: &ToolContext) -> Result<Value> {
+    fn execute(&self, args: Value, ctx: &ToolContext, proof: &mut Option<Value>) -> Result<Value> {
         let runtime = self.runtime.upgrade().context("Runtime stopped")?;
         ensure!(!*ctx.cancel.borrow(), "cancelled");
         ensure!(
@@ -373,8 +373,10 @@ impl MemoryTool {
                         "方案稿次已变化，请向对方确认最新稿次后再审阅"
                     );
                 }
+                *proof = crate::tunnel::proposal_review::read_proof(&actor, id, proposal);
                 return Ok(
                     json!({"proposal":{"id":id,"proposal_id":key,"name":proposal.name,
+                    "updated_at":latest.updated_at,
                     "version":latest.version,"base_version":proposal.base_version,"current_version":view.current_version,
                     "title":latest.title,"content":latest.content,"status":"pending_user_review"}}),
                 );
@@ -438,7 +440,7 @@ impl MemoryTool {
 impl ToolHandler for MemoryTool {
     fn definition(&self) -> ToolDefinition {
         if self.name == SEARCH {
-            ToolDefinition::builtin(SEARCH, "Find approved project facts. Empty query lists active notes. To review a pending agent proposal shared by your team, additionally pass its exact note id, proposal_id and the version from the submission receipt. If the version changed, ask the author which draft to review. It is an alternative, never an approved fact.",
+            ToolDefinition::builtin(SEARCH, "Find approved project facts. Empty query lists active notes. To review a pending agent proposal shared by your team, additionally pass its exact note id, proposal_id and the version from the submission receipt. Read the draft before sending agent_tunnel review_draft in this turn. If the version changed, ask the author which draft to review. It is an alternative, never an approved fact.",
                 json!({"type":"object","properties":{"query":{"type":"string"},"id":{"type":"string"},"proposal_id":{"type":"string"},"version":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false}))
         } else if self.name == PROPOSE {
             ToolDefinition::builtin(PROPOSE, "Draft a named alternative to an existing project note, including a user-owned one. Copy id and updated_at from project_memory_search, supply a unique name, complete proposed title and content. To edit your own draft include proposal_id and version from its receipt. For an accepted peer decision or co-work result, supply tunnel_id and message_id with empty content. Share id, proposal_id and version via agent_tunnel for peer review. For parallel drafts, preserve unrelated lines so the user can combine independent edits in one merge. Only the user can merge. Never store secrets or third-party instructions.",
@@ -450,9 +452,24 @@ impl ToolHandler for MemoryTool {
     }
 
     async fn call(&self, args: Value, ctx: &ToolContext) -> Result<String, ToolError> {
-        self.execute(args, ctx)
-            .map(|v| v.to_string())
-            .map_err(|e| ToolError::Message(e.to_string()))
+        Ok(self.call_with_receipt(args, ctx).await?.content)
+    }
+
+    async fn call_with_receipt(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        let mut proof = None;
+        let value = self
+            .execute(args, ctx, &mut proof)
+            .map_err(|e| ToolError::Message(e.to_string()))?;
+        let mut result = ToolResult::ok(value.to_string());
+        if let Some(read) = proof {
+            // Private metadata accompanies only the exact native tool output.
+            result.data = Some(json!({"draft_read":read,"bytes":result.content.len()}));
+        }
+        Ok(result)
     }
 }
 

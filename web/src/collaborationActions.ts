@@ -3,7 +3,7 @@ import { reviewSource } from "./peerSources";
 
 export type CollaborationAction = TunnelMessage["kind"] | "open" | "close" | "read" | "resume" |
   "delivery_reused" | "admin_replanned" | "capacity_offer" | "capacity_reserved" | "idle_invite" |
-  "sources" | "read_source" | "review_source" | "source_answer" |
+  "sources" | "read_source" | "review_source" | "source_answer" | "read_draft" | "review_draft" |
   "end_followup" | "handoff" | "dispatch" | "create" | "cowork_turn_started" | "cowork_turn_finished" | "final_review" | "dependency_refresh";
 
 export const actionLabels: Record<CollaborationAction, string> = {
@@ -17,6 +17,7 @@ export const actionLabels: Record<CollaborationAction, string> = {
   cowork_turn_started: "独立协作开工", cowork_turn_finished: "返回主任务",
   final_review: "终稿复核", dependency_refresh: "按依赖更新",
   sources: "查看来源目录", read_source: "查阅来源", review_source: "交叉审阅", source_answer: "审阅答复",
+  read_draft: "查阅记忆方案", review_draft: "审阅记忆方案",
 };
 
 export function messageAction(message: TunnelMessage, tunnel?: TeamTunnel): CollaborationAction {
@@ -34,9 +35,10 @@ export function messageAction(message: TunnelMessage, tunnel?: TeamTunnel): Coll
 export function toolAction(name: string | undefined, args: unknown): CollaborationAction | undefined {
   if (name === "create_sub_agents") return "create";
   if (name === "dispatch_sub_agents") return "dispatch";
+  if (name === "project_memory_search" && args && typeof args === "object" && "proposal_id" in args) return "read_draft";
   if (name !== "agent_tunnel" || !args || typeof args !== "object" || !("action" in args)) return;
   switch (args.action) {
-    case "sources": case "read_source": case "review_source": return args.action;
+    case "sources": case "read_source": case "review_source": case "review_draft": return args.action;
     case "open": case "close": case "read": case "accept": return args.action;
     case "send":
       if ("expects_reply" in args && args.expects_reply === true) return "question";

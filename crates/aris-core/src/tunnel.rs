@@ -3,6 +3,7 @@
 //! agent or start a second competing runner for a live conversation.
 mod cowork;
 mod idle;
+pub(crate) mod proposal_review;
 pub(crate) mod sources;
 mod wire;
 pub(crate) use cowork::current_worker_model;
@@ -318,6 +319,7 @@ fn perform(runtime: &Runtime, actor: &Actor, args: &Value) -> Result<Value> {
     match action {
         "sources" | "read_source" => return sources::read(runtime, actor, args),
         "review_source" => return sources::review(runtime, actor, args),
+        "review_draft" => return proposal_review::review(runtime, actor, args),
         _ => {}
     }
     if action == "read" {
@@ -351,6 +353,10 @@ fn send(
     ensure!(
         review.is_some() || args["data"]["type"] != "aris.cross_review",
         "Use review_source after reading the exact source to request a cross-review"
+    );
+    ensure!(
+        args["data"]["type"] != proposal_review::TAG,
+        "Use review_draft after reading the exact proposal"
     );
     let mut review_receipt = None;
     let mut selected_id = None;
@@ -617,7 +623,7 @@ impl ToolHandler for TunnelTool {
         ToolDefinition::builtin("agent_tunnel",
             "Coordinate asynchronously via compact JSON. Send parameters, facts and artifact references in data; use text for an exact question, reason or wording. Address send/ask/invite by to+topic or tunnel_id. open/send notify; ask requests an answer; invite requests work. Set resume_on_reply when your next step needs the return. Answer with send+reply_to. For co-work use accept_work then complete_work, or decline_work, with reply_to=invite ID. propose/accept records agreement via proposal_id. Writes return message IDs; read retrieves the full exchange. Up to two outstanding channels per worker. Continue without polling.",
             json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source"]},
+                "action":{"type":"string","enum":["open","send","ask","invite","accept_work","decline_work","complete_work","read","propose","accept","close","sources","read_source","review_source","review_draft"]},
                 "source_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"sources lists team evidence. Use read_source with the exact ID to open one page or finished delivery. After reading, review_source with that ID and a concrete discrepancy in text asks its owner once per turn. Set resume_on_reply only when you need their reply."},
                 "to":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Exact peer worker id. Pair with topic to open a tunnel or send directly."},
                 "alternatives":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"description":"For a new invite via to+topic only: optionally list other available peer IDs equally qualified for this work. Omit for a specific owner or named recipient. ARIS may choose ONE listed substitute based on project evidence. Use the returned recipient and tunnel ID; do not send a second invitation."},
@@ -625,7 +631,7 @@ impl ToolHandler for TunnelTool {
                 "topic":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"Topic for the peer route. Reusing the same open topic reuses its transcript."},
                 "tunnel_id":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"For send/ask/invite use an existing tunnel id or address via to and topic."},
                 "text":{"anyOf":[{"type":"string"},{"type":"null"}]},
-                "data":{"anyOf":[{"type":"object"},{"type":"array","items":{}},{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"}],"description":"Native JSON facts, parameters, sources or artifact paths. May replace or accompany text. Omit when unused."},
+                "data":{"anyOf":[{"type":"object"},{"type":"array","items":{}},{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"}],"description":"Native JSON facts, parameters, sources or artifact paths. For review_draft after project_memory_search in this turn, supply {id,proposal_id,version,verdict} with approve, revise or question and specific feedback in text. ARIS sends one nonblocking notice to the author. Only the user can merge."},
                 "reply_to":{"anyOf":[{"type":"string"},{"type":"null"}]},
                 "proposal_id":{"anyOf":[{"type":"string"},{"type":"null"}]},
                 "expects_reply":{"anyOf":[{"type":"boolean"},{"type":"null"},{"enum":[""]}],"description":"For open/send, true requests an answer. Omit for notices and receipts."},

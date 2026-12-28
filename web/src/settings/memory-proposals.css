@@ -10,6 +10,21 @@
 .mp-review > .pm-actions { margin-top: 10px; }
 .mp-review > .pm-actions .sc-danger { margin-right: auto; }
 .mp-history .mi-toggle { padding-left: 0; }
+.mp-reviews { min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.mp-reviews > .mi-toggle { padding-left: 0; }
+.mp-review-log { padding: 5px 9px; margin-block: 5px; border-left: 2px solid var(--pm-accent); background: var(--sc-nav); }
+.mp-review-entry { padding-block: 6px; border-top: 1px solid var(--sc-line); }
+.mp-review-entry p { color: var(--sc-text); white-space: pre-wrap; margin: 4px 0; }
+.mp-review-line { display: flex; align-items: center; gap: 3px 9px; flex-wrap: wrap; }
+.mp-review-line time, .mp-review-line span, .mp-review-entry small { font-size: 11px; color: var(--sc-muted); }
+.mp-review-line button { margin-left: auto; }
+.mp-review-line .sc-button { padding: 4px 7px; min-height: 26px; font-size: 12px; }
+.mp-review-line b { color: var(--pm-accent); }
+.mp-review-line b[data-verdict="revise"] { color: var(--pm-alert); }
+.mp-invite { display: grid; gap: 7px; padding-top: 8px; margin-top: 6px; border-top: 1px solid var(--sc-line); }
+.mp-invite .mp-review-line:first-child button { margin-left: 0; }
+.mp-invite select.sc-input { flex: 1 1 165px; min-width: 0; max-width: 100%; }
+.mp-invite textarea.sc-input { width: 100%; height: auto; min-height: 50px; resize: vertical; font-size: 12px; }
 .mp-warning, .mp-field > strong { color: var(--pm-alert); }
 .mp-editor details summary { cursor: pointer; color: var(--pm-accent); }
 .mp-field { min-width: 0; }

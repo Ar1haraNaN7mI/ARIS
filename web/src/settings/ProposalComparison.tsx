@@ -4,24 +4,20 @@ import { Difference } from "./MemoryDifference";
 import { authorTurn, byline, type ProposalVersion } from "./memoryOrigins";
 import { MemoryTurnReceipts } from "./MemoryTurnReceipts";
 import type { Entry } from "./ProjectMemory";
-import type { Destination } from "../ProjectSidebar";
+import { ProposalReviews, type DraftScope } from "./ProposalReviews";
 import "./memory-proposals.css";
 
 export type TextFields = Pick<Entry, "title" | "content">;
 export const fields = { title: "标题", content: "内容" };
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 
-type ReceiptScope = {
-  token: string; workspace: string; memoryId: string; proposalId: string; disabled: boolean;
-  onSource?: (target: Destination) => void;
-};
-
-export function Submission({ version, scope }: { version: ProposalVersion; scope?: ReceiptScope }) {
+export function Submission({ version, scope }: { version: ProposalVersion; scope?: DraftScope }) {
   const date = new Date(version.updated_at);
   const turn = scope && authorTurn(version.actor, true);
   return <><span className="mp-credit">{byline(version.actor)} · <time dateTime={version.updated_at}>
     {Number.isFinite(date.getTime()) ? time.format(date) : version.updated_at}
   </time></span>
+    {scope && <ProposalReviews version={version} scope={scope} />}
     {scope && turn && <MemoryTurnReceipts key={version.version} {...scope} {...turn}
       proposalRef={{ id: scope.proposalId, version: version.version }}
       draftNumber={version.version} updatedAt={version.updated_at} />}
@@ -39,7 +35,7 @@ export function ProposalComparison({ before, after, labels }: {
 }
 
 export function ProposalHistory({ versions, baseline, label, scope }: {
-  versions: ProposalVersion[]; baseline: TextFields; label: string; scope?: ReceiptScope;
+  versions: ProposalVersion[]; baseline: TextFields; label: string; scope?: DraftScope;
 }) {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);

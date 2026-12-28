@@ -16,6 +16,8 @@ import { RunningBorder } from "./RunningBorder";
 import type { ModelProfile, Team, TeamAgent, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { PeerSourceCard, TunnelMessageCard } from "./TeamTunnel";
 import { peerActivities, peerTools, type PeerTool } from "./peerTools";
+import { draftPresentation, type DraftView } from "./draftPresentation";
+import { isDraftEvent } from "./proposalReviews";
 import type { PeerActivity } from "./peerSources";
 import { mirrorsReceivedTunnelMessage } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
@@ -28,11 +30,19 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
-  for (const { index, event, reuse, offer, reservation } of teamEventRows(team)) {
+  const drafts = draftPresentation(team);
+  for (const { index, event, reuse, offer, reservation, draft } of teamEventRows(team, drafts)) {
+    if (isDraftEvent(event)) {
+      // The validated notice already displays the written opinion to both roles.
+      if (draft?.action === "read_draft" && (!agentId || draft.row.actorId === agentId || draft.target.author_id === agentId)) {
+        entries.push({ id: `proposal:${team.id}:${index}`, at: event.at, draft });
+      }
+      continue;
+    }
     if (event.kind === "capacity_offer" || event.kind === "capacity_reserved") {
       const capacity = offer ?? reservation;
       if (capacity?.actor && (!agentId || agentId === capacity.actor)) {
@@ -68,13 +78,13 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
   for (const tunnel of team.tunnels || []) {
     if (agentId && !tunnel.participants.includes(agentId)) continue;
     for (const message of tunnel.messages) {
-      entries.push({ id: `peer:${tunnel.id}:${message.id}`, at: message.at, peer: { tunnel, message } });
+      entries.push({ id: `peer:${tunnel.id}:${message.id}`, at: message.at, peer: { tunnel, message }, draft: drafts.opinion(tunnel.id, message) });
     }
   }
   for (const agent of conversationAgents(team).filter((item) => !agentId || item.id === agentId)) {
     const snapshot = sessions[agent.id];
     const events = agent.session_id && snapshot?.session.id === agent.session_id ? snapshot.session.events : [];
-    const sourceTools = peerTools(events, agent.id, sources);
+    const sourceTools = peerTools(events, agent.id, sources, drafts);
     const identities = sessionModelIdentities(events, profiles);
     const isAdmin = !!team.admin && agent.session_id === team.admin.session_id;
     let firstAdminUser = true;
@@ -173,7 +183,18 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
     const agent = entry.agent;
     const color = entry.identity?.family ? modelColors[entry.identity.family] : "#8ba1ad";
     const attrs = agent ? { "data-anchor-key": `message:${team.id}:${agent.id}:${entry.event?.id || entry.id}`, "data-process-team": team.id, "data-process-agent": agent.id, "data-process-event": entry.event?.id } : {};
-    if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.peer) return <TunnelMessageCard key={entry.id} {...entry.peer} draft={entry.draft} names={actorNames} onSelectActor={onSelectAgent} onOpenTunnel={onOpenTunnel} />;
+    if (entry.draft) {
+      const { row, target, action, label } = entry.draft;
+      return <article key={entry.id} className="lp-source-card" data-draft-action={action}>
+        <div className="lp-tunnel-byline">
+          <CollaborationIcon action={action} />
+          <button type="button" onClick={() => onSelectAgent(row.actorId)}>{actorNames.get(row.actorId)}</button>查阅了
+          <button type="button" onClick={() => onSelectAgent(target.author_id)}>{actorNames.get(target.author_id)}</button>
+          的记忆方案 · {label}<time dateTime={entry.at}>{formatTime(entry.at)}</time>
+        </div>
+      </article>;
+    }
     if (entry.activity) return <PeerSourceCard key={entry.id} activity={entry.activity} names={actorNames} onSelectActor={onSelectAgent} />;
     if (entry.continuation) {
       const { action, reuse, message } = entry.continuation;

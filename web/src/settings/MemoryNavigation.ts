@@ -4,11 +4,13 @@ import type { Destination, ProjectNavigation } from "../ProjectSidebar";
 import type { Team } from "../teamTypes";
 import { writingDispatch } from "../followupActions";
 import { peerActivity, sameSource } from "../peerSources";
+import { proposalReviews } from "../proposalReviews";
 import type { DeliveryImpact } from "../useDeliveryImpact";
 
 // Settings render through a portal. Keep the originating workspace's
 // navigation in React, without putting tokens or IDs on window events.
 export const MemoryNavigation = createContext<Pick<ProjectNavigation, "open" | "busy"> | undefined>(undefined);
+export const MemoryReading = createContext<boolean | undefined>(undefined);
 
 type Role = { agent_id: string; session_id: string };
 type DeliveryTarget = { team_id: string; lanes: Role[]; revision?: string; plan?: Role[]; focus?: Role };
@@ -62,6 +64,15 @@ export function resolveMemoryTunnel(team: Team | undefined, target: Destination)
   const origin = target.origin;
   if (!team || team.archived || target.kind !== "team" || team.id !== target.id
     || !origin?.tunnel || !origin.message) return;
+  if (origin.proposalReview) {
+    if (origin.evidence || origin.dispatch || origin.review || !origin.session || !origin.agent) return;
+    const { target, turn } = origin.proposalReview;
+    const verified = proposalReviews(team, target).some(row => row.actorId === origin.agent &&
+      row.sessionId === origin.session && row.turnId === turn && row.review &&
+      row.review.tunnelId === origin.tunnel && row.review.messageId === origin.message);
+    if (verified) return { id: origin.tunnel, focusMessageId: origin.message };
+    return;
+  }
   if (origin.dispatch) {
     if (!origin.agent || !origin.session || origin.review || origin.evidence) return;
     const assignment = writingDispatch(team, origin.agent, origin.session, origin.dispatch.turn);

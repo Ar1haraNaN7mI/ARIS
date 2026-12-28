@@ -4,6 +4,7 @@ import type { Team, TeamTunnel, TunnelMessage } from "./teamTypes";
 import { tunnelMessageLabel, tunnelRequestState } from "./tunnelMessages";
 import { CollaborationIcon } from "./CollaborationIcon";
 import { actionLabels, messageAction } from "./collaborationActions";
+import { draftPresentation, missingDraft, taggedOpinion, type DraftView } from "./draftPresentation";
 import { CollaborationMemory } from "./CollaborationMemory";
 import { CoworkDecision } from "./CoworkEvidence";
 import { CoworkFeedback } from "./DeliveryFeedback";
@@ -45,15 +46,16 @@ export function PeerSourceCard({ activity, names, onSelectActor }: {
   </article>;
 }
 
-export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpenTunnel, highlighted, fromDispatch, children }: {
+export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpenTunnel, highlighted, fromDispatch, children, draft }: {
   tunnel: TeamTunnel; message: TunnelMessage; names: Map<string, string>;
   onSelectActor: (id: string) => void; onOpenTunnel?: (id: string, messageId?: string) => void;
-  highlighted?: boolean; fromDispatch?: boolean; children?: React.ReactNode;
+  highlighted?: boolean; fromDispatch?: boolean; children?: React.ReactNode; draft?: DraftView;
 }) {
   const state = tunnelRequestState(tunnel, message);
   const review = reviewSource(tunnel, message);
-  const action = messageAction(message, tunnel);
-  const targeted = !!review || action === "idle_invite";
+  const action = draft?.action ?? messageAction(message, tunnel);
+  const targeted = !!review || action === "idle_invite" || action === "review_draft";
+  const unverified = taggedOpinion(message) && !draft;
   const parentId = message.reply_to || message.proposal_id;
   const parent = parentId ? tunnel.messages.find((item) => item.id === parentId) : undefined;
   return <article className="lp-tunnel-message" data-message-id={message.id} data-highlighted={highlighted || undefined} data-side={message.from === tunnel.participants[0] ? "first" : "second"} data-tunnel-from={message.from} data-tunnel-to={message.to} data-peer-kind={message.kind}>
@@ -61,17 +63,19 @@ export function TunnelMessageCard({ tunnel, message, names, onSelectActor, onOpe
       <button onClick={() => onSelectActor(message.from)}>{names.get(message.from) || message.from}</button>
       <span aria-hidden="true">→</span><button onClick={() => onSelectActor(message.to)}>{names.get(message.to) || message.to}</button>
       {state && <span className="lp-peer-state">{state}</span>}
+      {draft && <span className="lp-peer-state">{draft.label}</span>}
       {highlighted && <span className="lp-memory-marker">{fromDispatch ? "本轮协作请求" : targeted ? "已定位" : "记忆来源"}</span>}
       <time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div>
     {parent && <blockquote className="lp-peer-reference" title={parent.text}>{tunnelMessageLabel(parent, tunnel)} · {parent.text}</blockquote>}
     {review && <SourceReference source={review.source} names={names} />}
     {(message.cowork_choice || message.idle_only) && <CoworkDecision message={message} names={names} />}
     <div className="message-body"><Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>{message.text}</Markdown></div>
-    {taggedReview(message) ? !review && <small>审阅来源记录不完整。</small>
+    {unverified ? <small>{missingDraft}</small> : draft ? <small>已通知作者，方案由用户决定是否合并。</small>
+      : taggedReview(message) ? !review && <small>审阅来源记录不完整。</small>
       : message.data !== undefined && <PeerData value={message.data} exact={message.data_json} />}
     {children}
-    {onOpenTunnel && <button type="button" className="lp-peer-topic" onClick={() => targeted ? onOpenTunnel(tunnel.id, message.id) : onOpenTunnel(tunnel.id)}
-      aria-label={`${review ? "打开审阅问答" : "打开协作记录"} · ${tunnel.topic}`}>{tunnel.topic} ↗</button>}
+    {onOpenTunnel && !unverified && <button type="button" className="lp-peer-topic" onClick={() => targeted ? onOpenTunnel(tunnel.id, message.id) : onOpenTunnel(tunnel.id)}
+      aria-label={`${draft ? "打开方案审阅" : review ? "打开审阅问答" : "打开协作记录"} · ${tunnel.topic}`}>{tunnel.topic} ↗</button>}
   </article>;
 }
 
@@ -80,6 +84,7 @@ export function TeamTunnelThread({ team, tunnel, onSelectActor, onSelectTunnel, 
   token?: string; workspace?: string; feedbackDisabled?: boolean; focusMessageId?: string; fromDispatch?: boolean;
 }) {
   const names = new Map(team.agents.map((agent) => [agent.id, agent.name]));
+  const drafts = draftPresentation(team);
   const list = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const source = focusMessageId && tunnel.messages.some(m => m.id === focusMessageId) ? focusMessageId : undefined;
@@ -109,7 +114,7 @@ export function TeamTunnelThread({ team, tunnel, onSelectActor, onSelectTunnel, 
     <div className="lp-tunnel-scroll" ref={list} onScroll={(e) => {
       const area = e.currentTarget; follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
     }}>
-      {tunnel.messages.map((message) => <TunnelMessageCard key={message.id} tunnel={tunnel} message={message} names={names}
+      {tunnel.messages.map((message) => <TunnelMessageCard key={message.id} tunnel={tunnel} message={message} names={names} draft={drafts.opinion(tunnel.id, message)}
         onSelectActor={onSelectActor} highlighted={message.id === source} fromDispatch={fromDispatch}>
         {message.kind === "cowork_result" && message.reply_to && token && !team.archived && <div className="df-cowork-actions">
           {save(message)}
