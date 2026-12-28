@@ -441,7 +441,15 @@ export function TeamWorkspace({ initialData, latestProfile, onChat, navigation, 
           reading={teamMeter(activeTeam, activity.sessions, data.workspace)} />}
         {activeTeam && data && plan && followupKey && <Suspense fallback={null}>
           <BranchProgress team={activeTeam} plan={plan} token={data.token} workspace={data.workspace}
-            paused={branchPaused} disabled={state.busy} sessions={activity.sessions}
+            paused={branchPaused} disabled={state.busy} sessions={activity.sessions} profiles={config?.profiles}
+            controller={adminProfiles[activeTeam.id] || undefined}
+            onSchedule={!branchRequest && !running && !adminBusy && !branchPaused && !state.busy &&
+                activeTeam.status !== "waiting_input" ? async request => {
+              const selected = adminProfiles[activeTeam.id] || undefined;
+              if (request.workspace !== data.workspace || !readyToSend(selected || activeTeam.admin?.profile_id)) return;
+              setLocalError("");
+              return state.scheduleBranch(activeTeam.id, request, selected);
+            } : undefined}
             onWrite={(agent, session, write) => {
               selectAgent(agent);
               setAnswerOrigin({ agent, session, write, submission: { team: activeTeam.id, workspace: data.workspace } });

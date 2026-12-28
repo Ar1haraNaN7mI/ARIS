@@ -33,9 +33,9 @@ function fixture() {
       { id: "cutoff", state: "current", current_version: 5, drafts: [draft] }],
   };
   const note = data.notes[1];
-  function opinion(verdict: "approve" | "revise" | "question", reader = "r", latest = draft.versions[0]) {
+  function opinion(verdict: "approve" | "revise" | "question", reader = "r", latest = draft.versions[0], round = "") {
     const { version, updated_at } = latest;
-    const id = note.id, proposal_id = draft.id, session_id = "s" + reader, turn_id = "read-" + reader + version;
+    const id = note.id, proposal_id = draft.id, session_id = "s" + reader, turn_id = "read-" + reader + version + round;
     const target = { id, proposal_id, version, updated_at, author_id: "w", author_session_id: "sw" };
     const read = { ...target, session_id, turn_id };
     const tunnel_id = "t-" + turn_id, message_id = "m-" + turn_id, text = "核对日期";
@@ -176,6 +176,18 @@ describe("memory branch delivery against the submitted plan", () => {
     expect(first().drafts[0].agentId).toBeUndefined();
     plan.peer = false;
     expect(first().status).toBe("submitted");
+  });
+
+  it("keeps past objections visible but uses the latest verdict from each reviewer", () => {
+    const { team, draft, opinion, first } = fixture();
+    opinion("revise");
+    opinion("approve", "r", draft.versions[0], "-next");
+    expect(first().label).toBe("审阅顺序待核对");
+    team.tunnels![1].messages[0].at = at(4);
+    expect(first()).toMatchObject({ status: "reviewed", label: "建议采纳" });
+    expect(first().drafts[0].reviews).toHaveLength(2);
+    opinion("question", "p");
+    expect(first().label).toBe("审阅有分歧");
   });
 
   it("retains open requests despite another approval, and distinguishes notices from dispatched work", () => {

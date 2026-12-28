@@ -4,7 +4,10 @@ import { CollaborationIcon } from "./CollaborationIcon";
 import { useBranchProgress, type BranchPlan } from "./settings/branchTask";
 import { progressRows, type ProgressDraft, type ProgressRow } from "./settings/branchProgressModel";
 import { teamIsActive } from "./teamConversationModel";
-import type { Team } from "./teamTypes";
+import type { ModelProfile, Team } from "./teamTypes";
+import { BranchSchedule, type BranchSelection } from "./BranchSchedule";
+import { branchDispatches } from "./branchDispatches";
+import { branchActions } from "./BranchScheduleModel";
 import { BranchTurnReceipts, branchTurns, type OpenSubmission } from "./BranchTurnReceipts";
 import type { SessionResult } from "./types";
 import "./BranchProgress.css";
@@ -18,6 +21,7 @@ type Props = Navigation & {
   token: string; workspace: string; team: Team; plan: BranchPlan;
   sessions?: Record<string, SessionResult>; onWrite?: OpenSubmission;
   paused: boolean; onPrepare?: (text: string, ids: string[]) => void;
+  profiles?: ModelProfile[]; controller?: string; onSchedule?: (request: BranchSelection) => Promise<unknown>;
 };
 const filters = {
   all: "全部", missing: "待交", pending: "待审", revise: "审阅跟进", blocked: "待核对",
@@ -95,7 +99,8 @@ export function BranchProgress(props: Props) {
   return <Board key={JSON.stringify([token, workspace, team.id, team.created_at, plan])} {...props} />;
 }
 
-function Board({ token, workspace, team, plan, disabled, paused, onPrepare, onAgent, onTunnel, sessions, onWrite }: Props) {
+function Board({ token, workspace, team, plan, disabled, paused, onPrepare, onSchedule, profiles, controller,
+    onAgent, onTunnel, sessions, onWrite }: Props) {
   const panel = useId();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -109,12 +114,25 @@ function Board({ token, workspace, team, plan, disabled, paused, onPrepare, onAg
   }, [data, team, plan, error, paused]);
   const turns = useMemo(() => open && rows && sessions && branchTurns(team, workspace, sessions),
     [open, !!rows, team, workspace, sessions]);
+  const history = useMemo(() => {
+    const map = new Map<string, { id: string; at: string; agent: string; name: string; label: string; completed?: string }[]>();
+    if (open && rows) {
+      for (const { items, ...record } of branchDispatches(team).values()) for (const { work } of items) {
+        const records = map.get(work.id) ?? [];
+        const label = branchActions[work.kind][0] + (work.version ? " · 第 " + work.version + " 稿" : "");
+        records.push({ ...record, label });
+        map.set(work.id, records);
+      }
+    }
+    return map;
+  }, [open, rows, team]);
   const problem = error || (data && !rows ? mismatch : "");
   const received = rows?.filter(row => row.note.drafts.length > 0).length ?? 0;
   const missing = missingIds(rows ?? []);
   const locked = disabled || paused || checking;
-  const ready = !!onPrepare && open && !disabled && !paused && !teamIsActive(team) &&
+  const idle = open && !disabled && !paused && !teamIsActive(team) &&
     team.status !== "waiting_input" && team.admin?.phase !== "planning";
+  const ready = idle && !!onPrepare;
   useLayoutEffect(() => {
     if (!ready) setChecking(false);
     return () => { active.current = null; };
@@ -182,6 +200,10 @@ function Board({ token, workspace, team, plan, disabled, paused, onPrepare, onAg
               <CollaborationIcon action="author_request" size={14} />
               {checking ? "正在核对…" : `准备补交 ${missing.size} 条`}
             </button>}
+          {idle && !busy && !checking && onSchedule && !team.messages?.some(m => m.queued) &&
+            rows.some(r => r.note.state === "current") &&
+            <BranchSchedule token={token} workspace={workspace} team={team} plan={plan} rows={rows}
+              profiles={profiles} controller={controller} onSchedule={onSchedule} />}
         </div>
         {!!data?.other_drafts && <p className="bp-other">同一分支另有 {data.other_drafts} 份待合并方案，未计入本团队进度。</p>}
         {notice && <p role="status">{notice}</p>}
@@ -192,6 +214,20 @@ function Board({ token, workspace, team, plan, disabled, paused, onPrepare, onAg
         <ol>{visible?.map(row => <li key={row.note.id}>
           <div className="bp-line bp-note"><strong>{row.title}</strong>
             <span data-status={row.status}>{row.label}</span></div>
+          {history.has(row.note.id) && <details className="bp-draft">
+            <summary>续办记录 · {history.get(row.note.id)!.length} 项</summary>
+            {history.get(row.note.id)!.map(({ id, name, agent, label, at, completed }, i) =>
+              <div className="bp-line" key={id + "/" + i}>
+                <time dateTime={at}>{new Date(at).toLocaleString("zh-CN", { hour12: false })}</time>
+                <button type="button" onClick={() => navigation.onAgent(agent)} disabled={locked}>
+                  {name}<ArrowTopRightIcon aria-hidden="true" />
+                </button>
+                <span>{label}</span>
+                <span title={completed && new Date(completed).toLocaleString("zh-CN")}>
+                  {completed ? "角色已完成" : "已派工 · 暂无完成回执"}
+                </span>
+              </div>)}
+          </details>}
           {row.drafts.map(item => <Submission key={item.draft.id} item={item}
             summary={row.drafts.length === 1 ? row.label : ""} {...navigation}>
             {turns && <BranchTurnReceipts authors={turns} draft={item.draft} memory={row.note.id} disabled={locked}

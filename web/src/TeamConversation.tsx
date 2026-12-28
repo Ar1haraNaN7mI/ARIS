@@ -124,18 +124,18 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
   const entries = [
     ...teamEventRows(team, drafts).filter(({ event, index }) => !fixes.mirrors.has(index) &&
       (event.kind !== "review_followup" || fixes.plans.has(event.message)))
-    .map(({ event, index: i, reuse, recovery, offer, reservation, draft, followup }) => {
+    .map(({ event, index: i, reuse, recovery, offer, reservation, draft, followup, branch }) => {
       const fix = event.kind === "review_followup" ? fixes.plans.get(event.message) : undefined;
       const wave = event.kind === "dispatch_wave" ? dispatchWave(team, event.message, ++batch) : undefined;
       const activity = sources.get(event);
       const key = recovery ? JSON.stringify(["recovery", workspace, team.id, recovery.run.id, recovery.lane.agent_id, recovery.lane.session_id]) : `team-${i}`;
       return { key, recovery, at: event.at, agentId: wave || reuse || (isSourceEvent(event) && !activity) ? undefined : event.agent_id, type: "flow",
         references: undefined, update: undefined, receipts: undefined, project: undefined,
-        activity, reuse, offer, draft, fix, followup, action: fix ? "review_followup" as const : followup?.action ?? draft?.action ?? activity?.action,
+        activity, reuse, offer, draft, fix, followup, action: fix ? "review_followup" as const : branch?.action ?? followup?.action ?? draft?.action ?? activity?.action,
         title: fix ? fixLabel(fix) : event.kind === "admin_replanned" ? `重新规划 · ${event.message}`
           : isSourceEvent(event) ? (activity ? peerTitle(activity, team) : missingSource) : wave?.label ?? event.message,
         body: activity ? sourceDetail(activity) : draft?.action === "review_draft" ? draft.row.review?.text :
-          followup?.detail ?? offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: followup?.failed ?? event.kind.includes("error"), kind: event.kind };
+          branch?.detail ?? followup?.detail ?? offer?.detail ?? reservation?.detail ?? wave?.detail ?? "", failed: followup?.failed ?? event.kind.includes("error"), kind: event.kind };
     }),
     ...agents.flatMap((agent) => {
       const session = sessions[agent.id]?.session;
@@ -228,6 +228,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
 }
 export function formatTime(at: string) { return new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
 export function flowEventLabel(event: Team["events"][number]) {
+  if (event.kind === "branch_schedule") return "分支续办";
+  if (event.kind === "branch_schedule_completed") return "续办完成";
   if (event.kind === "proposal_followup") return actionLabels.author_request;
   if (event.kind === "proposal_followup_retry") return actionLabels.author_retry;
   if (event.kind === "proposal_followup_turn") return "原作者开始处理";

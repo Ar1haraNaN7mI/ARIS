@@ -5,6 +5,7 @@ import { revisionDispatches, revisionDetail, revisionLabel } from "./revisionDis
 import { fixDetail, fixLabel, reviewFixDispatches } from "./reviewFixDispatch";
 import type { CapacityOffer, CapacityReservation } from "./capacityOffer";
 import { missingAuthor, reusedFiles, teamEventRows, type ReusedDelivery } from "./deliveryReuse";
+import { compareAt, time } from "./recordTime";
 import type { RecoveryBinding } from "./recoveryTrace";
 import { peerActivities, peerToolLabel, peerTools } from "./peerTools";
 import { draftPresentation, taggedOpinion, type DraftPresentation } from "./draftPresentation";
@@ -70,7 +71,6 @@ const nodeId = (teamId: string, ...parts: string[]) => key("trace", teamId, ...p
 function hash(text: string) { let value = 2166136261; for (const char of text) value = Math.imul(value ^ char.charCodeAt(0), 16777619); return value >>> 0; }
 function compact(text: string, limit = 42) { const value = text.replace(/\s+/g, " ").trim(); return value.length > limit ? `${value.slice(0, limit)}…` : value; }
 function checkpointLabel(label: string) { return ({ "Before run": "运行前快照", "After run": "运行后快照", "Before restore (undo)": "恢复前备份" } as Record<string, string>)[label] || label; }
-function time(at: string) { const value = Date.parse(at); return Number.isFinite(value) ? value : 0; }
 function toolLabel(event: SessionEvent, ok?: boolean) { return `${event.name || "工具"}${ok === false ? " · 失败" : ""}`; }
 function toolFile(argumentsValue: unknown): string | undefined {
   if (!argumentsValue || typeof argumentsValue !== "object" || Array.isArray(argumentsValue)) return;
@@ -256,14 +256,6 @@ function teamNode(team: Team, event: Team["events"][number], occurrence: number,
     toolReturned: event.kind === "tool_finished", tunnelId: channel?.id, label: compact(label), detail: event.message, source: "team", teamEventKind: event.kind, ok, parentIds: [], parentKinds: {}, y: 0 };
 }
 
-// Compare sub-millisecond server timestamps without treating a newer summary
-// as covered by an earlier session record that happens in the same millisecond.
-function compareAt(a: string, b: string) {
-  const millis = time(a) - time(b);
-  if (millis) return millis;
-  const remainder = (value: string) => (value.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/)?.[1] || "").padEnd(9, "0").slice(3, 9);
-  return remainder(a).localeCompare(remainder(b));
-}
 const byTime = (a: TraceNode, b: TraceNode) => compareAt(a.at, b.at) || (a.tunnelOrder ?? -1) - (b.tunnelOrder ?? -1);
 const gap = (node: TraceNode) => node.kind === "tool" ? 28 : 43;
 
@@ -400,8 +392,18 @@ export function projectWorkspaceTrace(teams: Team[], profiles: ModelProfile[] = 
     const starts = new Map<string, TraceNode>();
     const revisions = revisionDispatches(team);
     const fixes = reviewFixDispatches(team);
-    for (const { index, event, reuse, recovery, offer, reservation, draft, followup } of teamEventRows(team, drafts)) {
+    for (const { index, event, reuse, recovery, offer, reservation, draft, followup, branch } of teamEventRows(team, drafts)) {
       if (revisions.mirrors.has(index) || fixes.mirrors.has(index)) continue;
+      if (branch) {
+        const lane = event.agent_id && roles.get(event.agent_id);
+        if (!lane) continue;
+        const id = nodeId(team.id, event.kind, branch.anchor);
+        lane.nodes.push({ id, revision: id, teamId: team.id, at: event.at, source: "team",
+          agentId: lane.agent.id, laneId: lane.id, teamEventKind: event.kind, action: branch.action,
+          kind: branch.done ? "note" : "message", label: compact(branch.label), detail: branch.detail,
+          anchorEventId: branch.anchor, ok: branch.done || undefined, parentIds: [], parentKinds: {}, y: 0 });
+        continue;
+      }
       if (followup) {
         const lane = roles.get(followup.author.id);
         if (!lane) continue;

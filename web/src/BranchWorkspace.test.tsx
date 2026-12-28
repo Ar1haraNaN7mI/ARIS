@@ -8,7 +8,7 @@ import { composerDraftKey, readDraft, saveDraft } from "./workspaceConversations
 import type { Team } from "./teamTypes";
 import type { SessionResult } from "./types";
 
-const api = vi.hoisted(() => ({ teams: vi.fn(), activity: vi.fn(), admin: vi.fn(), message: vi.fn() }));
+const api = vi.hoisted(() => ({ teams: vi.fn(), activity: vi.fn(), admin: vi.fn(), message: vi.fn(), schedule: vi.fn() }));
 vi.mock("./useTeams", () => ({ useTeams: api.teams }));
 vi.mock("./useTeamActivity", () => ({ useTeamActivity: api.activity }));
 vi.mock("./useHarness", () => ({ useHarness: () => ({ data: { token: "local", workspace: "/work" } }) }));
@@ -64,7 +64,7 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.resetAllMocks(); });
 function page(current: Team = team, log = session) {
   api.teams.mockReturnValue({ team: current, teams: [current], select: vi.fn(), loading: false, busy: false,
     config: { configured: true, profiles: [{ id: "p", name: "KEI", family: "gpt", model: "assigned" }] },
-    admin: api.admin, message: api.message });
+    admin: api.admin, message: api.message, scheduleBranch: api.schedule });
   api.activity.mockReturnValue({ approvals: [], sessions: { editor: log } });
   return render(<TeamWorkspace initialTeam={team.id} onChat={vi.fn()} />);
 }
@@ -98,6 +98,39 @@ it("restores the board from the final goal, targets Admin instead of a worker an
   expect(readDraft(original)).toBe("保留团队原稿");
   expect(readDraft(worker)).toBe("保留主笔原稿");
   expect((await screen.findByLabelText<HTMLTextAreaElement>("发送给ARIS")).value).toBe("保留团队原稿");
+});
+
+it("sends only selected schedule positions to Admin while writing in a worker chat", async () => {
+  const guard = "c".repeat(64);
+  api.schedule.mockResolvedValue(team);
+  vi.mocked(rpc).mockImplementation(async (_, method) => {
+    if (method === "projectMemory/branchProgress") return lookup();
+    if (method === "projectMemory/branchSchedule") return { team_id: team.id, workspace: "/work", branch, guard, steps: [
+      { id: "memo0", kind: "review", version: 1, official_updated_at: at, updated_at: at, author_id: "editor",
+        proposal_id: "p1", opinions: [] },
+      { id: "memo1", kind: "draft", official_updated_at: at, opinions: [],
+        seat: { agent_id: "editor", profile_id: "p", active_key: 0, active_model: 0 } },
+    ] };
+    return { templates: [] };
+  });
+  page();
+  await expand();
+  fireEvent.click(board().getByLabelText("查看角色 · 主笔"));
+  const input = await screen.findByLabelText<HTMLTextAreaElement>("发送给 主笔");
+  await expand();
+  fireEvent.click(board().getByText("续办分工"));
+  const send = await board().findByText("交给 Admin");
+  expect(board().getByText("KEI · assigned")).toBeTruthy();
+  expect(api.schedule).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  await waitFor(() => expect(api.schedule).toHaveBeenCalledExactlyOnceWith("saved", {
+    workspace: "/work", guard, steps: [1],
+  }, undefined));
+  expect(api.message).not.toHaveBeenCalled();
+  expect(api.admin).not.toHaveBeenCalled();
+  expect(input.value).toBe("保留主笔原稿");
+  expect(readDraft(original)).toBe("保留团队原稿");
+  expect(readDraft(worker)).toBe("保留主笔原稿");
 });
 
 it("holds a changed or withdrawn item at actual send time and preserves the earlier composer on cancel", async () => {

@@ -7,6 +7,7 @@ import { teamIsActive } from "./teamConversationModel";
 import { sameLimits } from "./budgetLimits";
 import type { ConversationChange } from "./types";
 import type { RecoveryRequest } from "./laneRecovery";
+import type { BranchSelection } from "./BranchSchedule";
 
 export function stableTeams(previous: Team[], incoming: Team[]): Team[] {
   const byId = new Map(previous.map((team) => [team.id, team]));
@@ -83,6 +84,7 @@ export function useTeams(token?: string) {
     const refresh = method === "teams/refreshAffected";
     const budget = method === "teams/setBudget";
     const recovery = method === "teams/recover";
+    const schedule = method === "teams/admin" && !!params.branch_schedule;
     setBusy(true); setError("");
     try {
       const result = await rpc<{ team: Team; accepted?: boolean }>(token, method, params);
@@ -96,7 +98,11 @@ export function useTeams(token?: string) {
       }
       // A late acknowledgement must not reopen an archived team or pull
       // focus away from the conversation the user switched to.
-      if (recovery) {
+      if (schedule) {
+        if (version !== generation.current) return;
+        if (!result.accepted || result.team?.id !== params.id || result.team.admin?.phase !== "planning" ||
+            !result.team.admin.request_id) throw new Error("未收到本次分支续办的确认，请核对当前团队。");
+      } else if (recovery) {
         if (version !== generation.current) return;
         const before = teams.find(team => team.id === params.id);
         const updates = (params as RecoveryRequest).changes;
@@ -118,7 +124,8 @@ export function useTeams(token?: string) {
       return result.team;
     } catch (failure) {
       if (refresh || budget || recovery) throw failure;
-      if (alive.current) setError(errorText(failure));
+      if (alive.current && (!schedule || version === generation.current)) setError(errorText(failure));
+      if (schedule) throw failure;
     }
     finally {
       operation.current = false;
@@ -152,6 +159,8 @@ export function useTeams(token?: string) {
     plan: (goal: string, profile_id?: string, template_id?: string) => act("teams/plan", { goal, profile_id, template_id }),
     admin: (message: string, id?: string, profile_id?: string, budget?: BudgetLimits) =>
       act("teams/admin", { message, id, profile_id, ...(!id && budget && { budget }) }),
+    scheduleBranch: (id: string, branch_schedule: BranchSelection, profile_id?: string) =>
+      act("teams/admin", { message: "按已确认的分工续办项目记忆分支。", id, profile_id, allow_new_roles: false, branch_schedule }),
     setBudget: (workspace: string, id: string, expected_revision: string | null, limits: BudgetLimits | null) =>
       act("teams/setBudget", { workspace, id, expected_revision, limits }),
     model: (id: string, agent_id: string, profile_id: string) => act("teams/model", { id, agent_id, profile_id }),

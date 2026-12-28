@@ -75,7 +75,40 @@ html[data-theme="dark"] .bp-board {
 .bp-filters button { padding: 2px 6px; }
 .bp-note { justify-content: space-between; }
 .bp-actions > button { margin-inline-start: auto; font-weight: 600; }
-.bp-actions span, .bp-other, .bp-draft, .bp-summary { color: var(--bp-muted); }
+.bp-actions > button + button { margin-inline-start: 0; }
+.bp-actions > span, .bp-other, .bp-draft, .bp-summary { color: var(--bp-muted); }
+.bp-schedule {
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--aw-line);
+  border-radius: 7px;
+  background: var(--aris-surface);
+  color: var(--bp-muted);
+}
+.bp-schedule strong { color: var(--aris-text); }
+.bp-schedule > .bp-line { justify-content: space-between; }
+.bp-schedule > p { margin: 1px 0 5px; }
+.bp-step {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 6px;
+  cursor: pointer;
+  border-top: 1px solid var(--aw-line);
+}
+.bp-step input { width: 14px; height: 14px; margin: 2px 0; accent-color: var(--bp-accent); }
+.bp-step:has(:disabled) { cursor: default; }
+.bp-step .bp-line { gap: 2px 7px; }
+.bp-step .bp-line .bp-line { gap: 4px; }
+.bp-send { border-top: 1px solid var(--aw-line); padding-top: 4px; }
+.bp-send button:last-child {
+  padding: 4px 9px;
+  background: var(--bp-accent);
+  color: var(--aris-surface);
+  font-weight: 600;
+}
+.bp-send button:last-child:not(:disabled):hover { background: var(--bp-accent); filter: brightness(1.1); }
 .bp-draft { padding-inline-start: 9px; margin-top: 3px; border-left: 2px solid var(--aw-line); }
 .bp-draft button { padding: 1px 0; }
 .bp-draft summary { color: var(--bp-accent); cursor: pointer; }

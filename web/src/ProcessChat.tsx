@@ -8,6 +8,8 @@ import { ProjectResultReceipt } from "./ProjectResultReceipt";
 import { ResultQuestion } from "./ResultQuestion";
 import { threadTarget } from "./resultThreadModel";
 import { RevisionDispatch } from "./RevisionDispatch";
+import { BranchDispatchCard } from "./BranchDispatchCard";
+import { branchDispatches, type BranchDispatch } from "./branchDispatches";
 import { revisionDispatches, type RevisionDispatchData } from "./revisionDispatchModel";
 import { ReviewFixCard } from "./ReviewFixCard";
 import { AuthorCardProgress } from "./settings/AuthorRequestPanel";
@@ -38,14 +40,15 @@ import { ModelReceipts } from "./ModelReceipts";
 import { adminAgent, conversationAgents, messageSource, teamIsActive } from "./teamConversationModel";
 
 type Entry = { id: string; at: string; user?: string; source?: "user" | "admin" | "unknown"; recipient?: string; queued?: boolean; agent?: TeamAgent; identity?: SessionModelIdentity; event?: SessionEvent; references?: MemoryReference[]; update?: MemoryUpdateEvent; receipts?: SessionEvent[]; tool?: Extract<ReturnType<typeof sessionTimeline>[number], { kind: "tool" }>; peer?: { tunnel: TeamTunnel; message: TunnelMessage }; note?: string; noteLabel?: string; action?: CollaborationAction; partial?: boolean;
-  revision?: RevisionDispatchData; fix?: FixDispatch; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; followup?: AuthorFlow; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
+  branch?: BranchDispatch; revision?: RevisionDispatchData; fix?: FixDispatch; offer?: CapacityOffer; activity?: PeerActivity; peerTool?: PeerTool; draft?: DraftView; followup?: AuthorFlow; continuation?: { action: "delivery_reused" | "admin_replanned"; reuse?: ReusedDelivery; message: string } };
 export function conversationEntries(team: Team, sessions: Record<string, SessionResult>, agentId?: string, profiles: ModelProfile[] = []): Entry[] {
   const entries: Entry[] = [{ id: "goal", at: team.created_at, user: team.goal }];
   const sources = peerActivities(team);
   const drafts = draftPresentation(team);
+  const branchLog = branchDispatches(team);
   const requests = new Map<string, AuthorFlow>();
   const finished = new Set<string>();
-  for (const { index, event, reuse, offer, reservation, draft, followup } of teamEventRows(team, drafts)) {
+  for (const { index, event, reuse, offer, reservation, draft, followup } of teamEventRows(team, drafts, branchLog)) {
     if (followup) {
       const { messageId, author, action } = followup;
       const result = action === "author_stopped" || action === "author_done";
@@ -103,7 +106,7 @@ export function conversationEntries(team: Team, sessions: Record<string, Session
     const fix = fixes.plans.get(message.id);
     entries.push({ id: message.id, at: message.at, user: message.text, source: messageSource(team, message),
       recipient: team.agents.find((agent) => agent.id === message.agent_id)?.name, queued: message.queued,
-      revision, fix, agent: revision?.author ?? fix?.author });
+      revision, fix, branch: branchLog.get(message.id), agent: revision?.author ?? fix?.author });
   }
   for (const tunnel of team.tunnels || []) {
     if (agentId && !tunnel.participants.includes(agentId)) continue;
@@ -275,6 +278,9 @@ export function ProcessChat({ team, sessions, profiles, agentId, onSelectAgent, 
       <ModelReceipts events={entry.receipts} owner={agent?.name} sessionId={agent?.session_id}
         token={token} workspace={workspace} marker={entry.event === selected ? marker : undefined} />
     </div>;
+    const branchRecord = entry.source === "admin" && entry.branch;
+    if (entry.user && branchRecord) return <BranchDispatchCard key={entry.id} record={branchRecord} raw={entry.user} teamId={team.id}
+      agentNames={actorNames} onAgent={onSelectAgent} onTunnel={onOpenTunnel} />;
     if (entry.user && entry.source && entry.source !== "user") return <details className="lp-note lp-dispatch-note" key={entry.id}><summary><span>{entry.source === "admin" ? "ARIS · 分工安排" : "任务指令"}{entry.recipient && ` · ${entry.recipient}`}</span><time>{formatTime(entry.at)}</time></summary><pre>{entry.user}</pre></details>;
     if (entry.user) return <article className="lp-user-message" key={entry.id} {...attrs}>
       <div className="lp-message-who"><PersonIcon /><span>你</span><time>{formatTime(entry.at)}</time>{entry.queued && <small>等待下一轮</small>}</div>

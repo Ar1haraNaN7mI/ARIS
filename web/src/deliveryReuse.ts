@@ -6,6 +6,7 @@ import { missingRecovery, recoveryAction, recoveryResolver, recoveryStatus, type
 import { draftPresentation, missingDraft, type DraftView } from "./draftPresentation";
 import { isDraftEvent } from "./proposalReviews";
 import type { AuthorFlow } from "./authorFlow";
+import { branchDispatches, branchEvent } from "./branchDispatches";
 import { discussionOnly } from "./resultThreadModel";
 
 type TeamEvent = Team["events"][number];
@@ -13,7 +14,7 @@ type Actor = { id: string; name: string };
 export type ReusedSource = { id: string; turn: string; files: string[]; author?: Actor };
 export type ReusedDelivery = { recipient: Actor; turn: string; sources: ReusedSource[] };
 type Row = { index: number; event: TeamEvent; reuse?: ReusedDelivery; recovery?: RecoveryBinding; offer?: CapacityOffer;
-  reservation?: CapacityReservation; draft?: DraftView; followup?: AuthorFlow };
+  reservation?: CapacityReservation; draft?: DraftView; followup?: AuthorFlow; branch?: ReturnType<typeof branchEvent> };
 
 export const missingDelivery = "沿用交付记录不完整，无法核对来源。";
 export const missingAuthor = "原作者会话已变更或移除";
@@ -58,7 +59,7 @@ function preserved(team: Team, event: TeamEvent) {
 
 // Project the same durable events for chat, the timeline and the lane graph.
 // A new admin request can independently replan for the same reason.
-export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row[] {
+export function teamEventRows(team: Team, drafts = draftPresentation(team), dispatches = branchDispatches(team)): Row[] {
   const rows: Row[] = [];
   const seen = new Set<string>();
   const seenRecoveries = new Set<string>();
@@ -67,6 +68,15 @@ export function teamEventRows(team: Team, drafts = draftPresentation(team)): Row
   let replanned = false;
   for (const [index, event] of team.events.entries()) {
     if (drafts.mirrors.has(index)) continue;
+    if (event.kind === "branch_schedule" || event.kind === "branch_schedule_completed") {
+      const record = dispatches.get(event.message);
+      const done = event.kind === "branch_schedule_completed";
+      if (record && record.agent === event.agent_id && (!done || record.completed === event.at)) {
+        const branch = branchEvent(record, done);
+        rows.push({ index, branch, event: { ...event, message: branch.label } });
+      }
+      continue;
+    }
     const followup = drafts.rows.get(index);
     if (followup) {
       rows.push({ index, followup, event: { ...event, message: followup.title } });

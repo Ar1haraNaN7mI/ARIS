@@ -1,4 +1,5 @@
 import { hasText, parseObject } from "../peerSources";
+import { compareAt } from "../recordTime";
 import {
   exactWorker, isDraftEvent, proposalActivities, verdictLabels, type ProposalRead, type ProposalReviewTarget,
 } from "../proposalReviews";
@@ -90,7 +91,21 @@ function followup({ row, target, event }: Activity, { ledger, forwarded }: Retur
 }
 
 function reviewState(items: Activity[], peer: boolean, newer: boolean): Decision {
-  const opinions = items.flatMap(({ row }) => row.review ? [row.review.verdict] : []);
+  // Keep the full review history below, but use one latest verdict per peer,
+  // matching the local planner even for two notices in the same millisecond.
+  const latest = new Map<string, NonNullable<ProposalRead["review"]>>();
+  const ambiguous = new Set<string>();
+  for (const { row: { actorId, review } } of items) {
+    if (!review) continue;
+    const previous = latest.get(actorId);
+    const delta = previous ? compareAt(review.at, previous.at) : 1;
+    if (delta > 0) { latest.set(actorId, review); ambiguous.delete(actorId); }
+    else if (delta === 0) ambiguous.add(actorId);
+  }
+  if (ambiguous.size) return blocked("审阅顺序待核对");
+  const opinions = [...latest.values()].map(review => review.verdict);
+  if (opinions.includes("approve") && opinions.some(kind => kind !== "approve"))
+    return { status: "revise", label: "审阅有分歧" };
   if (opinions.includes("revise")) return { status: "revise", label: "建议修改" };
   if (opinions.includes("question")) return { status: "revise", label: "待澄清" };
   if (opinions.includes("approve")) return { status: "reviewed", label: "建议采纳" };
