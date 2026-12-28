@@ -8,6 +8,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 
+mod notifications;
+
 fn turn(sid: &str, cwd: &Path, note: &Entry, newer: Option<&Entry>) -> Session {
     let mut chat = Session::with_id(sid.into());
     chat.cwd = Some(cwd.to_string_lossy().into_owned());
@@ -69,6 +71,9 @@ fn matches_versions_in_one_reply_without_promoting_cold_sessions_or_leaking_cont
     assert_eq!(report.rows.len(), 2);
     let latest = &report.rows[0];
     let old = &report.rows[1];
+    assert_eq!(latest.updated_at, second.updated_at);
+    assert_eq!(old.updated_at, first.updated_at);
+    assert!(json!(old).get("updated_at").is_none());
     assert!(latest.searched && !latest.provided && latest.version == 2);
     assert!(old.provided && !old.searched && old.version == 1);
     assert!(!old.cited && !latest.cited);
@@ -347,6 +352,7 @@ fn bulk_attaches_the_exact_retained_answer_and_preserves_compacted_evidence() {
     assert!(attached[0].delivery && attached[0].assistant_id.as_deref() == Some("reply"));
     let detached = rows(&second.id);
     assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].updated_at, second.updated_at);
     assert!(detached[0].delivery && detached[0].assistant_id.is_none() && detached[0].searched);
     assert!(rows(&other.id).is_empty());
     retained["owner"]["session_id"] = json!("different");

@@ -285,7 +285,7 @@ pub(super) fn scan(
         incomplete: false,
         teams: vec![],
     };
-    report.incomplete = visit_previews(runtime, Some(id), |team, preview| {
+    report.incomplete = visit_previews(runtime, Some(id), &mut |_, _, _| {}, |team, preview| {
         if let Some(row) = summarize(team, preview, id)? {
             inspect(team, preview, &row);
             report.teams.push(row);
@@ -307,6 +307,7 @@ pub(super) fn scan(
 pub(super) fn visit_previews(
     runtime: &Runtime,
     focus: Option<&str>,
+    observe: &mut Observer<'_>,
     mut inspect: impl FnMut(&Team, &Impact) -> Result<()>,
 ) -> Result<bool> {
     let mut incomplete = false;
@@ -322,7 +323,7 @@ pub(super) fn visit_previews(
                 Ok(true) => false,
                 Err(_) => true,
             };
-            let (preview, partial) = preview_for(runtime, &team, focus)?;
+            let (preview, partial) = preview_with(runtime, &team, focus, observe)?;
             if let Some(preview) = preview {
                 inspect(&team, &preview)?;
             }

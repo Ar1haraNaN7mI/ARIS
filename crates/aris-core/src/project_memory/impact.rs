@@ -2,7 +2,7 @@
 //!
 //! Scope and versions are authoritative. Team status, message timestamps and
 //! similar text never serve as evidence that a note reached an agent.
-use super::{origin::label, MemoryReference, ProjectMemory};
+use super::{origin::label, MemoryReference, ProjectMemory, UpdateStage};
 use crate::{projects, session::receipts::ReceiptSnapshot, synthesis, SessionStore};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -24,6 +24,26 @@ pub struct Impact {
     pub deleted: bool,
     pub incomplete: bool,
     pub rows: Vec<ImpactRow>,
+    pub updates: Vec<UpdateReceipt>,
+}
+
+/// Last recorded notice of the head version for one source session.
+/// A refresh identifies a request, not a search, citation or publication.
+#[derive(Serialize, Clone, Debug)]
+pub struct UpdateReceipt {
+    #[serde(flatten)]
+    pub source: Source,
+    pub note_id: String,
+    pub version: u64,
+    pub updated_at: DateTime<Utc>,
+    pub previous_version: u64,
+    pub previous_updated_at: DateTime<Utc>,
+    pub turn_id: String,
+    pub event_id: String,
+    pub at: DateTime<Utc>,
+    pub stage: UpdateStage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_call_id: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -39,6 +59,8 @@ pub struct Source {
     pub agent_name: Option<String>,
     #[serde(skip)]
     final_owner: bool,
+    #[serde(skip)]
+    request_stage: &'static str,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -46,6 +68,9 @@ pub struct ImpactRow {
     #[serde(flatten)]
     pub source: Source,
     pub version: u64,
+    /// Exact revision stamp, separate from the observation time below.
+    #[serde(skip)]
+    pub(crate) updated_at: DateTime<Utc>,
     pub at: DateTime<Utc>,
     pub turn_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +125,11 @@ fn roster(store: &SessionStore, root: &Path, outer: &Path) -> Result<Roster> {
                     .and_then(label)
                     .or_else(|| (admin == Some(sid)).then(|| "Admin".to_owned())),
                 final_owner: member.delivery.as_deref() == Some("final"),
+                request_stage: if admin == Some(sid) {
+                    "admin"
+                } else {
+                    "worker"
+                },
             });
             if owners.insert(sid.clone(), source).is_some() {
                 owners.insert(sid.clone(), None);
@@ -155,6 +185,7 @@ impl ProjectMemory {
                 deleted: head.action == "deleted",
                 incomplete: false,
                 rows: Vec::new(),
+                updates: Vec::new(),
             };
             notes.insert(
                 report.id.clone(),
@@ -213,6 +244,7 @@ impl ProjectMemory {
                     agent_id: None,
                     agent_name: None,
                     final_owner: false,
+                    request_stage: "chat",
                 }
             };
             session(&mut notes, &source, snapshot, live);
@@ -230,6 +262,10 @@ impl ProjectMemory {
         } in notes.into_values()
         {
             report.incomplete = incomplete;
+            report.updates.sort_by(|a, b| {
+                b.at.cmp(&a.at)
+                    .then_with(|| a.source.session_id.cmp(&b.source.session_id))
+            });
             report.rows.sort_by(|a, b| {
                 b.active
                     .cmp(&a.active)
@@ -255,6 +291,42 @@ fn session(
     snapshot: ReceiptSnapshot<'_>,
     running: Vec<super::ActiveTurn>,
 ) {
+    snapshot.visit_updates(|id, hits| {
+        let Some(note) = notes.get_mut(id) else {
+            return;
+        };
+        let report = &mut note.report;
+        if report.deleted {
+            return;
+        }
+        // Use log order, not wall time. A later malformed pointer must not
+        // hide the last verifiable observation of this exact revision.
+        let Some((hit, previous_version)) = hits.iter().rev().find_map(|hit| {
+            let previous = *note.versions.get(&hit.previous)?;
+            (hit.current == report.latest_updated_at && previous < report.latest_version)
+                .then_some((hit, previous))
+        }) else {
+            return;
+        };
+        let event = &hit.event;
+        report.updates.push(UpdateReceipt {
+            source: source.clone(),
+            note_id: id.to_owned(),
+            version: report.latest_version,
+            updated_at: hit.current,
+            previous_version,
+            previous_updated_at: hit.previous,
+            turn_id: event.turn_id.clone(),
+            event_id: event.event_id.clone(),
+            at: event.at,
+            stage: event.stage,
+            model_call_id: event
+                .call
+                .as_ref()
+                .filter(|(_, stage)| *stage == source.request_stage)
+                .map(|(id, _)| id.clone()),
+        });
+    });
     snapshot.visit(|id, hits| {
         let Some(note) = notes.get_mut(id) else {
             return;
@@ -267,6 +339,7 @@ fn session(
             note.report.rows.push(ImpactRow {
                 source: source.clone(),
                 version,
+                updated_at: hit.updated_at,
                 at: answer.at,
                 turn_id: answer.turn_id.clone(),
                 assistant_id: Some(answer.assistant_id.clone()),
@@ -354,6 +427,7 @@ impl ImpactRow {
         Self {
             source: source.clone(),
             version,
+            updated_at: r.updated_at,
             turn_id: turn.into(),
             at,
             assistant_id: None,

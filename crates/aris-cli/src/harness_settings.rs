@@ -25,7 +25,9 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
-        "projectMemory/updates" => aris_core::synthesis::impact::memory_updates(runtime)
+        "projectMemory/comparePublication" => aris_core::synthesis::impact::compare_publication(runtime, params)
+            .map_err(internal),
+        "projectMemory/updates" => aris_core::synthesis::impact::tracked_updates(runtime)
             .map_err(internal)
             .and_then(|report| serde_json::to_value(report).map_err(internal)),
         "projectMemory/sync" => aris_core::memory_sync::snapshot(runtime)

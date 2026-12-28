@@ -12,7 +12,8 @@ mod updates;
 pub(crate) use followups::review_followups;
 pub use inbox::{review_inbox, InboxLane, InboxLink, InboxRole, InboxTeam, ReviewInbox};
 pub use memory::{memory_impact, MemoryImpact, MemoryLane, MemoryTeam};
-pub use updates::{memory_updates, MemoryReader, MemoryUpdates};
+pub use updates::{memory_updates, tracked_updates, MemoryReader, MemoryUpdates};
+pub use updates::publications::{compare as compare_publication, Publication};
 
 pub(super) fn reference_baseline(snapshot: &Snapshot) -> Vec<(ReferenceKey, &'static str)> {
     memory::baseline(&snapshot.memory_references)
@@ -506,7 +507,20 @@ fn preview_for(
     team: &Team,
     focus: Option<&str>,
 ) -> Result<(Option<Impact>, bool)> {
-    build(runtime, team, focus, PreviewMode::Refresh)
+    preview_with(runtime, team, focus, &mut |_, _, _| {})
+}
+
+// Observe the same verified publications that produced the impact plan.
+// Observers cannot alter queued work or the digest used to authorize it.
+type Observer<'a> = dyn FnMut(&Team, &Impact, &HashMap<&str, Snapshot>) + 'a;
+
+fn preview_with(
+    runtime: &Runtime,
+    team: &Team,
+    focus: Option<&str>,
+    observe: &mut Observer<'_>,
+) -> Result<(Option<Impact>, bool)> {
+    build(runtime, team, focus, PreviewMode::Refresh, observe)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -516,7 +530,7 @@ enum PreviewMode {
 }
 
 pub(crate) fn continuation(runtime: &Runtime, team: &Team) -> Result<Impact> {
-    build(runtime, team, None, PreviewMode::Continuation)?
+    build(runtime, team, None, PreviewMode::Continuation, &mut |_, _, _| {})?
         .0
         .context("无法核对历史交付")
 }
@@ -526,6 +540,7 @@ fn build(
     team: &Team,
     focus: Option<&str>,
     mode: PreviewMode,
+    observe: &mut Observer<'_>,
 ) -> Result<(Option<Impact>, bool)> {
     validate_graph(&team.agents)?;
     let mut incomplete = false;
@@ -611,5 +626,6 @@ fn build(
         team.events.len(),
         team.events.last(),
     ))?);
+    observe(team, &impact, &snapshots);
     Ok((Some(impact), incomplete))
 }

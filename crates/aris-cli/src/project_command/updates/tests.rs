@@ -187,6 +187,104 @@ async fn rpc_and_cli_share_the_project_and_cli_alone_filters_stale_readers() {
     assert!(!rt.outer_home.join("events/events.jsonl").exists());
 }
 
+#[tokio::test]
+async fn notices_and_publications_are_visible_without_readers_and_follow_only_their_own_session() {
+    use aris_core::project_memory::{Change, ChangeKind, ReferenceKey};
+    use aris_core::synthesis::impact::tracked_updates;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::builtin_default();
+    config.paths.outer_home = root.path().join("profile").display().to_string();
+    let rt = Runtime::open_for_inspection(config, root.path().to_owned()).unwrap();
+    let memory = ProjectMemory::open(&rt.outer_home, &rt.workspace_root).unwrap();
+    let old = memory.save("标准", "private old", None).unwrap();
+    let head = memory
+        .save(
+            "标准",
+            "private new",
+            Some((&old.id, &old.updated_at.to_rfc3339())),
+        )
+        .unwrap();
+    let key = |e: &Entry| ReferenceKey {
+        id: e.id.clone(),
+        updated_at: e.updated_at,
+    };
+    let mut chat = Session::with_id("synced".into());
+    chat.cwd = Some(rt.workspace_root.display().to_string());
+    let at = chrono::Utc::now();
+    chat.append(SessionEvent::TurnStart {
+        id: "round".into(),
+        at,
+        profile_id: None,
+        model_id: None,
+        family: None,
+    });
+    chat.append(SessionEvent::UserMessage {
+        id: "user".into(),
+        at,
+        text: "确认".into(),
+    });
+    chat.append(SessionEvent::MemoryUpdate {
+        id: "notice".into(),
+        turn_id: "round".into(),
+        at,
+        model_call_id: None,
+        stage: UpdateStage::Refreshed,
+        changes: vec![Change {
+            kind: ChangeKind::Updated,
+            previous: key(&old),
+            current: Some(key(&head)),
+        }],
+    });
+    chat.append(SessionEvent::TurnEnd {
+        id: "round".into(),
+        at,
+    });
+    chat.save_json(&rt.outer_home.join("sessions/synced.json"))
+        .unwrap();
+    let mut report = tracked_updates(&rt).unwrap();
+    assert!(report.readers.is_empty() && report.teams.is_empty());
+    assert_eq!(report.notices.len(), 1);
+    assert_eq!(report.notes.len(), 1);
+    assert!(memory_updates(&rt).unwrap().notes.is_empty());
+    let text = render(&report, false);
+    assert!(
+        text.contains("已同步变更 v1 → v2") && text.contains("会话 synced"),
+        "{text}"
+    );
+    assert!(!text.contains("没有匹配") && !text.contains("private"));
+    report.publications.push(Publication {
+        team_id: "t".into(),
+        name: "项目".into(),
+        archived: false,
+        agent_id: "writer".into(),
+        agent_name: "作者".into(),
+        session_id: "writer-chat".into(),
+        note_id: head.id.clone(),
+        version: 2,
+        updated_at: head.updated_at,
+        relation: "cited".into(),
+        turn_id: "new".into(),
+        at: at.to_rfc3339(),
+        files: vec!["brief.md".into()],
+        status: "current".into(),
+        previous: None,
+        revision: "rev".into(),
+    });
+    let text = render(&report, false);
+    assert!(
+        text.contains("当前版交付 · 引用 v2")
+            && text.contains("brief.md")
+            && text.contains("暂无可核对的旧稿")
+    );
+    conversation(&rt, "awaiting", vec![receipt(&old, "cited")]);
+    report.readers = tracked_updates(&rt).unwrap().readers;
+    retain_pending(&mut report);
+    assert_eq!(report.readers.len(), 1);
+    assert!(report.publications.is_empty() && report.notices.is_empty());
+    assert_eq!(report.notes.len(), 1);
+    assert!(rt.sessions.get("synced").is_none());
+}
+
 #[test]
 fn pending_includes_downstream_and_blocked_deliveries_without_matching_chat() {
     let team = json!({
@@ -212,7 +310,7 @@ fn pending_includes_downstream_and_blocked_deliveries_without_matching_chat() {
     blocked["plan"] = json!([]);
     let mut report = MemoryUpdates {
         workspace:"local".into(), generated_at:"now".into(), incomplete:true,
-        warnings:vec!["部分会话缺失".into()], readers: vec![],
+        warnings:vec!["部分会话缺失".into()], readers: vec![], notices: vec![], publications: vec![],
         notes:serde_json::from_value(json!([
             {"id":"old","title":"价格","version":2,"updated_at":"2026-12-01T00:00:00Z","deleted":false},
             {"id":"other","title":"无关","version":2,"updated_at":"2026-12-01T00:00:00Z","deleted":false}

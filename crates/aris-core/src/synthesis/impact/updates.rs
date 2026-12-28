@@ -2,12 +2,17 @@
 //! depends on an older one. Report both independently in the current project.
 use super::{inbox, InboxTeam};
 use crate::{
-    project_memory::{impact::ImpactRow, InboxNote},
+    project_memory::{
+        impact::{ImpactRow, UpdateReceipt},
+        InboxNote,
+    },
     Runtime,
 };
 use anyhow::{ensure, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+pub mod publications;
 
 #[cfg(test)]
 mod integration;
@@ -23,6 +28,9 @@ pub struct MemoryUpdates {
     pub notes: Vec<InboxNote>,
     pub readers: Vec<MemoryReader>,
     pub teams: Vec<InboxTeam>,
+    // Display evidence only. Do not merge it into the affected-team queue.
+    pub notices: Vec<UpdateReceipt>,
+    pub publications: Vec<publications::Publication>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +116,16 @@ fn readers(note: &InboxNote, rows: &[ImpactRow]) -> Vec<MemoryReader> {
 }
 
 pub fn memory_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
+    scan(runtime, false)
+}
+
+/// Explicit inspection only. Background reviewers and attention badges do
+/// not need prior publications and must never enqueue already updated work.
+pub fn tracked_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
+    scan(runtime, true)
+}
+
+fn scan(runtime: &Runtime, track: bool) -> Result<MemoryUpdates> {
     let memory = &runtime.project_memory;
     let enabled = runtime.memory_access().0;
     let (revision, mut warnings) = memory.inbox_status()?;
@@ -116,11 +134,29 @@ pub fn memory_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
     let mut notes = Vec::with_capacity(impacts.len());
     let mut observations = Vec::new();
     let mut partial = incomplete;
-    for (title, impact) in impacts {
+    let mut notices = Vec::new();
+    let mut prior = std::collections::HashMap::<&str, Vec<(&str, &ImpactRow)>>::new();
+    for (title, impact) in &impacts {
         partial |= impact.incomplete;
+        if track && !impact.deleted && impact.latest_version > 1 {
+            notices.extend(impact.updates.iter().cloned());
+            for row in &impact.rows {
+                if row.source.kind == "team"
+                    && row.source.agent_id.is_some()
+                    && !row.active
+                    && row.version < impact.latest_version
+                    && strength(row) > 0
+                {
+                    prior
+                        .entry(&row.source.id)
+                        .or_default()
+                        .push((&impact.id, row));
+                }
+            }
+        }
         let note = InboxNote {
-            id: impact.id,
-            title,
+            id: impact.id.clone(),
+            title: title.clone(),
             version: impact.latest_version,
             updated_at: impact.latest_updated_at,
             deleted: impact.deleted,
@@ -131,7 +167,37 @@ pub fn memory_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
     if partial {
         warnings.push("部分版本或会话回执无法读取，以下仅统计可核对的记录。".into());
     }
-    let teams = inbox::affected_teams(runtime, &notes, &mut warnings)?;
+    let mut publications = Vec::new();
+    let teams = inbox::affected_teams(
+        runtime,
+        &notes,
+        &mut warnings,
+        &mut |team, preview, snapshots| {
+            if track {
+                let candidates = prior
+                    .get(team.id.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                publications.extend(publications::collect(
+                    runtime, team, preview, snapshots, &notes, candidates,
+                ));
+            }
+        },
+    )?;
+    publications.sort_by(|a, b| {
+        (a.archived, &a.name, &a.team_id, &a.agent_id, &a.note_id).cmp(&(
+            b.archived,
+            &b.name,
+            &b.team_id,
+            &b.agent_id,
+            &b.note_id,
+        ))
+    });
+    notices.sort_by(|a, b| {
+        b.at.cmp(&a.at)
+            .then_with(|| a.source.session_id.cmp(&b.source.session_id))
+            .then_with(|| a.note_id.cmp(&b.note_id))
+    });
     ensure!(
         memory.inbox_revision()? == revision && runtime.memory_access().0 == enabled,
         "项目记忆或读取设置已变化，请刷新更新中心"
@@ -141,6 +207,8 @@ pub fn memory_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
     for lane in teams.iter().flat_map(|team| &team.lanes) {
         used.extend(lane.memories.iter().map(|link| &link.id));
     }
+    used.extend(notices.iter().map(|n| &n.note_id));
+    used.extend(publications.iter().map(|p| &p.note_id));
     notes.retain(|note| used.contains(&note.id));
     observations.sort_by(|a, b| {
         a.latest
@@ -157,6 +225,8 @@ pub fn memory_updates(runtime: &Runtime) -> Result<MemoryUpdates> {
         warnings,
         notes,
         readers: observations,
+        notices,
+        publications,
         teams,
     })
 }

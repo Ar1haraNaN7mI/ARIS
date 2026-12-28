@@ -616,7 +616,7 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
     }
     if let MemoryCmd::Updates { json, pending } = action {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
-        let report = aris_core::synthesis::impact::memory_updates(&runtime)?;
+        let report = aris_core::synthesis::impact::tracked_updates(&runtime)?;
         return updates::write(std::io::stdout().lock(), report, pending, json);
     }
     if let MemoryCmd::Sync(options) = action {

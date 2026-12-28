@@ -169,13 +169,14 @@ pub(super) fn affected_teams(
     runtime: &Runtime,
     notes: &[InboxNote],
     warnings: &mut Vec<String>,
+    observe: &mut Observer<'_>,
 ) -> Result<Vec<InboxTeam>> {
     let known: HashSet<_> = notes.iter().map(|n| n.id.as_str()).collect();
     let mut teams = Vec::new();
     if runtime.tasks.inspection_incomplete {
         warnings.push("任务日志暂时无法读取，已保留记忆和方案，团队交付尚未核对。".into());
     } else if !known.is_empty()
-        && memory::visit_previews(runtime, None, |team, preview| {
+        && memory::visit_previews(runtime, None, observe, |team, preview| {
             if let Some(row) = summarize(team, preview, &known)? {
                 teams.push(row);
             }
@@ -205,7 +206,7 @@ pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
         &mut snapshot.proposals,
         &mut snapshot.warnings,
     );
-    let teams = affected_teams(runtime, &snapshot.notes, &mut snapshot.warnings)?;
+    let teams = affected_teams(runtime, &snapshot.notes, &mut snapshot.warnings, &mut |_, _, _| {})?;
     ensure!(
         runtime.project_memory.inbox_revision()? == snapshot.revision
             && runtime.memory_access().0 == enabled,
