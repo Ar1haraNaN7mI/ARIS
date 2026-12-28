@@ -1165,6 +1165,95 @@ it("discards history from a different workspace and aborts requests on project s
   expect(screen.queryByText(edited.entry.title)).toBeNull();
 });
 
+it("traces a chosen model through confirmations and restored versions without changing who saved them", async () => {
+  const other = { ...created, actor: { ...agent, model: "example-model-alt", session_id: "chat-3" },
+    entry: { ...created.entry, id: "other", title: "活动色" } };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [restoredConfirmation, other, confirmed, save] });
+  render(<MemoryTimeline token="current" workspace={workspace} onBack={vi.fn()} onUpdate={vi.fn()} />);
+  const model = await screen.findByLabelText<HTMLSelectElement>("按参与模型筛选历史");
+  expect(within(model).getByRole("option", { name: "example-model · 3" })).toBeTruthy();
+  fireEvent.change(model, { target: { value: agent.model } });
+  expect(screen.queryByText("活动色")).toBeNull();
+  expect(screen.getAllByText("v1 · 视觉设计写入")).toHaveLength(3);
+  const action = screen.getByLabelText<HTMLSelectElement>("按操作筛选历史");
+  fireEvent.change(action, { target: { value: "rollback" } });
+  expect(screen.getByRole("listitem").textContent).toContain("用户 · 项目记忆面板");
+  expect(screen.getByText(/匹配 1 个版本/)).toBeTruthy();
+  const writer = screen.getByLabelText<HTMLSelectElement>("按修改人筛选历史");
+  const author = within(writer).getByRole<HTMLOptionElement>("option", { name: /视觉设计.*chat-2/ });
+  fireEvent.change(writer, { target: { value: author.value } });
+  expect(screen.getByText("没有匹配的版本")).toBeTruthy();
+  fireEvent.change(writer, { target: { value: "" } });
+  fireEvent.click(screen.getByText("回滚至 v2"));
+  fireEvent.click(screen.getByText("只看这条记忆的版本"));
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  fireEvent.click(screen.getByLabelText("返回项目时间线"));
+  expect(model.value).toBe(agent.model);
+  expect(action.value).toBe("rollback");
+  expect(screen.getByText("v1 · 视觉设计写入")).toBeTruthy();
+  fireEvent.click(screen.getByText("清除筛选"));
+  expect(model.value).toBe("");
+  expect(screen.getByText("活动色")).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("shows every matching draft of a joint merge, including when the later author used another model", async () => {
+  const saved = structuredClone(joint);
+  const night = saved.proposals[1];
+  night.versions[0].actor = { ...secondAuthor, model: "next-model" };
+  night.author = { ...secondAuthor, model: "next-model" };
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [sameText, saved, created] });
+  render(detail());
+  const model = await screen.findByLabelText<HTMLSelectElement>("按参与模型筛选历史");
+  expect(within(model).getByRole("option", { name: "next-model · 2" })).toBeTruthy();
+  fireEvent.change(model, { target: { value: agent.model } });
+  fireEvent.change(screen.getByLabelText("按操作筛选历史"), { target: { value: "merged" } });
+  fireEvent.click(screen.getByText("合并方案「晴天方案」、「夜间方案」"));
+  const summary = screen.getByText(agent.model + " 的全部参与记录");
+  fireEvent.click(summary);
+  const details = summary.closest("details")!;
+  expect(details.textContent).toContain("晴天方案第 2 稿 · 视觉设计");
+  expect(details.textContent).toContain("晴天方案第 1 稿 · 初稿作者");
+  expect(details.textContent).toContain("夜间方案第 2 稿 · 夜间校对");
+  expect(details.textContent).not.toContain("夜间方案第 3 稿");
+  fireEvent.change(model, { target: { value: "next-model" } });
+  expect(screen.getByText("v2 · 夜间方案第 3 稿 · 视觉设计")).toBeTruthy();
+  expect(screen.queryByText(agent.model + " 的全部参与记录")).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("never carries a historical model filter into a newly opened project", async () => {
+  const next = "C:\\other";
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] })
+    .mockResolvedValueOnce({ workspace: next, versions: [{ ...created, actor: { ...agent, model: "separate-model" } }] });
+  const ui = render(detail());
+  const model = await screen.findByLabelText<HTMLSelectElement>("按参与模型筛选历史");
+  fireEvent.change(model, { target: { value: agent.model } });
+  expect(screen.getByText("v1 · 视觉设计写入")).toBeTruthy();
+  ui.rerender(detail(next));
+  const other = await screen.findByLabelText<HTMLSelectElement>("按参与模型筛选历史");
+  expect(other.value).toBe("");
+  expect(other.textContent).not.toContain(agent.model);
+  expect(other.textContent).toContain("separate-model");
+  expect(screen.queryByText(/匹配 1 个版本/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it("protects a filtered rollback against a newer head even when that version used no model", async () => {
+  vi.mocked(rpc).mockResolvedValueOnce({ workspace, versions: [edited, created] })
+    .mockRejectedValueOnce(new Error("其他人刚修改了这条记忆"));
+  render(detail());
+  const model = await screen.findByLabelText<HTMLSelectElement>("按参与模型筛选历史");
+  fireEvent.change(model, { target: { value: agent.model } });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  fireEvent.click(screen.getByText("回滚到 v1"));
+  await screen.findByRole("alert");
+  expect(rpc).toHaveBeenLastCalledWith("current", "projectMemory/rollback", {
+    id: created.entry.id, version: 1, updated_at: edited.entry.updated_at,
+  }, expect.any(AbortSignal));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "回滚到 v1" }).disabled).toBe(true);
+});
+
 it("filters by stable writer and operation, distinguishes same names and restores both filters after a drill down", async () => {
   const other = { ...created, actor: { ...agent, session_id: "chat-3" },
     entry: { ...created.entry, id: "second", title: "另一条" } };

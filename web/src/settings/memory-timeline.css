@@ -10,6 +10,16 @@
   padding: 7px 8px;
   text-overflow: ellipsis;
 }
+.mt-model-caption, .mt-model-details, .mt-model-origin {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.mt-model-caption { flex-basis: 100%; color: var(--sc-muted); }
+.mt-model-origin, .mt-model-details summary { color: var(--pm-accent); }
+.mt-model-details { margin: 6px 0; padding-inline: 10px; border-left: 2px solid var(--sc-line); }
+.mt-model-details summary { cursor: pointer; }
 .mt-filters .sc-button { font-size: 12px; }
 .mt-filters .sc-button[aria-pressed="true"] {
   background: var(--sc-selected);

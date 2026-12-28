@@ -209,7 +209,9 @@ function actorKeywords(actor: Actor) {
     actor.evidence?.tunnel_id, actor.evidence?.message_id, actor.evidence?.related_id];
 }
 
-export function filterRevisions(rows: Revision[], term: string) {
+// Resolve from the complete scoped history before applying any filters. A
+// writer, model or keyword filter can hide intermediate links in a rollback.
+export function revisionTraces(rows: Revision[]) {
   const records = new Map<string, VersionIndex>();
   for (const row of rows) {
     let note = records.get(row.entry.id);
@@ -218,6 +220,11 @@ export function filterRevisions(rows: Revision[], term: string) {
   }
   const resolved = new Map<Revision, ContentTrace>();
   for (const index of records.values()) traceVersions(index, resolved);
+  return resolved;
+}
+
+export function filterRevisions(rows: Revision[], term: string) {
+  const resolved = revisionTraces(rows);
   // Repeated restorations share exact title, body and proposal metadata.
   // Keep only this query's boolean matches and return the original feed order.
   const matches = (value?: string) => value?.toLocaleLowerCase().includes(term);

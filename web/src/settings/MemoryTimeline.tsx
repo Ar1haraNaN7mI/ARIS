@@ -3,6 +3,7 @@ import { Difference } from "./MemoryDifference";
 import { MemoryRange } from "./MemoryRange";
 import { MergeReview } from "./MergeReview";
 import { publishedInputs } from "./mergeReviewUsage";
+import { timelineModels } from "./timelineModels";
 import { actionLabels, allChanges, changes, historyOptions, matchesChange, type HistoryFilters } from "./timelineFilters";
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
@@ -168,6 +169,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
 
   const scoped = useMemo(() => scope ? versions?.filter(row => row.entry.id === scope.id) : versions, [versions, scope]);
   const options = useMemo(() => historyOptions(scoped ?? []), [scoped]);
+  const models = useMemo(() => timelineModels(reference ? [] : scoped ?? []), [scoped, !!reference]);
   const decisions = useMemo(() => indexDecisions(versions ?? [],
     !reference && pending !== "history" && !error && !history?.decisions_unavailable ? history?.decisions : undefined),
     [history, versions, reference, error, pending]);
@@ -198,8 +200,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       }
     }
     if (filters.accepted) rows = rows?.filter(row => shownDecisions.has(row));
+    if (filters.model) rows = rows?.filter(row => models.byRow.get(row)?.has(filters.model));
     return filters.writer || filters.action ? rows?.filter(row => matchesChange(row, filters)) : rows;
-  }, [scoped, query, filters, shownDecisions]);
+  }, [scoped, query, filters, shownDecisions, models]);
   function clearFilters() {
     setFilters(allChanges);
     setQuery("");
@@ -462,15 +465,16 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
           onClick={() => showVersion(latest.get(origin.entry.id))}>查看最新记录</button>
       </div>}
     </div>}
-    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || filters.action || filters.writer || filters.accepted) && <div className="pm-toolbar mt-filters">
+    {!reference && (!id || (versions?.length ?? 0) > 1 || !!decisions.size || models.options.length > 0 || filters.action || filters.writer || filters.model || filters.accepted) && <div className="pm-toolbar mt-filters">
       <label>
         <MagnifyingGlassIcon />
         <input className="sc-input" type="search" aria-label="搜索记忆历史"
           placeholder={decisions.size ? "搜索记忆、会话、智能体或复核记录" : "搜索标题、内容、会话或智能体"} value={query}
           onChange={e => { setQuery(e.target.value); setPurge(""); }} />
       </label>
-      {([["writer", "修改人", options.writers], ["action", "操作", options.actions]] as const).map(([key, label, items]) =>
-        (items.length > 1 || filters[key]) && <select key={key} className="sc-input" aria-label={"按" + label + "筛选历史"}
+      {([["writer", "修改人", options.writers], ["action", "操作", options.actions],
+        ["model", "参与模型", models.options]] as const).map(([key, label, items]) =>
+        (items.length > (key === "model" ? 0 : 1) || filters[key]) && <select key={key} className="sc-input" aria-label={"按" + label + "筛选历史"}
           value={filters[key]} disabled={busy}
           onChange={event => { setFilters({ ...filters, [key]: event.currentTarget.value }); setPurge(""); }}>
           <option value="">全部{label}</option>
@@ -482,8 +486,11 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         onClick={() => { setFilters({ ...filters, accepted: !filters.accepted }); setPurge(""); }}>
         当前已采纳 · {accepted.count} 条
       </button>}
-      {(query || filters.writer || filters.action || filters.accepted) && <button type="button" className="sc-button"
+      {(query || filters.writer || filters.action || filters.model || filters.accepted) && <button type="button" className="sc-button"
         onClick={clearFilters} disabled={busy}>清除筛选</button>}
+      {filters.model && <div className="mt-model-caption" role="status">
+        {filters.model} · 匹配 {visible?.length ?? 0} 个版本。按写入和投稿时记录的模型筛选，确认和回滚沿用原稿来源。
+      </div>}
     </div>}
     {error && <p className="pm-error" role="alert">{error}
       <button type="button" className="sc-button" disabled={busy} onClick={() => void load()}>刷新历史</button>
@@ -516,6 +523,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const key = revisionKey(row);
         const logs = shownDecisions.get(row);
         const expanded = open === key;
+        const contributions = filters.model ? models.byRow.get(row)?.get(filters.model) : undefined;
         const head = latest.get(row.entry.id)!;
         const current = head === row;
         const deleted = row.action === "deleted";
@@ -545,6 +553,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               </span>
               {(!activeId || reference || row.entry.title !== head.entry.title) && <b>{row.entry.title}</b>}
               <span>{byline(row.actor)}</span>
+              {!!contributions?.length && <span className="mt-model-origin">
+                {contributions[0]}{contributions.length > 1 && " · 共 " + contributions.length + " 处"}
+              </span>}
               <Timestamp value={row.entry.updated_at} />
             </button>
             {!reference && !current && !deleted && <button className="sc-button mt-rollback" type="button" disabled={busy || !!error}
@@ -554,6 +565,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {expanded && contributions && contributions.length > 1 && <details className="mt-model-details">
+            <summary>{filters.model} 的全部参与记录</summary>
+            {contributions.map((line, index) => <div key={index}>{line}</div>)}
+          </details>}
           {expanded && !activeId && <button className="sc-button mt-graph" type="button" disabled={busy}
             onClick={() => focusEntry(row)}><ClockIcon aria-hidden="true" />只看这条记忆的版本</button>}
           {expanded && !reference && !deleted && <button className="sc-button mt-graph" type="button" disabled={busy || !!error}
