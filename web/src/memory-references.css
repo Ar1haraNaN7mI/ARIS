@@ -77,6 +77,38 @@
   white-space: pre-wrap;
 }
 .mr .mr-history { margin-left: -4px; }
+.mr-change-part { margin: 6px 0; }
+.mr-change-part small { display: block; margin-bottom: 3px; font-size: 11px; }
+.mr-change-part > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-inline-start: 2px solid currentColor;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.mr-change-part > div:has(del) { color: var(--mr-warn); }
+.mr-change-part > div:has(ins) { color: var(--mr-accent); }
+.mr-change-part > div > span { font-size: 11px; }
+.mr-change-part :is(del, ins), .mr-change-text p {
+  color: var(--ink);
+  font-size: 13px;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  user-select: text;
+}
+.mr-change-actions, .mr-change-text .mr-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; }
+.mr-change-actions { margin-top: 5px; }
+.mr-change-actions > span { font-size: 11px; }
+.mr-change-text {
+  border-inline-start: 2px solid var(--line);
+  margin-top: 7px;
+  padding-inline-start: 9px;
+}
+.mr-change-text strong { min-width: 0; }
+.mr .mr-change-text .mr-history { margin-inline-start: auto; }
 .sc-overlay.mr-overlay { z-index: 80; }
 .sc-dialog.mr-dialog {
   z-index: 81;

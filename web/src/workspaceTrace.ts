@@ -108,7 +108,7 @@ function sessionNodes(team: Team, agent: TeamAgent, events: SessionEvent[], prof
   const nodes: TraceNode[] = [];
   const identities = sessionModelIdentities(events, profiles);
   const groups = receiptGroups(events);
-  const updates = memoryUpdates(events);
+  const updates = memoryUpdates(events, groups);
   const sourceTools = peerTools(events, team.id, agent, sources, drafts);
   const pending = new Map<string, TraceNode>();
   let turnId: string | undefined;

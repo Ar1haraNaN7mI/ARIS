@@ -23,8 +23,8 @@ type TimelineItem =
 export function sessionTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const references = answerReferences(events);
-  const updates = memoryUpdates(events);
   const groups = receiptGroups(events);
+  const updates = memoryUpdates(events, groups);
   const receipts: SessionEvent[][] = [];
   const pending = new Map<string, Extract<TimelineItem, { kind: "tool" }>>();
   let turnId: string | undefined;

@@ -107,6 +107,7 @@ export type SessionEvent = {
   assistant_id?: string;
   references?: MemoryReference[];
   stage?: "refreshed" | "late";
+  model_call_id?: string;
   changes?: MemoryChange[];
   receipt?: ModelReceipt;
   profile_id?: string | null;

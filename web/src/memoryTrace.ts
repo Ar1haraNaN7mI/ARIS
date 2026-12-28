@@ -1,6 +1,9 @@
+import { withDelivery, type MemoryDelivery } from "./memoryDelivery";
+import type { ReceiptEvent } from "./receiptSummary";
 import type { MemoryChange, MemoryPointer, MemoryReference, SessionEvent } from "./types";
 
 export type MemoryUpdateEvent = SessionEvent & {
+  delivery?: MemoryDelivery;
   type: "memory_update"; turn_id: string; stage: "refreshed" | "late"; changes: MemoryChange[];
 };
 export const changeLabels: Record<MemoryChange["kind"], string> = {
@@ -22,7 +25,7 @@ function recorded(event: SessionEvent): event is MemoryUpdateEvent {
 
 // Index by log position. Incremental reads can overlap, including instances
 // of the same event object. Compaction can remove the first turn's start.
-export function memoryUpdates(events: SessionEvent[]) {
+export function memoryUpdates(events: SessionEvent[], groups?: ReadonlyMap<string, ReceiptEvent[]>) {
   const updates = new Map<number, MemoryUpdateEvent>();
   const seen = new Set<string>();
   let turn: string | undefined;
@@ -33,7 +36,7 @@ export function memoryUpdates(events: SessionEvent[]) {
     seen.add(event.id);
     updates.set(index, event);
   });
-  return updates;
+  return updates.size ? withDelivery(events, updates, groups) : updates;
 }
 
 export function updateLabel(event: MemoryUpdateEvent) {

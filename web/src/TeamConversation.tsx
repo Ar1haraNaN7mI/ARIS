@@ -153,8 +153,8 @@ export function TeamTimeline({ team, sessions, onSelectAgent, onOpenTunnel, toke
       if (!session || session.id !== agent.session_id) return [];
       // Legacy timelines can lack a session ID. Keep the log, omit attribution.
       const references = agent.session_id ? answerReferences(session.events) : undefined;
-      const updates = agent.session_id ? memoryUpdates(session.events) : undefined;
       const groups = agent.session_id ? receiptGroups(session.events) : undefined;
+      const updates = groups && memoryUpdates(session.events, groups);
       const receipts = new Map<SessionEvent, SessionEvent[]>();
       const tools = peerTools(session.events, team.id, agent, sources, drafts);
       for (const group of groups?.values() ?? []) receipts.set(group.at(-1)!, group);

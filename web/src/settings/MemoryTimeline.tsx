@@ -431,7 +431,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       if (reference && previous && (previous.version >= reference.version ||
           !result.versions.some(v => v.version === previous.version && v.entry.updated_at === previous.updated_at &&
             v.action !== "deleted"))) {
-        throw new Error("上次预览的版本已不可用，请重新预览。");
+        throw new Error(reference.update ? "变更前的版本已不可用，请刷新来源。" : "上次预览的版本已不可用，请重新预览。");
       }
       if (link) {
         const head = result.versions[0];

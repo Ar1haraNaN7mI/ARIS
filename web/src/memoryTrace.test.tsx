@@ -113,7 +113,9 @@ it("keeps updates separate from citations, resolves only the exact version pair 
   ] });
   fireEvent.click(screen.getByText("记忆变更 · 待核对 1 条"));
   expect(await screen.findByText(v1.content)).toBeTruthy();
-  expect(rpc).toHaveBeenCalledWith(project.token, "projectMemory/resolveReferences", { references: [previous, current] }, expect.any(AbortSignal));
+  expect(rpc).toHaveBeenCalledWith(project.token, "projectMemory/resolveReferences", {
+    workspace: project.workspace, references: [previous, current], comparisons: [{ previous, current }],
+  }, expect.any(AbortSignal));
   expect(screen.getByText(/本次请求未收到更新/)).toBeTruthy();
   expect(screen.queryByText("系统提供")).toBeNull();
   expect(screen.getByText("版本已更新 · 变更后").closest("li")?.textContent).toContain(v2.content);

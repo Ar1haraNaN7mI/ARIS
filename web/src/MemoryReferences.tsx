@@ -5,7 +5,12 @@ import {
   QuoteIcon, ReaderIcon, ReloadIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "./api";
+import { MemoryDeliveryReceipt } from "./MemoryDeliveryReceipt";
 import { matchesResultSource, MemoryResultSources } from "./MemoryResultSources";
+import {
+  comparisonPair, MemoryChangeComparison, pairKey, pointer, pointerKey as keyOf, requestedPairs, resolveChanges,
+  type ChangeSegments, type Pair, type ResolvedMemory,
+} from "./MemoryChangeComparison";
 import { changeLabels, memoryReviewDraft, updateExplanation, updateLabel, type MemoryUpdateEvent } from "./memoryTrace";
 import type { MemoryPointer as Pointer, MemoryReference } from "./types";
 import "./memory-references.css";
@@ -13,17 +18,7 @@ import "./memory-references.css";
 const MemoryTimeline = lazy(() => import("./settings/MemoryTimeline").then(({ MemoryTimeline }) => ({ default: MemoryTimeline })));
 
 type Props = { token?: string; workspace?: string; references: MemoryReference[] };
-type Resolved = Pointer & {
-  version?: number;
-  title?: string;
-  content?: string;
-  current?: boolean;
-  deleted?: boolean;
-  unavailable?: boolean;
-  needs_confirmation?: boolean;
-};
-const keyOf = ({ id, updated_at }: Pointer) => JSON.stringify([id, updated_at]);
-type DisplayRow = Pointer & Partial<MemoryReference> & { label?: string };
+type DisplayRow = Pointer & Partial<MemoryReference> & { label?: string; pair?: Pair; summary?: string };
 const priority = (ref: DisplayRow) => ref.cited ? 3 : ref.searched ? 2 : ref.via_results?.length ? 1 : 0;
 
 export function UpdateIcon({ late }: { late?: boolean }) {
@@ -42,12 +37,13 @@ export function MemoryUpdate({ event, token, workspace, owner, onPrepareReview }
   // An observed change is not a citation or evidence of model attention.
   // Flags can change without creating a revision, so show that version once.
   const rows: DisplayRow[] = [];
-  const version = ({ id, updated_at }: Pointer, label: string) => ({ id, updated_at, label });
   event.changes.forEach(({ previous, current, kind }, i) => {
     const label = (event.changes.length > 1 ? `${i + 1}. ` : "") + changeLabels[kind];
     if (current && keyOf(current) !== keyOf(previous)) {
-      rows.push(version(previous, label + " · 变更前"), version(current, label + " · 变更后"));
-    } else rows.push(version(previous, label));
+      const pair = kind === "updated" ? comparisonPair(previous, current) : undefined;
+      rows.push({ ...pointer(previous), label: label + " · 变更前", pair, summary: label },
+        { ...pointer(current), label: label + " · 变更后", pair });
+    } else rows.push({ ...pointer(previous), label });
   });
   const scope = JSON.stringify([token, workspace, event.id, event.stage, event.changes]);
   return <Disclosure key={scope} token={token} workspace={workspace} references={rows} update={event} owner={owner}
@@ -68,7 +64,8 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   const heading = update ? "变更记录" : fromThread ? "提问时随稿传递的记忆" : "回答时的项目记忆";
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [rows, setRows] = useState<Map<string, Resolved>>();
+  const [resolution, setResolution] = useState<ReturnType<typeof resolveChanges>>();
+  const rows = resolution?.rows;
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const cited = references.filter(ref => ref.cited).length;
@@ -77,23 +74,26 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
   useEffect(() => () => request.current?.abort(), []);
 
   function unavailable(reason: string) {
-    setRows(undefined);
+    setResolution(undefined);
     setError(reason);
   }
   async function resolve() {
     if (!token || !workspace || request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setRows(undefined);
+    setResolution(undefined);
     setError("");
     try {
-      const unique = new Map(references.map(ref => [keyOf(ref), { id: ref.id, updated_at: ref.updated_at }]));
-      const result = await rpc<{ workspace: string; references: Resolved[] }>(token, "projectMemory/resolveReferences", {
-        references: [...unique.values()],
-      }, controller.signal);
+      const unique = new Map(references.map(ref => [keyOf(ref), pointer(ref)]));
+      const pairs = requestedPairs(update ? references : []);
+      const result = await rpc<{ workspace: string; references: ResolvedMemory[]; comparisons?: ChangeSegments[] }>(
+        token, "projectMemory/resolveReferences", {
+          references: [...unique.values()],
+          ...(pairs.size ? { workspace, comparisons: [...pairs.values()] } : {}),
+        }, controller.signal);
       if (controller.signal.aborted) return;
       if (result.workspace !== workspace) throw new Error("当前项目已变化，请重新打开会话。");
-      setRows(new Map(result.references.map(row => [keyOf(row), row])));
+      setResolution(resolveChanges(unique, pairs, result.references, result.comparisons));
     } catch (failure) {
       if (!controller.signal.aborted) unavailable(errorText(failure));
     } finally {
@@ -106,7 +106,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
     else {
       request.current?.abort();
       request.current = null;
-      setRows(undefined);
+      setResolution(undefined);
       setError("");
       setQuery("");
     }
@@ -114,12 +114,17 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
 
   const busy = !!token && !!workspace && !rows && !error;
   const term = query.trim().toLocaleLowerCase();
-  const shown = rows && term ? references.filter(ref => {
+  const matches = (row?: ResolvedMemory) => row && !row.deleted && !row.unavailable &&
+    (row.title?.toLocaleLowerCase().includes(term) || row.content?.toLocaleLowerCase().includes(term));
+  const listed = !open ? [] : references.flatMap(ref => {
+    const comparison = ref.pair && resolution?.checked.get(pairKey(ref.pair));
+    return comparison && !ref.summary ? [] : [{ ref, comparison }];
+  });
+  const shown = rows && term ? listed.filter(({ ref, comparison }) => {
+    if (comparison) return matches(comparison.previous) || matches(comparison.current);
     const row = rows.get(keyOf(ref));
-    return row && !row.deleted && !row.unavailable &&
-      (row.title?.toLocaleLowerCase().includes(term) || row.content?.toLocaleLowerCase().includes(term)
-        || matchesResultSource(ref.via_results, term));
-  }) : references;
+    return matches(row) || (row && !row.deleted && !row.unavailable && matchesResultSource(ref.via_results, term));
+  }) : listed;
   return <div className="mr" data-memory-update={update?.stage}>
     <button type="button" className="mr-toggle" aria-expanded={open} data-cited={!!cited} onClick={toggle}>
       {update ? <>
@@ -133,6 +138,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
     </button>
     {open && <div className="mr-details" aria-busy={busy}>
       {update && <div>{updateExplanation(update)}</div>}
+      {update?.delivery && <MemoryDeliveryReceipt event={update} delivery={update.delivery} />}
       {busy && <span role="status">正在读取记忆来源…</span>}
       {error && <div className="mr-status" role="alert">{error}
         <button type="button" onClick={() => void resolve()}><ReloadIcon aria-hidden="true" />重试</button>
@@ -149,17 +155,27 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
           }}><ReaderIcon aria-hidden="true" />起草复核消息</button>}
         <button type="button" onClick={() => void resolve()}><ReloadIcon aria-hidden="true" />刷新来源</button>
       </div>}
-      {rows && (references.length > 5 || !!indirect) && <label className="mr-search">
+      {rows && (references.length > 5 || !!indirect || !!resolution?.checked.size || !!query) && <label className="mr-search">
         <MagnifyingGlassIcon aria-hidden="true" />
         <input type="search" aria-label={update ? "搜索变更记录" : fromThread ? "搜索随稿记忆" : "搜索本次回答的记忆"}
           placeholder={indirect ? "记忆、来源团队、角色或文件" : "搜索记忆标题或正文"} value={query}
           onChange={event => setQuery(event.target.value)} />
-        <span>{shown.length} / {references.length}</span>
+        <span>{shown.length} / {listed.length}</span>
       </label>}
       {rows && !shown.length && <span role="status">没有匹配的记忆</span>}
       {!busy && !error && !!shown.length && <ul>
-        {[...shown].sort((a, b) => priority(b) - priority(a)).map(ref => {
+        {[...shown].sort((a, b) => priority(b.ref) - priority(a.ref)).map(({ ref, comparison }) => {
           const key = keyOf(ref);
+          if (comparison && ref.summary && token && workspace) {
+            const { current, previous } = comparison;
+            return <MemoryChangeComparison key={JSON.stringify([ref.summary, key])} label={ref.summary}
+              comparison={comparison} term={term}
+              compare={<HistoryButton token={token} workspace={workspace} pointer={current} version={current.version}
+                onUnavailable={unavailable} update heading={heading}
+                previewBase={{ version: previous.version, updated_at: previous.updated_at }} />}
+              history={item => <HistoryButton token={token} workspace={workspace} pointer={item} version={item.version}
+                onUnavailable={unavailable} update heading={heading} />} />;
+          }
           const row = rows?.get(key);
           const visible = row && !row.deleted && !row.unavailable;
           const pending = visible && row.needs_confirmation;
@@ -178,7 +194,7 @@ function Disclosure({ token, workspace, references, update, owner, onPrepareRevi
               <strong>{row.title}</strong>
               <p>{row.content}</p>
               <MemoryResultSources sources={ref.via_results} version={row.version} />
-              {!!row.version && token && workspace && <HistoryButton token={token} workspace={workspace}
+              {!!row.version && Number.isSafeInteger(row.version) && row.version > 0 && token && workspace && <HistoryButton token={token} workspace={workspace}
                 pointer={row} version={row.version} onUnavailable={unavailable} update={!!update} heading={heading} fromThread={fromThread} />}
             </> : <span>{!rows ? "重新打开项目可查看原文" : row?.deleted ? "记忆已删除" : "原版本不可用"}</span>}
           </li>;
