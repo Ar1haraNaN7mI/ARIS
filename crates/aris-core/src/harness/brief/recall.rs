@@ -3,44 +3,14 @@
 use super::{active_instructions, Team, TeamAgent};
 use crate::{project_memory::RecallQuery, Session, SessionEvent};
 
-/// Only standalone acknowledgements need a subject. In particular, "继续调研 X"
-/// and "continue with X" carry a topic of their own.
-fn needs_subject(message: &str) -> bool {
-    let text = message.trim_matches(|c: char| c.is_whitespace() || "。，！？,.!?".contains(c));
-    let text = text.strip_prefix('请').unwrap_or(text).trim();
-    [
-        "继续",
-        "继续吧",
-        "继续执行",
-        "接着",
-        "接着做",
-        "下一步",
-        "好的",
-        "好",
-        "可以",
-        "再来一次",
-        "展开一下",
-        "继续说",
-        "continue",
-        "go on",
-        "proceed",
-        "next",
-        "next step",
-        "keep going",
-        "please continue",
-        "ok",
-        "yes",
-    ]
-    .iter()
-    .any(|word| text.eq_ignore_ascii_case(word))
-}
-
 pub fn chat_memory_query(session: &Session, message: &str) -> RecallQuery {
     let mut query = RecallQuery::plain(message);
-    if session.pending_mcp.is_none() && needs_subject(message) {
+    if session.pending_mcp.is_none() && RecallQuery::needs_subject(message) {
         if let Some(text) = session.events.iter().rev().find_map(|event| match event {
-            SessionEvent::UserMessage { text, .. }
-                if !text.trim().is_empty() && !needs_subject(text) =>
+            SessionEvent::UserMessage { id, text, .. }
+                if !id.starts_with(crate::session::TASK_INPUT_PREFIX)
+                    && !text.trim().is_empty()
+                    && !RecallQuery::needs_subject(text) =>
             {
                 Some(text)
             }

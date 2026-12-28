@@ -355,7 +355,9 @@ impl AgentLoop {
                 && !self.runtime.teams.owns_session(&session.read().id)?,
             "Team conversations must be continued through their team coordinator"
         );
-        self.spawn_reserved_task(task_id, session, user_text, event_tx, None)
+        // A queued task can be resumed after newer, unrelated chat turns.
+        let intent = RecallQuery::plain(&user_text);
+        self.spawn_reserved_task(task_id, session, user_text, event_tx, intent)
             .await
     }
 
@@ -405,14 +407,8 @@ impl AgentLoop {
                 == self.runtime.workspace_root.canonicalize()?,
             "subagent workspace mismatch"
         );
-        self.spawn_reserved_task(
-            task_id,
-            session,
-            user_text,
-            event_tx,
-            Some(memory_query),
-        )
-        .await
+        self.spawn_reserved_task(task_id, session, user_text, event_tx, memory_query)
+            .await
     }
 
     async fn spawn_reserved_task(
@@ -421,7 +417,7 @@ impl AgentLoop {
         session: Arc<RwLock<Session>>,
         user_text: String,
         event_tx: mpsc::Sender<AgentEvent>,
-        memory_query: Option<RecallQuery>,
+        memory_query: RecallQuery,
     ) -> anyhow::Result<AgentHandle> {
         self.runtime.reserve_task(task_id.clone());
         match self
@@ -430,7 +426,7 @@ impl AgentLoop {
                 user_text,
                 event_tx,
                 Some(task_id.clone()),
-                memory_query,
+                Some(memory_query),
             )
             .await
         {
@@ -452,8 +448,15 @@ impl AgentLoop {
     ) -> anyhow::Result<AgentHandle> {
         session.read().task_resume_prompt(Some(&user_text), "")?;
         // Resolve terse follow-ups before appending the new user message.
-        let memory_query = memory_query
-            .unwrap_or_else(|| crate::harness::chat_memory_query(&session.read(), &user_text));
+        let memory_query = memory_query.unwrap_or_else(|| {
+            let current = session.read();
+            if self.runtime.session_in_project(&current) {
+                crate::harness::chat_memory_query(&current, &user_text)
+            } else {
+                // An unassigned legacy chat cannot establish the prior topic's workspace.
+                RecallQuery::plain(&user_text)
+            }
+        });
         // Freeze the client and prompt before spawning. Updating another agent's
         // settings cannot alter this turn, including subsequent tool-loop steps.
         let (mut llm_config, profile_id) = if let Some(route) = &self.proposal_route {
@@ -742,8 +745,13 @@ async fn run_turn_inner(
             model_id: model_identity.model_id.clone(),
             family: model_identity.family.clone(),
         });
+        let input_id = Uuid::new_v4();
         s.append(SessionEvent::UserMessage {
-            id: Uuid::new_v4().to_string(),
+            id: if chat_turn && !reconciled {
+                input_id.to_string()
+            } else {
+                format!("{}{input_id}", crate::session::TASK_INPUT_PREFIX)
+            },
             text: user_text.clone(),
             at: Utc::now(),
         });

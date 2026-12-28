@@ -47,13 +47,30 @@ fn bilingual_recall_sends_only_the_relevant_full_note_and_previews_no_body() {
     assert_eq!(followup.items.len(), 1);
     assert!(followup.items[0].reasons.contains(&Background));
     let none = assert_same_turn(rt, &RecallQuery::plain("snowstorm"));
-    assert_eq!(none.items.len(), 2);
+    assert_eq!(none.items.len(), 3);
     assert!(none.items.iter().all(|item| item.reasons == [Recent]));
     assert!(store.search("snowstorm").unwrap().is_empty());
     assert_eq!(
         store.recall("snowstorm", true).unwrap()["entries"],
         json!([])
     );
+}
+
+#[test]
+fn acknowledgements_cannot_outvote_the_subject_of_the_previous_request() {
+    let fixture = RuntimeFixture::new(Default::default(), true);
+    let rt = &fixture.runtime;
+    let store = &rt.project_memory;
+    let topic = store.save("航运报价", "月底结算", None).unwrap();
+    store.save("执行要求", "next step", None).unwrap();
+    store.save("展开菜单", "keep going", None).unwrap();
+    for reply in ["继续执行", "展开一下", "Next step!", "keep going"] {
+        let preview = assert_same_turn(rt, &RecallQuery::admin(reply, "核对航运报价"));
+        assert_eq!(preview.items.len(), 1, "{reply}");
+        assert_eq!(preview.items[0].id, topic.id);
+        assert!(preview.items[0].reasons.contains(&Background));
+    }
+    assert_eq!(store.search("执行").unwrap().len(), 1);
 }
 
 #[test]

@@ -13,6 +13,11 @@ pub(crate) mod receipts;
 
 pub const SESSION_SCHEMA_VERSION: u16 = 1;
 
+// Both task envelopes and interactive messages replay as the user role. An
+// opaque event id carries the distinction through saves, forks and compaction,
+// without duplicating prompt text or changing the event schema.
+pub(crate) const TASK_INPUT_PREFIX: &str = "task-input-";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {

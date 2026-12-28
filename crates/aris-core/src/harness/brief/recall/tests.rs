@@ -110,6 +110,15 @@ fn bare_followup_only_inherits_a_real_user_subject_in_this_chat() {
             at: Utc::now(),
         });
     }
+    session.append(SessionEvent::UserMessage {
+        id: format!(
+            "{}{}",
+            crate::session::TASK_INPUT_PREFIX,
+            uuid::Uuid::new_v4()
+        ),
+        text: "周期任务的旧目标".into(),
+        at: Utc::now(),
+    });
     session.append(SessionEvent::SystemNote {
         id: "note".into(),
         text: "其他线索".into(),

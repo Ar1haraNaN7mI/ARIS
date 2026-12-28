@@ -128,7 +128,7 @@ fn words(text: &str, mut visit: impl FnMut(&str)) {
 }
 
 fn phrase(text: &str, term: &str) -> bool {
-    if term.is_empty() {
+    if term.is_empty() || term.len() > text.len() {
         return false;
     }
     let word = |ch: char| ch.is_alphanumeric() && !cjk(ch);
@@ -141,30 +141,44 @@ fn phrase(text: &str, term: &str) -> bool {
 
 #[derive(PartialEq, Eq, Hash)]
 enum Feature {
-    Word(String),
+    Word(usize),
     Concept(String),
 }
 
 #[derive(Default)]
 struct Intent {
     text: String,
-    tokens: HashSet<String>,
+    tokens: HashMap<String, usize>,
     groups: HashSet<String>,
     ids: HashSet<String>,
 }
 
 impl Intent {
-    fn new(input: &str, concepts: &Concepts, automatic: bool) -> Self {
+    fn new(
+        input: &str,
+        concepts: &Concepts,
+        automatic: bool,
+        ids_in_project: &HashSet<String>,
+        primary: Option<&Self>,
+    ) -> Self {
         let text = fold(input);
-        let mut tokens = HashSet::new();
+        let mut tokens = HashMap::new();
         words(&text, |w| {
             if !automatic || !filler(w) && (w.len() > 1 || w.bytes().all(|c| c.is_ascii_digit())) {
-                tokens.insert(w.to_owned());
+                if !tokens.contains_key(w) {
+                    // Share term identities across fields and keep a single copy of
+                    // each word in the query, even if every note contains it.
+                    let index = primary
+                        .and_then(|p| p.tokens.get(w))
+                        .copied()
+                        .unwrap_or_else(|| primary.map_or(0, |p| p.tokens.len()) + tokens.len());
+                    tokens.insert(w.to_owned(), index);
+                }
             }
         });
         let ids = text
             .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
-            .filter(|s| !s.is_empty())
+            .filter(|s| ids_in_project.contains(*s))
             .map(str::to_owned)
             .collect();
         let groups = concepts.find(&text).into_iter().collect();
@@ -192,23 +206,30 @@ impl Intent {
         found.exact = self.text == title;
         // A short CJK keyword is useful for an explicit search. Do not use a
         // single character of an arbitrary sentence as a query.
-        let single = self.text.chars().count() == 1 && self.text.starts_with(cjk);
+        let single = self.text.starts_with(cjk) && self.text.chars().nth(1).is_none();
         let meaningful = !automatic || !self.tokens.is_empty() || single;
-        found.title = found.exact
-            || meaningful
-                && (phrase(title, &self.text)
-                    || title.chars().count() > 1 && !filler(title) && phrase(&self.text, title));
+        found.title = found.exact || meaningful && phrase(title, &self.text);
         found.body = meaningful && phrase(body, &self.text);
         for (field, in_title) in [(title, true), (body, false)] {
             if !self.tokens.is_empty() {
                 words(field, |word| {
-                    if self.tokens.contains(word) {
+                    if let Some(&index) = self.tokens.get(word) {
                         found
                             .features
-                            .entry(Feature::Word(word.to_owned()))
+                            .entry(Feature::Word(index))
                             .or_insert(in_title);
                     }
                 });
+            }
+            // Do not scan a pasted document once per unrelated title.
+            if in_title
+                && !found.title
+                && !found.features.is_empty()
+                && title.chars().nth(1).is_some()
+                && !filler(title)
+                && phrase(&self.text, title)
+            {
+                found.title = true;
             }
             if !self.groups.is_empty() {
                 for group in concepts.find(field) {
@@ -286,8 +307,18 @@ pub(super) fn rank(
     if query.primary.trim().is_empty() && query.background.trim().is_empty() {
         return HashMap::new();
     }
-    let primary = Intent::new(&query.primary, concepts, automatic);
-    let background = Intent::new(&query.background, concepts, automatic);
+    let ids = entries.iter().map(|e| e.id.to_ascii_lowercase()).collect();
+    // "继续执行" must not turn "执行" into a higher-priority subject
+    // than the previous request. Literal operator searches stay literal.
+    let primary = if automatic
+        && !query.background.trim().is_empty()
+        && RecallQuery::needs_subject(&query.primary)
+    {
+        Intent::default()
+    } else {
+        Intent::new(&query.primary, concepts, automatic, &ids, None)
+    };
+    let background = Intent::new(&query.background, concepts, automatic, &ids, Some(&primary));
     let matches: Vec<_> = entries
         .iter()
         .map(|note| {

@@ -20,7 +20,8 @@ mod ranking;
 mod tests;
 
 const TURN_NOTES: usize = 12;
-const RECENT_NOTES: usize = 2;
+const SMALL_PROJECT: usize = 2;
+const NO_HIT_FALLBACK: usize = 3;
 
 #[derive(Default, Clone, Debug)]
 pub struct RecallQuery {
@@ -29,6 +30,38 @@ pub struct RecallQuery {
 }
 
 impl RecallQuery {
+    /// Only standalone acknowledgements need a subject. In particular, "继续调研 X"
+    /// and "continue with X" carry a topic of their own.
+    pub(crate) fn needs_subject(message: &str) -> bool {
+        let text = message.trim_matches(|c: char| c.is_whitespace() || "。，！？,.!?".contains(c));
+        let text = text.strip_prefix('请').unwrap_or(text).trim();
+        [
+            "继续",
+            "继续吧",
+            "继续执行",
+            "接着",
+            "接着做",
+            "下一步",
+            "好的",
+            "好",
+            "可以",
+            "再来一次",
+            "展开一下",
+            "继续说",
+            "continue",
+            "go on",
+            "proceed",
+            "next",
+            "next step",
+            "keep going",
+            "please continue",
+            "ok",
+            "yes",
+        ]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
+    }
+
     pub fn plain(text: &str) -> Self {
         Self {
             primary: text.trim().to_owned(),
@@ -208,7 +241,7 @@ fn select(
         let required = required_ids.contains(entry.id.as_str());
         let hit = hits.remove(&entry.id);
         let relevant = hit.as_ref().is_some_and(|h| !direct || h.key.0 >= 3);
-        let continuity = total <= RECENT_NOTES || no_match && position < RECENT_NOTES;
+        let continuity = total <= SMALL_PROJECT || no_match && position < NO_HIT_FALLBACK;
         if !search && !required && (position >= TURN_NOTES || !(blank || relevant || continuity)) {
             continue;
         }
