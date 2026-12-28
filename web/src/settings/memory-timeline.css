@@ -141,7 +141,21 @@
 .mt-record, .mt-line { display: flex; gap: 8px; align-items: center; }
 .mt-record .sc-button { padding: 5px 8px; min-height: 28px; flex-shrink: 0; }
 .mt-rollback { color: var(--pm-accent); }
-.mt-restore-action { display: grid; justify-items: end; gap: 3px; max-width: min(188px, 44%); }
+.mt-restore-action { display: grid; justify-items: end; gap: 3px; max-width: min(225px, 49%); }
+.mt-part-origin {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sc-muted);
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  background: var(--sc-selected);
+  border-inline-start: 2px solid var(--pm-accent);
+  margin-block: 6px;
+}
+.mt-part-origin > span:first-child { color: var(--sc-text); }
+.mt-restore-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
 .mt-restore-action small {
   color: var(--sc-muted);
   font-size: 11px;
@@ -232,6 +246,7 @@
   .mt-summary { width: 100%; }
   .mt-record .sc-button { margin-left: 5px; }
   .mt-restore-action { max-width: 100%; justify-items: start; }
+  .mt-restore-options { justify-content: flex-start; }
   .mt-record .mt-restore-action small { margin-left: 5px; text-align: left; }
   .mt-list > li { padding-left: 28px; }
 }

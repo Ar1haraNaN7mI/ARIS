@@ -1,5 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Difference } from "./MemoryDifference";
+import { PartialLineage } from "./PartialLineage";
+import { PartialRestore, type PartialSelection } from "./PartialRestore";
 import { MemoryRange } from "./MemoryRange";
 import { MergeReview } from "./MergeReview";
 import { publishedInputs } from "./mergeReviewUsage";
@@ -12,11 +14,11 @@ import { actionLabels, allChanges, changes, historyOptions, matchesChange, type 
 import { relations, type HistoryTarget } from "./inboxItems";
 import {
   ArrowLeftIcon, CheckCircledIcon, ChevronRightIcon, ClockIcon, CounterClockwiseClockIcon,
-  MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon,
+  MagnifyingGlassIcon, MixIcon, Pencil1Icon, PlusIcon, ReloadIcon, ScissorsIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { errorText, rpc } from "../api";
 import {
-  branchOrigin, byline, checkMemorySource, contentTrace, filterRevisions, inBranchBatch, proposalSources,
+  branchOrigin, byline, checkMemorySource, contentTrace, filterRevisions, inBranchBatch, partialOrigin, proposalSources,
   resolveBranch, type BranchLink, type Revision,
 } from "./memoryOrigins";
 import { ConfirmationSource, OriginDetails, ProposalSource, Timestamp, type SourceProps } from "./MergedProposalSources";
@@ -94,7 +96,8 @@ function snapshotMatches(history: History, workspace: string, snapshot: Entry, v
         row.entry.source, row.entry.updated_at].every(field => typeof field === "string" && field.length > 0));
 }
 
-function RevisionDetail({ row, before, history, onSource, busy, sourceError, receipts, reviewed, initialBase }: SourceProps & {
+function RevisionDetail({ row, before, history, onSource, onVersion, busy, sourceError, receipts, reviewed, initialBase }: SourceProps & {
+  onVersion?: (row: Revision) => void;
   row: Revision; before?: Revision; history: Revision[];
   sourceError?: string; reviewed?: boolean; initialBase?: number;
 }) {
@@ -116,6 +119,7 @@ function RevisionDetail({ row, before, history, onSource, busy, sourceError, rec
   return <div className="mt-detail">
     {confirmation && <ConfirmationSource confirmation={confirmation} busy={busy} onSource={onSource} />}
     {source !== row && <p className="mt-restored">内容来自 v{source.version} · {byline(source.actor)}</p>}
+    <PartialLineage source={source} history={history} onVersion={onVersion} busy={busy} />
     {receipts && proposals.length > 0 && <MergeReview {...receipts} memoryId={source.entry.id}
       stamp={source.entry.updated_at} drafts={publishedInputs(proposals)} text={source.entry}
       published={source.version} disabled={busy} />}
@@ -176,8 +180,9 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const [scope, setScope] = useState<{ id: string; query: string; key: string; filters: HistoryFilters }>();
   const activeId = id ?? scope?.id;
   const [open, setOpen] = useState("");
+  const [partialRow, setPartialRow] = useState<Revision>();
   const [purge, setPurge] = useState("");
-  const [pending, setPending] = useState<"history" | "rollback" | "purge" | "source" | "labels" | "pin">();
+  const [pending, setPending] = useState<"history" | "rollback" | "restorePartial" | "purge" | "source" | "labels" | "pin">();
   const [labelNotice, setLabelNotice] = useState("");
   const [editingLabels, setEditingLabels] = useState(false);
   const [sourceError, setSourceError] = useState("");
@@ -185,6 +190,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   const [notice, setNotice] = useState("");
   const [restored, setRestored] = useState<{
     entry: Entry; target: number; previousStamp: string; undo: boolean; previousRule?: RecallRule;
+    selection?: Pick<PartialSelection, "title" | "parts"> & { baseVersion: number };
   }>();
   const [graph, setGraph] = useState<{ id: string; version?: number; direct?: boolean } | undefined>(
     () => initialGraph && id ? { id, direct: true } : undefined);
@@ -274,6 +280,10 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     });
     return filters.writer || filters.action ? rows?.filter(row => matchesChange(row, filters)) : rows;
   }, [scoped, query, filters, shownDecisions, models, labels]);
+  useEffect(() => {
+    if (partialRow && (open !== revisionKey(partialRow) || !visible?.includes(partialRow))) setPartialRow(undefined);
+  }, [partialRow, open, visible]);
+
   function clearFilters() {
     setFilters(allChanges);
     setQuery("");
@@ -336,7 +346,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
     }
   }
 
-  async function load(change?: { method: "rollback" | "purge"; row: Revision; undo?: boolean }) {
+  async function load(change?: { method: "rollback" | "purge"; row: Revision; undo?: boolean }
+    | { method: "restorePartial"; row: Revision; selection: PartialSelection }) {
     if (request.current || (change && reference)) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -358,23 +369,34 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const { row, method } = change;
         const head = latest.get(row.entry.id);
         if (!head) throw new Error("请先刷新版本历史。");
+        const selection = change.method === "restorePartial" ? change.selection : undefined;
+        if (selection && (partialRow !== row || row.action === "deleted" || head.action === "deleted" ||
+            row.version >= head.version)) throw new Error("请刷新版本历史后重新选择要恢复的改动。");
         const result = await rpc<Snapshot & { entry?: Entry }>(token, "projectMemory/" + method, {
           id: row.entry.id, updated_at: head.entry.updated_at,
-          ...(method === "rollback" ? { workspace, version: row.version } : { confirm: true }),
+          ...(method === "purge" ? { confirm: true } : { workspace, version: row.version }),
+          ...(selection && { digest: selection.digest, title: selection.title, parts: selection.parts }),
         }, signal);
         if (signal.aborted) return;
-        if (result.workspace !== workspace || (method === "rollback" && result.entry?.id !== row.entry.id))
+        if (result.workspace !== workspace || (method !== "purge" && result.entry?.id !== row.entry.id))
           throw new Error(mismatch);
+        if (selection && (!result.entry || result.entry.source !== "user" ||
+            result.entry.updated_at === head.entry.updated_at || result.entry.title !== selection.expectedTitle ||
+            result.entry.content !== selection.expectedContent))
+          throw new Error("无法核对本次局部回滚的结果，请刷新历史后查看最新版本。");
+        setPartialRow(undefined);
         onUpdate(result, result.entry);
         setDeliveryTarget(undefined);
-        if (method === "rollback" && result.entry) {
+        if (method !== "purge" && result.entry) {
           setRestored({ entry: result.entry, target: row.version, previousRule: rules.get(row.entry.id),
-            previousStamp: head.entry.updated_at, undo: !!change.undo });
+            previousStamp: head.entry.updated_at, undo: change.method === "rollback" && !!change.undo,
+            selection: selection && { title: selection.title, parts: selection.parts, baseVersion: head.version } });
         }
         if (id && method === "purge") { onBack(); return; }
         setHistory(undefined);
         clearFilters();
-        setNotice(method === "rollback" ? (change.undo ? "已撤销回滚，恢复了 v" : "已回滚到 v") +
+        setNotice(selection ? "已从 v" + row.version + " 恢复所选内容，并保存为新版本。" :
+          change.method === "rollback" ? (change.undo ? "已撤销回滚，恢复了 v" : "已回滚到 v") +
           row.version + "，并保存为新版本。" : "已永久清除这条记忆的所有版本。");
       }
       if (reference && fromSnapshot && (!workspace || !id || id !== snapshot?.id ||
@@ -388,7 +410,7 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
       } else if (result.workspace !== workspace || (id && result.versions.some(v => v.entry.id !== id))) throw new Error(mismatch);
       // The write snapshot can predate a concurrent edit or deletion. Reuse
       // the verified history read to refresh this note in the parent list.
-      if (change?.method === "rollback") {
+      if (change && change.method !== "purge") {
         const restoredId = change.row.entry.id;
         const head = result.versions.find(row => row.entry.id === restoredId);
         // An omitted log is not a deletion. Keep the write receipt until
@@ -546,8 +568,14 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
   // their edit or turn restoration of a deleted note into a delete action.
   const receipt = !activeId || activeId === restored?.entry.id ? restored : undefined;
   const headAfter = receipt && latest.get(receipt.entry.id);
-  const saved = headAfter?.action === "rollback" && headAfter.restored_from === receipt?.target &&
-    receipt && sameEntry(receipt.entry, headAfter.entry) ? headAfter : undefined;
+  const partial = headAfter && partialOrigin(headAfter);
+  const restoredSource = receipt?.selection
+    ? partial && partial.from_version === receipt.target && partial.base_version === receipt.selection.baseVersion &&
+      partial.title === receipt.selection.title &&
+      partial.parts.length === receipt.selection.parts.length &&
+      partial.parts.every((part, i) => part === receipt.selection?.parts[i])
+    : headAfter?.action === "rollback" && headAfter.restored_from === receipt?.target;
+  const saved = restoredSource && headAfter && receipt && sameEntry(receipt.entry, headAfter.entry) ? headAfter : undefined;
   const savedRule = saved?.entry.source === "user" && saved.actor.kind === "user" ? rules.get(saved.entry.id) : undefined;
   const prior = saved && previous.get(revisionKey(saved));
   // Version numbers repeat across notes. Keep the receipt link available
@@ -763,8 +791,11 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
         const current = head === row;
         const rule = rules.get(row.entry.id);
         const deleted = row.action === "deleted";
+        const selectable = !reference && !current && !deleted && head.action !== "deleted" && row.version < head.version &&
+          (row.entry.title !== head.entry.title || row.entry.content !== head.entry.content);
+        const selecting = selectable && expanded && partialRow === row;
         const before = previous.get(key);
-        const Icon = actionIcons[row.action];
+        const Icon = partialOrigin(row) ? ScissorsIcon : actionIcons[row.action];
         const referenced = row.version === reference?.version;
         const reviewed = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.review.version;
         const sourceVersion = deliveryTarget && "review" in deliveryTarget && row.version === deliveryTarget.comparison?.from;
@@ -800,10 +831,17 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
               <Timestamp value={row.entry.updated_at} />
             </button>
             {!reference && !current && !deleted && <RollbackButton row={row} rule={rule} busy={busy || !!error}
+              selecting={selecting} onPartial={!selectable ? undefined : () => {
+                if (!selecting) showVersion(row);
+                setPartialRow(selecting ? undefined : row);
+              }}
               onRestore={() => void load({ method: "rollback", row })} />}
             {!reference && current && deleted && purge !== key && <button className="sc-button sc-danger" type="button" disabled={busy || !!error}
               onClick={() => setPurge(key)}>永久清除</button>}
           </div>
+          {selecting && !error && <PartialRestore token={token} workspace={workspace} head={head}
+            source={row} busy={busy || !!navigation?.busy} onCancel={() => setPartialRow(undefined)}
+            onApply={selection => void load({ method: "restorePartial", row, selection })} />}
           {expanded && mark && <div className="mt-batch">
             {!filters.batch && <button type="button" className="sc-button" disabled={busy || !!error}
               onClick={() => showBatch(row)}>查看同批恢复</button>}
@@ -837,7 +875,8 @@ function Timeline({ token, workspace, id, onBack, onUpdate, onRestoredHead, onDe
             }}><MixIcon aria-hidden="true" />查看 v{row.version} 关系图</button>}
           {expanded && logs && <TimelineDecisions logs={logs} token={token} workspace={workspace}
             disabled={busy} onOpen={current && !busy ? onDecision : undefined} />}
-          {expanded && versions && <RevisionDetail row={row} before={before} history={versions} reviewed={reviewed || sourceVersion}
+          {expanded && !selecting && versions && <RevisionDetail row={row} before={before} history={versions}
+            onVersion={!reference ? showVersion : undefined} reviewed={reviewed || sourceVersion}
             initialBase={referenced ? reference?.previewBase?.version : undefined}
             receipts={!reference && !error ? { token, workspace } : undefined}
             onSource={(!reference || fromSnapshot) && navigation ? openSource : undefined}

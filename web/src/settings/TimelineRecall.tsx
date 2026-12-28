@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { CounterClockwiseClockIcon } from "@radix-ui/react-icons";
+import { CounterClockwiseClockIcon, ScissorsIcon } from "@radix-ui/react-icons";
 import { ruleMatches, validPolicy, type RecallPolicy, type RecallRule } from "./MemoryRecallPolicy";
 import type { Revision } from "./memoryOrigins";
 
@@ -40,16 +40,24 @@ export function restoredMode(now: RecallRule, before?: RecallRule) {
   return current;
 }
 
-export function RollbackButton({ row, rule, busy, undo, onRestore }: {
+export function RollbackButton({ row, rule, busy, undo, onRestore, onPartial, selecting }: {
   row: Revision; rule?: RecallRule; busy: boolean; undo?: boolean; onRestore: () => void;
+  onPartial?: () => void; selecting?: boolean;
 }) {
   const hint = useId();
   const title = (undo ? "恢复回滚前的「" : "恢复「") + row.entry.title + "」的标题和内容，保留全部历史";
   return <span className="mt-restore-action">
-    <button type="button" className="sc-button mt-rollback" disabled={busy} title={title} onClick={onRestore}
-      aria-describedby={rule ? hint : undefined}>
-      <CounterClockwiseClockIcon aria-hidden="true" />{undo ? "撤销本次回滚 · 恢复 v" : "回滚到 v"}{row.version}
-    </button>
+    <span className="mt-restore-options">
+      {onPartial && <button type="button" className="sc-button mt-rollback" disabled={busy}
+        aria-label={"局部回滚 · 从 v" + row.version + " 选择内容"} aria-expanded={!!selecting}
+        aria-describedby={rule ? hint : undefined} onClick={onPartial}>
+        <ScissorsIcon aria-hidden="true" />{selecting ? "收起选择" : "局部回滚"}
+      </button>}
+      <button type="button" className="sc-button mt-rollback" disabled={busy || selecting} title={title} onClick={onRestore}
+        aria-describedby={rule ? hint : undefined}>
+        <CounterClockwiseClockIcon aria-hidden="true" />{undo ? "撤销本次回滚 · 恢复 v" : "回滚到 v"}{row.version}
+      </button>
+    </span>
     {rule && <small id={hint}>新版本由你维护 · {impact(rule)}</small>}
   </span>;
 }

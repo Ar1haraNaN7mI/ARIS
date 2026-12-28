@@ -46,10 +46,24 @@ export type Revision = {
   action: "created" | "edited" | "confirmed" | "rollback" | "deleted" | "legacy";
   actor: Actor;
   restored_from?: number;
+  partial_restore?: { from_version: number; base_version: number; title: boolean; parts: number[] };
   milestone?: { id: string; batch: string };
   proposal?: MergedProposal;
   proposals?: MergedProposal[];
 };
+
+// A partial restoration is a new user edit with two inputs. It never
+// delegates authorship of the entire entry to either source.
+export function partialOrigin(row: Revision) {
+  const p = row.partial_restore;
+  if (!p || row.action !== "edited" || row.actor.kind !== "user" || row.entry.source !== "user" ||
+      row.proposal || row.proposals?.length || row.milestone || row.restored_from != null ||
+      !Number.isSafeInteger(row.version) || p.base_version !== row.version - 1 ||
+      !Number.isSafeInteger(p.from_version) || p.from_version < 1 || p.from_version >= p.base_version ||
+      typeof p.title !== "boolean" || !Array.isArray(p.parts) || (!p.title && !p.parts.length) ||
+      !p.parts.every((n, i) => Number.isSafeInteger(n) && n > (i ? p.parts[i - 1] : 0))) return;
+  return p;
+}
 
 // The original single-proposal receipt and a joint merge carry the same
 // author/draft information. Never pick a representative author for a merge.
@@ -266,6 +280,8 @@ export function filterRevisions(rows: Revision[], term: string) {
     const source = trace?.source ?? row;
     if (!found.has(source)) {
       const fields = [source.entry.title, source.entry.content, ...actorKeywords(source.actor)];
+      const partial = partialOrigin(source);
+      if (partial) fields.push("局部回滚", "v" + partial.from_version, "v" + partial.base_version);
       found.set(source, fields.some(matches) || proposalSources(source).some(proposal =>
         [proposal.name, proposal.id, proposal.branch, proposal.branch_batch,
           ...actorKeywords(proposal.author), ...actorKeywords(proposal.creator)].some(matches) ||

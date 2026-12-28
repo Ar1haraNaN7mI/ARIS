@@ -6,6 +6,7 @@ import {
 import type { Destination } from "../ProjectSidebar";
 import { groupRows, impactFilters, matchesImpact, MemoryActivity, useMemoryImpact, type Filter, type ImpactRow } from "./MemoryImpact";
 import { byline, contentTrace, proposalSources, sourceTarget, type MergedProposal, type Revision } from "./memoryOrigins";
+import { PartialLineage } from "./PartialLineage";
 import { ConfirmationSource, ProposalSource } from "./MergedProposalSources";
 import { MemoryPublicationTrail, ReadingBadges } from "./MemoryPublicationMap";
 import { publicationTrail, recipientKey, type Report, type Status, type Trail } from "./memoryPublicationTrail";
@@ -162,6 +163,7 @@ function VersionMap({ props, groups, plan, jump, checkedAt }: {
           <div className="mg-label"><ReaderIcon />v{selected.version}
             {history[0] === selected && <b>当前版本</b>}</div>
           <strong>{entry.title}</strong>
+          <PartialLineage source={source} history={history} busy={busy} onVersion={row => props.onVersion(row.version)} />
           {selected.action === "rollback" && <span>{byline(selected.actor)} · 回滚至 v{selected.restored_from}</span>}
           {confirmation && <ConfirmationSource confirmation={confirmation} busy={busy} onSource={props.onSource} />}
           <time dateTime={entry.updated_at}>{Number.isFinite(stamp.getTime()) ? date.format(stamp) : entry.updated_at}</time>
