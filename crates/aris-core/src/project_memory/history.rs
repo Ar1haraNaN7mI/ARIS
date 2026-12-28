@@ -414,6 +414,7 @@ impl ProjectMemory {
             );
             crate::memory_sync::forget_locked(self, &id)?;
             self.forget_version_labels(&id)?;
+            self.forget_recall_policy(&id)?;
             match fs::remove_file(self.log_path(&id)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -805,6 +806,9 @@ impl ProjectMemory {
             head.updated_at == updated_at.parse::<DateTime<Utc>>()?,
             "记忆已更新，请刷新时间线"
         );
+        // Keep the tombstone and avoid creating a pending purge that would
+        // stall unrelated note edits if the private policy file is malformed.
+        self.check_recall_policy()?;
         state.heads.remove(id);
         state.withdrawals.remove(id);
         if let Some(drafts) = state.drafts.remove(id) {

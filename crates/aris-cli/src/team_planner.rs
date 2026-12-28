@@ -15,7 +15,7 @@ use aris_core::{
         TeamSpec, ADMIN_WORKER_LIMIT,
     },
     kei::load_kei_config,
-    project_memory::MemoryTrace,
+    project_memory::{MemoryTrace, ReferenceKey},
     sim::DispatchOutcome,
     synthesis::DeliveryKind,
     AgentEventContext, Runtime, SessionEvent,
@@ -1297,9 +1297,10 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             let selected: Vec<_> = assignments.iter().map(|assignment| assignment.agent_id.clone()).collect();
             // Check cancellation before persisting the visible answer.
             ensure!(runtime.teams.get(&id)?.status == "planning", "Admin request cancelled");
+            let mut answer_uses = Vec::new();
             if calls.is_empty() {
                 let mut s = admin_session.write();
-                append_admin_answer(&mut s, &turn_id, &response, &memory);
+                answer_uses = append_admin_answer(&mut s, &turn_id, &response, &memory);
             }
             runtime.sessions.persist_now_result(&admin_session)?;
             // Persist the answer or native invocation before applying the decision.
@@ -1330,7 +1331,7 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
                 if !calls.is_empty() {
                     // Keep the provider conversation valid: every tool call is
                     // immediately followed by its result, before an answer.
-                    append_admin_answer(&mut s, &turn_id, &response, &memory);
+                    answer_uses = append_admin_answer(&mut s, &turn_id, &response, &memory);
                 }
                 if delegated && calls.is_empty() {
                     s.append(SessionEvent::SystemNote {
@@ -1347,7 +1348,9 @@ pub async fn admin(runtime: Arc<Runtime>, params: &Value) -> Result<Team> {
             runtime.sessions.persist_now_result(&admin_session)?;
             if delegated {
                 runtime.teams.start_admin_reserved(runtime.clone(), &id, lease.clone(),baseline.as_ref())?;
-            } else {
+            }
+            MemoryTrace::record_turn_use(&runtime, answer_uses).await;
+            if !delegated {
                 runtime.review_team_completion(&team);
                 debug_assert_eq!(team.admin.as_ref().unwrap().phase, "answered");
             }
@@ -1429,7 +1432,7 @@ fn append_admin_answer(
     turn_id: &str,
     response: &str,
     memory: &MemoryTrace,
-) {
+) -> Vec<ReferenceKey> {
     let assistant_id = uuid::Uuid::new_v4().to_string();
     session.append(SessionEvent::AssistantMessage {
         id: assistant_id.clone(),
@@ -1439,7 +1442,7 @@ fn append_admin_answer(
         replay_route: None,
         at: chrono::Utc::now(),
     });
-    memory.append_to(session, turn_id, &assistant_id, response);
+    memory.append_answer_to(session, turn_id, &assistant_id, response)
 }
 
 fn admin_messages(
@@ -3110,19 +3113,34 @@ mod tests {
         let runtime = test_runtime(&root, url);
         let original = runtime
             .project_memory
-            .save("发布区域", "华东 private-v1", None)
+            .save_as(
+                "发布区域",
+                "华东 private-v1",
+                None,
+                aris_core::project_memory::Actor::agent(),
+            )
             .unwrap();
         let first = admin(runtime.clone(), &json!({"message":"先联系谁？"}))
             .await
             .unwrap();
         let first = settled(&runtime, &first.id).await;
         let session_id = &first.admin.as_ref().unwrap().session_id;
+        let activity = || {
+            runtime.project_memory.policy_snapshot().unwrap().2.items
+                .into_iter()
+                .find(|item| item.id == original.id)
+                .unwrap()
+        };
+        let cited = activity();
+        assert_eq!(cited.updated_at, original.updated_at);
+        assert!(cited.last_used_at.is_some());
         let updated = runtime
             .project_memory
-            .save(
+            .save_as(
                 "发布区域",
                 "华南 private-v2",
                 Some((&original.id, &original.updated_at.to_rfc3339())),
+                aris_core::project_memory::Actor::agent(),
             )
             .unwrap();
         let second = admin(
@@ -3133,6 +3151,9 @@ mod tests {
         .unwrap();
         let second = settled(&runtime, &second.id).await;
         assert_eq!(&second.admin.as_ref().unwrap().session_id, session_id);
+        let provided = activity();
+        assert_eq!(provided.updated_at, updated.updated_at);
+        assert!(provided.last_used_at.is_none());
 
         let stored: aris_core::Session = serde_json::from_slice(
             &std::fs::read(

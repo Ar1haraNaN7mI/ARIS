@@ -17,6 +17,7 @@ pub(crate) fn dispatch(runtime: &Arc<Runtime>, method: &str, params: &Value) -> 
         "settings/get" => snapshot(runtime).map_err(internal),
         "settings/update" => update_settings(runtime, params),
         "projectMemory/list" => project_memory_snapshot(runtime),
+        "projectMemory/setRecallPolicy" => set_recall_policy(runtime, params),
         "projectMemory/previewRecall" => preview_recall(runtime, params),
         "projectMemory/attention" => memory_attention(runtime, params),
         "projectMemory/inbox" => aris_core::synthesis::impact::review_inbox(runtime)
@@ -152,13 +153,66 @@ fn internal(error: impl std::fmt::Display) -> RpcFailure {
 }
 
 fn project_memory_snapshot(runtime: &Runtime) -> RpcResult {
-    let (entries, review) = runtime.project_memory.review_snapshot().map_err(internal)?;
+    let (entries, review, policy) = match runtime.project_memory.policy_snapshot() {
+        Ok((entries, review, policy)) => (entries, review, Some(policy)),
+        Err(_) => {
+            // Preserve the original notes for editing. Never synthesize an
+            // empty revision or make a damaged policy look like defaults.
+            let (entries, review) = runtime.project_memory.review_snapshot().map_err(internal)?;
+            (entries, review, None)
+        }
+    };
     let counts = runtime.project_memory.proposal_counts().map_err(internal)?;
     let (inject, generate) = runtime.memory_access();
-    Ok(
-        json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
-        "inject":inject,"generate":generate,"proposal_counts":counts}),
-    )
+    let mut snapshot = json!({"workspace":runtime.workspace_root,"entries":entries,"review":review,
+        "inject":inject,"generate":generate,"proposal_counts":counts});
+    if let Some(policy) = policy {
+        snapshot["recall_policy"] = serde_json::to_value(policy).map_err(internal)?;
+    } else {
+        snapshot["recall_policy_unavailable"] = json!(true);
+    }
+    Ok(snapshot)
+}
+
+fn set_recall_policy(runtime: &Runtime, params: &Value) -> RpcResult {
+    use aris_core::project_memory::RecallChange;
+
+    let invalid = || RpcFailure::invalid_params("请提供当前项目、策略版本和完整的使用方式或淡出天数");
+    let Value::Object(mut fields) = params.clone() else {
+        return Err(invalid());
+    };
+    let Some(Value::String(workspace)) = fields.remove("workspace") else {
+        return Err(invalid());
+    };
+    if runtime.workspace_root.to_str() != Some(workspace.as_str()) {
+        return Err(RpcFailure::invalid_params("项目已切换，请刷新当前工作区。"));
+    }
+    let Some(Value::String(revision)) = fields.remove("revision") else {
+        return Err(invalid());
+    };
+    if revision.trim().is_empty()
+        || revision.trim() != revision
+        || fields.get("mode").is_some_and(|value| !value.is_string())
+    {
+        return Err(invalid());
+    }
+    let change: RecallChange =
+        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+    if let RecallChange::Mode { id, .. } = &change {
+        if id.trim().is_empty() || id.trim() != id {
+            return Err(invalid());
+        }
+    }
+    runtime
+        .project_memory
+        .set_recall_policy(&revision, change)
+        .map_err(|error| RpcFailure::invalid_params(error.to_string()))?;
+    match project_memory_snapshot(runtime) {
+        Ok(view) if view.get("recall_policy").is_some() => Ok(view),
+        _ => Err(RpcFailure::internal(
+            "设置已保存，读取最新状态失败。请刷新项目记忆查看。",
+        )),
+    }
 }
 
 fn preview_recall(runtime: &Runtime, params: &Value) -> RpcResult {
@@ -742,6 +796,7 @@ pub(crate) fn snapshot(runtime: &Runtime) -> Result<Value> {
     let memory_bytes = file_bytes(&memory_home.join("learn/state.json"))?
         + file_bytes(&memory_home.join("meta/learn-weights.json"))?
         + file_bytes(&memory_home.join("organization.json"))?
+        + file_bytes(&memory_home.join("recall-policy.json"))?
         + runtime.project_memory.history_bytes()?
         + file_bytes(&memory_home.join("notes.json"))?;
     let event_bytes = file_bytes(&runtime.outer_home.join("events/events.jsonl"))?;
@@ -1012,6 +1067,7 @@ mod tests {
     mod branches;
     mod branch_progress;
     mod milestones;
+    mod policy;
     mod recall;
     mod version_labels;
 

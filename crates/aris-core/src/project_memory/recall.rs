@@ -1,7 +1,7 @@
 //! A single local selector serves the read-only preview and the request.
 //! Explanations stay on the operator side; only the selected, current note
 //! bodies enter the existing ephemeral model envelope.
-use super::{Entry, Kind, ProjectMemory, ReferenceKey, Review};
+use super::{Entry, Kind, ProjectMemory, RecallMode, RecallPolicy, ReferenceKey, Review};
 use crate::Runtime;
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
@@ -89,6 +89,8 @@ pub enum RecallReason {
     Merged,
     Background,
     Recent,
+    Pinned,
+    Recalled,
     Required,
 }
 
@@ -191,14 +193,40 @@ fn select(
     mut entries: Vec<Entry>,
     review: &Review,
     query: &RecallQuery,
-    search: bool,
+    policy: Option<&RecallPolicy>,
     required: &[ReferenceKey],
 ) -> Result<Selection> {
+    // Manual search intentionally sees the unfiltered searchable ledger.
+    let search = policy.is_none();
     let mut index = Index::new(review);
-    if !search {
-        entries.retain(|e| e.source != "agent" || !index.flags.contains_key(&e.id));
+    let mut pins = HashSet::new();
+    let mut faded = HashSet::new();
+    let mut muted = HashSet::new();
+    if let Some(policy) = policy {
+        for row in &policy.items {
+            if row.mode == RecallMode::SearchOnly {
+                muted.insert(row.id.as_str());
+            } else if row.mode == RecallMode::Pinned && !row.blocked {
+                pins.insert(row.id.as_str());
+            } else if row.faded {
+                faded.insert(row.id.as_str());
+            }
+        }
+        entries.retain(|e| {
+            (e.source != "agent" || !index.flags.contains_key(&e.id))
+                && (!muted.contains(e.id.as_str()) || required.iter().any(|k| k.id == e.id))
+                && !index
+                    .aliases
+                    .get(&e.id)
+                    .is_some_and(|target| muted.contains(target.as_str()))
+        });
     }
     let mut hits = index.rank(&entries, query, !search);
+    // Dormant notes can still match the request itself. A background-only
+    // hit, even via an old merged title, must not reintroduce one.
+    hits.retain(|id, hit| {
+        !muted.contains(id.as_str()) && (!faded.contains(id.as_str()) || hit.key.0 >= 3)
+    });
     // Evaluate alternate titles against the same snapshot. Ties prefer the
     // current title, then the newest matching alias in stable catalog order.
     for entry in &entries {
@@ -215,7 +243,11 @@ fn select(
     }
     let blank = query.primary.trim().is_empty() && query.background.trim().is_empty();
     entries.retain(|e| {
-        !index.aliases.contains_key(&e.id) && (!search || blank || hits.contains_key(&e.id))
+        !index.aliases.contains_key(&e.id)
+            && (!search || blank || hits.contains_key(&e.id))
+            && (!faded.contains(e.id.as_str())
+                || hits.get(&e.id).is_some_and(|h| h.key.0 >= 3)
+                || required.iter().any(|k| k.id == e.id))
     });
     let total = entries.len();
     let mut required_ids = HashSet::new();
@@ -229,23 +261,38 @@ fn select(
         );
         required_ids.insert(note.id.as_str());
     }
-    if !hits.is_empty() {
-        entries.sort_by_cached_key(|e| key(&hits, e));
+    let pinned = |entry: &Entry| pins.contains(entry.id.as_str());
+    if !hits.is_empty() || !pins.is_empty() {
+        entries.sort_by_cached_key(|e| (!pinned(e), key(&hits, e)));
     }
     // Background disambiguates a hit or recovers an elliptical instruction.
     // It must not fill the remaining slots with other lanes' assignments.
-    let no_match = hits.is_empty();
-    let direct = hits.values().any(|hit| hit.key.0 >= 3);
+    let direct = entries
+        .iter()
+        .any(|e| hits.get(&e.id).is_some_and(|hit| hit.key.0 >= 3));
+    let no_match = !entries.iter().any(|e| hits.contains_key(&e.id));
     let mut items = Vec::new();
-    for (position, entry) in entries.into_iter().enumerate() {
+    let mut ordinary = 0;
+    for entry in entries {
         let required = required_ids.contains(entry.id.as_str());
         let hit = hits.remove(&entry.id);
         let relevant = hit.as_ref().is_some_and(|h| !direct || h.key.0 >= 3);
-        let continuity = total <= SMALL_PROJECT || no_match && position < NO_HIT_FALLBACK;
-        if !search && !required && (position >= TURN_NOTES || !(blank || relevant || continuity)) {
-            continue;
+        let continuity = total <= SMALL_PROJECT || no_match && ordinary < NO_HIT_FALLBACK;
+        // Human selections and exact recheck dependencies are additive. A
+        // full set of pins must not starve the actual request of every match.
+        if !search && !required && !pinned(&entry) {
+            if ordinary >= TURN_NOTES || !(blank || relevant || continuity) {
+                continue;
+            }
+            ordinary += 1;
         }
         let mut reasons = hit.map(|h| h.reasons).unwrap_or_default();
+        if pinned(&entry) {
+            reasons.insert(0, RecallReason::Pinned);
+        }
+        if faded.contains(entry.id.as_str()) && relevant {
+            reasons.insert(0, RecallReason::Recalled);
+        }
         if required {
             reasons.push(RecallReason::Required);
         }
@@ -306,11 +353,18 @@ impl ProjectMemory {
         search: bool,
         required: &[ReferenceKey],
     ) -> Result<Value> {
-        let (entries, review) = self.checked_snapshot(false)?;
+        let (entries, review, policy) = if search {
+            let (entries, review) = self.checked_snapshot(false)?;
+            (entries, review, None)
+        } else {
+            let (entries, review, policy) = self.policy_snapshot()?;
+            (entries, review, Some(policy))
+        };
         if entries.is_empty() && !search && required.is_empty() {
             return Ok(Value::Null);
         }
-        let Selection { total, items } = select(entries, &review, query, search, required)?;
+        let Selection { total, items } =
+            select(entries, &review, query, policy.as_ref(), required)?;
         let items: Vec<_> = items
             .into_iter()
             .map(|item| {
@@ -335,9 +389,13 @@ impl Runtime {
         if !self.memory_access().0 {
             return Ok(RecallPreview::default());
         }
-        let (entries, versions) = self.project_memory.recall_snapshot()?;
-        let review = self.project_memory.checked_review(&entries)?;
-        let Selection { total, items } = select(entries, &review, query, false, &[])?;
+        let super::policy::Snapshot {
+            entries,
+            versions,
+            review,
+            policy,
+        } = self.project_memory.recall_inputs()?;
+        let Selection { total, items } = select(entries, &review, query, Some(&policy), &[])?;
         let items = items
             .into_iter()
             .map(|pick| {

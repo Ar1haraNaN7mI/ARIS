@@ -149,6 +149,8 @@ fn reason_label(reason: &RecallReason) -> &'static str {
         RecallReason::Background => "会话或任务背景",
         RecallReason::Recent => "最近更新",
         RecallReason::Required => "任务必读",
+        RecallReason::Pinned => "当前版本常驻",
+        RecallReason::Recalled => "已淡出，本轮直接命中",
     }
 }
 

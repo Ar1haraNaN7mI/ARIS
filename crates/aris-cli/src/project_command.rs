@@ -22,6 +22,7 @@ mod combine;
 mod inbox;
 mod labels;
 mod milestones;
+pub(crate) mod policy;
 mod proposals;
 pub(crate) mod recall;
 mod sync;
@@ -162,6 +163,8 @@ pub async fn run(cli: &Cli, workspace: &Path, action: ProjectCmd) -> Result<()> 
 pub enum MemoryCmd {
     /// 预览发送消息时会用到的项目记忆和入选原因。只读本地记录，不发送消息
     Preview(recall::Options),
+    /// 查看记忆使用方式，设置常驻、自动、仅检索或智能体记忆的淡出天数
+    Policy(policy::Options),
     /// 查看本项目的待审方案、记忆提醒和受影响的团队交付。仅查看本地记录
     Inbox {
         /// 输出完整的待审清单 JSON
@@ -564,6 +567,10 @@ pub fn memory(cli: &Cli, workspace: &Path, action: MemoryCmd) -> Result<()> {
         let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
         return options.run(&runtime, std::io::stdout().lock());
     }
+    if let MemoryCmd::Policy(options) = action {
+        let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
+        return options.run(&runtime.project_memory, std::io::stdout().lock());
+    }
     if let MemoryCmd::Branch(ref options) = action {
         if options.is_progress() {
             let runtime = aris_core::Runtime::open_for_inspection(config, workspace.to_owned())?;
@@ -699,6 +706,7 @@ fn run_memory(
     };
     match action {
         MemoryCmd::Preview(_)
+        | MemoryCmd::Policy(_)
         | MemoryCmd::Inbox { .. }
         | MemoryCmd::Updates { .. }
         | MemoryCmd::Sync(_) => {

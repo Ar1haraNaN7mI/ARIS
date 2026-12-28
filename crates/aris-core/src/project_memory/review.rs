@@ -270,7 +270,13 @@ impl ProjectMemory {
     // Reuse the normal 12-note allowance in the existing reviewer call. Keep
     // recent/relevant facts and rotate older ones without clipping any note.
     pub(crate) fn review_batch(&self, query: &str) -> Result<Vec<Entry>> {
-        let mut entries = self.list()?;
+        let (mut entries, _, policy) = self.policy_snapshot()?;
+        // The native duplicate/expiry check still inspects all originals.
+        // Don't include search-only data in an automatic model review.
+        let suppressed: HashSet<_> = policy.items.iter()
+            .filter(|state| state.mode == super::RecallMode::SearchOnly)
+            .map(|state| state.id.as_str()).collect();
+        entries.retain(|entry| !suppressed.contains(entry.id.as_str()));
         if entries.len() > 12 {
             let index = entries.iter().map(|e| (e.id.as_str(), e)).collect();
             let state = self.ledger(&index)?;

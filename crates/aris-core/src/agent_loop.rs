@@ -898,6 +898,7 @@ async fn run_turn_inner(
         .min(10_000);
     let deadline = task_goal.as_ref().and_then(|goal| goal.deadline);
     let mut completed_response = false;
+    let mut answer_uses = Vec::new();
     let mut saved_wait_question = None;
     // Cache tool schemas across steps until registry generation changes.
     let mut tool_gen = u64::MAX;
@@ -1678,7 +1679,7 @@ async fn run_turn_inner(
             save_step_checkpoint(&runtime, &session, &task_id, &run_id, _step);
             continue;
         }
-        {
+        let candidate_uses = {
             let mut chat = session.write();
             let assistant_id = Uuid::new_v4().to_string();
             chat.append(SessionEvent::AssistantMessage {
@@ -1689,8 +1690,13 @@ async fn run_turn_inner(
                 reasoning: assembled.reasoning.clone(),
                 at: Utc::now(),
             });
-            memory_trace.append_to(&mut chat, &turn_id, &assistant_id, &assembled.text);
-        }
+            if !tool_calls.is_empty() || assembled.finish_reason != FinishReason::Stop {
+                memory_trace.append_to(&mut chat, &turn_id, &assistant_id, &assembled.text);
+                Vec::new()
+            } else {
+                memory_trace.append_answer_to(&mut chat, &turn_id, &assistant_id, &assembled.text)
+            }
+        };
         record_event(
             &runtime,
             EventEnvelope::new(
@@ -1796,6 +1802,8 @@ async fn run_turn_inner(
                 review.finish(&lease, TaskState::Failed, RunState::Failed);
                 anyhow::bail!(reason);
             }
+            // Peer follow-ups and repair drafts must not extend a note's life.
+            answer_uses = candidate_uses;
             break;
         }
 
@@ -2494,6 +2502,7 @@ async fn run_turn_inner(
             if cleared {
                 runtime.sessions.persist_now_result(&session)?;
             }
+            crate::project_memory::MemoryTrace::record_turn_use(&runtime, answer_uses).await;
         } else {
             let detail = report
                 .as_ref()

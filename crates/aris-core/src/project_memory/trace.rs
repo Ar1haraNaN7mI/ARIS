@@ -211,6 +211,56 @@ impl MemoryTrace {
             references,
         });
     }
+
+    /// Capture only the trace actually attached to this answer. The trace is
+    /// already unique by (id, version), even across repeated search receipts.
+    /// A caller may discard these keys if the answer needs repair or fails.
+    pub fn append_answer_to(
+        &self,
+        session: &mut Session,
+        turn_id: &str,
+        assistant_id: &str,
+        answer: &str,
+    ) -> Vec<ReferenceKey> {
+        let cursor = session.events.len();
+        self.append_to(session, turn_id, assistant_id, answer);
+        let Some(SessionEvent::MemoryTrace { references, .. }) = session.events.get(cursor) else {
+            return Vec::new();
+        };
+        references
+            .iter()
+            .filter(|item| (item.searched || item.cited) && !item.needs_confirmation)
+            .map(|item| ReferenceKey {
+                id: item.id.clone(),
+                updated_at: item.updated_at,
+            })
+            .collect()
+    }
+
+    /// Run once after a successful publication, outside the session lock and
+    /// model loop. A failed activity write must not change the task outcome.
+    pub async fn record_turn_use(
+        runtime: &std::sync::Arc<crate::Runtime>,
+        keys: Vec<ReferenceKey>,
+    ) {
+        if keys.is_empty() || runtime.memory_access() != (true, true) {
+            return;
+        }
+        let runtime = runtime.clone();
+        let at = Utc::now();
+        let result = tokio::task::spawn_blocking(move || {
+            if runtime.memory_access() != (true, true) {
+                return Ok(());
+            }
+            runtime.project_memory.record_recall_use(&keys, at)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "could not record project memory use"),
+            Err(error) => tracing::warn!(%error, "project memory activity worker failed"),
+        }
+    }
 }
 
 /// Only recognize a deliberate label in prose. Exclude quoted examples,

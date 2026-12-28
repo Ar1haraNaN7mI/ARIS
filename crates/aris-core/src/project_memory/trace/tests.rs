@@ -5,6 +5,8 @@ use crate::{
 };
 use serde_json::json;
 
+mod activity;
+
 fn row(id: &str, title: &str) -> Value {
     json!({"id":id,"title":title,"content":"private document","source":"user",
         "updated_at":"2026-11-05T00:01:02.012345678Z"})
