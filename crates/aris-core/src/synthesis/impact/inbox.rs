@@ -200,6 +200,11 @@ pub(super) fn affected_teams(
 pub fn review_inbox(runtime: &Runtime) -> Result<ReviewInbox> {
     let enabled = runtime.memory_access().0;
     let mut snapshot = runtime.project_memory.inbox_snapshot()?;
+    crate::harness::proposal_followup::inbox::attach(
+        runtime,
+        &mut snapshot.proposals,
+        &mut snapshot.warnings,
+    );
     let teams = affected_teams(runtime, &snapshot.notes, &mut snapshot.warnings)?;
     ensure!(
         runtime.project_memory.inbox_revision()? == snapshot.revision

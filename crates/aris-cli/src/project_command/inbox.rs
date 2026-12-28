@@ -3,8 +3,9 @@
 use super::{actor_line, issue_label, Kind};
 use crate::team_impact::{reason_label, relation_label, result_source, status_label};
 use anyhow::Result;
-use aris_core::project_memory::InboxNote;
+use aris_core::project_memory::{InboxNote, InboxProposal};
 use aris_core::synthesis::impact::{InboxTeam, ReviewInbox};
+use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
@@ -51,6 +52,7 @@ fn render(report: &ReviewInbox) -> String {
         }
     }
     let note_label = note_labels(&report.notes);
+    let notes: HashMap<_, _> = report.notes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut proposals = BTreeMap::<_, Vec<_>>::new();
     let mut seen = HashSet::new();
     for p in &report.proposals {
@@ -63,6 +65,7 @@ fn render(report: &ReviewInbox) -> String {
     }
     for (id, alternatives) in proposals {
         lines.push(format!("  {}", note_label(id, None)));
+        let note = notes.get(id.as_str()).copied();
         for p in alternatives {
             lines.push(format!(
                 "    {} ({}) · 方案 v{} · 基线 v{} · {}",
@@ -76,6 +79,7 @@ fn render(report: &ReviewInbox) -> String {
                 lines.push(format!("      创建  {}", actor_line(&p.creator)));
             }
             lines.push(format!("      提交  {}", actor_line(&p.author)));
+            append_author_reviews(&mut lines, p, note);
             if !p.conflicts.is_empty() {
                 let fields = p
                     .conflicts
@@ -132,6 +136,72 @@ fn render(report: &ReviewInbox) -> String {
     }
     append_teams(&mut lines, &report.teams, note_label);
     lines.join("\n")
+}
+
+// A retained delivery can be complete even when the last review attempt
+// stopped. Only describe the snapshot here. Eligibility is checked on open.
+fn append_author_reviews(
+    lines: &mut Vec<String>,
+    proposal: &InboxProposal,
+    note: Option<&InboxNote>,
+) {
+    fn name<'a>(name: &'a str, id: &'a str) -> &'a str {
+        if name.trim().is_empty() {
+            id
+        } else {
+            name
+        }
+    }
+
+    let mut seen = HashSet::new();
+    for row in &proposal.author_reviews {
+        if !seen.insert((&row.team_id, &row.tunnel_id, &row.message_id)) {
+            continue;
+        }
+        let status = match row.status.as_str() {
+            "interrupted" => "处理中断",
+            "failed" => "处理失败",
+            "cancelled" => "已取消",
+            "completed" => "处理完成",
+            "pending" => "等待处理结果",
+            _ => "待核对",
+        };
+        let kind = match row.verdict.as_str() {
+            "question" => "疑问",
+            "revise" => "修改建议",
+            _ => "审阅意见",
+        };
+        let mut suffix = String::new();
+        if row.version < proposal.version {
+            suffix.push_str(&format!(" · 已有第 {} 稿", proposal.version));
+        } else if row.version != proposal.version
+            || row.updated_at.parse::<DateTime<Utc>>().ok() != Some(proposal.updated_at)
+        {
+            suffix.push_str(" · 稿次待核对");
+        }
+        match (note, row.official_updated_at.parse::<DateTime<Utc>>()) {
+            (Some(n), _) if n.deleted => suffix.push_str(" · 正式记忆已删除"),
+            (Some(n), Ok(at)) if at != n.updated_at => suffix.push_str(" · 正式版已更新"),
+            (Some(_), Ok(_)) => {}
+            _ => suffix.push_str(" · 正式版待核对"),
+        }
+        if row.archived {
+            suffix.push_str(" · 团队已归档");
+        }
+        lines.push(format!(
+            "      第 {} 稿{kind} · {} → {} · 第 {} 次转交 · {status}{suffix}",
+            row.version,
+            name(&row.reviewer_name, &row.reviewer_id),
+            name(&row.author_name, &row.author_id),
+            row.attempts
+        ));
+        lines.push(format!(
+            "        {} · {} · 意见 {}",
+            name(&row.team_name, &row.team_id),
+            row.at,
+            row.message_id
+        ));
+    }
 }
 
 pub(super) fn append_teams(

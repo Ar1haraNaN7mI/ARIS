@@ -10,6 +10,8 @@ use crate::project_memory::{PROPOSE, SEARCH};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+mod inbox_checks;
+
 #[test]
 fn only_the_exact_v1_browser_instruction_can_enter_the_focused_turn() {
     let original = concat!(
@@ -219,6 +221,7 @@ async fn cancel_twice(
         let after = settled(rt, &original.id).await;
         drop(pending);
         retained_outcome(original, &after, "cancelled");
+        inbox_checks::latest(rt, &after, plan, "cancelled", attempt + 1, 1);
         assert_eq!(after.messages.len(), original.messages.len() + attempt + 1);
         // A second client may still hold the previous confirmation.
         assert!(rt.teams.answer_proposal(rt.clone(), &next).is_err());
@@ -236,6 +239,7 @@ enum Scenario {
     Revise,
     RetryCancelled,
     RetryInterrupted,
+    RetryFailed,
     CancelAfterWrite,
 }
 
@@ -306,6 +310,9 @@ async fn check_followup(scenario: Scenario) {
     assert_eq!(done.status, "completed", "{:?}", done.events);
     let task = submission(rt, &done, &note);
     let plan = Plan::parse(&task.message).unwrap();
+    if scenario == Scenario::RetryFailed {
+        inbox_checks::no_dispatch(rt);
+    }
     assert!(!task.message.contains(&task.review_text));
     if revise {
         assert!(task.stage(rt, &mut done.clone()).is_err());
@@ -342,6 +349,12 @@ async fn check_followup(scenario: Scenario) {
 
     let dispatch = match scenario {
         Scenario::RetryCancelled => cancel_twice(rt, &mut rx, &done, &task, &plan).await,
+        Scenario::RetryFailed => {
+            inbox_checks::fail_before_start(rt, &preview, &plan);
+            let mut retry = task.clone();
+            retry.retry_of = Some(message.id.clone());
+            retry
+        }
         Scenario::RetryInterrupted => {
             // Restore the state saved just before the coordinator creates
             // the native worker. There is no task/run pair to resume yet.
@@ -350,8 +363,12 @@ async fn check_followup(scenario: Scenario) {
             TeamStore::event(&mut orphan, None, "started", "Starting the author");
             rt.teams.save(&orphan).unwrap();
             generation(false);
+            // The inbox must not recover an orphan while merely listing it.
+            inbox_checks::latest(rt, &orphan, &plan, "pending", 1, 1);
+            assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(orphan));
             let recovered = rt.teams.get(&team.id).unwrap();
             retained_outcome(&done, &recovered, "interrupted");
+            inbox_checks::latest(rt, &recovered, &plan, "interrupted", 1, 1);
             assert!(rx.is_empty());
             let mut retry = task.clone();
             retry.retry_of = Some(message.id.clone());
@@ -369,6 +386,9 @@ async fn check_followup(scenario: Scenario) {
     assert_eq!(started.agents[0].output, done.agents[0].output);
     assert!(rt.teams.answer_proposal(rt.clone(), &task).is_err());
     let work = request(&mut rx).await;
+    if scenario == Scenario::RetryFailed {
+        inbox_checks::latest(rt, &started, &plan, "pending", 2, 1);
+    }
     let brief = worker_packet(&work);
     assert_eq!(brief["agent_id"], task.agent_id);
     assert_eq!(brief["retry_of"], json!(dispatch.retry_of));
@@ -412,7 +432,7 @@ async fn check_followup(scenario: Scenario) {
         attempts.len(),
         match scenario {
             Scenario::RetryCancelled => 3,
-            Scenario::RetryInterrupted => 2,
+            Scenario::RetryInterrupted | Scenario::RetryFailed => 2,
             _ => 1,
         }
     );
@@ -434,6 +454,12 @@ async fn check_followup(scenario: Scenario) {
             .any(|e| e.kind == "proposal_followup" && e.message == pair[1].id));
     }
     let revised = rt.project_memory.proposal_by_id(&note.id, key).unwrap();
+    let status = if scenario == Scenario::CancelAfterWrite {
+        "cancelled"
+    } else {
+        "completed"
+    };
+    inbox_checks::latest(rt, &after, &plan, status, attempts.len(), if revise { 2 } else { 1 });
     assert_eq!(revised.current, note);
     assert_eq!(
         revised.proposals[0].versions.len(),
@@ -451,6 +477,9 @@ async fn check_followup(scenario: Scenario) {
         assert!(rt.teams.answer_proposal(rt.clone(), &replay).is_err());
     }
     assert_eq!(json!(rt.teams.read(&team.id).unwrap()), json!(after));
+    if scenario == Scenario::RetryFailed {
+        inbox_checks::archive_and_damage(rt, &after, &plan);
+    }
     assert!(rx.is_empty());
     server.abort();
 }
@@ -468,6 +497,11 @@ async fn revision_adds_only_the_next_draft_without_replacing_the_publication() {
 #[tokio::test]
 async fn explicit_retry_only_follows_the_latest_cancelled_attempt_until_an_answer() {
     check_followup(Scenario::RetryCancelled).await;
+}
+
+#[tokio::test]
+async fn inbox_keeps_one_author_review_through_failure_retry_and_archival() {
+    check_followup(Scenario::RetryFailed).await;
 }
 
 #[tokio::test]

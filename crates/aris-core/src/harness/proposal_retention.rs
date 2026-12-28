@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod proof;
 mod retry;
 pub(super) use retry::check_retry;
 

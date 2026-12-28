@@ -12,6 +12,7 @@ use std::fs::File;
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod inbox;
 
 const STALE: &str = "稿次、原作者或审阅意见已变化，请刷新后重新核对。";
 const MARKER: &str = "【备选方案 · 请原作者处理审阅意见】";
@@ -106,7 +107,7 @@ impl Plan {
             && self.message_id == other.message_id
     }
 
-    fn check_notice(&self, team: &Team, request: &ProposalFollowup) -> Result<()> {
+    fn check_notice(&self, team: &Team, request: Option<&ProposalFollowup>) -> Result<()> {
         let mut tunnels = team.tunnels.iter().filter(|t| t.id == self.tunnel_id);
         let tunnel = tunnels.next().context(STALE)?;
         ensure!(
@@ -130,7 +131,7 @@ impl Plan {
                 && notice.session_id == self.reviewer_session_id
                 && notice.turn_id == self.reviewer_turn_id
                 && notice.at == self.review_at
-                && notice.text == request.review_text
+                && request.is_none_or(|r| notice.text == r.review_text)
                 && notice.data.as_ref() == Some(&data),
             STALE
         );
@@ -147,7 +148,7 @@ impl Plan {
             .filter(|e| e.agent_id.as_ref() == Some(&self.reviewer_id));
         ensure!(
             events.any(|e| e.kind == "proposal_read"
-                && e.at == request.review_read_at
+                && request.is_none_or(|r| e.at == r.review_read_at)
                 && serde_json::from_str::<Value>(&e.message).is_ok_and(|v| v == read))
                 && events.any(|e| e.kind == "proposal_review"
                     && serde_json::from_str::<Value>(&e.message).is_ok_and(|v| v == review)),
@@ -316,7 +317,7 @@ impl ProposalFollowup {
                 proposal_retention::check_retry(rt, team, author, &prior, &chat.events)?;
             }
         }
-        plan.check_notice(team, self)?;
+        plan.check_notice(team, Some(self))?;
         synthesis::consultation_turn(rt, team, author)?;
         let (guard, view) = rt
             .project_memory

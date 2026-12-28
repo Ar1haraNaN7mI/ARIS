@@ -120,7 +120,11 @@ fn unresolved_proposals_are_grouped_by_note_and_partial_scans_are_visible() {
     data["issues"] = json!([issue, issue]);
     data["incomplete"] = json!(true);
     data["warnings"] = json!(["一条交付记录缺失", "一条交付记录缺失"]);
-    let text = render(&serde_json::from_value(data).unwrap());
+    let legacy: ReviewInbox = serde_json::from_value(data).unwrap();
+    assert!(json!(legacy)["proposals"][0]
+        .get("author_reviews")
+        .is_none());
+    let text = render(&legacy);
     for phrase in [
         "部分记录无法核对",
         "待审方案 · 2 个",
@@ -147,6 +151,60 @@ fn unresolved_proposals_are_grouped_by_note_and_partial_scans_are_visible() {
     }
     assert!(!text.contains("merge-proposal"));
     assert!(!text.contains("dismiss"));
+}
+
+#[test]
+fn proposals_show_the_latest_dispatch_per_opinion_without_counting_new_inbox_items() {
+    let mut data = snapshot();
+    let old = "2026-11-20T11:38:03Z";
+    let mut review = json!({
+        "team_id":"team","team_name":"价格核查","author_id":"writer","author_name":"主笔",
+        "author_session_id":"session","reviewer_id":"checker","reviewer_name":"复核员",
+        "tunnel_id":"channel","message_id":"revise-1","dispatch_id":"retry","verdict":"revise",
+        "status":"interrupted","at":"2026-11-21T11:38:03Z","updated_at":old,"official_updated_at":old,
+        "version":1,"attempts":2,"archived":true
+    });
+    let mut rows = vec![review.clone(), review.clone()];
+    review["version"] = json!(2);
+    review["attempts"] = json!(1);
+    review["verdict"] = json!("question");
+    review["archived"] = json!(false);
+    review["reviewer_name"] = json!("");
+    review["official_updated_at"] = json!("2026-11-27T11:38:03+00:00");
+    review["updated_at"] = json!(STAMP);
+    review["at"] = json!(STAMP);
+    for status in ["pending", "cancelled", "failed", "completed"] {
+        review["status"] = json!(status);
+        review["message_id"] = json!(format!("review-{status}"));
+        review["dispatch_id"] = json!(format!("dispatch-{status}"));
+        rows.push(review.clone());
+    }
+    data["proposals"] = json!([{
+        "entry_id":"rate","id":"web","name":"官网方案","base_version":1,"version":2,
+        "creator":Actor::agent(),"author":Actor::agent(),"updated_at":STAMP,
+        "conflicts":[],"author_reviews":rows
+    }]);
+    let report: ReviewInbox = serde_json::from_value(data).unwrap();
+    let text = render(&report);
+    for once in [
+        "待审方案 · 1 个",
+        "第 1 稿修改建议 · 复核员 → 主笔 · 第 2 次转交 · 处理中断 · 已有第 2 稿",
+        "正式版已更新",
+        "团队已归档",
+        "价格核查 · 2026-11-21T11:38:03Z · 意见 revise-1",
+        "等待处理结果",
+        "已取消",
+        "处理失败",
+        "处理完成",
+    ] {
+        assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
+    }
+    assert_eq!(text.matches("第 2 稿疑问 · checker → 主笔").count(), 4);
+    assert!(!text.contains("待核对") && !text.contains("续办"));
+    let mut output = Vec::new();
+    write(&mut output, &report, true).unwrap();
+    let result: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(result["proposals"][0]["author_reviews"], json!(rows));
 }
 
 #[test]

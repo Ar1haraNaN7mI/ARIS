@@ -12,7 +12,7 @@ pub use edition_revision::EditionRevision;
 pub(crate) mod followup;
 pub(crate) mod proposal_followup;
 pub use proposal_followup::ProposalFollowup;
-mod proposal_retention;
+pub(crate) mod proposal_retention;
 pub(crate) mod proposal_tools;
 pub mod recovery;
 mod research;

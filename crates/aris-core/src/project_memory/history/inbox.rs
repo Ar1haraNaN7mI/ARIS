@@ -40,6 +40,34 @@ pub struct InboxProposal {
     pub author: Actor,
     pub updated_at: DateTime<Utc>,
     pub conflicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub author_reviews: Vec<InboxAuthorReview>,
+    // The single-author prefix is enough to verify old reviews even when a
+    // later draft has changed hands. Never send the draft history to the list.
+    #[serde(skip)]
+    pub(crate) author_stamps: Vec<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboxAuthorReview {
+    pub team_id: String,
+    pub team_name: String,
+    pub archived: bool,
+    pub author_id: String,
+    pub author_name: String,
+    pub author_session_id: String,
+    pub reviewer_id: String,
+    pub reviewer_name: String,
+    pub tunnel_id: String,
+    pub message_id: String,
+    pub dispatch_id: String,
+    pub at: String,
+    pub verdict: String,
+    pub status: String,
+    pub attempts: usize,
+    pub version: u64,
+    pub updated_at: String,
+    pub official_updated_at: String,
 }
 
 impl ProjectMemory {
@@ -168,16 +196,34 @@ impl ProjectMemory {
                 };
                 // read_draft validates a nonempty, newest-first history.
                 let latest = &p.versions[0];
+                let creator = &p.versions.last().unwrap().actor;
+                let author_stamps = p
+                    .versions
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .take_while(|(i, v)| {
+                        v.version == *i as u64 + 1
+                            && v.actor.kind == "agent"
+                            && v.actor.via == "team"
+                            && v.actor.team_id == creator.team_id
+                            && v.actor.agent_id == creator.agent_id
+                            && v.actor.session_id == creator.session_id
+                    })
+                    .map(|(_, v)| v.updated_at)
+                    .collect();
                 snapshot.proposals.push(InboxProposal {
                     id: p.id,
                     entry_id: entry.id.clone(),
                     name: p.name,
                     base_version: p.base_version,
                     version: latest.version,
-                    creator: p.versions.last().unwrap().actor.clone(),
+                    creator: creator.clone(),
                     author: latest.actor.clone(),
                     updated_at: latest.updated_at,
                     conflicts: p.preview.conflicts,
+                    author_reviews: Vec::new(),
+                    author_stamps,
                 });
             }
         }
