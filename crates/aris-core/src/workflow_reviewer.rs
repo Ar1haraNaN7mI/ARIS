@@ -1,8 +1,12 @@
 //! Durable, post-task workflow review. Only observations and independently evaluated
 //! policy edits cross the boundary from the review into the harness.
 pub(crate) mod assists;
+mod author;
+#[cfg(test)]
+mod author_tests;
 mod delivery_audit;
 mod repairs;
+use self::author::{enqueue_author, RETAINED};
 use crate::harness::Team;
 use crate::project_memory::{semantic, Issue, Kind};
 use crate::reviewer_policy::{self, SchedulingPolicy};
@@ -256,6 +260,14 @@ fn session_facts(
         return json!({"available":false});
     };
     let session = loaded.read();
+    event_facts(&session.events, turn, window)
+}
+
+fn event_facts(
+    events: &[SessionEvent],
+    turn: Option<&str>,
+    window: Option<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Value {
     let mut included = turn.is_none();
     let mut rows = Vec::new();
     let mut turns = Vec::new();
@@ -265,7 +277,7 @@ fn session_facts(
     let mut outputs = 0usize;
     let mut final_reply = None;
     let mut scientific_workflow = false;
-    for e in &session.events {
+    for e in events {
         let at = e.occurred_at();
         if window.is_some_and(|(start, end)| at < start || at > end) {
             continue;
@@ -320,7 +332,7 @@ fn session_facts(
             _ => {}
         }
     }
-    let recovery = crate::reviewer_rules::observations(&session.events, turn, window);
+    let recovery = crate::reviewer_rules::observations(events, turn, window);
     let mut facts = json!({"available":true,"turns":turns,"steps":steps,"tool_calls":calls,"tool_results":rows,"assistant_outputs":outputs,"last_public_reply":final_reply,"recovery_observations":recovery});
     if scientific_workflow {
         facts["scientific_workflow"] = json!(true);
@@ -346,7 +358,11 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
     let mut span = end_index
         .map(|end| &team.events[previous.map_or(0, |i| i + 1)..=end])
         .unwrap_or_default();
-    // The coordinator saves this checkpoint immediately after the preceding terminal event.
+    // A preceding consultation restores the publication after its terminal
+    // marker and before the optional checkpoint. Neither is new activity.
+    if previous.is_some() && span.first().is_some_and(|e| e.kind == RETAINED) {
+        span = &span[1..];
+    }
     if previous.is_some()
         && span.first().is_some_and(|e| {
             e.kind == "checkpoint"
@@ -372,6 +388,16 @@ pub fn enqueue_team(runtime: &Runtime, team: &Team) -> Result<String> {
     let uid = job_id("team", &team.id, &revision)?;
     if root(runtime).join(&uid).is_dir() {
         return Ok(uid);
+    }
+    // Honour an existing pre-upgrade job before switching to the per-dispatch key.
+    if span.iter().any(|e| {
+        matches!(
+            e.kind.as_str(),
+            "proposal_retention_started" | "proposal_followup"
+        )
+    }) {
+        let close = end_index.and_then(|i| team.events.get(i + 1));
+        return enqueue_author(runtime, team, span, close);
     }
     let mut facts = BTreeMap::new();
     facts.insert("workflow".into(), json!({"kind":"team","outcome":outcome,"goal":team.goal,"created_at":team.created_at,"ended_at":ended,"max_parallel":team.execution_budget.as_ref().map(|b|b.max_parallel)}));
@@ -907,6 +933,9 @@ Compare relevant prior measurements, including regressions. They come from other
     if facts.contains_key("work_sharing") {
         prompt.push_str("\nFor work_sharing distinguish offers from actual invitations. start_ms and result_ms run from invitation to start and result. overlap_ms is simultaneous lane lifetime, tail_ms is time after the requester's turn ended until handback. Neither measures net savings or blocking. Keep unknown metrics unknown. Only attribute measured requests and tokens to dedicated turns. cost_microusd is an upper estimate at local KEI public rates, not a charge or incremental cost. Do not infer quality, adoption or a need to change models from timing.");
     }
+    if facts.contains_key("proposal_followup") {
+        prompt.push_str("\nReview only this attempt to answer one proposal comment. The original delivery was retained. Report the attempt outcome independently, and leave scheduling_candidate null.");
+    }
     if let Some(body) = skill {
         crate::append_scientific_workflow(&mut prompt, body);
     }
@@ -1050,6 +1079,21 @@ fn validate_assessment(raw: &str, facts: &BTreeMap<String, Value>) -> Result<Ass
 }
 
 fn native_summary(sub: &Subject, evidence: &Evidence) -> String {
+    if let Some(attempt) = evidence.facts.get("proposal_followup") {
+        let action = if attempt["retry_of"].is_string() {
+            "续办"
+        } else {
+            "处理"
+        };
+        let status = match sub.outcome.as_str() {
+            "completed" => "已完成",
+            "failed" => "失败",
+            "cancelled" => "已取消",
+            "interrupted" => "中断",
+            _ => "待核对",
+        };
+        return format!("原作者本次{action}审阅意见{status}，原交付已保留。");
+    }
     if evidence.team.is_some() {
         if !evidence.facts.contains_key("roster") {
             return format!("已保留团队原生执行记录，终态为 {}。", sub.outcome);
